@@ -180,6 +180,7 @@ pub(super) fn build_completion_request_with_prompt_context(
                 local_cache_prompt: cache_policy.local_cache_prompt,
                 tool_choice: mimir_provider::ToolChoice::Auto,
                 openai: agent.model.openai.clone(),
+                lora_adapters: agent.model.lora_adapters.clone(),
             },
         },
         model,
@@ -205,6 +206,8 @@ pub(super) fn finalize_effective_model_request(
     }
     if agent.model.model.as_deref() != Some(bundle.model.as_str()) {
         bundle.request.options.openai = mimir_provider::OpenAiProviderOptions::default();
+        // Adapter ids and names belong to the configured model's server.
+        bundle.request.options.lora_adapters = None;
     }
     let stable_hash = crate::cache_affinity::shape_hash(
         bundle

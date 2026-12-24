@@ -141,6 +141,7 @@ async fn an_sdk_plugin_wraps_refuses_or_passes_parent_and_subagent_shell_launche
                 plan_eligible: false,
                 connection,
                 effective_tools: vec![mimir_tools::tool_names::SHELL.to_string()],
+                lora_adapters: None,
                 can_modify_workspace: true,
                 mcp_servers: mimir_agent::profiles::AgentMcpScope::None,
                 preloaded_skills: Vec::new(),

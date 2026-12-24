@@ -5,20 +5,22 @@
 //! Connects the catalog and model resolver to Mimir's agent builder.
 
 use mimir_agent::profiles::{
-    AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
+    AgentAdapter, AgentBackgroundHint, AgentIsolation, AgentMcpScope, AgentProfileCatalog,
     AgentProfileDescriptor, AgentProfileOwner, AgentProfileRequirements, AgentToolFilter,
     PinnedAgentProfile,
 };
 use mimir_provider::registry::ProviderCredential;
 use mimir_tools::PermissionLevel;
 use mimir_types::SessionMode;
-use std::collections::{BTreeSet, HashMap};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::{
     agent::{self, tools::tool_view_for_agent},
+    config::SubagentProfileOverride,
     llm::connection::{Connection, connection_for_saved_model, selectable_model_rows},
     session::SessionConfig,
 };
@@ -167,6 +169,7 @@ fn configure_catalog(
             &policy,
             &resolver,
             parent_connection.provider_id(),
+            &session.subagents.profiles,
         )
         .1,
     );
@@ -191,16 +194,36 @@ fn configure_catalog(
     runs.bind_catalog(runtime);
     warnings
 }
+/// The descriptor with `subagents.profiles.<name>` from settings laid over it.
+pub(super) fn with_settings_override<'a>(
+    descriptor: &'a AgentProfileDescriptor,
+    profiles: &BTreeMap<String, SubagentProfileOverride>,
+) -> Cow<'a, AgentProfileDescriptor> {
+    let Some(entry) = profiles.get(&descriptor.name) else {
+        return Cow::Borrowed(descriptor);
+    };
+    let mut descriptor = descriptor.clone();
+    if let Some(model) = &entry.model {
+        descriptor.model_class = Some(model.clone());
+    }
+    if let Some(adapters) = &entry.adapters {
+        descriptor.adapters = Some(adapters.clone());
+    }
+    Cow::Owned(descriptor)
+}
+
 fn project_types(
     catalog: &AgentProfileCatalog,
     policy: &ProfilePolicy,
     resolver: &ModelResolver,
     parent_provider: &str,
+    profiles: &BTreeMap<String, SubagentProfileOverride>,
 ) -> (Vec<SubagentType>, Vec<String>) {
     let mut rows = Vec::new();
     let mut warnings = Vec::new();
     for profile in catalog.snapshot().profiles() {
-        let descriptor = profile.descriptor();
+        let descriptor = with_settings_override(profile.descriptor(), profiles);
+        let descriptor = descriptor.as_ref();
         if unavailable_reason(descriptor, policy).is_some() {
             continue;
         }
@@ -286,6 +309,7 @@ pub(crate) fn guest_profile_descriptor(
             AgentMcpScope::Named(profile.mcp_servers.into_iter().collect())
         },
         model_class: profile.model_class,
+        adapters: None,
         reasoning_level: profile.reasoning_level,
         timeout_seconds,
         skills: profile.skills,
@@ -506,6 +530,7 @@ impl CatalogRuntime {
             &self.policy,
             &self.resolver,
             self.parent_connection.provider_id(),
+            &self.session.subagents.profiles,
         )
         .0
     }
@@ -559,7 +584,9 @@ impl CatalogRuntime {
                 profile.name()
             ));
         }
-        let descriptor = profile.descriptor();
+        let descriptor =
+            with_settings_override(profile.descriptor(), &self.session.subagents.profiles);
+        let descriptor = descriptor.as_ref();
         let reasoning = descriptor
             .reasoning_level
             .as_deref()
@@ -584,6 +611,13 @@ impl CatalogRuntime {
             &self.parent_connection,
             &self.session,
             &self.credentials,
+        )?;
+        let lora_adapters = launch_adapters(&request.launch_overrides, descriptor);
+        check_adapters_for_server(
+            &descriptor.name,
+            lora_adapters.as_deref(),
+            connection.lora_server(&self.session),
+            &connection.display_label(),
         )?;
         let definition_timeout = descriptor.timeout_seconds;
         let preloaded_skills = descriptor
@@ -622,6 +656,7 @@ impl CatalogRuntime {
             mode,
             plan_eligible: eligible,
             connection,
+            lora_adapters,
             effective_tools,
             mcp_servers: descriptor.mcp_servers.clone(),
             preloaded_skills,
@@ -656,6 +691,318 @@ fn resolve_connection(
     let Some(target) = target else {
         return Ok(parent.clone());
     };
+    refuse_second_studio_model(
+        &descriptor.name,
+        parent.provider_id(),
+        parent.model(),
+        &target,
+    )?;
     connection_for_saved_model(&target.provider_id, &target.model_id, session, credentials)
         .map_err(|error| error.to_string())
+}
+
+/// Studio serves one local model per Coding chat and never evicts one in use, so a child
+/// on another local base could only fail mid-run. Say so before launch instead.
+fn refuse_second_studio_model(
+    agent: &str,
+    parent_provider: &str,
+    parent_model: &str,
+    target: &ModelTarget,
+) -> Result<(), String> {
+    let studio = crate::runtime::studio_local::PROVIDER;
+    if parent_provider == studio && target.provider_id == studio && target.model_id != parent_model
+    {
+        return Err(format!(
+            "Subagent '{agent}' asks for local model '{}', but this chat already runs '{parent_model}' and Studio loads one local model per chat. \
+             Give the subagent LoRA adapters on '{parent_model}' instead, or pick a hosted model for it.",
+            target.model_id,
+        ));
+    }
+    Ok(())
+}
+
+/// A hosted API would reject (or ignore) llama-server's `lora` field, and running the child
+/// without its adapters would silently drop the specialization. A llama-server reached
+/// directly knows adapters only by id and reads `[]` as its launch scales, so names and
+/// "base model only" need Studio.
+fn check_adapters_for_server(
+    agent: &str,
+    adapters: Option<&[mimir_provider::LoraAdapter]>,
+    server: Option<crate::llm::connection::LoraServer>,
+    model: &str,
+) -> Result<(), String> {
+    use crate::llm::connection::LoraServer;
+    let Some(adapters) = adapters else {
+        return Ok(());
+    };
+    match server {
+        None => Err(format!(
+            "Subagent '{agent}' has LoRA adapters, but its model {model} isn't served by llama-server. \
+             Run it on a Studio local model (or a llama-server provider with cacheHints.localCachePrompt), or drop its adapters."
+        )),
+        Some(LoraServer::Direct) if adapters.is_empty() => Err(format!(
+            "Subagent '{agent}' asks for the base model with no adapters, which {model} can't do per request: \
+             list each adapter id with scale 0 instead."
+        )),
+        Some(LoraServer::Direct)
+            if adapters
+                .iter()
+                .any(|a| matches!(a.adapter, mimir_provider::LoraAdapterRef::Name(_))) =>
+        {
+            Err(format!(
+                "Subagent '{agent}' names its LoRA adapters, but {model} is a llama-server reached directly, which knows them only by id \
+                 (0, 1, ... in the order they were loaded). Use ids, or run it through Studio."
+            ))
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+/// The task's own adapters, else the profile's (settings, then definition); `None` keeps the server's.
+fn launch_adapters(
+    overrides: &super::runs::SubagentLaunchOverrides,
+    descriptor: &AgentProfileDescriptor,
+) -> Option<Vec<mimir_provider::LoraAdapter>> {
+    overrides
+        .adapters
+        .as_ref()
+        .or(descriptor.adapters.as_ref())
+        .map(|adapters| adapters.iter().map(AgentAdapter::to_request).collect())
+}
+
+#[cfg(test)]
+mod adapter_tests {
+    use super::*;
+    use crate::subagents::runs::SubagentLaunchOverrides;
+
+    fn adapter(name: &str, scale: f32) -> AgentAdapter {
+        AgentAdapter::new(name, scale).unwrap()
+    }
+
+    fn descriptor(adapters: Option<Vec<AgentAdapter>>) -> AgentProfileDescriptor {
+        let (_, mut descriptor) = super::super::definition::builtins()[1].clone();
+        descriptor.adapters = adapters;
+        descriptor
+    }
+
+    #[test]
+    fn settings_override_any_agent_including_built_ins() {
+        let base = descriptor(None);
+        let profiles = BTreeMap::from([(
+            base.name.clone(),
+            SubagentProfileOverride {
+                model: Some("qwen3-4b".into()),
+                adapters: Some(vec![adapter("code-lora", 0.5)]),
+            },
+        )]);
+        let effective = with_settings_override(&base, &profiles);
+        assert_eq!(effective.model_class.as_deref(), Some("qwen3-4b"));
+        assert_eq!(effective.adapters, Some(vec![adapter("code-lora", 0.5)]));
+        assert!(matches!(
+            with_settings_override(&base, &BTreeMap::new()),
+            Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn the_task_overrides_the_profile_and_nothing_keeps_the_server_set() {
+        let profile = descriptor(Some(vec![adapter("math-lora", 1.0)]));
+        let none = SubagentLaunchOverrides::default();
+        let task = SubagentLaunchOverrides {
+            adapters: Some(vec![adapter("0", 0.25)]),
+            ..SubagentLaunchOverrides::default()
+        };
+        assert_eq!(
+            launch_adapters(&none, &profile),
+            Some(vec![mimir_provider::LoraAdapter {
+                adapter: mimir_provider::LoraAdapterRef::Name("math-lora".into()),
+                scale: 1.0,
+            }])
+        );
+        assert_eq!(
+            launch_adapters(&task, &profile),
+            Some(vec![mimir_provider::LoraAdapter {
+                adapter: mimir_provider::LoraAdapterRef::Id(0),
+                scale: 0.25,
+            }])
+        );
+        assert_eq!(launch_adapters(&none, &descriptor(None)), None);
+    }
+
+    fn connection(provider: &str, local_cache_prompt: bool) -> Connection {
+        connection_with(
+            provider,
+            local_cache_prompt,
+            mimir_provider::registry::ApiFormat::OpenAiChatCompletions,
+        )
+    }
+
+    fn spec(
+        provider: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> mimir_provider::registry::ProviderSpec {
+        let mut cache_hints = mimir_provider::ProviderCacheHintPolicy::disabled();
+        cache_hints.enabled = local_cache_prompt;
+        cache_hints.local_cache_prompt = local_cache_prompt;
+        mimir_provider::registry::ProviderSpec {
+            id: provider.to_string(),
+            name: provider.to_string(),
+            base_url: "http://127.0.0.1:9/v1".to_string(),
+            api_format,
+            credential_kind: mimir_provider::registry::CredentialKind::ApiKey,
+            auth: mimir_provider::registry::AuthRequirement::None,
+            env_keys: Vec::new(),
+            headers: Vec::new(),
+            cache_hints,
+            cache_hints_configured: true,
+            default_model: "qwen3-4b".to_string(),
+            models: vec![mimir_provider::registry::ModelSpec::new("qwen3-4b")].into(),
+        }
+    }
+
+    fn connection_with(
+        provider: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> Connection {
+        crate::llm::connection::ConnectionDraft::new(
+            spec(provider, local_cache_prompt, api_format),
+            mimir_provider::registry::AuthStore::no_credentials(),
+        )
+        .with_model("qwen3-4b")
+        .unwrap()
+    }
+
+    /// A configured provider reaches a subagent as a session-catalog registration, not a native
+    /// connection.
+    fn session_connection(
+        owner: &str,
+        local_cache_prompt: bool,
+        api_format: mimir_provider::registry::ApiFormat,
+    ) -> (Connection, SessionConfig) {
+        let provider = spec("lab", local_cache_prompt, api_format);
+        let mut session = SessionConfig::with_id(".", "subagent-lora-server");
+        let connection = Connection::contributed(mimir_provider::catalog::CatalogModel {
+            id: "lab/qwen3-4b".to_string(),
+            provider_id: "lab".to_string(),
+            provider_display_name: "lab".to_string(),
+            owner: owner.to_string(),
+            generation: 1,
+            revision: 1,
+            model: mimir_provider::catalog::ModelDescriptor {
+                id: "qwen3-4b".to_string(),
+                name: None,
+                context_window: None,
+                max_output_tokens: None,
+                capabilities: mimir_provider::ProviderCapabilities::default(),
+                thinking_level_map: None,
+                thinking_toggle: false,
+                cache_hints: provider.cache_hints,
+            },
+        });
+        session.custom_providers.insert("lab".to_string(), provider);
+        (connection, session)
+    }
+
+    #[test]
+    fn a_configured_llama_server_is_found_through_the_session_catalog() {
+        use crate::llm::connection::LoraServer;
+        use mimir_provider::registry::ApiFormat;
+        let native = "native-session:subagent-lora-server";
+        let (connection, session) =
+            session_connection(native, true, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), Some(LoraServer::Direct));
+        let (connection, session) = session_connection(native, true, ApiFormat::OpenAiResponses);
+        assert_eq!(connection.lora_server(&session), None);
+        let (connection, session) =
+            session_connection(native, false, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), None);
+        // A plugin's model is served by the plugin, which never sees the field.
+        let (connection, session) =
+            session_connection("plugin:lab", true, ApiFormat::OpenAiChatCompletions);
+        assert_eq!(connection.lora_server(&session), None);
+    }
+
+    #[test]
+    fn only_llama_server_connections_take_the_lora_field() {
+        use crate::llm::connection::LoraServer;
+        let session = SessionConfig::with_id(".", "subagent-lora-server");
+        assert_eq!(
+            connection(crate::runtime::studio_local::PROVIDER, false).lora_server(&session),
+            Some(LoraServer::Studio)
+        );
+        assert_eq!(
+            connection("lab", true).lora_server(&session),
+            Some(LoraServer::Direct)
+        );
+        assert_eq!(connection("openai", false).lora_server(&session), None);
+        // The Responses builder never writes the field.
+        assert_eq!(
+            connection_with(
+                "lab",
+                true,
+                mimir_provider::registry::ApiFormat::OpenAiResponses
+            )
+            .lora_server(&session),
+            None
+        );
+    }
+
+    #[test]
+    fn adapters_are_checked_against_the_server_that_reads_them() {
+        use crate::llm::connection::LoraServer;
+        let named = [adapter("math-lora", 1.0).to_request()];
+        let by_id = [adapter("0", 1.0).to_request()];
+        let check = |adapters: Option<&[mimir_provider::LoraAdapter]>, server| {
+            check_adapters_for_server("math", adapters, server, "lab/qwen3-4b")
+        };
+        assert!(
+            check(Some(&named), None)
+                .unwrap_err()
+                .contains("isn't served by llama-server")
+        );
+        assert!(
+            check(Some(&named), Some(LoraServer::Direct))
+                .unwrap_err()
+                .contains("only by id")
+        );
+        assert!(
+            check(Some(&[]), Some(LoraServer::Direct))
+                .unwrap_err()
+                .contains("scale 0")
+        );
+        assert!(check(Some(&by_id), Some(LoraServer::Direct)).is_ok());
+        assert!(check(Some(&named), Some(LoraServer::Studio)).is_ok());
+        assert!(check(Some(&[]), Some(LoraServer::Studio)).is_ok());
+        assert!(check(None, None).is_ok());
+    }
+
+    #[test]
+    fn a_second_studio_base_is_refused_before_launch() {
+        let studio = crate::runtime::studio_local::PROVIDER;
+        let target = |provider: &str, model: &str| ModelTarget {
+            provider_id: provider.into(),
+            model_id: model.into(),
+        };
+        let error =
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target(studio, "llama-8b"))
+                .unwrap_err();
+        assert!(
+            error.contains("one local model per chat")
+                && error.contains("LoRA adapters on 'qwen3-4b'")
+        );
+        assert!(
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target(studio, "qwen3-4b"))
+                .is_ok()
+        );
+        assert!(
+            refuse_second_studio_model("blender", studio, "qwen3-4b", &target("openai", "gpt-5"))
+                .is_ok()
+        );
+        assert!(
+            refuse_second_studio_model("blender", "openai", "gpt-5", &target(studio, "llama-8b"))
+                .is_ok()
+        );
+    }
 }

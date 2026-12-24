@@ -85,6 +85,7 @@ impl Default for AgentBuilder {
                 temperature: None,
                 reasoning: parking_lot::Mutex::default(),
                 openai: mimir_provider::OpenAiProviderOptions::default(),
+                lora_adapters: None,
             },
             prompts: PromptSettings::default(),
             runtime: BuilderRuntimeSettings {
@@ -249,6 +250,13 @@ impl AgentBuilder {
     #[must_use]
     pub fn reasoning_effort(mut self, effort: mimir_provider::registry::ReasoningEffort) -> Self {
         self.model.reasoning.get_mut().effort = Some(effort);
+        self
+    }
+
+    /// Per-request LoRA set sent with every request on the configured model.
+    #[must_use]
+    pub fn lora_adapters(mut self, adapters: Vec<mimir_provider::LoraAdapter>) -> Self {
+        self.model.lora_adapters = Some(adapters);
         self
     }
 

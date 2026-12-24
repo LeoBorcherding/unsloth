@@ -68,6 +68,7 @@ struct AgentInput {
     #[serde(default = "default_background")]
     run_in_background: bool,
     model: Option<String>,
+    adapters: Option<Vec<super::AdapterEntry>>,
     reasoning_level: Option<String>,
 }
 
@@ -86,13 +87,18 @@ enum AgentOperation {
 impl AgentInput {
     fn launch_overrides(&self) -> Result<super::runs::SubagentLaunchOverrides, String> {
         if matches!(&self.operation, AgentOperation::Continue { .. })
-            && (self.model.is_some() || self.reasoning_level.is_some())
+            && (self.model.is_some() || self.reasoning_level.is_some() || self.adapters.is_some())
         {
             return Err(
-                "model and reasoning_level apply only to launch or replace; continue keeps the retained launch configuration"
+                "model, adapters and reasoning_level apply only to launch or replace; continue keeps the retained launch configuration"
                     .to_string(),
             );
         }
+        let adapters = self
+            .adapters
+            .clone()
+            .map(super::parse_adapters)
+            .transpose()?;
         let reasoning_level = self
             .reasoning_level
             .as_deref()
@@ -112,6 +118,7 @@ impl AgentInput {
         Ok(super::runs::SubagentLaunchOverrides {
             model: self.model.clone(),
             reasoning_level,
+            adapters,
         })
     }
 }
@@ -433,6 +440,21 @@ impl Tool for AgentTool {
                 "model": {
                     "type": "string",
                     "description": "Optional configured model name, fuzzy selector, or provider/model selector for a fresh launch or replacement. Omit to use definition or parent defaults."
+                },
+                "adapters": {
+                    "type": "array",
+                    "items": {
+                        "anyOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {"name": {"type": "string"}, "scale": {"type": "number"}},
+                                "required": ["name"],
+                                "additionalProperties": false
+                            }
+                        ]
+                    },
+                    "description": "Optional LoRA adapters loaded with the model, by file name, for a fresh launch or replacement. Overrides the definition's set; [] runs the plain base model."
                 },
                 "reasoning_level": {
                     "type": "string",

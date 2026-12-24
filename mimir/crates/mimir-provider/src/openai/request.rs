@@ -167,6 +167,8 @@ pub(crate) fn build_body_with_params(
 
     apply_cache_hints(&mut body, request);
 
+    apply_lora_adapters(&mut body, request);
+
     apply_tools(&mut body, request);
 
     apply_body_params(
@@ -278,6 +280,12 @@ fn apply_cache_hints(body: &mut serde_json::Value, request: &CompletionRequest) 
     }
 }
 
+fn apply_lora_adapters(body: &mut serde_json::Value, request: &CompletionRequest) {
+    if let Some(adapters) = &request.options.lora_adapters {
+        body["lora"] = adapters.iter().map(crate::LoraAdapter::to_json).collect();
+    }
+}
+
 fn user_content(message: &Message) -> serde_json::Value {
     let Some(MessageContent::Blocks(blocks)) = message.content() else {
         return serde_json::json!(message.model_text());
@@ -374,6 +382,50 @@ fn assistant_reasoning(content: &MessageContent) -> String {
 mod tests {
     use super::*;
     use mimir_types::{ImageSource, ProviderMetadata, ThinkingKind};
+
+    #[test]
+    fn per_request_lora_set_is_sent_as_llama_server_takes_it() {
+        let mut request = CompletionRequest::new("local");
+        assert!(
+            build_body(&request, "local", false, None, false)
+                .get("lora")
+                .is_none()
+        );
+
+        request.options.lora_adapters = Some(vec![
+            crate::LoraAdapter {
+                adapter: crate::LoraAdapterRef::parse("2"),
+                scale: 0.3,
+            },
+            crate::LoraAdapter {
+                adapter: crate::LoraAdapterRef::parse("math-lora"),
+                scale: 1.0,
+            },
+        ]);
+        let body = build_body(&request, "local", false, None, false);
+        assert_eq!(
+            body["lora"],
+            serde_json::json!([{"id": 2, "scale": 0.3}, {"name": "math-lora", "scale": 1.0}])
+        );
+
+        // Empty is "every adapter off", not "the server's default".
+        request.options.lora_adapters = Some(Vec::new());
+        let body = build_body(&request, "local", false, None, false);
+        assert_eq!(body["lora"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn model_body_params_cannot_replace_the_request_lora_set() {
+        let mut request = CompletionRequest::new("local");
+        request.options.lora_adapters = Some(vec![crate::LoraAdapter {
+            adapter: crate::LoraAdapterRef::Id(0),
+            scale: 1.0,
+        }]);
+        let mut params = serde_json::Map::new();
+        params.insert("lora".into(), serde_json::json!([{"id": 1, "scale": 1.0}]));
+        let body = build_body_with_params(&request, "local", false, None, false, &params);
+        assert_eq!(body["lora"], serde_json::json!([{"id": 0, "scale": 1.0}]));
+    }
 
     #[test]
     fn replay_reasoning_content_when_enabled() {

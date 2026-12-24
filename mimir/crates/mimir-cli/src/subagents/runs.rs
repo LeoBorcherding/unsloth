@@ -101,6 +101,7 @@ type CompletionSink = dyn Fn(SubagentCompletion) + Send + Sync;
 pub(crate) struct SubagentLaunchOverrides {
     pub model: Option<String>,
     pub reasoning_level: Option<crate::session::ThinkingEffort>,
+    pub adapters: Option<Vec<mimir_agent::profiles::AgentAdapter>>,
 }
 
 /// Model-facing request before catalog and model resolution.
@@ -180,6 +181,8 @@ pub(crate) struct SubagentLaunch {
     /// Admission policy pinned with the profile, independent of execution mode.
     pub plan_eligible: bool,
     pub connection: Connection,
+    /// Per-request LoRA set on `connection`'s model; `None` keeps the server's own.
+    pub lora_adapters: Option<Vec<mimir_provider::LoraAdapter>>,
     pub effective_tools: Vec<String>,
     /// Whether `effective_tools` can change the workspace in `mode`.
     pub can_modify_workspace: bool,

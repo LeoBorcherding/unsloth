@@ -207,6 +207,48 @@ pub struct AgentProfileRequirements {
     pub trusted_project: bool,
 }
 
+/// One LoRA adapter a profile runs with, by name (or llama-server id) and scale.
+#[derive(Clone, Debug)]
+pub struct AgentAdapter {
+    pub name: String,
+    pub scale: f32,
+}
+
+impl PartialEq for AgentAdapter {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.scale.to_bits() == other.scale.to_bits()
+    }
+}
+
+impl Eq for AgentAdapter {}
+
+impl AgentAdapter {
+    /// # Errors
+    ///
+    /// Returns a message for an empty name or a scale that is not a finite number.
+    pub fn new(name: &str, scale: f32) -> Result<Self, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("adapter name must not be empty".to_string());
+        }
+        if !scale.is_finite() {
+            return Err(format!("adapter '{name}' scale must be a finite number"));
+        }
+        Ok(Self {
+            name: name.to_string(),
+            scale,
+        })
+    }
+
+    #[must_use]
+    pub fn to_request(&self) -> mimir_provider::LoraAdapter {
+        mimir_provider::LoraAdapter {
+            adapter: mimir_provider::LoraAdapterRef::parse(&self.name),
+            scale: self.scale,
+        }
+    }
+}
+
 /// Carrier-neutral recipe stored by the Agent Runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentProfileDescriptor {
@@ -216,6 +258,8 @@ pub struct AgentProfileDescriptor {
     pub tools: AgentToolFilter,
     pub mcp_servers: AgentMcpScope,
     pub model_class: Option<String>,
+    /// LoRA set for the profile's model; `None` keeps the server's own, empty turns every adapter off.
+    pub adapters: Option<Vec<AgentAdapter>>,
     pub reasoning_level: Option<String>,
     pub timeout_seconds: Option<NonZeroU64>,
     pub skills: Vec<String>,

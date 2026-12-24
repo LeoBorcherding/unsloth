@@ -76,6 +76,15 @@ pub(crate) struct SubagentSettings {
     pub(crate) enabled: bool,
     pub(crate) widget_mode: AgentWidgetMode,
     pub(crate) max_concurrent: usize,
+    /// `subagents.profiles.<name>`: model and adapters for any agent, built-ins included.
+    pub(crate) profiles: std::collections::BTreeMap<String, SubagentProfileOverride>,
+}
+
+/// A settings override layered over an agent's own definition.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct SubagentProfileOverride {
+    pub(crate) model: Option<String>,
+    pub(crate) adapters: Option<Vec<mimir_agent::profiles::AgentAdapter>>,
 }
 
 impl Default for SubagentSettings {
@@ -84,6 +93,7 @@ impl Default for SubagentSettings {
             enabled: false,
             widget_mode: AgentWidgetMode::Background,
             max_concurrent: crate::subagents::runs::DEFAULT_MAX_CONCURRENT,
+            profiles: std::collections::BTreeMap::new(),
         }
     }
 }

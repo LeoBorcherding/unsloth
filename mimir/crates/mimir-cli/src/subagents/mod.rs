@@ -17,3 +17,5 @@ pub(crate) mod runtime;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub(crate) mod tools;
+
+pub(crate) use definition::{AdapterEntry, parse_adapters};

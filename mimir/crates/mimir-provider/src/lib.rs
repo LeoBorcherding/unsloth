@@ -195,6 +195,49 @@ pub struct ProviderOptions {
     pub tool_choice: ToolChoice,
     /// OpenAI-family request options shared by Chat, Responses, and ChatGPT adapters.
     pub openai: OpenAiProviderOptions,
+    /// llama.cpp-compatible per-request LoRA set; `None` keeps the server's own scales.
+    pub lora_adapters: Option<Vec<LoraAdapter>>,
+}
+
+/// One LoRA adapter and its scale for a single request.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoraAdapter {
+    pub adapter: LoraAdapterRef,
+    pub scale: f32,
+}
+
+/// llama-server addresses adapters by load order; Studio also takes a file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoraAdapterRef {
+    Id(u32),
+    Name(String),
+}
+
+impl LoraAdapterRef {
+    /// A bare integer is a llama-server id, anything else a name.
+    #[must_use]
+    pub fn parse(value: &str) -> Self {
+        let value = value.trim();
+        value
+            .parse::<u32>()
+            .map_or_else(|_| Self::Name(value.to_string()), Self::Id)
+    }
+}
+
+impl LoraAdapter {
+    #[must_use]
+    pub fn to_json(&self) -> serde_json::Value {
+        // Widened as written (0.3, not 0.30000001192092896).
+        let scale = self
+            .scale
+            .to_string()
+            .parse::<f64>()
+            .unwrap_or(f64::from(self.scale));
+        match &self.adapter {
+            LoraAdapterRef::Id(id) => serde_json::json!({"id": id, "scale": scale}),
+            LoraAdapterRef::Name(name) => serde_json::json!({"name": name, "scale": scale}),
+        }
+    }
 }
 
 /// Model tool-call policy, kept separate from the stable tool schema.
