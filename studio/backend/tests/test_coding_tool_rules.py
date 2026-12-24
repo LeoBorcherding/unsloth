@@ -94,29 +94,22 @@ def test_a_deny_rule_refuses_in_the_terminal_check_instead_of_asking(rules):
             check(mode, "rm -rf build", "/work/project")
 
 
-def test_an_ask_rule_is_not_asked_again_in_the_terminal_check(rules):
-    """studio.tool-rules asked at pre-execution; the terminal check only applies its mode."""
+def test_an_approved_ask_rule_runs_in_the_terminal_check(rules, monkeypatch):
+    """With studio.tool-rules live it asked before the call got here, so the check doesn't ask again."""
     from coding_sandbox_terminal import check
 
-    rule = {"name": "Deploy", "tool": "terminal", "pattern": r"deploy", "action": "ask"}
-    commands = ("cat config/deploy.yaml", "./deploy.sh --prod")
-    without = [(mode, command, check(mode, command, "/work/project"))
-               for mode in ("ask", "auto") for command in commands]
-    rules([rule])
-    assert [(mode, command, check(mode, command, "/work/project"))
-            for mode in ("ask", "auto") for command in commands] == without
-    assert check("auto", "cat config/deploy.yaml", "/work/project") == 0
-    assert check("ask", "cat config/deploy.yaml", "/work/project") == 10
-
-
-def test_chat_still_asks_for_an_ask_rule(rules):
-    from state.tool_policy import needs_tool_confirmation
-
     rules([{"name": "Deploy", "tool": "terminal", "pattern": r"deploy", "action": "ask"}])
-    kwargs = dict(confirm_tool_calls = False, bypass_permissions = True, permission_mode = "full",
-                  name = "terminal", arguments = {"command": "cat deploy.yaml"})
-    assert needs_tool_confirmation(**kwargs) is True
-    assert needs_tool_confirmation(**kwargs, apply_rules = False) is False
+    monkeypatch.delenv("UNSLOTH_CODING_TOOL_RULES_LIVE", raising = False)
+    for mode in ("ask", "auto"):
+        # No plugin in this process (a session started before the rule): the check asks itself.
+        assert check(mode, "cat config/deploy.yaml", "/work/project") == 10
+    monkeypatch.setenv("UNSLOTH_CODING_TOOL_RULES_LIVE", "1")
+    for mode in ("ask", "auto"):
+        assert check(mode, "cat config/deploy.yaml", "/work/project") == 0
+        assert check(mode, "./deploy.sh --prod", "/work/project") == 0
+    # Commands no rule names keep the mode's own policy.
+    assert check("ask", "cat config/other.yaml", "/work/project") == 10
+    assert check("auto", "cat config/other.yaml", "/work/project") == 0
 
 
 @pytest.mark.parametrize("account", [
@@ -125,7 +118,10 @@ def test_chat_still_asks_for_an_ask_rule(rules):
 def test_every_coding_process_gets_the_rules_checker(monkeypatch, account):
     monkeypatch.setenv("UNSLOTH_CODING_TOOL_RULES_PYTHON", "/inherited/python")
     monkeypatch.setenv("UNSLOTH_CODING_TOOL_RULES_CHECK", "/inherited/check")
+    monkeypatch.setenv("UNSLOTH_CODING_TOOL_RULES_LIVE", "1")
     env = run_as(account, CodingRuntime)._environment()
+    # Only a start that found the plugin says it is live.
+    assert "UNSLOTH_CODING_TOOL_RULES_LIVE" not in env
     assert env["UNSLOTH_CODING_TOOL_RULES_PYTHON"] == sys.executable
     assert Path(env["UNSLOTH_CODING_TOOL_RULES_CHECK"]).samefile(CHECKER)
 
@@ -311,3 +307,91 @@ def test_the_rules_package_must_be_a_session_plugin(monkeypatch, tmp_path, lifet
         with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
             asyncio.run(runtime._install({}))
         assert calls == []
+
+
+class FakeRuntime:
+    def __init__(self, *, live = True, rules_live = False, fails = False):
+        import asyncio
+
+        self._start_lock = asyncio.Lock()
+        self.process = object() if live else None
+        self._rules_live = rules_live
+        self._closing = False
+        self.fails = fails
+        self.restarts = 0
+
+    async def restart(self):
+        from core.coding_runtime import CodingRuntimeError
+
+        self.restarts += 1
+        if self.fails:
+            raise CodingRuntimeError("unavailable", "no plugin")
+
+
+def test_a_saved_rule_restarts_coding_running_without_the_plugin(rules):
+    import asyncio
+    from types import SimpleNamespace
+    from core.coding_runtime import apply_tool_rules
+
+    bare, enforced, stopped, refusing = (
+        FakeRuntime(), FakeRuntime(rules_live = True), FakeRuntime(live = False), FakeRuntime(fails = True),
+    )
+    app = SimpleNamespace(state = SimpleNamespace(
+        coding_runtime = bare, coding_account_runtimes = {("a", False): enforced, ("b", False): stopped,
+                                                          ("c", True): refusing}))
+    asyncio.run(apply_tool_rules(app))
+    assert [r.restarts for r in (bare, enforced, stopped, refusing)] == [0, 0, 0, 0]
+
+    rules([dict(RULES[0], project_id = "p1")])
+    asyncio.run(apply_tool_rules(app))
+    assert bare.restarts == 0
+
+    rules(RULES[:1])
+    asyncio.run(apply_tool_rules(app))
+    # The refusing runtime's restart error is its next start's message, not the save's.
+    assert [r.restarts for r in (bare, enforced, stopped, refusing)] == [1, 0, 0, 1]
+
+
+@pytest.mark.parametrize(("package", "stored", "listing", "live"), [
+    (True, [], None, True),
+    (False, [], None, False),
+    (False, RULES[:1], "listed", True),
+])
+def test_the_runtime_records_whether_the_rules_plugin_is_live(monkeypatch, rules, tmp_path,
+                                                             package, stored, listing, live):
+    import asyncio
+
+    if package:
+        monkeypatch.setenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", str(tmp_path))
+    else:
+        monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+    plugin_list(monkeypatch, installed() if listing else {"packages": [], "diagnostics": []})
+    rules(stored)
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+    asyncio.run(runtime._require_tool_rules({}))
+    assert runtime._rules_live is live
+
+
+@pytest.mark.parametrize("live", [True, False])
+def test_start_tells_the_terminal_check_when_the_rules_plugin_is_live(monkeypatch, live):
+    import asyncio
+    from core import coding_runtime
+
+    monkeypatch.delenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", raising = False)
+    monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+
+    async def require(environment):
+        runtime._rules_live = live
+
+    spawned = []
+
+    async def fake_exec(*argv, **kwargs):
+        spawned.append(kwargs.get("env") or {})
+        raise OSError("stop before Mimir runs")
+
+    monkeypatch.setattr(runtime, "_require_tool_rules", require)
+    monkeypatch.setattr(coding_runtime.asyncio, "create_subprocess_exec", fake_exec)
+    with pytest.raises(coding_runtime.CodingRuntimeError):
+        asyncio.run(runtime.start())
+    assert spawned and (spawned[0].get("UNSLOTH_CODING_TOOL_RULES_LIVE") == "1") is live

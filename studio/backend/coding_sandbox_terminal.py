@@ -43,11 +43,13 @@ def checkout(mode: str, path: str) -> str:
 def check(mode: str, command: str, cwd: str) -> int:
     from state import tool_hooks
 
-    # A deny refuses instead of asking. studio.tool-rules already asked for an ask rule at
-    # pre-execution (Coding doesn't start with rules set and no plugin), so it isn't asked again.
+    # A deny refuses instead of asking. With studio.tool-rules live in this process, an ask rule's
+    # call got here only after the person approved it there, so it isn't asked again.
     verdict = tool_hooks.evaluate("terminal", {"command": command})
     if verdict is not None and verdict.action == "deny":
         raise ValueError(tool_hooks.denied_message(verdict))
+    if verdict is not None:
+        return 0 if os.environ.get("UNSLOTH_CODING_TOOL_RULES_LIVE") == "1" else 10
     # The card tags such a command read-only, so a mode that may skip asking never asks.
     if mode != "ask" and command_policy.reads_only_inside(command, cwd):
         return 0
@@ -60,7 +62,6 @@ def check(mode: str, command: str, cwd: str) -> int:
         name = "terminal",
         arguments = {"command": command},
         sandbox_level = "high",
-        apply_rules = False,
     )
     return 10 if ask else 0
 

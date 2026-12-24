@@ -5040,6 +5040,8 @@ def get_tool_hooks_setting(
 @_owner_settings_router.put("/tool-hooks", response_model = ToolHooksResponse)
 def update_tool_hooks_setting(
     payload: ToolHooksPayload,
+    request: Request,
+    background_tasks: BackgroundTasks,
     current_subject: str = Depends(get_current_subject),
     _ui_session: None = Depends(_require_ui_session),
 ) -> ToolHooksResponse:
@@ -5054,6 +5056,10 @@ def update_tool_hooks_setting(
             log = logger,
         ) from exc
     logger.info("settings.tool_hooks_updated subject=%s count=%s", current_subject, len(rules))
+    from core.coding_runtime import apply_tool_rules
+
+    # A Coding session started without the rules plugin must not keep running past a new rule.
+    background_tasks.add_task(apply_tool_rules, request.app)
     return ToolHooksResponse(rules = rules)
 
 

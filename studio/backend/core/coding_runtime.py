@@ -34,6 +34,8 @@ TERMINATE_TIMEOUT = 10
 INSTALL_TIMEOUT = 600
 PLUGIN_ID = "studio.frontend"
 TOOL_RULES_PLUGIN_ID = "studio.tool-rules"
+# Set for a Mimir process with studio.tool-rules live: its terminal check needn't ask again for an ask rule.
+TOOL_RULES_LIVE = "UNSLOTH_CODING_TOOL_RULES_LIVE"
 SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
 # a view opened mid-turn legitimately replays every native item since the last
@@ -160,6 +162,8 @@ class CodingRuntime:
         self._restart_prepared = False
         self._prewarm_task: asyncio.Task | None = None
         self._preinstalled = False
+        # Whether studio.tool-rules is live in the running process; a saved rule restarts it otherwise.
+        self._rules_live = False
         self._terminal_catalog: asyncio.Task[bool] | None = None
         self._terminal_catalog_generation: int | None = None
         account = current_account()
@@ -202,7 +206,7 @@ class CodingRuntime:
         environment.pop("MIMIR_HOST_CONFIG", None)
         # Neither installer nor native guests inherit an old incarnation's descriptor.
         environment.pop("MIMIR_STUDIO_LOCAL_FD", None)
-        for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER"):
+        for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER", TOOL_RULES_LIVE):
             environment.pop(key, None)
         # studio.tool-rules asks this checker about every tool call; ask and deny rules hold in every account.
         environment["UNSLOTH_CODING_TOOL_RULES_PYTHON"] = sys.executable
@@ -226,7 +230,8 @@ class CodingRuntime:
 
     async def _require_tool_rules(self, environment: dict[str, str]) -> None:
         from state import tool_hooks
-        if self.tool_rules_package or not tool_hooks.may_restrict(None):
+        self._rules_live = bool(self.tool_rules_package)
+        if self._rules_live or not tool_hooks.may_restrict(None):
             return
         # Installed by hand is fine; otherwise no rule reaches Coding's tool calls and a Block rule would not hold.
         packages = await self._installed_packages(environment)
@@ -237,6 +242,7 @@ class CodingRuntime:
             and isinstance(package.get("enabled_frontends"), list) and "headless" in package["enabled_frontends"]
             for package in packages
         ):
+            self._rules_live = True
             return
         raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
 
@@ -478,6 +484,8 @@ class CodingRuntime:
                 elif self.package or self.tool_rules_package:
                     await self._install(environment)
                 await self._require_tool_rules(environment)
+                if self._rules_live:
+                    environment[TOOL_RULES_LIVE] = "1"
                 if self._owner_session:
                     self._capability_directory = tempfile.TemporaryDirectory(prefix = "studio-coding-")
                     catalog = Path(self._capability_directory.name) / "capabilities.json"
@@ -1174,6 +1182,28 @@ async def close_account_coding_runtimes(app, account_id: str) -> None:
             runtimes.pop(scope, None)
     if unconfirmed:
         raise CodingRuntimeError("cleanup_failed", "Coding could not confirm that this account’s work stopped. Check the Studio host before restarting it.")
+
+
+async def apply_tool_rules(app) -> None:
+    """After a rule save: restart each running Coding whose process has no studio.tool-rules.
+
+    Its restart either finds the plugin installed by hand or refuses to start, so a new rule
+    never goes unenforced in a session that started before it existed.
+    """
+    from state import tool_hooks
+
+    if not tool_hooks.may_restrict(None):
+        return
+    for runtime in list(active_runtimes(app)):
+        # A start in flight decides its plugin first; wait for it.
+        async with runtime._start_lock:
+            pass
+        if runtime.process is None or runtime._rules_live or runtime._closing:
+            continue
+        try:
+            await runtime.restart()
+        except CodingRuntimeError as exc:
+            log.info("Coding restarted for tool rules and stopped: %s", exc.message)
 
 
 async def close_coding_runtime(app) -> None:
