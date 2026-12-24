@@ -1382,6 +1382,8 @@ impl AgentInterception {
             .lock()
             .expect("tool-pre registry lock")
             .snapshot();
+        // Every listener sees an asked call before the user answers, so a later Deny still wins.
+        let mut asked = None;
         for entry in &entries.entries {
             let effective = input.clone();
             match invoke(Point::ToolPre, entry, input).await {
@@ -1389,9 +1391,10 @@ impl AgentInterception {
                     *accepted.lock().expect("tool-pre accepted value lock") = next.clone();
                     input = next;
                 }
-                Ok(ToolPreExecutionOutcome::Ask(effective, reason)) => {
-                    *accepted.lock().expect("tool-pre accepted value lock") = effective.clone();
-                    return Ok(ToolPreExecutionOutcome::Ask(effective, reason));
+                Ok(ToolPreExecutionOutcome::Ask(next, reason)) => {
+                    *accepted.lock().expect("tool-pre accepted value lock") = next.clone();
+                    input = next;
+                    asked.get_or_insert(reason);
                 }
                 Ok(ToolPreExecutionOutcome::Deny(effective, reason)) => {
                     *accepted.lock().expect("tool-pre accepted value lock") = effective.clone();
@@ -1402,7 +1405,10 @@ impl AgentInterception {
                 }
             }
         }
-        Ok(ToolPreExecutionOutcome::Continue(input))
+        Ok(match asked {
+            Some(reason) => ToolPreExecutionOutcome::Ask(input, reason),
+            None => ToolPreExecutionOutcome::Continue(input),
+        })
     }
 
     ///
