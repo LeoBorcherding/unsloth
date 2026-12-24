@@ -65,13 +65,14 @@ function clampScale(value: number): number {
 
 function ScaleSlider({
   value,
-  disabled,
+  dimmed,
   label,
   title,
   onCommit,
 }: {
   value: number;
-  disabled: boolean;
+  /** The adapter is switched off. */
+  dimmed: boolean;
   label: string;
   title: string;
   onCommit: (value: number) => void;
@@ -80,13 +81,13 @@ function ScaleSlider({
   const [draft, setDraft] = useState(value);
   useEffect(() => setDraft(value), [value]);
   return (
-    <div className="flex min-w-0 flex-1 items-center gap-2" title={title}>
+    // Stays usable while the adapter is off, so its scale can be set before switching it on.
+    <div className={cn("flex min-w-0 flex-1 items-center gap-2", dimmed && "opacity-60")} title={title}>
       <Slider
         value={[Math.min(MAX_SCALE, Math.max(0, draft))]}
         min={0}
         max={MAX_SCALE}
         step={SCALE_STEP}
-        disabled={disabled}
         aria-label={label}
         onValueChange={([next]) => setDraft(next)}
         onValueCommit={([next]) => {
@@ -101,7 +102,7 @@ function ScaleSlider({
       <span
         className={cn(
           "w-[4ch] shrink-0 text-right text-ui-12 tabular-nums",
-          disabled ? "text-muted-foreground" : "text-foreground",
+          dimmed ? "text-muted-foreground" : "text-foreground",
         )}
       >
         {draft.toFixed(2)}
@@ -484,7 +485,7 @@ export function LoraManager({
                 <div className="pl-[calc(34px*var(--ui-space-scale,1))] pr-2">
                   <ScaleSlider
                     value={entry.scale}
-                    disabled={!entry.enabled}
+                    dimmed={!entry.enabled}
                     label={t("modelConfigPage.lora.scaleAria", { name: label })}
                     title={t("modelConfigPage.lora.scaleHint")}
                     onCommit={(scale) => setEntry({ ...entry, scale })}
