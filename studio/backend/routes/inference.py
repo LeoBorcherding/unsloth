@@ -5360,7 +5360,38 @@ def _takes_tool_passthrough(payload, llama_backend) -> bool:
     if supports_passthrough and has_client_contract:
         return True
     # Only constraining formats need the grammar engine; {'type': 'text'} is the default.
-    return _response_format_constrains_decoding(payload) or bool(_raw_grammar_fields(payload))
+    # A per-request LoRA set is a llama-server field, which only the passthrough forwards.
+    return (
+        _response_format_constrains_decoding(payload)
+        or bool(_raw_grammar_fields(payload))
+        or _requested_lora(payload) is not None
+    )
+
+
+def _requested_lora(payload):
+    """The request's ``lora`` set (Mimir subagents send one per request), or None."""
+    extra = getattr(payload, "model_extra", None) or {}
+    return extra.get("lora")
+
+
+def _llama_lora_field(payload, llama_backend):
+    """llama-server's ``lora`` for this request, or None to leave the launch scales."""
+    from core.inference.llama_lora_request import LoraRequestError, resolve_lora_request
+
+    requested = _requested_lora(payload)
+    if requested is None:
+        return None
+    loaded = getattr(llama_backend, "loaded_lora_adapters", None)
+    if loaded is None:
+        raise HTTPException(status_code = 400, detail = "Per-request LoRA adapters need a GGUF model served by llama-server.")
+    try:
+        adapters = loaded()
+    except Exception as exc:
+        raise HTTPException(status_code = 503, detail = "Studio couldn't read this model's LoRA adapters. Try again.") from exc
+    try:
+        return resolve_lora_request(requested, adapters)
+    except LoraRequestError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
 
 
 def _folds_studio_tool_history(payload, llama_backend) -> bool:
@@ -56343,6 +56374,10 @@ def _build_openai_passthrough_body(
     # Sent as llama-server takes them: a GBNF constrains from the first token, so on a template
     # that pre-opens the think block the constrained text lands in reasoning_content.
     body.update(_raw_grammar_fields(payload))
+    if llama_backend is not None:
+        lora = _llama_lora_field(payload, llama_backend)
+        if lora is not None:
+            body["lora"] = lora
     if _continue_final_message(payload, thought = True):
         # llama-server rejects both flags set true.
         body["continue_final_message"] = True

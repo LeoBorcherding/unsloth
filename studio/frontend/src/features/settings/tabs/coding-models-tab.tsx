@@ -30,6 +30,7 @@ import { FollowUpSettingsRow } from "../components/composer-settings";
 import { SettingsRow } from "../components/settings-row";
 import { SettingsSection } from "../components/settings-section";
 import { settingsLeaveGuardRef } from "../settings-leave-guard";
+import { SubagentAdaptersSection } from "./subagent-adapters-section";
 
 export function CodingModelsTab() {
   const t = useT();
@@ -59,6 +60,7 @@ export function CodingModelsTab() {
       <SettingsSection title={t("settings.codingAgent.models.section")}>
         <SummaryModelRow key={attempt} retry={() => retry(attempt + 1)} />
       </SettingsSection>
+      <SubagentAdaptersSection />
     </div>
   );
 }

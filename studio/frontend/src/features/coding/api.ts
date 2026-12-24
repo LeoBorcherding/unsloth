@@ -23,6 +23,7 @@ import type {
   CodingListedConversation,
   CodingProjectDirectory,
 } from "./types";
+import type { SubagentProfiles } from "./subagent-profiles";
 
 export async function codingRequest(
   path: string,
@@ -292,6 +293,24 @@ export async function saveSummaryTarget(target: SummaryTarget): Promise<SummaryT
     body: JSON.stringify({ target }),
   });
   return readSummaryTarget();
+}
+
+/** `subagents.profiles` in Mimir's settings: model and LoRA set per subagent, for new chats. */
+export async function readSubagentProfiles(signal?: AbortSignal): Promise<SubagentProfiles> {
+  const response = await codingRequest("/subagent-profiles", { signal, cache: "no-store" });
+  const data = (await response.json()) as { profiles?: unknown };
+  if (!data.profiles || typeof data.profiles !== "object") throw new Error("Invalid subagent settings response.");
+  return data.profiles as SubagentProfiles;
+}
+
+export async function saveSubagentProfiles(profiles: SubagentProfiles): Promise<SubagentProfiles> {
+  const response = await codingRequest("/subagent-profiles", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ profiles }),
+  });
+  const data = (await response.json()) as { profiles?: SubagentProfiles };
+  return data.profiles ?? {};
 }
 
 /** Stop asking about commands that start like this one in this project. The backend picks the prefix. */

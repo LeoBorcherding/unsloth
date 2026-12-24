@@ -58,7 +58,7 @@ function clampScale(value: number): number {
   return Math.round(Math.min(MAX_SCALE, Math.max(0, value)) * 100) / 100;
 }
 
-function ScaleInput({
+export function ScaleInput({
   value,
   title,
   label,

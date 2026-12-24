@@ -3,7 +3,9 @@
 
 export {
   readCodingCatalog,
+  readSubagentProfiles,
   readSummaryTarget,
+  saveSubagentProfiles,
   saveSummaryTarget,
   type SummaryTarget,
 } from "./api";
@@ -14,3 +16,15 @@ export {
 } from "./model-selection";
 export { ModelTargetPicker } from "./model-target-picker";
 export { exactTargetName, sameTarget } from "./model-targets";
+export {
+  BUILT_IN_SUBAGENTS,
+  adapterMode,
+  isSubagentName,
+  subagentAdapterChoices,
+  subagentRows,
+  withAdapterMode,
+  withAdapterScale,
+  withAdapterToggled,
+  type AdapterMode,
+  type SubagentProfiles,
+} from "./subagent-profiles";

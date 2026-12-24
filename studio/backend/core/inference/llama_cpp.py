@@ -59287,6 +59287,28 @@ class LlamaCppBackend:
         except Exception:
             return None
 
+    def loaded_lora_adapters(self) -> list:
+        """llama-server's ``/lora-adapters`` (id, path), read once per server process."""
+        process = getattr(self, "_process", None)
+        cached = getattr(self, "_lora_adapters_cache", None)
+        if process is not None and cached is not None and cached[0] is process:
+            return cached[1]
+        resp = httpx.get(
+            f"{self.base_url}/lora-adapters",
+            headers = self._auth_headers,
+            timeout = 5.0,
+            trust_env = False,
+            verify = _local_ssl_context(),
+        )
+        resp.raise_for_status()
+        adapters = [
+            {"id": int(entry["id"]), "path": str(entry.get("path") or "")}
+            for entry in resp.json()
+            if isinstance(entry, dict) and isinstance(entry.get("id"), int)
+        ]
+        self._lora_adapters_cache = (process, adapters)
+        return adapters
+
     def _query_server_n_ctx(self) -> Optional[int]:
         """Adopts real n_ctx up to the explicit request so padding is not advertised; max_context_length stays put, since /props confirms allocation, not VRAM fit"""
         props = self._query_server_props()

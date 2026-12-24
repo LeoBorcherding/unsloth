@@ -24,6 +24,7 @@ from auth.authentication import get_current_credential
 from core import coding_chats
 from core.coding_command_policy import allowlists, classify, set_allowed
 from core.coding_runtime import VIEW_BUFFER_BYTES, CodingRuntimeError, active_runtimes, runtime_for
+from core.coding_subagent_profiles import SubagentProfiles as SubagentProfilesBody
 from core.coding_terminals import served_url
 from core.coding_worktree import worktree_project
 from loggers import get_logger
@@ -469,6 +470,31 @@ async def browser_unload_model(model_id: str, request: Request, load_request_id:
                                   request.state.coding_subject)
     except CodingRuntimeError as exc:
         raise _http_error(exc) from exc
+
+
+@router.get("/subagent-profiles")
+async def subagent_profiles():
+    from core.coding_subagent_profiles import read_profiles
+    from hub.services.models.account_access import require_installation_owner
+
+    # Mimir's settings belong to the OS user that runs Studio.
+    require_installation_owner()
+    try:
+        return await asyncio.to_thread(read_profiles)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, f"Coding couldn't read Mimir's settings: {exc}") from None
+
+
+@router.put("/subagent-profiles")
+async def save_subagent_profiles(body: SubagentProfilesBody):
+    from core.coding_subagent_profiles import write_profiles
+    from hub.services.models.account_access import require_installation_owner
+
+    require_installation_owner()
+    try:
+        return await asyncio.to_thread(write_profiles, body)
+    except (OSError, ValueError) as exc:
+        raise HTTPException(503, f"Coding couldn't save Mimir's settings: {exc}") from None
 
 
 @router.get("/local-models/catalog")
