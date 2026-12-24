@@ -220,6 +220,11 @@ class CodingRuntime:
         await self._install_package(environment, self.package, PLUGIN_ID)
         if self.tool_rules_package:
             await self._install_package(environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID)
+            return
+        from state import tool_hooks
+        # Without the plugin no rule reaches Coding's tool calls, so a Block rule would silently not hold.
+        if tool_hooks.may_restrict(None):
+            raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
 
     async def _install_package(self, environment: dict[str, str], package: str, plugin_id: str) -> None:
         import tomllib

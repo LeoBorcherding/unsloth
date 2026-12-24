@@ -143,3 +143,43 @@ def test_the_tool_rules_package_installs_after_the_frontend(monkeypatch, tmp_pat
     (rules_package / "mimir-plugin.toml").write_text('id = "someone.else"\n')
     with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
         asyncio.run(runtime._install({}))
+
+
+def test_coding_refuses_to_start_without_the_plugin_when_a_rule_is_set(monkeypatch, tmp_path, rules):
+    import asyncio
+    from core import coding_runtime
+
+    frontend = tmp_path / "frontend"
+    frontend.mkdir()
+    (frontend / "mimir-plugin.toml").write_text('id = "studio.frontend"\n')
+    monkeypatch.setenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", str(frontend))
+    monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+
+    class Installer:
+        returncode = 0
+
+        async def wait(self):
+            return 0
+
+    async def fake_exec(*argv, **_):
+        return Installer()
+
+    monkeypatch.setattr(coding_runtime.asyncio, "create_subprocess_exec", fake_exec)
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+    asyncio.run(runtime._install({}))
+
+    # A rule limited to a chat project never reaches Coding, so it doesn't block the start.
+    rules([dict(RULES[0], project_id = "p1")])
+    asyncio.run(runtime._install({}))
+
+    rules(RULES[:1])
+    with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
+        asyncio.run(runtime._install({}))
+
+    rules([dict(RULES[0], enabled = False)])
+    asyncio.run(runtime._install({}))
+
+    monkeypatch.setattr(hooks, "get_tool_hooks", lambda: (_ for _ in ()).throw(OSError("locked")))
+    hooks.invalidate()
+    with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
+        asyncio.run(runtime._install({}))
