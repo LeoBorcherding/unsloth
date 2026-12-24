@@ -2606,7 +2606,9 @@ def _scan_loras_sync(
     for row in lora_list:
         if row.source_checkpoint:
             source = Path(os.path.realpath(row.source_checkpoint))
-            run = next((runs_by_real[p] for p in (source, *source.parents) if p in runs_by_real), None)
+            run = next(
+                (runs_by_real[p] for p in (source, *source.parents) if p in runs_by_real), None
+            )
             row.source_checkpoint = run or row.source_checkpoint
 
     return lora_list
