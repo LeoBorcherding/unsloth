@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+import types
 
 POLL_SECONDS = 0.002
 # Between batches (minutes of generation) the worker polls slower.
@@ -101,11 +102,13 @@ def _load(specs):
     funcs, errors = {}, {}
     for spec in specs:
         name = spec["name"]
-        namespace = {"__name__": "reward_" + name, "__builtins__": __builtins__}
+        # Registered as an import would be: dataclasses resolve string annotations through sys.modules.
+        module = types.ModuleType("reward_" + name)
+        sys.modules[module.__name__] = module
         try:
             code = compile(spec["code"], "<reward " + name + ">", "exec")
-            exec(code, namespace)
-            fn = namespace.get(ENTRY)
+            exec(code, vars(module))
+            fn = getattr(module, ENTRY, None)
             if not callable(fn):
                 raise NameError("the code defines no reward function")
             funcs[name] = fn
@@ -177,6 +180,7 @@ class _BoundedLog:
 
 _JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x100
 _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x200
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
 
 
@@ -212,7 +216,9 @@ def _limit_job_memory(kernel32, handle, limit_bytes):
 
     info = _Extended()
     info.BasicLimitInformation.LimitFlags = (
-        _JOB_OBJECT_LIMIT_PROCESS_MEMORY | _JOB_OBJECT_LIMIT_JOB_MEMORY
+        _JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        | _JOB_OBJECT_LIMIT_JOB_MEMORY
+        | _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
     )
     info.ProcessMemoryLimit = int(limit_bytes)
     info.JobMemoryLimit = int(limit_bytes)
@@ -250,7 +256,8 @@ def _cap_own_memory(limit_bytes):
     job = kernel32.CreateJobObjectW(None, None)
     if not job or not _limit_job_memory(kernel32, job, limit_bytes):
         return False
-    # The handle stays open for the worker's life; the job goes when the worker does.
+    # The handle stays open for the worker's life; the job, and any process a reward left in it, goes
+    # when the worker does.
     return bool(kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()))
 
 

@@ -6,10 +6,12 @@ quantisation, compile or offload, so GGUF / single-file / hosted-quantized loads
 
 from __future__ import annotations
 
+import contextvars
 import json
 import math
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
@@ -127,6 +129,74 @@ _LTX2_CONNECTOR_RENAMES = {
 LTX2_CONNECTORS = "connectors."
 
 
+# Module names hold underscores too, so each kohya layout is matched whole.
+_LTX2_ATTN = r"attn[12]|audio_attn[12]|audio_to_video_attn|video_to_audio_attn"
+_LTX2_ADALN = (
+    r"(?:audio_)?(?:prompt_)?adaln_single|av_ca_(?:video_scale_shift|audio_scale_shift|a2v_gate|v2a_gate)_adaln_single"
+    r"|(?:audio_)?time_embed|(?:audio_)?prompt_adaln"
+    r"|av_cross_attn_(?:video_scale_shift|audio_scale_shift|video_a2v_gate|audio_v2a_gate)"
+)
+_LTX2_CONNECTOR_BLOCKS = r"(video|audio)_embeddings_connector_transformer_1d_blocks_(\d+)"
+_LTX2_KOHYA_MODULES = tuple(
+    (re.compile(pattern), dotted)
+    for pattern, dotted in (
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_(to_q|to_k|to_v|to_gate_logits)",
+            r"transformer_blocks.\1.\2.\3",
+        ),
+        (
+            rf"transformer_blocks_(\d+)_({_LTX2_ATTN})_to_out_0",
+            r"transformer_blocks.\1.\2.to_out.0",
+        ),
+        (
+            r"transformer_blocks_(\d+)_(ff|audio_ff)_net_0_proj",
+            r"transformer_blocks.\1.\2.net.0.proj",
+        ),
+        (r"transformer_blocks_(\d+)_(ff|audio_ff)_net_2", r"transformer_blocks.\1.\2.net.2"),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_(to_q|to_k|to_v|to_gate_logits)",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.\3",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_attn1_to_out_0",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.attn1.to_out.0",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_0_proj",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.0.proj",
+        ),
+        (
+            rf"{_LTX2_CONNECTOR_BLOCKS}_ff_net_2",
+            r"\1_embeddings_connector.transformer_1d_blocks.\2.ff.net.2",
+        ),
+        (
+            r"text_embedding_projection_((?:video_|audio_)?aggregate_embed)",
+            r"text_embedding_projection.\1",
+        ),
+        (rf"({_LTX2_ADALN})_linear", r"\1.linear"),
+        (
+            rf"({_LTX2_ADALN})_emb_timestep_embedder_linear_([12])",
+            r"\1.emb.timestep_embedder.linear_\2",
+        ),
+        (r"((?:audio_)?caption_projection)_linear_([12])", r"\1.linear_\2"),
+        (
+            r"(audio_patchify_proj|patchify_proj|audio_proj_in|proj_in|audio_proj_out|proj_out)",
+            r"\1",
+        ),
+    )
+)
+
+
+def ltx2_kohya_module(module: str) -> Optional[str]:
+    if not module.startswith("lora_unet_"):
+        return None
+    flat = module[len("lora_unet_") :]
+    for pattern, dotted in _LTX2_KOHYA_MODULES:
+        if pattern.fullmatch(flat):
+            return pattern.sub(dotted, flat)
+    return None
+
+
 def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
     """LTX-2 / LTX-2.5 map the original module names and bake text connector LoRAs into ``pipe.connectors``;
     ``UNSLOTH_VIDEO_LTX2_LORA_KEYS=0`` keeps the denoiser-only diffusers names."""
@@ -143,7 +213,8 @@ def ltx2_lora_keys_enabled(family: Optional[str]) -> bool:
 
 def ltx2_module_name(module: str) -> str:
     """The diffusers name of an LTX-2 LoRA module: ``connectors.<path>`` for the text connectors, else the denoiser
-    path. Diffusers names (Studio-trained adapters) come back unchanged."""
+    path."""
+    module = ltx2_kohya_module(module) or module
     if module.startswith(LTX2_CONNECTORS):
         return module
     for old, new in _LTX2_CONNECTOR_RENAMES.items():
@@ -290,7 +361,9 @@ def load_refusal(
     if fam is None:
         return None
     label = getattr(fam, "label", None) or getattr(fam, "name", None) or "this model"
-    if kind != "pipeline":
+    from . import video_gguf_lora
+
+    if kind != "pipeline" and not video_gguf_lora.supported(fam, kind):
         what = "GGUF" if kind == "gguf" else "single-file"
         return (
             f"LoRAs are baked into the bfloat16 denoiser of a full diffusers pipeline, and a {what} {label} "
@@ -351,27 +424,119 @@ _H3_CURVE_REPLACED = re.compile(
 def h3_curve_replaced_target(files: Iterable[str]) -> Optional[str]:
     """The first module an H3 LoRA in ``files`` adapts that the hosted curve-form denoiser replaces, else None.
     Reads tensor names from the safetensors header only; an unreadable file is left for the load to report."""
-    known = _A_SUFFIXES + _B_SUFFIXES
+    from .diffusion_lora import lora_file_keys
+
     for path in filter(None, files):
         try:
-            from safetensors import safe_open
-            with safe_open(str(path), framework = "pt", device = "cpu") as f:
-                keys = list(f.keys())
+            keys = lora_file_keys(str(path))
         except Exception:  # noqa: BLE001
             continue
-        for key in keys:
-            hit = next((s for s in known if key.endswith(s)), None)
-            if hit is None:
-                continue
-            name = key[: -len(hit)]
-            for prefix in _PREFIXES:
-                if name.startswith(prefix):
-                    name = name[len(prefix) :]
-                    break
-            name = h3_kohya_module(name) or name
-            if _H3_CURVE_REPLACED.search(name):
-                return name
+        name = _curve_replaced_module(keys)
+        if name is not None:
+            return name
     return None
+
+
+def _adapted_modules(keys: Iterable[str]) -> Iterable[str]:
+    """The module names behind a LoRA file's tensor names, as the file spells them."""
+    known = _A_SUFFIXES + _B_SUFFIXES
+    for key in keys:
+        hit = next((s for s in known if key.endswith(s)), None)
+        if hit is None:
+            continue
+        name = key[: -len(hit)]
+        for prefix in _PREFIXES:
+            if name.startswith(prefix):
+                name = name[len(prefix) :]
+                break
+        yield name
+
+
+def _curve_replaced_module(keys: Iterable[str]) -> Optional[str]:
+    names = (h3_kohya_module(name) or name for name in _adapted_modules(keys))
+    return next((name for name in names if _H3_CURVE_REPLACED.search(name)), None)
+
+
+_LTX2_BLOCK = re.compile(rf"transformer_blocks\.\d+\.(?:{_LTX2_ATTN}|ff|audio_ff)\.")
+
+
+def _not_ltx2_module(keys: Iterable[str]) -> Optional[str]:
+    """The first adapted layer that belongs to another model's blocks, else None."""
+    for name in _adapted_modules(keys):
+        module = ltx2_module_name(name)
+        if module.startswith(LTX2_CONNECTORS) or _LTX2_BLOCK.match(module):
+            continue
+        if "blocks." in module or module.startswith("lora_"):
+            return name
+    return None
+
+
+# A plan answers a click in the page, and huggingface_hub lists a repo without a time limit of its own.
+_HUB_PLAN_SECONDS = 15.0
+_HUB_PLAN_READERS = threading.BoundedSemaphore(8)
+
+
+def _hub_curve_replaced_target(
+    loras: Any,
+    family: Optional[str],
+    hf_token: Optional[str],
+    find: Any = _curve_replaced_module,
+) -> Optional[str]:
+    """``h3_curve_replaced_target`` (``find``) of the files the load will fetch, read from their headers on the Hub (a
+    cached copy may be older). Raises when a header cannot be read, or not in time."""
+    from .diffusion_lora import lora_file_keys, lora_sources
+
+    slots = _HUB_PLAN_READERS
+    out: dict[str, Any] = {}
+
+    def read() -> None:
+        try:
+            names = (
+                find(lora_file_keys(source, hf_token))
+                for source in lora_sources(loras, family = family, hf_token = hf_token)
+            )
+            out["target"] = next(filter(None, names), None)
+        except Exception as exc:  # noqa: BLE001 - raised below, on the caller's thread
+            out["error"] = exc
+        finally:
+            slots.release()
+
+    deadline = time.monotonic() + _HUB_PLAN_SECONDS
+    stalled = f"the Hub did not answer within {_HUB_PLAN_SECONDS:.0f} s"
+    if not slots.acquire(timeout = _HUB_PLAN_SECONDS):
+        raise TimeoutError(stalled)
+    # Daemon: a stalled connection holds up neither the plan nor Studio's exit.
+    context = contextvars.copy_context()
+    reader = threading.Thread(target = context.run, args = (read,), name = "h3-lora-plan", daemon = True)
+    try:
+        reader.start()
+    except BaseException:
+        slots.release()
+        raise
+    reader.join(max(0.0, deadline - time.monotonic()))
+    if "error" in out:
+        raise out["error"]
+    if "target" not in out:
+        raise TimeoutError(stalled)
+    return out["target"]
+
+
+def refuse_other_model(fam: Any, loras: Any, hf_token: Optional[str]) -> None:
+    """LTX-2.x: a LoRA whose header names another model's layers ends the load before anything is downloaded. A header
+    that cannot be read is left to the load, which checks every layer again."""
+    family = getattr(fam, "name", None)
+    if not ltx2_lora_keys_enabled(family):
+        return
+    try:
+        layer = _hub_curve_replaced_target(active_specs(loras), family, hf_token, _not_ltx2_module)
+    except Exception:  # noqa: BLE001
+        return
+    if layer is not None:
+        label = getattr(fam, "label", None) or family
+        raise ValueError(
+            f"This LoRA was trained for a different model: it changes {layer}, which {label} does not have. "
+            f"Pick a LoRA made for {label}."
+        )
 
 
 def side_branch_transformer_quant(
@@ -389,6 +554,12 @@ def side_branch_transformer_quant(
     hit = h3_curve_replaced_target(
         p for e in resolved for p in (e[1], e[3] if len(e) > 3 else None)
     )
+    return _quant_for_target(fam, transformer_quant, hit)
+
+
+def _quant_for_target(
+    fam: Any, transformer_quant: Optional[str], hit: Optional[str]
+) -> Optional[str]:
     if hit is None:
         return transformer_quant
     if _precision_unset(transformer_quant):
@@ -406,28 +577,50 @@ def planned_side_branch_quant(
     loras: Any,
     *,
     hf_token: Optional[str],
-    local_files_only: bool = True,
+    local_files_only: Optional[bool] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> Optional[str]:
-    """``side_branch_transformer_quant`` for a download plan, made before the denoiser shards are planned. The
-    adapters are resolved (cache only unless ``local_files_only`` is False); one that cannot be resolved yet has
-    unknown targets, so an unset precision plans the released denoiser, which every target can ride on."""
+    """``side_branch_transformer_quant``, made before the denoiser shards are planned.
+
+    ``local_files_only`` None: a download plan, which fetches no adapter and reads the Hub header of each instead. With
+    no answer the cached copies decide; without those the targets are unknown, so an unset precision plans the released
+    denoiser, which every target can ride on. True / False: a load, whose adapters are resolved here. One it cannot
+    have ends it now, not after the denoiser's download."""
     if not (side_branch_enabled(fam) and getattr(fam, "modular_workflow", None)):
         return transformer_quant
     if not (
         _precision_unset(transformer_quant) or str(transformer_quant).strip().lower() == "int8"
     ):
         return transformer_quant
+    planning = local_files_only is None
+    family = getattr(fam, "name", None)
+    hub_error: Optional[Exception] = None
+    if planning:
+        from .hub_reachability import offline_mode
+        if not offline_mode():
+            try:
+                hit = _hub_curve_replaced_target(active_specs(loras), family, hf_token)
+            except Exception as exc:  # noqa: BLE001 - the cached copies decide
+                hub_error = exc
+            else:
+                return _quant_for_target(fam, transformer_quant, hit)
     try:
         resolved = resolve(
             active_specs(loras),
-            family = getattr(fam, "name", None),
+            family = family,
             hf_token = hf_token,
             cancel_event = cancel_event,
-            local_files_only = local_files_only,
+            local_files_only = True if planning else local_files_only,
             expert_pair = bool(getattr(fam, "is_moe", False)),
         )
-    except Exception:  # noqa: BLE001 - not cached (or unresolvable): the load resolves and reports it
+    except Exception:
+        if not planning:
+            raise
+        from .diffusion_lora import lora_refusal
+
+        refusal = None if hub_error is None else lora_refusal(hub_error)
+        if refusal is not None:
+            raise refusal from hub_error
         return "none" if _precision_unset(transformer_quant) else transformer_quant
     return side_branch_transformer_quant(fam, transformer_quant, resolved)
 
@@ -779,6 +972,19 @@ def _checked_params(module: Any, deltas: dict, label: str) -> dict:
     return params
 
 
+BAKE_FRESH_HOST_ENV = "UNSLOTH_VIDEO_LORA_BAKE_FRESH_HOST"
+
+
+def bake_fresh_host_weights_enabled() -> bool:
+    import os
+    return (os.environ.get(BAKE_FRESH_HOST_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
 def bake_into_module_(
     module: Any,
     files: Iterable[tuple[str, float]],
@@ -788,15 +994,20 @@ def bake_into_module_(
     family: Optional[str] = None,
     connectors: Any = None,
     connectors_label: str = "text connectors",
+    packed: bool = False,
 ) -> int:
     """Merges LoRA deltas into dense Linear weights in place and returns the layer count; a missing
     or non-float layer raises ValueError with nothing merged (no silent partial bake). ``connectors``: the LTX-2
-    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers)."""
+    ``pipe.connectors``, which takes the ``connectors.`` deltas (without it they are refused as missing layers).
+    ``packed``: ``module`` holds GGUF weights, so its part stays beside them (``video_gguf_lora``)."""
     import torch
+
+    from .lora_rounding import round_merged
 
     # 16-bit factors as stored (the merge casts per layer): an fp32 copy of a multi-GB distilled LoRA would
     # double its host footprint.
     deltas = read_deltas(files, family = family, as_stored = True)
+    adapted = len(deltas)
     if connectors is None and any(m.startswith(LTX2_CONNECTORS) for m in deltas):
         raise ValueError(
             "This LoRA also adapts the LTX-2 text connectors, which this load does not have to bake into."
@@ -813,7 +1024,16 @@ def bake_into_module_(
             ),
         ]
     # Every target is checked before any weight changes.
+    if packed:
+        from . import video_gguf_lora
+
+        beside = targets.pop(0)[2]
+        video_gguf_lora.check(module, beside, label)
+        del deltas  # attach_ frees each layer's factors as it goes
     checked = [(mod, part, _checked_params(mod, part, lab)) for mod, lab, part in targets]
+    if packed:
+        video_gguf_lora.attach_(module, beside)
+    fresh = bake_fresh_host_weights_enabled()
     with torch.no_grad():
         for mod, part, params in checked:
             for m, terms in part.items():
@@ -822,12 +1042,19 @@ def bake_into_module_(
                 w = param.data.to(dev, torch.float32)
                 for a, b, scale in terms:
                     w.addmm_(b.to(dev, torch.float32), a.to(dev, torch.float32), alpha = float(scale))
-                param.data.copy_(w.to(param.dtype))
+                if fresh and param.device.type == "cpu":
+                    # Writing into the checkpoint mmap makes every page copy-on-write anonymous memory (OOM on 53 GB hosts).
+                    merged = torch.empty_like(param.data)
+                    merged.copy_(round_merged(w, param.data, param.dtype, m))
+                    param.data = merged
+                    del merged
+                else:
+                    param.data.copy_(round_merged(w, param.data, param.dtype, m))
                 del w
             if part:
                 # Read by every cache writer keyed on the base's shards: a merged build must never be served as the base.
                 setattr(mod, LORAS_BAKED_ATTR, True)
-    return len(deltas)
+    return adapted
 
 
 SIDE_BRANCH_ENV = "UNSLOTH_VIDEO_LORA_SIDE_BRANCH"

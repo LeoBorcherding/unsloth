@@ -209,6 +209,21 @@ def test_driver_cuda_version_keeps_no_failed_answer(monkeypatch, tmp_path):
     assert M.nvidia_driver_cuda_version() == (12, 8)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake nvidia-smi is a shell script")
+def test_driver_cuda_version_survives_a_process_path_cut_mid_character(monkeypatch, tmp_path):
+    # A real subprocess decodes a process row cut on half of a two-byte character.
+    exe = tmp_path / "nvidia-smi"
+    cut = "/home/u/Документы/Telegram".encode("utf-8")[:-11] + "Документы".encode("utf-8")[:3]
+    exe.write_bytes(
+        b"#!/bin/sh\n"
+        b"printf '| NVIDIA-SMI 580.196.11   Driver Version: 580.196.11   CUDA Version: 13.0 |\\n'\n"
+        b"printf '|    0   N/A  N/A  1234  G  ...%s |\\n' '" + cut + b"'\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setattr(M.shutil, "which", lambda name: str(exe))
+    assert M.nvidia_driver_cuda_version() == (13, 0)
+
+
 def _fake_nvidia_smi(
     monkeypatch,
     caps,
@@ -2512,8 +2527,8 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
 
 
 def _siblings(root):
-    lock = M.core.install_lock_path(root).name
-    return sorted(p.name for p in root.parent.iterdir() if p.name != lock)
+    ours = (M.core.install_lock_path(root).name, M.core.INSTALL_STAGING_ROOT_NAME)
+    return sorted(p.name for p in root.parent.iterdir() if p.name not in ours)
 
 
 def _refuse_renaming_the_install(
@@ -2549,6 +2564,7 @@ def test_an_install_overlayfs_cannot_rename_is_copied_aside_and_replaced(
     assert server.read_bytes() == b"binary " + CPU_ZIP.encode()
     assert M.read_install_record(root)["release_tag"] == FORK_TAG
     assert not (root / "bin" / "leftover.txt").exists()
+    assert not (tmp_path / M.core.INSTALL_STAGING_ROOT_NAME).exists()
     assert _siblings(root) == ["audio.cpp", "src"]
     assert "copying" in capsys.readouterr().out
 

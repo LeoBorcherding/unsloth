@@ -11,6 +11,7 @@ import errno
 import inspect
 import io
 import json
+import dataclasses
 import os
 import platform
 import shlex
@@ -667,6 +668,20 @@ def test_the_overflow_uid_counts_only_inside_a_namespace(monkeypatch, uid_map, e
 def test_the_workdir_is_the_only_writable_bind(prepared, tmp_path):
     workdir = os.path.realpath(tmp_path)
     assert _pairs(prepared.argv, "--bind") == [(workdir, workdir)]
+
+
+def test_a_launch_can_ask_for_a_read_only_model_cache(bwrap, tmp_path, monkeypatch):
+    cache = tmp_path / "hostcache"
+    (cache / "hub").mkdir(parents = True)
+    _share_cache(monkeypatch, cache)
+    plan = dataclasses.replace(_plan(tmp_path), model_cache_read_only = True)
+    launch = sandbox_linux.prepare(plan)
+    try:
+        hub = os.path.realpath(cache / "hub")
+        assert hub in [host for host, _ in _pairs(launch.argv, "--ro-bind-try")]
+        assert hub not in [host for host, _ in _pairs(launch.argv, "--bind-try")]
+    finally:
+        launch.cleanup()
 
 
 def test_the_model_cache_shares_its_data_subdirectories_and_nothing_else(
@@ -1483,6 +1498,54 @@ def test_the_interpreter_spelling_the_launch_execs_is_bound(tmp_path, monkeypatc
     assert str(link) in paths, paths
     assert str(target) in paths or str(target_bin) in paths, paths
     assert str(user_bin) not in paths, paths
+
+
+def _uv_python(tmp_path, monkeypatch, base_executable):
+    patch = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    for name in ("bin", "lib"):
+        (patch / name).mkdir(parents = True)
+    (patch / "bin" / "python3.13").write_bytes(b"")
+    (tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu").symlink_to(patch)
+    base = tmp_path / base_executable
+    base.parent.mkdir(parents = True, exist_ok = True)
+    if not base.exists():
+        base.symlink_to(patch / "bin" / "python3.13")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents = True)
+    (venv / "bin" / "python").symlink_to(base)
+    for name in ("prefix", "exec_prefix"):
+        monkeypatch.setattr(sys, name, str(venv))
+    for name in ("base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "_base_executable", str(base), raising = False)
+    return sandbox_linux._runtime_read_paths(str(tmp_path / "session"), ("/usr/lib",))
+
+
+def test_a_uv_minor_version_link_is_bound_when_no_prefix_names_it(tmp_path, monkeypatch):
+    linked = tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu"
+    paths = _uv_python(tmp_path, monkeypatch, "python/cpython-3.13-linux-x86_64-gnu/bin/python3.13")
+    assert str(linked / "bin") in paths, paths
+    assert str(linked / "lib") in paths, paths
+
+
+def test_a_link_to_a_runtime_inside_the_workdir_is_not_bound(tmp_path, monkeypatch):
+    runtime = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    link, secret = tmp_path / "links" / "py", tmp_path / "secret"
+    link.parent.mkdir()
+    secret.mkdir()
+    link.symlink_to(runtime)
+    _uv_python(tmp_path, monkeypatch, "links/py/bin/python3.13")
+    # A tool can write here.
+    (runtime / "libexec").symlink_to(secret)
+    paths = sandbox_linux._runtime_read_paths(str(tmp_path / "python"), ("/usr/lib",))
+    assert not any(path.startswith((str(link), str(secret))) for path in paths), paths
+
+
+def test_a_base_executable_outside_the_runtime_does_not_bind_its_directory(tmp_path, monkeypatch):
+    (tmp_path / "home" / "lib").mkdir(parents = True)
+    paths = _uv_python(tmp_path, monkeypatch, "home/bin/python3.13")
+    assert not any(_within_for_test(path, str(tmp_path / "home")) for path in paths), paths
 
 
 def test_a_wedged_cache_mount_drops_the_cache_instead_of_hanging_the_launch(tmp_path, monkeypatch):

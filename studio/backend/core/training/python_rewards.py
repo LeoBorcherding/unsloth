@@ -383,7 +383,7 @@ def _checked_result(result: Any, names: list[str], n: int) -> tuple[dict, dict]:
             or (
                 isinstance(v, (int, float))
                 and not isinstance(v, bool)
-                and math.isfinite(v)
+                # False for NaN and infinity too; isfinite() raises on an int past the float range.
                 and abs(v) <= MAX_SCORE
             )
             for v in values
@@ -466,6 +466,7 @@ class RewardWorker:
                         preexec_fn = None if os.name == "nt" else _reward_worker_preexec,
                         requested_mode = self.mode,
                         execution_kind = "python",
+                        model_cache_read_only = True,
                     )
                 )
             except os_sandbox.SandboxUnavailableError as exc:

@@ -564,3 +564,65 @@ def test_an_idle_worker_is_not_stopped_for_cpu(monkeypatch, worker_factory):
         assert worker.score(["len"], [], [[{"content": "ab"}]], {}) == {"len": [2.0]}
         time.sleep(1.5)
     assert worker._over_quota is None
+
+
+def test_a_reward_can_define_a_dataclass_with_postponed_annotations(worker_factory):
+    code = (
+        "from __future__ import annotations\n"
+        "from dataclasses import dataclass\n"
+        "@dataclass\nclass Score:\n    value: float\n"
+        "def reward(completions, **kwargs):\n    return [Score(0.5).value for _ in completions]\n"
+    )
+    worker = worker_factory([_spec("data", code)])
+    assert worker.score(["data"], ["q"], ["a"], {}) == {"data": [0.5]}
+
+
+def test_an_integer_past_the_float_range_is_that_rewards_own_error():
+    reply = {"scores": {"huge": [10**400], "nan": [float("nan")], "good": [1]}, "errors": {}}
+    good, bad = python_rewards._checked_result(reply, ["huge", "nan", "good"], 1)
+    assert good == {"good": [1.0]}
+    assert set(bad) == {"huge", "nan"}
+
+
+def test_the_worker_asks_for_a_read_only_model_cache(monkeypatch):
+    from core.inference import os_sandbox
+
+    plans = []
+
+    def prepare(plan):
+        plans.append(plan)
+        raise os_sandbox.SandboxUnavailableError("stop here")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", prepare)
+    with pytest.raises(PythonRewardError):
+        RewardWorker([_spec("len", LEN_REWARD)]).start()
+    assert plans[0].model_cache_read_only is True
+
+
+def test_dataset_columns_reach_python_rewards_only():
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": ["q"],
+            "solution": ["72"],
+            "level": [3],
+            "answer": ["other"],
+            "image": ["x"],
+        }
+    )
+    python = [{"type": "python", "code": LEN_REWARD}]
+    mapped, _, _ = grpo.build_prompt_dataset(rows, "question", "solution", None, python)
+    # image would switch TRL to its vision path; answer is the mapped reference, not the raw column.
+    assert set(mapped.column_names) == {"prompt", "answer", "question", "solution", "level"}
+    assert mapped[0]["answer"] == "72" and mapped[0]["level"] == 3
+    built_in = [{"type": "numeric_match"}]
+    mapped, _, _ = grpo.build_prompt_dataset(rows, "question", "solution", None, built_in)
+    assert set(mapped.column_names) == {"prompt", "answer"}
+
+
+def test_the_test_endpoint_passes_the_prompt_to_the_reward(client, unsandboxed):
+    code = "def reward(prompts, completions, **kwargs):\n    return [len(p[-1]['content']) for p in prompts]\n"
+    rows = _test(client, [{"type": "python", "code": code}], "a", prompt = "seven c").json()[
+        "results"
+    ]
+    assert rows[0]["score"] == 7.0

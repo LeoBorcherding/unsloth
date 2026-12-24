@@ -37,6 +37,7 @@ from .os_sandbox import (
     editable_source_roots,
     scan_workdir_for_host_channels,
     model_library_roots,
+    runtime_prefixes,
     session_package_paths,
     session_script_dirs,
     studio_state_roots,
@@ -679,8 +680,7 @@ def _runtime_read_paths(
     alias: str | None = None,
 ) -> tuple[str, ...]:
     """Find runtime roots from the interpreter; exclude both workdir spellings BEFORE resolving."""
-    # All four: uv's base_prefix and base_exec_prefix are different spellings.
-    prefixes = (sys.prefix, sys.base_prefix, sys.exec_prefix, sys.base_exec_prefix)
+    prefixes = runtime_prefixes(workdir)
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
     ]
@@ -1148,9 +1148,10 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
         if model_cache:
             inner_cache = os.path.join(inner, _MODEL_CACHE_RELPATH)
             _make_cache_mountpoints(inner, tuple(model_cache))
+            cache_bind = "--ro-bind-try" if plan.model_cache_read_only else "--bind-try"
             for name, host_path in model_cache.items():
-                # --bind-try: a failed bind lands after Popen, where auto has no fallback.
-                argv += ["--bind-try", host_path, os.path.join(inner_cache, name)]
+                # -try: a failed bind lands after Popen, where auto has no fallback.
+                argv += [cache_bind, host_path, os.path.join(inner_cache, name)]
             argv += ["--setenv", "HF_HOME", inner_cache]
         packages = os.path.join(inner, SESSION_PACKAGES_RELPATH)
         temp_dir = _tmpdir(plan, workdir)

@@ -13,6 +13,7 @@ import type { GrpoConfig } from "@/config/training";
 import { grpoRewardRequests, testGrpoRewards } from "@/features/training";
 import type { GrpoRewardTestResult } from "@/features/training/types/api";
 import { useT } from "@/i18n";
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
@@ -25,6 +26,7 @@ function formatScore(score: number): string {
 export function GrpoRewardTest({ grpo }: { grpo: GrpoConfig }): ReactElement {
   const t = useT();
   const [open, setOpen] = useState(false);
+  const [prompt, setPrompt] = useState("");
   const [completion, setCompletion] = useState("");
   const [answer, setAnswer] = useState("");
   const [running, setRunning] = useState(false);
@@ -38,7 +40,7 @@ export function GrpoRewardTest({ grpo }: { grpo: GrpoConfig }): ReactElement {
       setResults(
         await testGrpoRewards({
           rewards: grpoRewardRequests(grpo),
-          prompt: "",
+          prompt,
           completion,
           answer: answer.trim() ? answer : null,
           system_prompt: grpo.systemPrompt.trim() || null,
@@ -62,6 +64,14 @@ export function GrpoRewardTest({ grpo }: { grpo: GrpoConfig }): ReactElement {
         {t("studio.params.grpoTestRewards")}
       </CollapsibleTrigger>
       <CollapsibleContent className="mt-2 flex flex-col gap-2">
+        <Input
+          aria-label={t("translate.promptLabel")}
+          placeholder={t("translate.promptLabel")}
+          value={prompt}
+          onChange={(event) => setPrompt(event.target.value)}
+          maxLength={20000}
+          className="w-full"
+        />
         <Textarea
           aria-label={t("studio.params.grpoTestCompletion")}
           placeholder={t("studio.params.grpoTestCompletion")}

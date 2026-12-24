@@ -4,6 +4,7 @@
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -137,8 +138,7 @@ export function GrpoSection(): ReactElement | null {
         label={t("studio.params.grpoNumGenerations")}
         tooltip={t("studio.params.grpoNumGenerationsTooltip")}
       >
-        <Input
-          type="number"
+        <NumberInput
           min="2"
           max="64"
           step="1"
@@ -155,8 +155,7 @@ export function GrpoSection(): ReactElement | null {
         />
       </ParamsRow>
       <ParamsRow label={t("studio.params.grpoMaxCompletionLength")}>
-        <Input
-          type="number"
+        <NumberInput
           min="8"
           step="32"
           value={grpo.maxCompletionLength}
@@ -171,8 +170,7 @@ export function GrpoSection(): ReactElement | null {
         />
       </ParamsRow>
       <ParamsRow label={t("studio.params.grpoTemperature")}>
-        <Input
-          type="number"
+        <NumberInput
           min="0.05"
           max="4"
           step="0.1"
@@ -312,8 +310,7 @@ export function GrpoSection(): ReactElement | null {
                 ))}
               </SelectContent>
             </Select>
-            <Input
-              type="number"
+            <NumberInput
               step="0.1"
               min="-100"
               max="100"
