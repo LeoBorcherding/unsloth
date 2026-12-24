@@ -59,11 +59,17 @@ function tidy(profiles: SubagentProfiles, name: string, profile: SubagentProfile
   return next;
 }
 
+/** "custom" saves nothing until an adapter is on: an empty list on disk means the base model. */
 export function withAdapterMode(profiles: SubagentProfiles, name: string, mode: AdapterMode): SubagentProfiles {
   const { adapters: _drop, ...rest } = profiles[name] ?? {};
   if (mode === "inherit") return tidy(profiles, name, rest);
-  const current = profiles[name]?.adapters ?? [];
-  return tidy(profiles, name, { ...rest, adapters: mode === "base" ? [] : current });
+  if (mode === "base") return tidy(profiles, name, { ...rest, adapters: [] });
+  return profiles;
+}
+
+/** The mode a row shows: a row being edited as "custom" stays there while its set is still empty. */
+export function shownAdapterMode(profile: SubagentProfile | undefined, editingCustom: boolean): AdapterMode {
+  return editingCustom && !profile?.adapters?.length ? "custom" : adapterMode(profile);
 }
 
 export function withAdapterToggled(

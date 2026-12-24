@@ -20,6 +20,7 @@ export {
   BUILT_IN_SUBAGENTS,
   adapterMode,
   isSubagentName,
+  shownAdapterMode,
   subagentAdapterChoices,
   subagentRows,
   withAdapterMode,

@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   adapterMode,
   isSubagentName,
+  shownAdapterMode,
   subagentAdapterChoices,
   subagentRows,
   withAdapterMode,
@@ -37,10 +38,18 @@ test("modes: absent keeps the model's scales, [] is the base model, a list is cu
   assert.equal(adapterMode({ adapters: [{ name: "a", scale: 1 }] }), "custom");
 });
 
+test("choosing adapters saves nothing until one is on, and the row stays editable", () => {
+  // An empty list on disk is "base model only", so "custom" must not write one.
+  assert.deepEqual(withAdapterMode({}, "math", "custom"), {});
+  assert.deepEqual(withAdapterMode({ math: { adapters: [] } }, "math", "custom"), { math: { adapters: [] } });
+  assert.equal(shownAdapterMode(undefined, true), "custom");
+  assert.equal(shownAdapterMode({ adapters: [] }, true), "custom");
+  assert.equal(shownAdapterMode({ adapters: [] }, false), "base");
+  assert.equal(shownAdapterMode({ adapters: [{ name: "a", scale: 1 }] }, false), "custom");
+});
+
 test("editing a set never leaves an empty entry behind and keeps the model", () => {
-  let profiles = withAdapterMode({}, "math", "custom");
-  assert.deepEqual(profiles, { math: { adapters: [] } });
-  profiles = withAdapterToggled(profiles, "math", "math-lora", true);
+  let profiles = withAdapterToggled({}, "math", "math-lora", true);
   profiles = withAdapterToggled(profiles, "math", "math-lora", true);
   profiles = withAdapterScale(profiles, "math", "math-lora", 0.4);
   assert.deepEqual(profiles, { math: { adapters: [{ name: "math-lora", scale: 0.4 }] } });

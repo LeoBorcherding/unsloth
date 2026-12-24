@@ -12,8 +12,8 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import {
-  adapterMode,
   isSubagentName,
+  shownAdapterMode,
   readSubagentProfiles,
   saveSubagentProfiles,
   subagentAdapterChoices,
@@ -43,6 +43,15 @@ export function SubagentAdaptersSection() {
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState<string | null>(null);
   const [draftName, setDraftName] = useState("");
+  // Rows switched to "Choose adapters" that have no adapter on yet: nothing is saved for them until one is.
+  const [editing, setEditing] = useState<ReadonlySet<string>>(new Set());
+  const setEditingRow = (name: string, on: boolean) =>
+    setEditing((current) => {
+      const next = new Set(current);
+      if (on) next.add(name);
+      else next.delete(name);
+      return next;
+    });
 
   useEffect(() => {
     const abort = new AbortController();
@@ -68,7 +77,9 @@ export function SubagentAdaptersSection() {
     }
   }
 
-  const rows = profiles ? subagentRows(profiles) : [];
+  const rows = profiles
+    ? subagentRows({ ...Object.fromEntries([...editing].map((name) => [name, {}])), ...profiles })
+    : [];
   const nameOk = isSubagentName(draftName) && !rows.includes(draftName);
 
   return (
@@ -78,7 +89,7 @@ export function SubagentAdaptersSection() {
     >
       {rows.map((name) => {
         const profile = profiles?.[name];
-        const mode = adapterMode(profile);
+        const mode = shownAdapterMode(profile, editing.has(name));
         const active = new Map((profile?.adapters ?? []).map((a) => [a.name, a.scale]));
         // A saved adapter that no model lists any more still shows, so it can be turned off.
         const listed = [...new Set([...choices, ...active.keys()])];
@@ -92,6 +103,7 @@ export function SubagentAdaptersSection() {
                 value={mode}
                 disabled={saving || !profiles}
                 onValueChange={(value) => {
+                  setEditingRow(name, value === "custom");
                   void save(withAdapterMode(profiles ?? {}, name, value as AdapterMode));
                   if (value === "custom") setOpen(name);
                 }}
@@ -157,7 +169,7 @@ export function SubagentAdaptersSection() {
             variant="outline"
             disabled={!nameOk || saving || !profiles}
             onClick={() => {
-              void save(withAdapterMode(profiles ?? {}, draftName, "custom"));
+              setEditingRow(draftName, true);
               setOpen(draftName);
               setDraftName("");
             }}
