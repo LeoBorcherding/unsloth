@@ -33,6 +33,8 @@ import {
   pinCoversId,
   usePinnedModelsStore,
 } from "@/features/model-picker";
+import "@/i18n/en/surfaces";
+import { useT } from "@/i18n";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
@@ -63,6 +65,7 @@ import type {
   DiscoverRow,
   LocalInventoryRow,
 } from "../types";
+import { joinNames } from "./delete-impact";
 import { DOWNLOADING_DOT_CLASS } from "./dot-tag";
 import { inventoryPinId } from "./inventory-pin";
 import { OwnerAvatar } from "./owner-avatar";
@@ -296,6 +299,7 @@ function CatalogRow({
         type="button"
         aria-label={label}
         onClick={onClick}
+        data-pinned-row-press=""
         className={cn(
           "absolute inset-0 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
           card ? "rounded-2xl" : "rounded-md",
@@ -603,11 +607,13 @@ export const InventoryRow = memo(function InventoryRow({
   onSelect,
   onChange,
   onConfigure,
+  nested = false,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
   isDataset: boolean;
   dimmed: boolean;
+  nested?: boolean;
   deviceType: string | null;
   compact?: boolean;
   showFormatDot?: boolean;
@@ -646,10 +652,17 @@ export const InventoryRow = memo(function InventoryRow({
     vllmAvailable,
     vllmPlatform,
   ]);
+  const t = useT();
   const handleClick = useCallback(() => onSelect(row.id), [onSelect, row.id]);
   const title = row.kind === "cache" ? row.repo : row.title;
 
-  const subLabel = row.owner;
+  const sharedBy = row.companionPrefetch ? (row.sharedBy ?? []) : [];
+  const subLabel =
+    sharedBy.length > 0
+      ? t("composerModelPicker.deleteImpact.usedBy", {
+          models: joinNames(sharedBy.map((id) => id.slice(id.indexOf("/") + 1))),
+        })
+      : row.owner;
   const trailing =
     row.kind === "local" && row.updatedAt
       ? formatLocalUpdated(row.updatedAt)
@@ -685,16 +698,22 @@ export const InventoryRow = memo(function InventoryRow({
     unsupported,
     resourceLabel: isDataset ? "dataset" : "model",
   });
+  // Shared assets are parts of another model, not a format a user picks.
   const formatLabel =
-    row.modelFormat === "gguf"
+    sharedBy.length > 0
+      ? null
+      : row.modelFormat === "gguf"
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
         : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
           ? "Safetensors"
           : null;
-  const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
-  const quantLabel = row.formatVariant?.trim() || null;
+  const paramLabel = useMemo(
+    () => (sharedBy.length > 0 ? null : paramLabelFromId(title)),
+    [sharedBy.length, title],
+  );
+  const quantLabel = sharedBy.length > 0 ? null : row.formatVariant?.trim() || null;
 
   const metaChips =
     !isDataset && (formatLabel || paramLabel || quantLabel) ? (
@@ -822,7 +841,14 @@ export const InventoryRow = memo(function InventoryRow({
         del={deletableRepoId ? {
           title: isDataset ? "Delete cached dataset?" : "Delete cached model?",
           // Datasets have no companion base repo, so only models get a preview.
-          impact: isDataset ? undefined : { repoId: deletableRepoId },
+          impact: isDataset
+            ? undefined
+            : {
+                repoId: deletableRepoId,
+                // Same scope as onConfirm below, so the preview counts this copy only.
+                cachePath:
+                  row.kind === "cache" ? (row.cachePath ?? undefined) : undefined,
+              },
           description: (
             <>
               This will remove{" "}
@@ -839,7 +865,7 @@ export const InventoryRow = memo(function InventoryRow({
             </>
           ),
           successMessage: `Deleted ${deletableRepoId}`,
-          onConfirm: async () => {
+          onConfirm: async (together) => {
             // Pass the owning cache path so only this row's copy is deleted.
             const rowCachePath =
               row.kind === "cache" ? (row.cachePath ?? undefined) : undefined;
@@ -851,6 +877,8 @@ export const InventoryRow = memo(function InventoryRow({
                 undefined,
                 undefined,
                 rowCachePath,
+                false,
+                together,
               );
               if (row.isGguf && isChatGgufTask(row.pipelineTag)) {
                 await reconcileGgufPinsAfterDelete(
@@ -929,14 +957,20 @@ export const InventoryRow = memo(function InventoryRow({
         <div
           className={cn(
             "flex w-full items-center gap-2.5 transition-opacity",
+            nested && "pl-6",
             dimmed && "opacity-25 group-hover/row:opacity-60",
           )}
         >
+          {nested && (
+            <span
+              aria-hidden="true"
+              className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
+            />
+          )}
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
             className="size-8 shrink-0 rounded-sm text-ui-12"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -999,15 +1033,21 @@ export const InventoryRow = memo(function InventoryRow({
       <div
         className={cn(
           "flex w-full items-center gap-3 transition-opacity",
+          nested && "pl-7",
           dimmed && "opacity-25 group-hover/row:opacity-60",
         )}
       >
+        {nested && (
+          <span
+            aria-hidden="true"
+            className="absolute left-2 top-0 h-1/2 w-2.5 rounded-bl-md border-b border-l border-muted-foreground/30"
+          />
+        )}
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <OwnerAvatar
             owner={row.owner}
             repoName={title}
             className="size-9 rounded-md"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">

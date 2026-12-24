@@ -18,6 +18,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import NamedTuple, Optional
 
+from core.inference.lfm3_speech import has_lfm3_codec
 from loggers import get_logger
 from utils.scan_memo import in_scan_memo
 
@@ -51,7 +52,7 @@ from hub.services.models.common import (
 )
 
 # Imported at module scope so a broken import surfaces at startup instead of silently emptying the inventory: the scan loop swallows per-repo exceptions. Lives under utils, not utils.models, to avoid the eager model-config imports in utils/models/__init__.py.
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
 from utils.audio_tokens import detect_local_tts_audio_type
 from utils.hidden_models import (
     is_audio_cpp_repo_id,
@@ -935,6 +936,47 @@ async def list_cached_gguf_response(hf_token: Optional[str] = None):
         ) from e
 
 
+def _scan_cached_lora_adapters(
+    *, cache_scans: Optional[list] = None, active_hub_cache: Optional[Path] = None
+) -> list[dict]:
+    """Adapter GGUFs in the HF caches, the newest copy of each. A download reaches its snapshot only once finished."""
+    from utils.models.gguf_lora import is_adapter_gguf
+
+    revisions = [
+        (repo_info.repo_id, revision)
+        for hf_cache in (all_hf_cache_scans() if cache_scans is None else cache_scans)
+        for repo_info in hf_cache.repos
+        if str(repo_info.repo_type) == "model"
+        for revision in repo_info.revisions
+    ]
+    revisions.sort(
+        key = lambda item: snapshot_selection_key(Path(item[1].snapshot_path)), reverse = True
+    )
+    adapters: dict[tuple[str, str], dict] = {}
+    for repo_id, revision in revisions:
+        for f in cached_repo_files(revision):
+            filename = Path(f.file_path).relative_to(revision.snapshot_path).as_posix()
+            key = (repo_id.lower(), filename)
+            if (
+                key not in adapters
+                and _is_gguf_filename(filename)
+                # Opening a cloud-only file would download it, model weights included.
+                and file_contents_available_locally(f.file_path)
+                and is_adapter_gguf(f.file_path)
+            ):
+                adapters[key] = {
+                    "repo_id": repo_id,
+                    "filename": filename,
+                    "path": str(f.file_path),
+                }
+    return [adapters[key] for key in sorted(adapters)]
+
+
+async def list_cached_lora_adapters_response():
+    scan = await _shared_cached_inventory_scan("lora-adapters", _scan_cached_lora_adapters)
+    return {"adapters": scan.rows}
+
+
 class _CachedNonGgufPayload(NamedTuple):
     size_bytes: int
     has_runnable_weights: bool
@@ -1262,6 +1304,10 @@ def _cached_model_local_metadata(repo_path: Path, snapshot: Optional[Path] = Non
 
     result: dict = {}
     config = _read_json_object(snapshot / "config.json")
+    if has_lfm3_codec(snapshot, config.get("model_type")):
+        # A secondary workflow, never a speech-only task: keep the checkpoint in Chat.
+        result["audio_type"] = "audio_vlm"
+        result["audio_workflows"] = ["speak"]
     if _is_whisper_model_config(config):
         result["_hidden_stt"] = True
     elif _is_mlx_stt_model_config(config) and not _ships_custom_code(snapshot):
@@ -1403,7 +1449,8 @@ def _scan_cached_models(
                 )
                 # A companion-only prefetch passes the download check yet cannot from_pretrained, so mark it partial.
                 companion_only = (
-                    not artifact_checkpoint
+                    # An artifact mirror with no root checkpoint cached holds only the folders a GGUF borrowed.
+                    (not artifact_checkpoint or not _holds_root_checkpoint(repo_info))
                     and hf_cache_scan.snapshot_pipeline_missing_denoiser(load_snapshot)
                     # A cached Fast FP8/INT8 checkpoint supplies the denoiser, but only for a load by repo id:
                     # a snapshot path (a secondary cache) is validated as a local pipeline and refused.
@@ -1426,6 +1473,10 @@ def _scan_cached_models(
                 if folders is not None:
                     precision_folder = folders.get(preferred_precision_folder(folders))
                     snapshot_partial = precision_folder is None
+                    if precision_folder is not None:
+                        config = _read_json_object(precision_folder / "config.json")
+                        if has_lfm3_codec(precision_folder, config.get("model_type")):
+                            local_metadata.update(audio_type = "audio_vlm", audio_workflows = ["speak"])
                 try:
                     from core.inference.native_audio import native_audio_type_from_local_path
                     native_audio_type = native_audio_type_from_local_path(str(load_snapshot or ""))
@@ -1555,6 +1606,28 @@ def _scan_cached_models(
     return cached
 
 
+def _holds_root_checkpoint(repo_info) -> bool:
+    try:
+        from hub.utils import companion_assets
+        return companion_assets.repo_holds_denoiser(repo_info, folders = False)
+    except Exception:  # noqa: BLE001 -- unknown keeps the row the checkpoint row it was before
+        return True
+
+
+def _with_shared_by(rows: list[dict]) -> list[dict]:
+    if not any(row.get("companion_prefetch") for row in rows):
+        return rows
+    from hub.services.models import companion_cleanup
+
+    index = companion_cleanup.shared_by_index()
+    return [
+        {**row, "shared_by": companion_cleanup.shared_by_for(index, row.get("repo_id"))}
+        if row.get("companion_prefetch")
+        else row
+        for row in rows
+    ]
+
+
 @in_scan_memo
 async def list_cached_models_response(hf_token: Optional[str] = None):
     """List non-GGUF model repos downloaded to HF cache, legacy Unsloth cache, and HF default cache."""
@@ -1565,6 +1638,7 @@ async def list_cached_models_response(hf_token: Optional[str] = None):
             if _account_access().managed_account()
             else scan.rows
         )
+        rows = await asyncio.to_thread(_with_shared_by, rows)
         return {"cached": rows, "scan_confirmed": scan.confirmed}
     except Exception as e:
         from fastapi import HTTPException

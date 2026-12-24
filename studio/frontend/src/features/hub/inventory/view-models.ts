@@ -171,6 +171,7 @@ export function buildCachedInventoryRow(
     single_file?: boolean;
     companion?: boolean;
     companion_prefetch?: boolean;
+    shared_by?: string[];
     tags?: string[];
     library_name?: string | null;
     quant_method?: string | null;
@@ -233,6 +234,7 @@ export function buildCachedInventoryRow(
     singleFile: row.single_file ?? false,
     companion: row.companion ?? false,
     companionPrefetch: row.companion_prefetch ?? false,
+    sharedBy: row.shared_by ?? [],
     tags: row.tags,
     libraryName: row.library_name ?? null,
     quantMethod: row.quant_method ?? null,
@@ -324,10 +326,12 @@ export function buildLocalInventoryRows(
         partialResumable: model.partial_resumable === true,
         isStrataPle: model.is_strata_ple,
         companionPrefetch: model.companion_prefetch === true,
+        sharedBy: model.shared_by ?? [],
         activeCache: model.active_cache ?? null,
         pipelineTag: model.pipeline_tag ?? null,
         task: model.task ?? null,
         audioType: model.audio_type ?? null,
+        audioWorkflows: model.audio_workflows ?? null,
         tags: model.tags,
         libraryName: model.library_name ?? null,
         quantMethod: model.quant_method ?? null,
