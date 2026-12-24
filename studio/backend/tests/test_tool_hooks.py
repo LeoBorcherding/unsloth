@@ -556,7 +556,12 @@ class TestSkillMentions:
 
         monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: pytest.fail("card shown"))
 
-        allow = {"tool": "read_skill", "field": "name", "pattern": "skill-creator", "action": "allow"}
+        allow = {
+            "tool": "read_skill",
+            "field": "name",
+            "pattern": "skill-creator",
+            "action": "allow",
+        }
         rules([allow])
         messages = [{"role": "user", "content": "@skill-creator"}]
         events = list(

@@ -305,7 +305,11 @@ def allows_terminal_command(pattern: str, command: str) -> bool:
 
 
 def _allow_matches(rule: _Rule, name: str, arguments: Any) -> bool:
-    if rule.pattern is not None and str(name).lower() == "terminal" and rule.field in ("", "command"):
+    if (
+        rule.pattern is not None
+        and str(name).lower() == "terminal"
+        and rule.field in ("", "command")
+    ):
         return _allows_command(rule, arguments)
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
