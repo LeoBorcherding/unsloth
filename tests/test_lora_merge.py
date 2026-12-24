@@ -318,7 +318,7 @@ def test_4bit_merge_gives_an_all_zero_layer_its_update(monkeypatch, double_quant
     share = _merged_share(_4bit_model(0.03, double_quant = double_quant, base = 0.0))
     assert share == pytest.approx(1.0, abs = 0.2)
     model = _4bit_model(float("nan"), double_quant = double_quant, base = 0.0)
-    with pytest.raises(ValueError, match = "NaN"):
+    with pytest.raises(ValueError, match = "not finite"):
         model.merge_and_unload(safe_merge = True)
 
 
@@ -369,6 +369,29 @@ def test_4bit_layers_merged_one_at_a_time_match_merge_and_unload(monkeypatch):
     want = _4bit_model(0.03).merge_and_unload()[0].weight.data
     model = _4bit_model(0.03)
     # An FSDP2 save merges its 4-bit layers itself, before merge_and_unload.
+    from unsloth.models import fsdp2_save
+
+    weight = model.base_model.model[0].base_layer.weight
+    monkeypatch.setattr(fsdp2_save, "_STAGED_4BIT", [{id(weight): "cpu"}])
     with LM.final_merge(model):
-        model.base_model.model[0].merge()
+        assert len(fsdp2_save.merge_4bit_lora_layer_by_layer(model)) == 1
     assert torch.equal(model.merge_and_unload()[0].weight.data, want)
+
+
+@pytest.mark.parametrize("mode", ["auto", "nearest"])
+def test_4bit_merge_after_a_forward_on_an_avx512_bf16_cpu(monkeypatch, mode):
+    from bitsandbytes import functional as F
+
+    if not hasattr(F, "_convert_weight_packed_for_cpu_inverse"):
+        pytest.skip("this bitsandbytes has no CPU layout")
+    monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
+    # Not nested: packing rounds nested scales to bfloat16.
+    want = _dense_4bit(_4bit_model(0.03, double_quant = False).merge_and_unload()[0])
+    model = _4bit_model(0.03, double_quant = False)
+    weight = model.base_model.model[0].base_layer.weight
+    weight.data, weight.quant_state = F._convert_weight_packed_for_cpu(
+        weight.data, weight.quant_state
+    )
+    merged = _dense_4bit(model.merge_and_unload()[0])
+    # Packing rounds the scales to bfloat16, which can tip a draw.
+    assert ((merged - want).abs() > 1e-3).float().mean() < 0.001

@@ -275,14 +275,13 @@ def test_merge_adapter_can_still_be_undone(monkeypatch):
     assert (_dense(layer) - base).norm() < 0.01 * base.norm()
 
 
-def test_dora_merges_as_peft_does(monkeypatch):
-    results = []
-    for mode in ("nearest", "auto"):
-        monkeypatch.setenv("UNSLOTH_MERGE_ROUNDING", mode)
-        torch.manual_seed(3)
-        model, _, _ = _wrapped("nf4", 0.01, dora = True)
-        results.append(_dense(model.merge_and_unload().q_proj))
-    assert torch.equal(*results)
+def test_an_int8_base_merges_dora_as_peft_does():
+    from unsloth.models import lora_merge
+
+    model, _, _ = _wrapped("nf4", 0.01, dora = True)
+    layer = model.base_model.model.q_proj
+    with lora_merge.final_merge(model):
+        assert not lora_merge._bnb_merge(layer, lora_merge._merge_int8, ["default"])
 
 
 _CPU_PROBE = r"""

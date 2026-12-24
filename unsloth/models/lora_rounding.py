@@ -147,8 +147,8 @@ def _round_uneven(codes, base, delta, values, scale, chance):
     return torch.where((delta != 0) & (scale > 0), below + up, codes)
 
 
-def _nf4_nearest_is_better(base, delta, values, scale, block):
-    """Whether NF4 with new block scales keeps `delta`, or more of it than codes held inside the old scales can."""
+def _new_scales_are_better(base, delta, values, scale, block):
+    """Whether 4-bit codes with new block scales keep `delta`, or more of it than codes held inside the old scales can."""
     want = base + delta
     blocks = torch.nn.functional.pad(want.reshape(-1), (0, -want.numel() % block)).view(-1, block)
     fresh = blocks.abs().amax(dim = 1, keepdim = True)
@@ -310,12 +310,16 @@ def merge_bnb_4bit(
     key,
     shape = None,
 ):
-    """Packed NF4 bytes of a bitsandbytes weight plus a LoRA, on the block scales it already has. `delta_rows(start,
+    """Packed NF4 or FP4 bytes of a bitsandbytes weight plus a LoRA, on the block scales it already has. `delta_rows(start,
     stop)` gives float32 rows of the update; `shape`: rows and columns, when the weight is not a matrix. None where the
     sum is better quantized again: the first rows stand for the whole tensor."""
     rows, cols = shape or state.shape
     absmax, block = _bnb_absmax(state), state.blocksize
-    values = torch.tensor(NF4_VALUES, dtype = torch.float32, device = weight.device)
+    values, order = torch.tensor(NF4_VALUES, dtype = torch.float32, device = weight.device), None
+    if state.quant_type == "fp4":
+        # Its codes do not ascend: work on ranks. Stable, as 0 and -0 tie.
+        values, order = state.code.to(weight.device).float().sort(stable = True)
+        rank = order.argsort()
     packed = weight.reshape(-1).view(torch.uint8)
     out = torch.empty_like(packed)
     # An even number of rows starts on a whole byte.
@@ -325,17 +329,20 @@ def merge_bnb_4bit(
         first, last = start * cols, stop * cols
         part = packed[first // 2 : (last + 1) // 2]
         codes = torch.stack([part >> 4, part & 15], dim = -1).reshape(-1)
+        if order is not None:
+            codes = rank[codes.long()]
         spare = codes[last - first :].clone()
         codes = codes[: last - first].int().reshape(stop - start, cols)
         index = torch.arange(first, last, device = weight.device) // block
         scale = absmax[index].reshape(stop - start, cols)
         delta = delta_rows(start, stop)
         base = values[codes] * scale
-        if start == 0 and _nf4_nearest_is_better(base, delta, values, scale, block):
+        if start == 0 and _new_scales_are_better(base, delta, values, scale, block):
             return None
         chance = _chance(key, start, stop - start, cols, weight.device)
         codes = _round_uneven(codes, base, delta, values, scale, chance)
-        codes = torch.cat([codes.reshape(-1).to(torch.uint8), spare]).reshape(-1, 2)
+        codes = torch.cat([codes.reshape(-1).to(spare.dtype), spare])
+        codes = (codes if order is None else order[codes]).to(torch.uint8).reshape(-1, 2)
         out[first // 2 : (last + 1) // 2] = (codes[:, 0] << 4) | codes[:, 1]
     return out.view(weight.dtype).reshape(weight.shape)
 
