@@ -239,12 +239,16 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
 
 def get_tool_hooks() -> list[dict[str, Any]]:
     """Raises when the store cannot be read, so the settings page never shows an empty list for it."""
-    from storage.studio_db import get_app_setting
+    from storage.studio_db import get_app_settings
     from utils.account_context import OWNER, run_as
 
-    value = run_as(OWNER, get_app_setting, TOOL_HOOKS_SETTING_KEY, None)
-    if not isinstance(value, list):
+    stored = run_as(OWNER, get_app_settings, [TOOL_HOOKS_SETTING_KEY])
+    if TOOL_HOOKS_SETTING_KEY not in stored:
         return []
+    value = stored[TOOL_HOOKS_SETTING_KEY]
+    if not isinstance(value, list):
+        # Corrupt JSON reads back as None: refuse rather than run with no rules.
+        raise ValueError("The stored tool rules could not be read.")
     try:
         return normalize_rules(value)
     except ValueError:

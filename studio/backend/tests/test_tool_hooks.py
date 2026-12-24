@@ -850,3 +850,14 @@ def test_the_anthropic_route_seeds_the_rules_request():
 
     from routes import inference
     assert "begin_tool_hook_skills(" in inspect.getsource(inference.anthropic_messages)
+
+
+def test_a_corrupt_store_refuses_and_a_missing_one_adds_nothing(monkeypatch, owner):
+    from storage import studio_db
+
+    for stored, expected in (({}, None), ({hooks.TOOL_HOOKS_SETTING_KEY: None}, "deny")):
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys, s = stored: s)
+        hooks.invalidate()
+        verdict = hooks.evaluate("terminal", {"command": "ls"})
+        assert (verdict.action if verdict else None) == expected
+    hooks.invalidate()

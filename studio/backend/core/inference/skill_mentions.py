@@ -24,8 +24,8 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
-from state.tool_hooks import asking_rule as asking_tool_rule
 from state.tool_hooks import denial as tool_rule_denial
+from state.tool_hooks import evaluate as evaluate_tool_rules
 from state.tool_hooks import note_skill_loaded
 from state.tool_policy import normalize_tool_permissions
 
@@ -253,10 +253,13 @@ def load_mentioned_skills(
             )
             asked_by = None
             if refusal is None:
-                asked_by = asking_tool_rule(
+                verdict = evaluate_tool_rules(
                     "read_skill", {"name": name}, model = model, session_id = session_id
                 )
-                asks = asks or asked_by is not None
+                if verdict is not None and verdict.action == "ask":
+                    asked_by = verdict.rule_name
+                # An allow rule lifts the prompt here as it does for a read_skill call.
+                asks = asked_by is not None or (asks and verdict is None)
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:
                 continue

@@ -824,3 +824,21 @@ def test_a_model_scoped_read_skill_rule_follows_the_model(mention_client, monkey
         assert events[-1]["status"] != "unavailable"
     finally:
         tool_hooks.invalidate()
+
+
+def test_an_allow_rule_on_read_skill_lifts_the_mention_prompt(mention_client, monkeypatch):
+    from state import tool_hooks
+
+    rules = tool_hooks.normalize_rules(
+        [{"tool": "read_skill", "field": "name", "pattern": "skill-creator", "action": "allow"}]
+    )
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    monkeypatch.setattr(tool_hooks, "_owner_chat", lambda: True)
+    tool_hooks.invalidate()
+    monkeypatch.setattr(mentions, "begin_tool_decision", lambda *a: pytest.fail("no approval"))
+    try:
+        _, events = _load(permission_mode = "ask", confirm_tool_calls = True)
+    finally:
+        tool_hooks.invalidate()
+    assert events[-1]["status"] != "awaiting_approval"
+    assert events[-1]["status"] != "unavailable"
