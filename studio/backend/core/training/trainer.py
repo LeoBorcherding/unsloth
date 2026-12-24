@@ -136,7 +136,7 @@ from .grpo import (
     reward_names,
     total_grpo_steps,
 )
-from .grpo_samples import record_samples
+from .grpo_samples import record_samples, track_evaluation
 from .preference import (
     PreferenceConfigError,
     build_preference_dataset,
@@ -6187,6 +6187,7 @@ class UnslothTrainer:
                     f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                 )
 
+            evaluating = {"now": False}
             reward_funcs = record_samples(
                 reward_funcs,
                 reward_weights,
@@ -6195,8 +6196,7 @@ class UnslothTrainer:
                 if _parallel_launch.is_main_rank()
                 else None,
                 config_args["num_generations"],
-                active = lambda: self.trainer is not None
-                and bool(getattr(self.trainer.model, "training", False)),
+                active = lambda: not evaluating["now"],
             )
             self.trainer = GRPOTrainer(
                 model = self.model,
@@ -6206,6 +6206,8 @@ class UnslothTrainer:
                 train_dataset = train_dataset,
                 eval_dataset = eval_dataset,
             )
+            if eval_dataset is not None:
+                track_evaluation(self.trainer, evaluating)
             self.trainer.add_callback(self._create_progress_callback())
             _drop_hf_stdout_callbacks(self.trainer)
 

@@ -164,3 +164,18 @@ def record_samples(
         return funcs
     recorder = SampleRecorder(names, weights, sink, group_size, active = active)
     return [recorder.wrap(i, f) for i, f in enumerate(funcs)]
+
+
+def track_evaluation(trainer: Any, state: dict) -> None:
+    """Keep ``state["now"]`` true while the trainer evaluates. ``model.training`` can't tell: Unsloth's
+    GRPO puts the model back in training mode before an eval batch is scored."""
+    evaluate = trainer.evaluate
+
+    def tracked(*args, **kwargs):
+        state["now"] = True
+        try:
+            return evaluate(*args, **kwargs)
+        finally:
+            state["now"] = False
+
+    trainer.evaluate = tracked
