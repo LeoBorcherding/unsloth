@@ -40,6 +40,9 @@ exclude studio/src-tauri/build.rs
 exclude studio/src-tauri/*.plist
 exclude studio/src-tauri/tauri*.json
 
+# Mimir's Rust workspace. Nothing in the Python package builds or imports it.
+prune mimir
+
 # Backstop for a suite added anywhere else later. `prune` and a `*` glob are both
 # single-level, so this needs `**`, and it cannot see a root-level tests/ at all.
 global-exclude */tests/**
