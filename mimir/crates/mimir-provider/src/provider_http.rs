@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 // Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
 
-//! Shared provider HTTP error helpers.
+//! Shared provider HTTP client and error helpers.
 
 use mimir_types::{
     ProviderFailure, StreamEvent, classify_provider_http_failure, classify_provider_stream_failure,
@@ -11,6 +11,29 @@ use mimir_types::{
 use tokio::sync::mpsc;
 
 use crate::STREAM_IDLE_TIMEOUT;
+
+/// Builds the client for a provider base URL. A server on this machine is
+/// reached directly: an ambient `HTTP_PROXY` cannot forward to the user's
+/// loopback, and leaving `NO_PROXY` unset is the common case.
+pub(crate) fn client_for(base_url: &str) -> reqwest::Client {
+    if is_loopback_url(base_url) {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("loopback provider HTTP client")
+    } else {
+        reqwest::Client::new()
+    }
+}
+
+fn is_loopback_url(base_url: &str) -> bool {
+    match url::Url::parse(base_url.trim()).ok().as_ref().and_then(url::Url::host) {
+        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    }
+}
 
 /// Executes a streaming request within the shared provider header deadline.
 pub(crate) async fn execute_stream_request(
@@ -105,4 +128,35 @@ pub(crate) fn provider_response_failure(
 /// Classifies provider-supplied stream error events.
 pub(crate) fn stream_failure(message: impl Into<String>, retryable_hint: bool) -> ProviderFailure {
     classify_provider_stream_failure(message, retryable_hint, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_loopback_url;
+
+    #[test]
+    fn only_hosts_on_this_machine_skip_the_proxy() {
+        for url in [
+            "http://127.0.0.1:8080/v1",
+            "http://127.5.6.7/v1",
+            "http://localhost:11434/v1",
+            "http://LocalHost:1234",
+            "http://studio.localhost/v1",
+            "http://[::1]:8000/v1",
+            " http://127.0.0.1:8080/v1 ",
+        ] {
+            assert!(is_loopback_url(url), "{url}");
+        }
+        for url in [
+            "https://api.openai.com/v1",
+            "http://10.0.0.5:8080/v1",
+            "http://192.168.1.20/v1",
+            "http://localhost.example.com/v1",
+            "http://[::ffff:8.8.8.8]/v1",
+            "not a url",
+            "",
+        ] {
+            assert!(!is_loopback_url(url), "{url}");
+        }
+    }
 }
