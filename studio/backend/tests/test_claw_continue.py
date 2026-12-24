@@ -265,6 +265,10 @@ async def test_a_job_that_waits_for_its_model_uses_up_no_retry(claw, monkeypatch
         raise TurnFailed(models.WAITING, "other loads when nobody is using the current model.")
 
     monkeypatch.setattr(service.models, "borrow", in_use)
+    from core.scheduled_tasks import scheduler
+
+    # The real check imports the inference stack on first use (18 s on a Mac), past _until's 10 s.
+    monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: False)
     monkeypatch.setattr(runner, "AWAY_POLL_S", 0)
     monkeypatch.setattr(runner, "RETRY_DELAYS_S", ())
     _run_job(service, "own")
