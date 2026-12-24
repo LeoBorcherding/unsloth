@@ -295,6 +295,12 @@ class GRPOSettings(BaseModel):
     rewards: List[GRPORewardSpec] = Field(
         ..., min_length = 1, max_length = 8, description = "Built-in rewards, summed with their weights"
     )
+    format_warmup: bool = Field(
+        False,
+        description = "Before GRPO, a short SFT pass on worked examples written as "
+        "<think>...</think><answer>...</answer> so a base model earns the format rewards from the start. "
+        "Needs max_seq_length 2048 or more and raises max_completion_length to half of it",
+    )
 
     @field_validator("prompt_column", "answer_column", "system_prompt", mode = "before")
     @classmethod

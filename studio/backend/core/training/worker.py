@@ -5449,6 +5449,11 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
     trainer.gguf_file = config.get("gguf_file") or None
     is_grpo = config.get("rl_method") == "grpo"
     grpo_settings = dict(config.get("grpo") or {}) if is_grpo else None
+    if is_grpo and grpo_settings.get("format_warmup"):
+        from core.training.grpo_warmup import system_prompt_for
+
+        # The warm-up and the GRPO prompts share one system prompt, so a blank one asks for the tags.
+        grpo_settings["system_prompt"] = system_prompt_for(grpo_settings)
     is_preference = config.get("rl_method") in ("dpo", "orpo", "kto")
     preference_settings = (
         {**dict(config.get("preference") or {}), "method": config.get("rl_method")}

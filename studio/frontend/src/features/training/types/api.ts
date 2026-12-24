@@ -155,6 +155,7 @@ export interface GrpoTrainingRequest {
   use_vllm: boolean;
   vllm_gpu_memory_utilization: number | null;
   importance_sampling_correction: boolean | null;
+  format_warmup?: boolean;
   rewards: GrpoRewardRequest[];
 }
 

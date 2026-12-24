@@ -3,6 +3,11 @@
 
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
 import { NumberInput } from "@/components/ui/number-input";
 import {
@@ -18,11 +23,16 @@ import {
   type GrpoReward,
   type GrpoRewardType,
 } from "@/config/training";
-import { useTrainingConfigStore } from "@/features/training";
+import {
+  formatWarmupPatch,
+  grpoAdvancedChanged,
+  useTrainingConfigStore,
+} from "@/features/training";
 import { type TranslationKey, useT } from "@/i18n";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { Cancel01Icon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactElement } from "react";
+import { type ReactElement, useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ParamsRow } from "./params-section-controls";
 
@@ -60,13 +70,20 @@ function newReward(type: GrpoRewardType): GrpoReward {
 /** GRPO settings and the built-in reward picker; shown while the GRPO method is selected. */
 export function GrpoSection(): ReactElement | null {
   const t = useT();
-  const { isGrpo, grpo, setGrpo } = useTrainingConfigStore(
+  const { isGrpo, grpo, setGrpo, contextLength } = useTrainingConfigStore(
     useShallow((state) => ({
       isGrpo: state.trainingMethod === "grpo",
       grpo: state.grpo,
       setGrpo: state.setGrpo,
+      contextLength: state.contextLength,
     })),
   );
+  const advancedChanged = grpoAdvancedChanged(grpo);
+  const [advancedOpen, setAdvancedOpen] = useState(advancedChanged);
+  // A YAML import or duplicate can change a hidden setting while the section is mounted.
+  useEffect(() => {
+    if (advancedChanged) setAdvancedOpen(true);
+  }, [advancedChanged]);
   if (!isGrpo) {
     return null;
   }
@@ -113,17 +130,6 @@ export function GrpoSection(): ReactElement | null {
           className="w-40 font-mono"
         />
       </ParamsRow>
-      <div className="flex flex-col gap-2">
-        <span className="text-xs font-medium text-muted-foreground">
-          {t("studio.params.grpoSystemPrompt")}
-        </span>
-        <Input
-          value={grpo.systemPrompt}
-          placeholder={t("studio.params.grpoSystemPromptPlaceholder")}
-          onChange={(event) => setGrpo({ systemPrompt: event.target.value })}
-          className="w-full"
-        />
-      </div>
       <ParamsRow
         label={t("studio.params.grpoNumGenerations")}
         tooltip={t("studio.params.grpoNumGenerationsTooltip")}
@@ -159,117 +165,6 @@ export function GrpoSection(): ReactElement | null {
           className="w-28 font-mono"
         />
       </ParamsRow>
-      <ParamsRow label={t("studio.params.grpoTemperature")}>
-        <NumberInput
-          min="0.05"
-          max="4"
-          step="0.1"
-          value={grpo.temperature}
-          onChange={(event) =>
-            setGrpo({
-              temperature: finiteOr(event.target.value, grpo.temperature),
-            })
-          }
-          className="w-28 font-mono"
-        />
-      </ParamsRow>
-      <ParamsRow label={t("studio.params.grpoBeta")}>
-        <Input
-          type="number"
-          min="0"
-          max="10"
-          step="0.01"
-          placeholder={t("studio.params.grpoUnslothDefault")}
-          value={grpo.beta ?? ""}
-          onChange={(event) =>
-            setGrpo({ beta: nullableNumber(event.target.value) })
-          }
-          className="w-48 font-mono"
-        />
-      </ParamsRow>
-      <ParamsRow label={t("studio.params.grpoLossType")}>
-        <Select
-          value={grpo.lossType ?? DEFAULT}
-          onValueChange={(value) =>
-            setGrpo({
-              lossType: value === DEFAULT ? null : (value as GrpoLossType),
-            })
-          }
-        >
-          <SelectTrigger className="w-40" data-testid="grpo-loss-type">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value={DEFAULT}>
-              {t("studio.params.grpoUnslothDefault")}
-            </SelectItem>
-            {LOSS_TYPES.map((loss) => (
-              <SelectItem key={loss} value={loss}>
-                {loss}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </ParamsRow>
-      <ParamsRow
-        label={t("studio.params.grpoUseVllm")}
-        tooltip={t("studio.params.grpoUseVllmTooltip")}
-      >
-        <Checkbox
-          aria-label={t("studio.params.grpoUseVllm")}
-          checked={grpo.useVllm}
-          onCheckedChange={(value) => setGrpo({ useVllm: !!value })}
-        />
-      </ParamsRow>
-      {grpo.useVllm && (
-        <>
-          <ParamsRow label={t("studio.params.grpoVllmMemory")}>
-            <Input
-              type="number"
-              min="0.1"
-              max="0.95"
-              step="0.05"
-              placeholder={t("studio.params.grpoUnslothDefault")}
-              value={grpo.vllmGpuMemoryUtilization ?? ""}
-              onChange={(event) =>
-                setGrpo({
-                  vllmGpuMemoryUtilization: nullableNumber(event.target.value),
-                })
-              }
-              className="w-48 font-mono"
-            />
-          </ParamsRow>
-          <ParamsRow label={t("studio.params.grpoImportanceSampling")}>
-            <Select
-              value={
-                grpo.importanceSamplingCorrection === null
-                  ? DEFAULT
-                  : grpo.importanceSamplingCorrection
-                    ? "on"
-                    : "off"
-              }
-              onValueChange={(value) =>
-                setGrpo({
-                  importanceSamplingCorrection:
-                    value === DEFAULT ? null : value === "on",
-                })
-              }
-            >
-              <SelectTrigger className="w-40">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={DEFAULT}>
-                  {t("studio.params.grpoUnslothDefault")}
-                </SelectItem>
-                <SelectItem value="on">{t("studio.params.grpoOn")}</SelectItem>
-                <SelectItem value="off">{t("studio.params.grpoOff")}</SelectItem>
-              </SelectContent>
-            </Select>
-          </ParamsRow>
-        </>
-      )}
-
       <div className="flex flex-col gap-2" data-testid="grpo-rewards">
         <span className="text-xs font-medium text-muted-foreground">
           {t("studio.params.grpoRewards")}
@@ -383,6 +278,154 @@ export function GrpoSection(): ReactElement | null {
           </Button>
         )}
       </div>
+      <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+        <CollapsibleTrigger
+          className="flex w-full cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+          data-testid="grpo-advanced-trigger"
+        >
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            className={`size-3.5 transition-transform ${advancedOpen ? "rotate-180" : ""}`}
+          />
+          {t("studio.params.grpoAdvanced")}
+        </CollapsibleTrigger>
+        <CollapsibleContent className="mt-4 flex flex-col gap-4 data-[state=open]:overflow-visible">
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {t("studio.params.grpoSystemPrompt")}
+            </span>
+            <Input
+              value={grpo.systemPrompt}
+              placeholder={t("studio.params.grpoSystemPromptPlaceholder")}
+              onChange={(event) => setGrpo({ systemPrompt: event.target.value })}
+              className="w-full"
+            />
+          </div>
+          <ParamsRow label={t("studio.params.grpoTemperature")}>
+            <NumberInput
+              min="0.05"
+              max="4"
+              step="0.1"
+              value={grpo.temperature}
+              onChange={(event) =>
+                setGrpo({
+                  temperature: finiteOr(event.target.value, grpo.temperature),
+                })
+              }
+              className="w-28 font-mono"
+            />
+          </ParamsRow>
+          <ParamsRow label={t("studio.params.grpoBeta")}>
+            <Input
+              type="number"
+              min="0"
+              max="10"
+              step="0.01"
+              placeholder={t("studio.params.grpoUnslothDefault")}
+              value={grpo.beta ?? ""}
+              onChange={(event) =>
+                setGrpo({ beta: nullableNumber(event.target.value) })
+              }
+              className="w-48 font-mono"
+            />
+          </ParamsRow>
+          <ParamsRow label={t("studio.params.grpoLossType")}>
+            <Select
+              value={grpo.lossType ?? DEFAULT}
+              onValueChange={(value) =>
+                setGrpo({
+                  lossType: value === DEFAULT ? null : (value as GrpoLossType),
+                })
+              }
+            >
+              <SelectTrigger className="w-40" data-testid="grpo-loss-type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={DEFAULT}>
+                  {t("studio.params.grpoUnslothDefault")}
+                </SelectItem>
+                {LOSS_TYPES.map((loss) => (
+                  <SelectItem key={loss} value={loss}>
+                    {loss}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </ParamsRow>
+          <ParamsRow
+            label={t("studio.params.grpoUseVllm")}
+            tooltip={t("studio.params.grpoUseVllmTooltip")}
+          >
+            <Checkbox
+              aria-label={t("studio.params.grpoUseVllm")}
+              checked={grpo.useVllm}
+              onCheckedChange={(value) => setGrpo({ useVllm: !!value })}
+            />
+          </ParamsRow>
+          {grpo.useVllm && (
+            <>
+              <ParamsRow label={t("studio.params.grpoVllmMemory")}>
+                <Input
+                  type="number"
+                  min="0.1"
+                  max="0.95"
+                  step="0.05"
+                  placeholder={t("studio.params.grpoUnslothDefault")}
+                  value={grpo.vllmGpuMemoryUtilization ?? ""}
+                  onChange={(event) =>
+                    setGrpo({
+                      vllmGpuMemoryUtilization: nullableNumber(event.target.value),
+                    })
+                  }
+                  className="w-48 font-mono"
+                />
+              </ParamsRow>
+              <ParamsRow label={t("studio.params.grpoImportanceSampling")}>
+                <Select
+                  value={
+                    grpo.importanceSamplingCorrection === null
+                      ? DEFAULT
+                      : grpo.importanceSamplingCorrection
+                        ? "on"
+                        : "off"
+                  }
+                  onValueChange={(value) =>
+                    setGrpo({
+                      importanceSamplingCorrection:
+                        value === DEFAULT ? null : value === "on",
+                    })
+                  }
+                >
+                  <SelectTrigger className="w-40">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={DEFAULT}>
+                      {t("studio.params.grpoUnslothDefault")}
+                    </SelectItem>
+                    <SelectItem value="on">{t("studio.params.grpoOn")}</SelectItem>
+                    <SelectItem value="off">{t("studio.params.grpoOff")}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </ParamsRow>
+            </>
+          )}
+          <ParamsRow
+            label={t("studio.params.grpoFormatWarmup")}
+            tooltip={t("studio.params.grpoFormatWarmupTooltip")}
+          >
+            <Checkbox
+              aria-label={t("studio.params.grpoFormatWarmup")}
+              checked={grpo.formatWarmup}
+              onCheckedChange={(value) =>
+                setGrpo(formatWarmupPatch(!!value, grpo, contextLength))
+              }
+              data-testid="grpo-format-warmup"
+            />
+          </ParamsRow>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   );
 }

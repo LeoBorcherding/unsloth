@@ -3,6 +3,7 @@
 
 import {
   DEFAULT_GRPO_CONFIG,
+  GRPO_FORMAT_WARMUP_MIN_CONTEXT,
   GRPO_REWARD_TYPES,
   type GrpoConfig,
   type GrpoLossType,
@@ -56,6 +57,7 @@ export function grpoRequestFrom(config: GrpoConfig): GrpoTrainingRequest {
     importance_sampling_correction: config.useVllm
       ? config.importanceSamplingCorrection
       : null,
+    format_warmup: config.formatWarmup,
     rewards: config.rewards.map(rewardRequest),
   };
 }
@@ -140,6 +142,7 @@ export function grpoConfigFrom(value: unknown): GrpoConfig {
       typeof v.importance_sampling_correction === "boolean"
         ? v.importance_sampling_correction
         : null,
+    formatWarmup: v.format_warmup === true,
     rewards: rewards.length ? rewards : [...DEFAULT_GRPO_CONFIG.rewards],
   };
 }
@@ -175,5 +178,38 @@ export function grpoValidationError(
   if (config.maxCompletionLength >= contextLength) {
     return "studio.training.validation.grpoCompletionLength";
   }
+  if (config.formatWarmup && contextLength < GRPO_FORMAT_WARMUP_MIN_CONTEXT) {
+    return "studio.training.validation.grpoWarmupContext";
+  }
   return null;
+}
+
+/** True when a setting in the section's Advanced fold differs from its default, so the fold
+ *  opens and a restored run never hides it. */
+export function grpoAdvancedChanged(config: GrpoConfig): boolean {
+  const d = DEFAULT_GRPO_CONFIG;
+  return (
+    config.systemPrompt.trim() !== "" ||
+    config.temperature !== d.temperature ||
+    config.beta !== d.beta ||
+    config.lossType !== d.lossType ||
+    config.useVllm !== d.useVllm ||
+    config.vllmGpuMemoryUtilization !== d.vllmGpuMemoryUtilization ||
+    config.importanceSamplingCorrection !== d.importanceSamplingCorrection ||
+    config.formatWarmup !== d.formatWarmup
+  );
+}
+
+/** Turning the warm-up on raises the completion cap to half the context in the form itself:
+ *  every kept warm-up example fits there, and the backend would raise it anyway. */
+export function formatWarmupPatch(
+  on: boolean,
+  config: GrpoConfig,
+  contextLength: number,
+): Partial<GrpoConfig> {
+  const floor = Math.floor(contextLength / 2);
+  if (!on || config.maxCompletionLength >= floor) {
+    return { formatWarmup: on };
+  }
+  return { formatWarmup: on, maxCompletionLength: floor };
 }

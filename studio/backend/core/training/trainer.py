@@ -6235,6 +6235,11 @@ class UnslothTrainer:
                         f"GRPO evaluation enabled: eval_steps={eval_steps}, {len(eval_dataset):,} eval prompts\n"
                     )
 
+                if grpo.get("format_warmup") and not self._run_grpo_format_warmup(
+                    grpo, config_args, training_args
+                ):
+                    return
+
                 self.trainer = GRPOTrainer(
                     model = self.model,
                     processing_class = self.tokenizer,
@@ -6274,6 +6279,63 @@ class UnslothTrainer:
             self._update_progress(is_training = False, error = str(e))
         finally:
             self.is_training = False
+
+    def _run_grpo_format_warmup(self, grpo: dict, config_args: dict, training_args: dict) -> bool:
+        """The SFT format warm-up on the same LoRA before GRPO; False when the user stopped during it."""
+        from utils.utils import hf_env_offline
+
+        from .grpo_warmup import (
+            WARMUP_DATASET,
+            load_warmup_source,
+            run_format_warmup,
+            warmup_status,
+            warmup_steps_to_run,
+        )
+
+        steps = warmup_steps_to_run(grpo, bool(training_args.get("resume_from_checkpoint")))
+        if steps <= 0:
+            return True
+        try:
+            source = load_warmup_source()
+        except Exception:
+            if not hf_env_offline():
+                raise
+            self._record_warning(
+                f"Format warm-up skipped: {WARMUP_DATASET} is not in the local cache and Hugging Face "
+                "is offline. GRPO runs without it."
+            )
+            return True
+        if float(grpo.get("beta") or 0) > 0:
+            # The PEFT reference is the adapter switched off, i.e. the model before the warm-up.
+            self._record_warning(
+                "KL beta is above 0 with the format warm-up, so the KL term pulls GRPO back toward the "
+                "model before the warm-up. Unsloth's GRPO notebooks use beta 0."
+            )
+
+        def _status(step: int, total: int) -> None:
+            self._update_progress(status_message = warmup_status(step, total))
+
+        _status(0, steps)
+        logger.info(f"GRPO format warm-up: {steps} SFT steps on {WARMUP_DATASET}\n")
+        run_format_warmup(
+            self.model,
+            self.tokenizer,
+            steps = steps,
+            max_seq_length = self.max_seq_length,
+            system_prompt = grpo.get("system_prompt"),
+            run_args = {
+                **config_args,
+                "gradient_checkpointing": bool(getattr(self, "_use_gradient_checkpointing", True)),
+            },
+            should_stop = lambda: self.should_stop,
+            on_step = _status,
+            max_completion_length = config_args["max_completion_length"],
+            dataset = source,
+        )
+        if self.should_stop:
+            self._update_progress(is_training = False, status_message = "Training cancelled.")
+            return False
+        return True
 
     def _prepare_preference_dataset(self, dataset, preference: dict) -> Optional[tuple]:
         """DPO / ORPO rows (prompt, chosen, rejected) or KTO rows (prompt, completion, label) as chat

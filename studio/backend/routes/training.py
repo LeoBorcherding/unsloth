@@ -2544,6 +2544,14 @@ def _validate_grpo_request(request: TrainingStartRequest) -> None:
             f"{group}) must be a multiple of grpo.num_generations ({settings.num_generations}), so every step holds "
             "whole groups of completions."
         )
+    if settings.format_warmup:
+        from core.training.grpo_warmup import warmup_completion_length
+        try:
+            settings.max_completion_length = warmup_completion_length(
+                request.max_seq_length, settings.max_completion_length, settings.max_prompt_length
+            )
+        except _grpo.GRPOConfigError as exc:
+            raise _grpo_refusal(str(exc)) from None
     if settings.max_completion_length >= request.max_seq_length:
         raise _grpo_refusal(
             f"grpo.max_completion_length ({settings.max_completion_length}) leaves no room for the prompt in "

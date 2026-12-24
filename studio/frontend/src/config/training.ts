@@ -242,8 +242,13 @@ export interface GrpoConfig {
   useVllm: boolean;
   vllmGpuMemoryUtilization: number | null;
   importanceSamplingCorrection: boolean | null;
+  /** A short SFT pass teaching the <think>/<answer> tags before GRPO, for base models. */
+  formatWarmup: boolean;
   rewards: GrpoReward[];
 }
+
+/** The backend refuses the format warm-up below this context length. */
+export const GRPO_FORMAT_WARMUP_MIN_CONTEXT = 2048;
 
 export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
   promptColumn: "",
@@ -257,6 +262,7 @@ export const DEFAULT_GRPO_CONFIG: GrpoConfig = {
   useVllm: false,
   vllmGpuMemoryUtilization: null,
   importanceSamplingCorrection: null,
+  formatWarmup: false,
   rewards: [
     { type: "numeric_match", weight: 2 },
     { type: "xml_format", weight: 0.5 },
