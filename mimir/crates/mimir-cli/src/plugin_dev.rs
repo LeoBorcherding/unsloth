@@ -243,3 +243,34 @@ fn slug(name: &str) -> String {
         slug
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn new_projects_carry_no_template_license_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("my-plugin");
+        super::new_project(&directory, None).unwrap();
+        for file in [
+            "Cargo.toml",
+            "mimir-plugin.toml",
+            "src/lib.rs",
+            "README.md",
+            ".gitignore",
+        ] {
+            let text = std::fs::read_to_string(directory.join(file)).unwrap();
+            for mark in ["SPDX", "Copyright", "Unsloth", "AGPL"] {
+                assert!(!text.contains(mark), "{file} carries {mark}:\n{text}");
+            }
+        }
+        let lib = std::fs::read_to_string(directory.join("src/lib.rs")).unwrap();
+        assert!(lib.starts_with("use mimir_plugin_sdk::"), "{lib}");
+        let cargo: toml::Table =
+            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
+                .unwrap();
+        assert_eq!(cargo["package"]["name"].as_str(), Some("my-plugin"));
+        let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
+        assert!(manifest.starts_with("manifest_version = 1"), "{manifest}");
+        assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");
+    }
+}

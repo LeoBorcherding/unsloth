@@ -353,3 +353,109 @@ async fn removal_confirmation_rejects_changed_hook_and_trust_revocation() {
     );
     assert!(path.exists());
 }
+
+fn launched(agent: &std::path::Path, project: &std::path::Path) -> Arc<SessionController> {
+    let store = crate::config::ConfigStore::from_agent_dir(agent);
+    let (mut config, _) = crate::session::SessionConfig::for_cwd_with_launch_options(
+        &store,
+        project,
+        None,
+        crate::trust::ProjectTrustInteraction::Headless,
+    );
+    config.dir = agent.join("sessions");
+    let runtime = crate::runtime::RuntimeHost::new(store, crate::runtime::SessionFrontend::Tui);
+    let host = crate::runtime::SessionHost::for_test(config);
+    Arc::new(SessionController::new(
+        runtime,
+        host,
+        Arc::new(std::sync::Mutex::new(
+            tokio_util::sync::CancellationToken::new(),
+        )),
+    ))
+}
+
+fn write_turn_hook(project: &std::path::Path, marker: &std::path::Path) {
+    let command = if cfg!(windows) {
+        format!("echo ran> {}", marker.display())
+    } else {
+        format!("echo ran > '{}'", marker.display())
+    };
+    let path = project.join(".mimir/hooks.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::json!({"hooks": {"turn_start": [{"name": "added", "command": command}]}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+/// Applies extensions and starts a turn; returns the outcome, the applied
+/// hook count and whether the hook ran.
+async fn apply_and_start_turn(
+    controller: &SessionController,
+    marker: &std::path::Path,
+) -> (String, usize, bool) {
+    let outcome = format!("{:?}", controller.apply_extensions().await);
+    let guard = controller.host.lock().await;
+    let host = guard.as_ref().unwrap();
+    let applied = host.configured_hooks_snapshot().await.applied.len();
+    mimir_agent::SessionEventEmitter::activity(
+        host.observation_broker.clone(),
+        host.session_config.id.clone(),
+        "trust".into(),
+    )
+    .emit(mimir_agent::SessionEvent::Turn(
+        mimir_agent::TurnEvent::Started { turn: 1 },
+    ));
+    drop(guard);
+    for _ in 0..30 {
+        if marker.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    (outcome, applied, marker.exists())
+}
+
+#[tokio::test]
+async fn hooks_added_to_a_folder_trusted_only_for_being_empty_are_skipped() {
+    let temp = tempfile::tempdir().unwrap();
+    let (agent, project) = (temp.path().join("agent"), temp.path().join("project"));
+    std::fs::create_dir_all(&project).unwrap();
+    let controller = launched(&agent, &project);
+    assert!(controller.configuration().settings.project_trusted);
+
+    let marker = temp.path().join("ran");
+    write_turn_hook(&project, &marker);
+    let (outcome, applied, ran) = apply_and_start_turn(&controller, &marker).await;
+    assert_eq!(applied, 0, "{outcome}");
+    assert!(!ran, "the added project hook ran");
+    assert!(
+        outcome.contains("because the project is not trusted"),
+        "{outcome}"
+    );
+
+    // A fresh launch of the same folder resolves untrusted, as before.
+    let fresh = launched(&agent, &project);
+    assert!(!fresh.configuration().settings.project_trusted);
+    let (_, applied, ran) = apply_and_start_turn(&fresh, &marker).await;
+    assert_eq!((applied, ran), (0, false));
+}
+
+#[tokio::test]
+async fn hooks_added_to_an_explicitly_trusted_empty_folder_still_load() {
+    let temp = tempfile::tempdir().unwrap();
+    let (agent, project) = (temp.path().join("agent"), temp.path().join("project"));
+    std::fs::create_dir_all(&project).unwrap();
+    crate::trust::ProjectTrustStore::new(&agent)
+        .set(&project, true)
+        .unwrap();
+    let controller = launched(&agent, &project);
+
+    let marker = temp.path().join("ran");
+    write_turn_hook(&project, &marker);
+    let (outcome, applied, ran) = apply_and_start_turn(&controller, &marker).await;
+    assert_eq!(applied, 1, "{outcome}");
+    assert!(ran, "the trusted project hook did not run");
+}
