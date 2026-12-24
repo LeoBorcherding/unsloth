@@ -31,6 +31,7 @@ export interface TrainedLoraRow {
   source?: "training" | "exported";
   exportType?: "lora" | "merged" | "gguf";
   ggufAdapter?: string | null;
+  sourceCheckpoint?: string | null;
   updatedAt?: number;
 }
 
@@ -65,6 +66,19 @@ function knownBase(base: string | null | undefined): string | null {
   return base && base !== "Unknown base model" ? base : null;
 }
 
+const PROJECT_MARKER = "__project-";
+
+/** "unsloth_Qwen3-0.6B__project-my-run" -> "my-run": the project name, as the run was started. */
+export function trainedRunLabel(name: string): string {
+  let at = name.lastIndexOf(PROJECT_MARKER);
+  // The run folder escapes a marker inside the model name as "__project--".
+  while (at >= 0 && name.startsWith(`${PROJECT_MARKER}-`, at)) {
+    at = at > 0 ? name.lastIndexOf(PROJECT_MARKER, at - 1) : -1;
+  }
+  const project = at >= 0 ? name.slice(at + PROJECT_MARKER.length) : "";
+  return project || name;
+}
+
 /** Every adapter Run settings can offer for MODEL_KEY: best fit first, then newest. */
 export function loraOptions(
   trained: readonly TrainedLoraRow[],
@@ -73,7 +87,14 @@ export function loraOptions(
 ): LoraOption[] {
   const seen = new Set<string>();
   const options: LoraOption[] = [];
+  // A run already exported to an adapter GGUF is offered through that export.
+  const exportedRuns = new Set(
+    trained.filter((row) => row.ggufAdapter && row.sourceCheckpoint).map((row) => row.sourceCheckpoint),
+  );
   for (const row of trained) {
+    if (!row.ggufAdapter && exportedRuns.has(row.id)) {
+      continue;
+    }
     // Merged and full exports are whole models, not adapters. An exported LoRA with no GGUF beside it
     // can't be converted from the Export page (it lists training outputs); its training run is listed instead.
     if (!row.ggufAdapter && (row.exportType !== "lora" || row.source !== "training")) {
@@ -88,7 +109,7 @@ export function loraOptions(
     options.push({
       key,
       path: row.ggufAdapter ?? null,
-      name: row.name,
+      name: row.source === "training" ? trainedRunLabel(row.name) : row.name,
       file: row.ggufAdapter ? loraAdapterLabel(row.ggufAdapter) : null,
       source: "trained",
       baseModel,

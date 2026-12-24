@@ -207,7 +207,10 @@ function OptionRow({ option, onPick }: { option: LoraOption; onPick: (path: stri
           {trailing}
         </button>
       ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-ui-13">
+        <div
+          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-ui-13"
+          title={option.exportRun ?? undefined}
+        >
           <span className="min-w-0 flex-1 truncate text-muted-foreground">{option.name}</span>
           {trailing}
         </div>
