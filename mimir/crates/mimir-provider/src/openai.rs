@@ -52,7 +52,7 @@ impl OpenAiChatCompletions {
                     .build()
                     .expect("native Studio HTTP client")
             } else {
-                reqwest::Client::new()
+                crate::provider_http::client_for(&resolved.base_url)
             },
         }
     }

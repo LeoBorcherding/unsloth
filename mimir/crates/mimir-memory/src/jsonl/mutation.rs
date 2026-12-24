@@ -48,11 +48,23 @@ impl JsonlSessionStore {
     }
 
     pub(super) async fn append_rollback_point(&self, session_id: &str) -> Result<(bool, u64)> {
-        let metadata = self.session_metadata(session_id).await?;
-        Ok((
-            metadata.is_some(),
-            metadata.map_or(0, |metadata| metadata.len()),
-        ))
+        let Some(metadata) = self.session_metadata(session_id).await? else {
+            return Ok((false, 0));
+        };
+        if metadata.len() == 0 {
+            return Ok((true, 0));
+        }
+        let root = self
+            .root(true)?
+            .ok_or_else(|| MimirError::Config("Session root could not be created".to_string()))?;
+        let name = Self::session_file_name(session_id)?;
+        let len = metadata.len();
+        let repaired = tokio::task::spawn_blocking(move || finish_torn_tail(&root, &name, len))
+            .await
+            .map_err(|error| {
+                MimirError::Config(format!("Session append task failed: {error}"))
+            })??;
+        Ok((true, repaired))
     }
 
     pub(super) async fn rollback_append(
@@ -201,4 +213,54 @@ impl JsonlSessionStore {
         }
         Ok(())
     }
+}
+
+/// A crash mid-append leaves the last line without its newline, and the next
+/// append would fuse onto it. End a whole entry with its newline, or cut a torn
+/// one off; readers already skip it. Returns the file's new length.
+fn finish_torn_tail(root: &ContainedDir, name: &str, len: u64) -> std::io::Result<u64> {
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+
+    const CHUNK: u64 = 64 * 1024;
+    let mut file = root.open_read(name)?;
+    let mut tail = Vec::new();
+    let mut start = len;
+    let line_start = loop {
+        let next = start.saturating_sub(CHUNK);
+        let mut chunk = vec![0; usize::try_from(start - next).unwrap_or(0)];
+        file.seek(SeekFrom::Start(next))?;
+        file.read_exact(&mut chunk)?;
+        if start == len && chunk.last() == Some(&b'\n') {
+            return Ok(len);
+        }
+        chunk.extend_from_slice(&tail);
+        tail = chunk;
+        start = next;
+        if let Some(index) = tail.iter().rposition(|byte| *byte == b'\n') {
+            break start + u64::try_from(index).unwrap_or(0) + 1;
+        }
+        if start == 0 {
+            break 0;
+        }
+    };
+    let torn = &tail[usize::try_from(line_start - start).unwrap_or(0)..];
+    if serde_json::from_slice::<serde_json::Value>(torn).is_ok() {
+        let mut file = root.open_append(name)?;
+        file.write_all(b"\n")?;
+        file.sync_data()?;
+        return Ok(len + 1);
+    }
+    if line_start == 0 {
+        // A torn header leaves nothing to keep; the session reports it as invalid.
+        return Ok(len);
+    }
+    tracing::warn!(
+        file = name,
+        bytes = len - line_start,
+        "cutting a torn last line off a session transcript"
+    );
+    let file = root.open_write(name)?;
+    file.set_len(line_start)?;
+    file.sync_data()?;
+    Ok(line_start)
 }

@@ -100,6 +100,9 @@ pub struct MimirSettings {
     pub web_search_provider: WebSearchProvider,
     /// Whether agents see `web_search` and `fetch_url`; off by default.
     pub web_tools: bool,
+    /// Whether shell commands and file writes and edits wait for the person's
+    /// approval; off by default.
+    pub approve_changes: bool,
     pub(crate) subagents: SubagentSettings,
 
     pub theme_name: String,
@@ -117,6 +120,7 @@ impl Default for MimirSettings {
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
             web_tools: false,
+            approve_changes: false,
             subagents: SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),

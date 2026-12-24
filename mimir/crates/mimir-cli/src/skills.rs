@@ -89,8 +89,9 @@ impl NativePromptContext {
 
     pub(crate) fn refresh(&mut self, store: &ConfigStore, session: &SessionConfig) -> Vec<String> {
         self.refresh_guideline(crate::agent::guideline_context(&session.cwd));
-        self.refresh_skills(&session.cwd, session.project_trusted);
-        self.refresh_policy(store, &session.cwd, session.project_trusted)
+        let trusted = session.project_trusted_now();
+        self.refresh_skills(&session.cwd, trusted);
+        self.refresh_policy(store, &session.cwd, trusted)
     }
 
     /// Apply only selection policy at the caller's quiescent configuration boundary.

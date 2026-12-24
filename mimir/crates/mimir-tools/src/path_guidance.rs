@@ -19,6 +19,23 @@ pub(crate) const SEARCH_PATH_DESCRIPTION: &str = "File or directory to search (d
 pub(crate) const DIRECTORY_PATH_DESCRIPTION: &str =
     "Directory to search (default the workspace), without wildcards.";
 
+/// Resolves a requested path, refusing one that leaves the working directory.
+pub(crate) fn contained_path(
+    requested: &str,
+    field_name: &str,
+    ctx: &ToolContext,
+) -> Result<PathBuf, String> {
+    let resolved = crate::tool_primitives::fs::resolve_path(requested, &ctx.working_dir);
+    if crate::tool_primitives::fs::is_contained(&resolved, &ctx.working_dir) {
+        return Ok(resolved);
+    }
+    Err(format!(
+        "Path is outside the working directory: {}\nRequested {field_name}: {requested}\nWorking directory: {}\nFile tools only reach files inside the working directory, including through symlinks and junctions.",
+        resolved.display(),
+        ctx.working_dir.display()
+    ))
+}
+
 pub(crate) async fn missing_path_error(
     label: &str,
     field_name: &str,
@@ -220,4 +237,198 @@ fn levenshtein(left: &str, right: &str) -> usize {
     }
 
     costs[right_chars.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Tool as _;
+    use serde_json::json;
+    use std::path::PathBuf;
+
+    struct Layout {
+        _temp: tempfile::TempDir,
+        project: PathBuf,
+        outside: PathBuf,
+        ctx: crate::ToolContext,
+    }
+
+    fn layout() -> Layout {
+        let temp = tempfile::tempdir().unwrap();
+        let project = temp.path().join("project");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), "outside secret\n").unwrap();
+        let ctx = crate::test_support::tool_context(project.clone());
+        ctx.extensions
+            .insert(crate::view_image::ImageInputSupport::new(true));
+        Layout {
+            _temp: temp,
+            project,
+            outside,
+            ctx,
+        }
+    }
+
+    fn assert_refused(result: &crate::ToolResult, label: &str) {
+        assert!(result.is_error, "{label}: {}", result.content);
+        assert!(
+            result.content.contains("outside the working directory"),
+            "{label}: {}",
+            result.content
+        );
+        assert!(!result.content.contains("outside secret"), "{label}");
+    }
+
+    /// Paths that all lead to `outside/<name>`.
+    fn escapes(layout: &Layout, name: &str) -> Vec<(String, PathBuf)> {
+        let target = layout.outside.join(name);
+        let mut paths = vec![
+            format!("../outside/{name}"),
+            format!("sub/../../outside/{name}"),
+            target.to_string_lossy().into_owned(),
+        ];
+        if cfg!(windows) {
+            paths.push(format!("..\\outside\\{name}"));
+            paths.push(target.to_string_lossy().replace('\\', "/"));
+            paths.push(format!("\\\\?\\{}", target.display()));
+        }
+        let link = layout.project.join("link");
+        #[cfg(unix)]
+        let linked = link.exists() || std::os::unix::fs::symlink(&layout.outside, &link).is_ok();
+        // Windows symlinks need Developer Mode or an elevated shell.
+        #[cfg(windows)]
+        let linked =
+            link.exists() || std::os::windows::fs::symlink_dir(&layout.outside, &link).is_ok();
+        if linked {
+            paths.push(format!("link/{name}"));
+        }
+        #[cfg(windows)]
+        {
+            let junction = layout.project.join("junction");
+            let made = junction.exists()
+                || std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&junction)
+                    .arg(&layout.outside)
+                    .output()
+                    .is_ok_and(|output| output.status.success());
+            assert!(made, "mklink /J needs no privilege");
+            paths.push(format!("junction\\{name}"));
+        }
+        paths
+            .into_iter()
+            .map(|path| (path, target.clone()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn file_tools_refuse_paths_outside_the_working_directory() {
+        let layout = layout();
+        for (path, target) in escapes(&layout, "escaped.txt") {
+            let result = crate::file_write::WriteFileTool
+                .execute(json!({"path": path, "content": "escaped"}), &layout.ctx)
+                .await;
+            assert_refused(&result, &format!("write_file {path}"));
+            assert!(
+                !target.exists(),
+                "write_file {path} wrote {}",
+                target.display()
+            );
+        }
+        for (path, target) in escapes(&layout, "secret.txt") {
+            let read = crate::file_read::ReadFileTool
+                .execute(json!({"paths": [path]}), &layout.ctx)
+                .await;
+            assert_refused(&read, &format!("read_file {path}"));
+            let edit = crate::file_edit::EditFileTool
+                .execute(
+                    json!({"path": path, "old_string": "outside secret", "new_string": "edited"}),
+                    &layout.ctx,
+                )
+                .await;
+            assert_refused(&edit, &format!("edit_file {path}"));
+            assert_eq!(
+                std::fs::read_to_string(&target).unwrap(),
+                "outside secret\n"
+            );
+            let image = crate::view_image::ViewImageTool
+                .execute(json!({"path": path}), &layout.ctx)
+                .await;
+            assert_refused(&image, &format!("view_image {path}"));
+        }
+        let outside = layout.outside.to_string_lossy().into_owned();
+        for path in ["..", "../outside", outside.as_str()] {
+            let grep = crate::grep_tool::GrepTool
+                .execute(json!({"pattern": "secret", "path": path}), &layout.ctx)
+                .await;
+            assert_refused(&grep, &format!("grep {path}"));
+            let glob = crate::glob_tool::GlobTool
+                .execute(json!({"pattern": "*.txt", "path": path}), &layout.ctx)
+                .await;
+            assert_refused(&glob, &format!("glob {path}"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dangling_link_cannot_create_its_target_outside() {
+        let layout = layout();
+        let target = layout.outside.join("created.txt");
+        std::os::unix::fs::symlink(&target, layout.project.join("dangling.txt")).unwrap();
+        let result = crate::file_write::WriteFileTool
+            .execute(
+                json!({"path": "dangling.txt", "content": "escaped"}),
+                &layout.ctx,
+            )
+            .await;
+        assert_refused(&result, "dangling link");
+        assert!(!target.exists());
+    }
+
+    #[tokio::test]
+    async fn file_tools_keep_working_inside_the_working_directory() {
+        let layout = layout();
+        let write = |path: String, content: &'static str| {
+            let ctx = layout.ctx.clone();
+            async move {
+                crate::file_write::WriteFileTool
+                    .execute(json!({"path": path, "content": content}), &ctx)
+                    .await
+            }
+        };
+        let nested = write("src/deep/new.txt".into(), "nested\n").await;
+        assert!(!nested.is_error, "{}", nested.content);
+        let absolute = layout.project.join("absolute.txt");
+        let result = write(absolute.to_string_lossy().into_owned(), "absolute\n").await;
+        assert!(!result.is_error, "{}", result.content);
+        let back_in = write("../project/back_in.txt".into(), "back in\n").await;
+        assert!(!back_in.is_error, "{}", back_in.content);
+        assert_eq!(
+            std::fs::read_to_string(layout.project.join("src/deep/new.txt")).unwrap(),
+            "nested\n"
+        );
+        assert_eq!(std::fs::read_to_string(&absolute).unwrap(), "absolute\n");
+        assert!(layout.project.join("back_in.txt").exists());
+
+        let read = crate::file_read::ReadFileTool
+            .execute(
+                json!({"paths": ["src/deep/new.txt", absolute.to_string_lossy()]}),
+                &layout.ctx,
+            )
+            .await;
+        assert!(!read.is_error, "{}", read.content);
+        let edit = crate::file_edit::EditFileTool
+            .execute(
+                json!({"path": "src/deep/new.txt", "old_string": "nested", "new_string": "edited"}),
+                &layout.ctx,
+            )
+            .await;
+        assert!(!edit.is_error, "{}", edit.content);
+        let glob = crate::glob_tool::GlobTool
+            .execute(json!({"pattern": "**/*.txt"}), &layout.ctx)
+            .await;
+        assert!(glob.content.contains("new.txt"), "{}", glob.content);
+        assert!(!layout.outside.join("new.txt").exists());
+    }
 }

@@ -746,3 +746,75 @@ async fn hard_linked_jsonl_and_lock_targets_are_never_used_or_mutated() {
     assert_eq!(std::fs::read(&external_lock).unwrap(), b"external-lock");
     assert!(!memory.session_path("session-b").exists());
 }
+#[tokio::test]
+async fn a_torn_last_line_drops_only_that_line_and_appends_after_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let raw = jsonl_lines([
+        json!({
+            "type": "session",
+            "version": TREE_SESSION_VERSION,
+            "id": "torn",
+            "timestamp": "2026-06-02T08:23:48.917Z",
+            "cwd": "/workspace/app"
+        }),
+        canonical_message("root", None, "first"),
+        canonical_message("second", Some("root"), "second"),
+    ]);
+    let cut = canonical_message("third", Some("second"), "a reply cut off mid-write").to_string();
+    let path = temp.path().join("torn.jsonl");
+    let torn = &cut[..cut.len() / 2];
+    tokio::fs::write(&path, format!("{raw}{torn}"))
+        .await
+        .unwrap();
+
+    let memory = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app");
+    let listing = memory.sessions(CancellationToken::new()).await.unwrap();
+    assert!(listing.diagnostics.is_empty(), "{:?}", listing.diagnostics);
+    assert_eq!(listing.sessions.len(), 1);
+    assert_eq!(listing.sessions[0].id, "torn");
+    let projection = memory
+        .project_session("torn", SessionLeafTarget::Default)
+        .await
+        .expect("the whole entries before the torn line still load");
+    assert_eq!(projection.model_messages.len(), 2);
+
+    write_test_message_entry(&memory, "torn", Message::user("after the crash"), None)
+        .await
+        .unwrap();
+    let bytes = tokio::fs::read_to_string(&path).await.unwrap();
+    assert!(
+        bytes.starts_with(&raw),
+        "earlier lines are kept byte for byte"
+    );
+    assert!(!bytes.contains(torn), "the torn line is gone");
+    let reopened = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .project_session("torn", SessionLeafTarget::Default)
+        .await
+        .expect("the appended entry starts on its own line");
+    assert_eq!(reopened.model_messages.len(), 3);
+}
+#[tokio::test]
+async fn a_malformed_line_before_the_end_still_rejects_the_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let header = json!({
+        "type": "session",
+        "version": TREE_SESSION_VERSION,
+        "id": "middle",
+        "timestamp": "2026-06-02T08:23:48.917Z",
+        "cwd": "/workspace/app"
+    });
+    let raw = format!(
+        "{header}\n{{\"type\":\"message\",\"id\":\"x\n{}\n",
+        canonical_message("root", None, "first")
+    );
+    assert!(parse_tree(&raw).is_err());
+    tokio::fs::write(temp.path().join("middle.jsonl"), raw)
+        .await
+        .unwrap();
+    let listing = JsonlSessionStore::with_cwd(temp.path(), "/workspace/app")
+        .sessions(CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(listing.sessions.is_empty());
+    assert_eq!(listing.diagnostics.len(), 1);
+}

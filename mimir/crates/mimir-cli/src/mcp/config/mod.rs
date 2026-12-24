@@ -82,6 +82,14 @@ pub(super) struct ConfigSource {
     pub(super) agent_dir: PathBuf,
     pub(super) cwd: PathBuf,
     pub(super) project_trusted: bool,
+    /// See `SessionConfig::project_trust_fallback`.
+    pub(super) project_trust_fallback: Option<bool>,
+}
+
+impl ConfigSource {
+    pub(super) fn project_trusted_now(&self) -> bool {
+        crate::trust::trusted_now(&self.cwd, self.project_trusted, self.project_trust_fallback)
+    }
 }
 
 pub(super) struct LoadedConfig {
@@ -90,6 +98,6 @@ pub(super) struct LoadedConfig {
 }
 
 pub(super) fn load(source: &ConfigSource) -> LoadedConfig {
-    crate::mcp::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted)
+    crate::mcp::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted_now())
         .into_loaded()
 }

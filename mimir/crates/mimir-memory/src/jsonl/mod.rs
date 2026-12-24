@@ -1575,7 +1575,12 @@ fn scan_session_summary_file(
         }
         metrics::JSONL_SUMMARY_BYTES.add(line.len());
         line_number += 1;
-        parser.push_line(line_number, &line)?;
+        // Only the last line can lack its newline: a crash mid-append tore it.
+        if !line.ends_with('\n') && parser.header.is_some() && crate::session_tree::is_torn(&line) {
+            tracing::warn!(line_number, "skipping a torn last session transcript line");
+        } else {
+            parser.push_line(line_number, &line)?;
+        }
         line.clear();
     }
     let (header, entries, active_leaf, generation, totals) = parser.finish()?;
@@ -2148,17 +2153,23 @@ async fn hydrate_summary_entries(
         use std::io::BufRead as _;
         let mut entries = Vec::with_capacity(needed_ids.len());
         let mut seen = HashSet::with_capacity(needed_ids.len());
-        for (index, line) in std::io::BufReader::new(file).lines().enumerate() {
+        let mut lines = std::io::BufReader::new(file).lines().enumerate().peekable();
+        while let Some((index, line)) = lines.next() {
             let line_number = index + 1;
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
-            let envelope: SessionEntryEnvelope<'_> = serde_json::from_str(&line).map_err(|source| {
-            MimirError::Config(format!(
-                "Session transcript line {line_number} has an invalid entry envelope: {source}"
-            ))
-        })?;
+            let envelope: SessionEntryEnvelope<'_> = match serde_json::from_str(&line) {
+                Ok(envelope) => envelope,
+                // The summary scan already skipped a torn last line.
+                Err(_) if lines.peek().is_none() && crate::session_tree::is_torn(&line) => break,
+                Err(source) => {
+                    return Err(MimirError::Config(format!(
+                        "Session transcript line {line_number} has an invalid entry envelope: {source}"
+                    )));
+                }
+            };
             if envelope.entry_type == "session" {
                 continue;
             }

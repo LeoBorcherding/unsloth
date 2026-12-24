@@ -133,7 +133,7 @@ impl SessionController {
         use crate::{extensions::SkillSnapshot, runtime::PluginSelectionPlan};
         use mimir_plugin::{CatalogScan, PluginLifetime};
 
-        let trusted = self.configuration().settings.project_trusted;
+        let trusted = self.configuration().settings.project_trusted_now();
         let store = self.runtime.config_store();
         let catalog = CatalogScan::scan(&store.agent_dir().join("plugins"));
         // Never wait behind a model/configuration operation just to open a view.
@@ -189,7 +189,7 @@ impl SessionController {
         entry: &ExtensionEntry,
         scope: ExtensionScope,
     ) -> Result<ExtensionEdit, String> {
-        let trusted = self.configuration().settings.project_trusted;
+        let trusted = self.configuration().settings.project_trusted_now();
         ExtensionEdit::existing(
             &entry.target,
             selected_scope(scope, entry),
@@ -204,7 +204,7 @@ impl SessionController {
         tab: ExtensionTab,
         scope: ExtensionScope,
     ) -> Result<ExtensionEdit, String> {
-        let trusted = self.configuration().settings.project_trusted;
+        let trusted = self.configuration().settings.project_trusted_now();
         ExtensionEdit::new(tab, scope, self.runtime.config_store(), &self.cwd, trusted)
     }
 
@@ -221,7 +221,7 @@ impl SessionController {
         edit.save(
             &self.runtime,
             &self.cwd,
-            self.configuration().settings.project_trusted,
+            self.configuration().settings.project_trusted_now(),
             &text,
         )
         .await?;
@@ -243,7 +243,7 @@ impl SessionController {
             selected_scope(scope, &entry),
             self.runtime.config_store(),
             &self.cwd,
-            self.configuration().settings.project_trusted,
+            self.configuration().settings.project_trusted_now(),
             !entry.enabled,
         )?;
         Ok(ExtensionOutcome::Saved { removed: false })
@@ -278,7 +278,10 @@ impl SessionController {
                     &self.runtime.config_store().agent_dir().join("plugins"),
                 )?;
         } else {
-            edit.remove(self.configuration().settings.project_trusted, &self.cwd)?;
+            edit.remove(
+                self.configuration().settings.project_trusted_now(),
+                &self.cwd,
+            )?;
         }
         Ok(ExtensionOutcome::Saved { removed: true })
     }

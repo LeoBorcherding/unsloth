@@ -5,6 +5,7 @@
 """Distribution invariants for the standalone plugin template."""
 import tomllib
 import unittest
+from unittest import mock
 
 import verify_sdk
 
@@ -30,6 +31,13 @@ class SdkDistributionTests(unittest.TestCase):
         self.assertEqual(manifest["lifetime"], "runtime")
         self.assertEqual(manifest["frontends"], ["headless"])
 
+    def test_a_missing_wasm_tools_is_named_before_any_build(self):
+        with mock.patch.object(verify_sdk.shutil, "which", return_value=None):
+            message = verify_sdk.missing_tools()
+        self.assertIn("wasm-tools is not on PATH", message)
+        self.assertIn("external_frontend_cli", message)
+        with mock.patch.object(verify_sdk.shutil, "which", return_value="/bin/wasm-tools"):
+            self.assertIsNone(verify_sdk.missing_tools())
 
 
 if __name__ == "__main__":

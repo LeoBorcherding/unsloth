@@ -169,6 +169,11 @@ def test_manifest_prunes_match_exclude_package_data():
     ), "src-tauri/icons is read from site-packages by install.sh; do not prune it"
 
 
+def test_manifest_prunes_the_mimir_workspace():
+    manifest = (REPO_ROOT / "MANIFEST.in").read_text(encoding = "utf-8")
+    assert "prune mimir\n" in manifest, "MANIFEST.in must prune the mimir workspace"
+
+
 def test_backend_runtime_still_ships():
     shipped = set(_wheel_payload())
     for path in ("studio/backend/main.py", "studio/backend/hub/__init__.py"):

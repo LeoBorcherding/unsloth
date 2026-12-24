@@ -67,7 +67,7 @@ impl McpRuntime {
 
     pub(crate) fn management_snapshot(&self) -> Result<McpManagementSnapshot, String> {
         let inventory = self.inner.source.as_ref().map(|source| {
-            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted)
+            config::inventory::load(&source.agent_dir, &source.cwd, source.project_trusted_now())
         });
         self.management_snapshot_for(inventory.as_ref())
     }

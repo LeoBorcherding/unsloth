@@ -120,9 +120,13 @@ impl SessionController {
                 )
             })?;
         let (loaded, warnings) = if let Some(snapshot) = snapshot {
-            store.load_settings_with_snapshot(&self.cwd, next.settings.project_trusted, &snapshot)
+            store.load_settings_with_snapshot(
+                &self.cwd,
+                next.settings.project_trusted_now(),
+                &snapshot,
+            )
         } else {
-            store.load_settings_with_project(&self.cwd, next.settings.project_trusted)
+            store.load_settings_with_project(&self.cwd, next.settings.project_trusted_now())
         };
         if !warnings.is_empty() {
             return Err(SessionError::Failed(

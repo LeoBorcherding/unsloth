@@ -27,7 +27,7 @@ impl CatalogRoots {
     pub(crate) fn for_session(session: &SessionConfig) -> Self {
         let user_agents_dir = session.agent_dir.join("agents");
         let project_agents_dir = session
-            .project_trusted
+            .project_trusted_now()
             .then(|| ProjectResource::CustomAgents.path(&session.cwd));
         Self {
             user_agents_dir,

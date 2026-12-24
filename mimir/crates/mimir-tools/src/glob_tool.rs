@@ -87,7 +87,13 @@ impl Tool for GlobTool {
         let limit = input.limit.unwrap_or(200).max(1);
         let case_sensitive = input.case_sensitive.unwrap_or(false);
         let requested_path = input.path.as_deref().unwrap_or(".");
-        let base_dir = crate::tool_primitives::fs::resolve_path(requested_path, &ctx.working_dir);
+        let base_dir = match crate::path_guidance::contained_path(requested_path, "path", ctx) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolResult::error(message)
+                    .with_retry_policy(crate::ToolRetryPolicy::Refused);
+            }
+        };
         match tokio::fs::metadata(&base_dir).await {
             Ok(metadata) if metadata.is_dir() => {}
             Ok(_) => {

@@ -186,7 +186,7 @@ impl App {
             .config_store()
             .load_settings_with_snapshot(
                 &self.session.config.cwd,
-                self.session.config.project_trusted,
+                self.session.config.project_trusted_now(),
                 &snapshot,
             );
         self.session.config.apply_settings(settings);
@@ -494,7 +494,7 @@ impl App {
     fn reload_model_config(&mut self) -> Vec<String> {
         let (settings, mut warnings) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
-            self.session.config.project_trusted,
+            self.session.config.project_trusted_now(),
         );
         self.session.config.apply_settings(settings);
         let (auth, auth_warnings) = self.config_store.config_store().load_auth();
@@ -539,7 +539,7 @@ impl App {
     }
 
     fn project_controls_visibility(&self) -> bool {
-        self.session.config.project_trusted
+        self.session.config.project_trusted_now()
             && crate::config::project_overrides_hidden_models(&self.session.config.cwd)
     }
 
@@ -825,7 +825,7 @@ impl App {
         }
         let (settings, warnings) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
-            self.session.config.project_trusted,
+            self.session.config.project_trusted_now(),
         );
         self.session.config.hidden_models = settings.hidden_models;
         let hidden_models = self.session.config.hidden_models.clone();

@@ -12,6 +12,7 @@ import shutil
 import queue
 import threading
 import subprocess
+import sys
 import tarfile
 import tomllib
 
@@ -23,6 +24,16 @@ WORK = Path(os.environ.get("MIMIR_SDK_VERIFY_DIR", TARGET / "sdk-verification"))
 SDK_VERSION = tomllib.loads(
     (ROOT / "crates/mimir-plugin-sdk/Cargo.toml").read_text()
 )["package"]["version"]
+
+
+def missing_tools() -> str | None:
+    """Why this script, and the mimir-cli external_frontend_cli tests that run it, cannot start."""
+    if shutil.which("wasm-tools"):
+        return None
+    return (
+        "wasm-tools is not on PATH; install it with `cargo install wasm-tools --locked`. "
+        "tools/quality/verify_sdk.py and the mimir-cli external_frontend_cli tests need it."
+    )
 
 
 def run(command, *, cwd=ROOT, env=None, capture=False):
@@ -169,6 +180,9 @@ def frontend_counter_smoke(cli: Path, cwd: Path, env: dict[str, str]) -> None:
 
 
 def main() -> int:
+    if (missing := missing_tools()) is not None:
+        print(missing, file=sys.stderr)
+        return 1
     # Fresh package payloads and isolated runtime state; Cargo's fingerprinted
     # build caches can be reused without masking missing distribution files.
     WORK.mkdir(parents=True, exist_ok=True)

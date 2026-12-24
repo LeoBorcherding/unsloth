@@ -141,6 +141,7 @@ pub(crate) fn load(agent_dir: &Path, cwd: &Path, project_trusted: bool) -> McpCo
         agent_dir: agent_dir.to_path_buf(),
         cwd: cwd.to_path_buf(),
         project_trusted,
+        project_trust_fallback: None,
     }))
 }
 

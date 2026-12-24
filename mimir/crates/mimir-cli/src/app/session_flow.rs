@@ -449,7 +449,7 @@ impl App {
     pub(super) fn reload_saved_connection_settings(&mut self) {
         let (settings, _) = self.config_store.config_store().load_settings_with_project(
             &self.session.config.cwd,
-            self.session.config.project_trusted,
+            self.session.config.project_trusted_now(),
         );
         self.session.config.apply_settings(settings);
     }

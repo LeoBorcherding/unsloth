@@ -139,7 +139,12 @@ impl Tool for EditFileTool {
         // Held from the read through the write, so no other tool of this
         // agent tree changes the file in between.
         let access = file_access::write_files(ctx).await;
-        let path = crate::tool_primitives::fs::resolve_path(&input.path, &ctx.working_dir);
+        let path = match crate::path_guidance::contained_path(&input.path, "path", ctx) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused);
+            }
+        };
         if !path.exists() {
             let message =
                 crate::path_guidance::missing_path_error("File", "path", &input.path, &path, ctx)

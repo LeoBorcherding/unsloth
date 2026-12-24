@@ -215,10 +215,15 @@ pub struct SessionConfig {
     pub default_project_trust: DefaultProjectTrust,
     pub web_search_provider: WebSearchProvider,
     pub web_tools: bool,
+    pub approve_changes: bool,
     pub(crate) subagents: crate::config::SubagentSettings,
 
     pub theme_name: String,
+    /// Trust resolved at launch; read it through [`Self::project_trusted_now`].
     pub project_trusted: bool,
+    /// Set when launch trusted the folder only because nothing in it needed
+    /// trust; resources added later get this instead.
+    pub(crate) project_trust_fallback: Option<bool>,
     pub trace: AgentTraceSettings,
 }
 
@@ -289,6 +294,12 @@ impl SessionConfig {
             ConfigStore::apply_project_settings(&cwd, &mut settings, &mut warnings);
         }
         config.project_trusted = project_trusted;
+        config.project_trust_fallback = crate::trust::unneeded_trust_fallback(
+            &cwd,
+            &trust_store,
+            settings.default_project_trust,
+            project_trust_override,
+        );
         config.apply_settings(settings);
         (config, warnings)
     }
@@ -315,10 +326,12 @@ impl SessionConfig {
             default_project_trust: DefaultProjectTrust::default(),
             web_search_provider: WebSearchProvider::default(),
             web_tools: false,
+            approve_changes: false,
             subagents: crate::config::SubagentSettings::default(),
 
             theme_name: crate::ui::theme::DEFAULT_THEME_NAME.to_string(),
             project_trusted: true,
+            project_trust_fallback: None,
             trace: AgentTraceSettings::from_env(),
         }
     }
@@ -353,6 +366,11 @@ impl SessionConfig {
             .join(format!("{}.trace.jsonl", self.id))
     }
 
+    /// Whether project resources may load now.
+    pub fn project_trusted_now(&self) -> bool {
+        crate::trust::trusted_now(&self.cwd, self.project_trusted, self.project_trust_fallback)
+    }
+
     pub(crate) fn load_settings(
         &self,
         store: &ConfigStore,
@@ -360,7 +378,7 @@ impl SessionConfig {
     ) -> (crate::config::MimirSettings, Vec<String>) {
         store.load_settings_with_catalog(
             &self.cwd,
-            self.project_trusted,
+            self.project_trusted_now(),
             snapshot,
             &self.summary_default,
         )
@@ -377,6 +395,7 @@ impl SessionConfig {
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
         self.web_tools = settings.web_tools;
+        self.approve_changes = settings.approve_changes;
         self.subagents = settings.subagents;
 
         self.theme_name = settings.theme_name;

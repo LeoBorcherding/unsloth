@@ -10,7 +10,6 @@ use crate::{
     ToolResult, ToolRetryPolicy, file_access,
     path_guidance::workspace_display,
     text::{LineEnding, split_file_text},
-    tool_primitives::fs as pfs,
 };
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -79,7 +78,12 @@ impl Tool for WriteFileTool {
         // Written after earlier calls of the batch finish, and never between
         // another tool's read and its rows.
         let access = file_access::write_files(ctx).await;
-        let path = pfs::resolve_path(&input.path, &ctx.working_dir);
+        let path = match crate::path_guidance::contained_path(&input.path, "path", ctx) {
+            Ok(path) => path,
+            Err(message) => {
+                return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused);
+            }
+        };
         let before = match tokio::fs::metadata(&path).await {
             Ok(metadata) if !metadata.is_file() => {
                 return ToolResult::error("write_file requires a regular text file; target is a directory or other non-regular file.")

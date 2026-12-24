@@ -21,7 +21,7 @@ impl SessionController {
         summary: &crate::session::SummaryDefault,
     ) -> Result<(), String> {
         let settings = self.configuration().settings;
-        if settings.project_trusted != trusted {
+        if settings.project_trusted_now() != trusted {
             return Err("requested project trust conflicts with the live session".into());
         }
         if *summary != crate::session::SummaryDefault::Inherit

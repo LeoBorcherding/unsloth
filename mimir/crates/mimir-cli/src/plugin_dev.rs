@@ -20,6 +20,7 @@ const TARGET: &str = "wasm32-wasip2";
 const TEMPLATE_CARGO: &str = include_str!("../../mimir-plugin-sdk/template/Cargo.toml");
 const TEMPLATE_MANIFEST: &str = include_str!("../../mimir-plugin-sdk/template/mimir-plugin.toml");
 const TEMPLATE_LIB: &str = include_str!("../../mimir-plugin-sdk/template/src/lib.rs");
+const LICENSE_HEADER: [&str; 3] = ["SPDX-License-Identifier", "Copyright", "Modified for"];
 
 pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
     if directory.exists() {
@@ -33,6 +34,9 @@ pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
         .ok_or_else(|| eyre!("cannot derive a plugin name from {}", directory.display()))?;
     let mut cargo: toml::Table = toml::from_str(TEMPLATE_CARGO)?;
     cargo["package"]["name"] = slug.clone().into();
+    if let Some(package) = cargo.get_mut("package").and_then(toml::Value::as_table_mut) {
+        package.remove("license");
+    }
     if let Some(sdk) = sdk {
         let sdk = sdk.canonicalize()?;
         let sdk_manifest: toml::Table =
@@ -58,14 +62,17 @@ pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
         ]));
     }
     let cargo = toml::to_string_pretty(&cargo)?;
-    let manifest = TEMPLATE_MANIFEST.replace(
+    let manifest = without_license_header(TEMPLATE_MANIFEST).replace(
         "id = \"example.counter\"",
         &format!("id = \"local.{slug}\"\nname = \"{slug}\""),
     );
     std::fs::create_dir_all(directory.join("src"))?;
     std::fs::write(directory.join("Cargo.toml"), cargo)?;
     std::fs::write(directory.join("mimir-plugin.toml"), manifest)?;
-    std::fs::write(directory.join("src/lib.rs"), TEMPLATE_LIB)?;
+    std::fs::write(
+        directory.join("src/lib.rs"),
+        without_license_header(TEMPLATE_LIB),
+    )?;
     std::fs::write(
         directory.join("README.md"),
         format!(
@@ -84,6 +91,19 @@ pub(crate) fn new_project(directory: &Path, sdk: Option<&Path>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The template's own license header; a generated project is the user's to license.
+fn without_license_header(template: &str) -> &str {
+    let mut rest = template;
+    while let Some((line, tail)) = rest.split_once('\n') {
+        let comment = line.trim_start_matches(['/', '#', ' ']);
+        if !LICENSE_HEADER.iter().any(|mark| comment.starts_with(mark)) {
+            break;
+        }
+        rest = tail;
+    }
+    rest.trim_start_matches(['\r', '\n'])
 }
 
 pub(crate) async fn dev(runtime: &RuntimeHost, directory: &Path, locked: bool) -> Result<()> {
@@ -241,5 +261,36 @@ fn slug(name: &str) -> String {
         format!("plugin-{slug}")
     } else {
         slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn new_projects_carry_no_template_license_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("my-plugin");
+        super::new_project(&directory, None).unwrap();
+        for file in [
+            "Cargo.toml",
+            "mimir-plugin.toml",
+            "src/lib.rs",
+            "README.md",
+            ".gitignore",
+        ] {
+            let text = std::fs::read_to_string(directory.join(file)).unwrap();
+            for mark in ["SPDX", "Copyright", "Unsloth", "AGPL"] {
+                assert!(!text.contains(mark), "{file} carries {mark}:\n{text}");
+            }
+        }
+        let lib = std::fs::read_to_string(directory.join("src/lib.rs")).unwrap();
+        assert!(lib.starts_with("use mimir_plugin_sdk::"), "{lib}");
+        let cargo: toml::Table =
+            toml::from_str(&std::fs::read_to_string(directory.join("Cargo.toml")).unwrap())
+                .unwrap();
+        assert_eq!(cargo["package"]["name"].as_str(), Some("my-plugin"));
+        let manifest = std::fs::read_to_string(directory.join("mimir-plugin.toml")).unwrap();
+        assert!(manifest.starts_with("manifest_version = 1"), "{manifest}");
+        assert!(manifest.contains("id = \"local.my-plugin\""), "{manifest}");
     }
 }

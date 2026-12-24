@@ -1184,6 +1184,14 @@ fn normalize_terminal_output(text: &str) -> String {
             continue;
         }
         if ch == '\r' {
+            // `\r\n` (Windows line end, also `\r\r\n`) is a newline; only a lone
+            // `\r` redraws the line.
+            while chars.peek() == Some(&'\r') {
+                let _ = chars.next();
+            }
+            if chars.peek() == Some(&'\n') {
+                continue;
+            }
             let line_start = output.rfind('\n').map_or(0, |index| index + 1);
             output.truncate(line_start);
             continue;
@@ -1921,6 +1929,28 @@ mod tests {
                 .expect("completed redraw read");
         assert_eq!(output, "new\n");
         assert_eq!(consumed, 8);
+    }
+
+    #[test]
+    fn crlf_is_a_newline_and_only_a_lone_cr_redraws() {
+        assert_eq!(normalize_terminal_output("hi\r\n"), "hi\n");
+        assert_eq!(
+            normalize_terminal_output("Ran 3 tests\r\n\r\nOK\r\n"),
+            "Ran 3 tests\n\nOK\n"
+        );
+        assert_eq!(normalize_terminal_output("line\r\r\n"), "line\n");
+        assert_eq!(
+            normalize_terminal_output("10%\r50%\r100%\ndone\n"),
+            "100%\ndone\n"
+        );
+        assert_eq!(
+            normalize_terminal_output("build\r\n 10%\r 90%\r\nok\r\n"),
+            "build\n 90%\nok\n"
+        );
+        assert_eq!(
+            normalize_terminal_output("\u{1b}[32mpass\u{1b}[0m\r\n"),
+            "pass\n"
+        );
     }
 
     #[test]
