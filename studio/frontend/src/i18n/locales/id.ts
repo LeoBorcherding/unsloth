@@ -769,6 +769,8 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
     askedByRule: "Aturan alat “{name}” Anda meminta persetujuan sebelum panggilan ini, bahkan dengan Akses penuh.",
+    alwaysAllowCommand: "Selalu izinkan {command}",
+    alwaysAllowCommandError: "Tidak dapat menambahkannya ke perintah yang selalu diizinkan. Coba lagi.",
   },
   askUser: {
     label: "Pertanyaan",
@@ -1245,6 +1247,9 @@ export const id = {
     unifiedTightFit: "Pas-pasan",
     unifiedTightFitHint:
       "Mungkin dimuat dengan konteks lebih pendek atau berjalan lebih lambat di komputer ini.",
+    unifiedTooLarge: "Terlalu besar untuk komputer ini",
+    unifiedTooLargeHint:
+      "Membutuhkan memori lebih besar daripada yang dimiliki komputer ini. Sebagian akan dibaca dari SSD, sehingga balasan akan lambat. Pilih versi yang lebih kecil.",
     residentToRun: "untuk menjalankan",
     residentToRunHint:
       "Memori GPU yang dibutuhkan pemeriksaan pemuatan saat berjalan",
@@ -9504,6 +9509,7 @@ export const id = {
       codexFastHint: "Mode cepat menggunakan lebih banyak kuota langganan Anda",
       fastMode: "Mode cepat",
       effort: "Upaya",
+      inklingTools: "Inkling 2 mungkin masih berpikir sebentar saat alat diaktifkan.",
     },
     toasts: {
       notAudioModel: "{model} belum menjadi model audio yang dapat dijalankan Unsloth. Halaman Audio mencantumkan keluarga model yang didukung.",

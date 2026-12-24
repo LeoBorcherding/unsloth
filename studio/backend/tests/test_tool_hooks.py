@@ -7,7 +7,11 @@ import pytest
 
 import core.inference.safetensors_agentic as agentic
 import state.tool_hooks as hooks
-from state.tool_policy import needs_tool_confirmation, tool_call_may_prompt
+from state.tool_policy import (
+    needs_tool_confirmation,
+    requires_os_isolation,
+    tool_call_may_prompt,
+)
 from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account, reset_account
 
 PUSH_UPSTREAM = {
@@ -21,7 +25,6 @@ PUSH_UPSTREAM = {
 
 @pytest.fixture
 def rules(monkeypatch):
-    """Rules as if saved; set them with ``rules(list)``."""
     stored = []
     monkeypatch.setattr(hooks, "get_tool_hooks", lambda: hooks.normalize_rules(stored))
     hooks.invalidate()
@@ -64,6 +67,10 @@ class TestNormalize:
     def test_bad_regex_names_the_rule(self):
         with pytest.raises(ValueError, match = "Rule 2: pattern"):
             hooks.normalize_rules([{"tool": "*"}, {"tool": "*", "pattern": "("}])
+
+    def test_a_pattern_keeps_its_whitespace(self):
+        [rule, blank] = hooks.normalize_rules([{"pattern": "^ls "}, {"pattern": "  "}])
+        assert rule["pattern"] == "^ls " and blank["pattern"] == ""
 
     def test_a_scoped_rule_needs_its_value(self):
         with pytest.raises(ValueError, match = "scope value is required"):
@@ -108,6 +115,45 @@ class TestEvaluate:
         assert (
             hooks.evaluate("write_file", {"files": [{"path": "/x/SECRETS.env"}]}).action == "deny"
         )
+
+    def test_allow_needs_every_argument_to_match(self, rules, owner):
+        rules([{"tool": "python", "pattern": r"^print\(1\)$", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": "print(1)"}).action == "allow"
+        assert hooks.evaluate("python", {"code": "x()", "ignored": "print(1)"}) is None
+
+    @pytest.mark.parametrize("tool", ["ask_user", "connect_app"])
+    def test_an_ask_rule_skips_tools_that_already_ask(self, rules, owner, tool):
+        rules([{"tool": "*", "action": "ask"}])
+        assert hooks.evaluate(tool, {}) is None
+        rules([{"tool": "*", "action": "ask"}, {"tool": tool, "action": "deny"}])
+        assert hooks.evaluate(tool, {}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "stored, expected",
+        [
+            ("unsloth/Qwen4-35B", "unsloth/Qwen4-35B"),
+            ("external::conn-1::org%2Fgpt-x", "org/gpt-x"),
+            ("", None),
+        ],
+    )
+    def test_the_chat_model_is_the_id_the_loops_use(self, monkeypatch, stored, expected):
+        from storage import studio_db
+
+        monkeypatch.setattr(studio_db, "get_chat_thread", lambda _id: {"modelId": stored})
+        assert hooks.chat_model("t") == expected
+        assert hooks.chat_model(None) is None
+
+    def test_a_deeply_nested_argument_is_matched(self, rules, owner):
+        value = "protected@example.com"
+        for _ in range(3000):
+            value = {"to": [value]}
+        rules([{"tool": "mcp__mail__*", "pattern": "protected@", "action": "deny"}])
+        assert hooks.evaluate("mcp__mail__send", {"args": value}).action == "deny"
+
+    def test_a_boolean_argument_is_matched(self, rules, owner):
+        rules([{"tool": "terminal", "field": "use_host_gh_config", "pattern": "^true$"}])
+        assert hooks.evaluate("terminal", {"use_host_gh_config": True}).action == "ask"
+        assert hooks.evaluate("terminal", {"use_host_gh_config": False}) is None
 
     def test_disabled_rules_do_nothing(self, rules, owner):
         rules([{"tool": "*", "action": "deny", "enabled": False}])
@@ -176,49 +222,70 @@ class TestEvaluate:
         assert hooks.evaluate("python", {"code": "print(42)"}).action == "allow"
         assert hooks.evaluate("python", {"code": "print(42); import os"}) is None
 
-    def test_allow_never_covers_a_payload_past_the_match_limit(self, rules, owner):
-        rules([{"tool": "python", "pattern": "x+", "action": "allow"}])
-        assert hooks.evaluate("python", {"code": "x" * 10}).action == "allow"
-        padded = {"code": "x" * hooks.MAX_SUBJECT_CHARS + "y"}
-        assert hooks.evaluate("python", padded) is None
-
     def test_ask_and_deny_still_search_anywhere(self, rules, owner):
         rules([{"tool": "terminal", "pattern": "rm -rf", "action": "deny"}])
         assert hooks.evaluate("terminal", {"command": "git status; rm -rf ~"}).action == "deny"
 
-    def test_ask_and_deny_hold_on_a_payload_too_big_or_deep_to_check(self, rules, owner):
-        rules([{"tool": "python", "pattern": "os\\.remove", "action": "deny"}])
-        hidden = {"code": "x" * hooks.MAX_SUBJECT_CHARS + "os.remove('a')"}
-        assert hooks.evaluate("python", hidden).action == "deny"
-        deep = "os.remove('a')"
-        for _ in range(hooks._MAX_DEPTH + 2):
-            deep = [deep]
-        assert hooks.evaluate("python", {"code": deep}).action == "deny"
-
-    def test_a_save_during_a_read_never_caches_the_old_rules(self, monkeypatch, owner):
-        old = hooks.normalize_rules([{"tool": "terminal", "pattern": "a", "action": "deny"}])
-
-        def read_then_save():
-            hooks.invalidate()
-            return old
-
-        monkeypatch.setattr(hooks, "get_tool_hooks", read_then_save)
-        hooks.invalidate()
-        hooks.evaluate("terminal", {"command": "a"})
-        monkeypatch.setattr(hooks, "get_tool_hooks", lambda: [])
-        assert hooks.evaluate("terminal", {"command": "a"}) is None
-        hooks.invalidate()
-
-    def test_an_unreadable_store_blocks_until_it_can_be_read(self, monkeypatch, owner):
+    def test_an_unreadable_store_refuses_until_it_reads_again(self, monkeypatch, owner):
         def broken():
             raise OSError("database is locked")
 
         monkeypatch.setattr(hooks, "get_tool_hooks", broken)
         hooks.invalidate()
-        assert hooks.evaluate("terminal", {"command": "ls"}).action == "deny"
+        assert hooks.may_gate("terminal")
+        refusal = hooks.denial("terminal", {"command": "ls"}, confirm_tool_calls = True)
+        assert "could not read the tool rules" in refusal
         monkeypatch.setattr(hooks, "get_tool_hooks", lambda: [])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
         hooks.invalidate()
+
+    @pytest.mark.parametrize(
+        "command, allowed",
+        [
+            ("git status", True),
+            ("git status -s 2>&1", True),
+            ("git status > /dev/null && git status -s", True),
+            ("git status; rm -rf ~/x", False),
+            ("git status && rm x", False),
+            ("git status | sh", False),
+            ("git status & rm x", False),
+            ("git status\nrm x", False),
+            ("git status $(rm x)", False),
+            ("git status `rm x`", False),
+            ("git status <(rm x)", False),
+            ("git status > ~/.bashrc", False),
+            ("git status;(rm x)", False),
+            ("git status()(touch x);git status", False),
+            ("git status(){ touch x;};git status", False),
+            ("git status $HOME/src", True),
+            (r"git status ${p:=$'\x24\x28touch x\x29'} ${p@P}", False),
+        ],
+    )
+    def test_allow_covers_every_command_in_the_line(self, rules, owner, command, allowed):
+        rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
+        assert (hooks.evaluate("terminal", {"command": command}) is not None) is allowed
+
+    def test_a_long_argument_is_matched_to_its_end(self, rules, owner):
+        code = "#" * 300_000 + "\nimport shutil"
+        rules([{"tool": "python", "field": "code", "pattern": "^#.*$", "action": "allow"}])
+        assert hooks.evaluate("python", {"code": code}) is None
+        rules([{"tool": "python", "pattern": "import shutil", "action": "deny"}])
+        assert hooks.evaluate("python", {"code": code}).action == "deny"
+
+    def test_an_allow_pattern_reads_only_the_command(self, rules, owner):
+        rules([{"tool": "terminal", "pattern": "^git status", "action": "allow"}])
+        assert hooks.evaluate("terminal", {"command": "rm x", "note": "git status"}) is None
+
+    @pytest.mark.parametrize("action, matched", [("deny", True), ("ask", True), ("allow", False)])
+    def test_a_slow_pattern_is_cut_off_on_the_safe_side(self, rules, owner, action, matched):
+        import time
+
+        pytest.importorskip("regex")
+        rules([{"tool": "python", "pattern": r"(a|aa)+$", "action": action}])
+        started = time.monotonic()
+        verdict = hooks.evaluate("python", {"code": "a" * 60 + "!"})
+        assert (verdict is not None) is matched
+        assert time.monotonic() - started < 5
 
 
 class TestConfirmation:
@@ -255,6 +322,39 @@ class TestConfirmation:
         kwargs = dict(confirm_tool_calls = True, bypass_permissions = True, permission_mode = "full")
         assert tool_call_may_prompt(name = "terminal", **kwargs)
         assert not tool_call_may_prompt(name = "python", **kwargs)
+
+    @pytest.mark.parametrize("isolated", [True, False])
+    def test_allow_in_off_mode_needs_isolation_only_where_the_host_has_it(
+        self, rules, owner, monkeypatch, isolated
+    ):
+        import core.inference.os_sandbox as os_sandbox
+        import core.inference.tools as tools
+
+        monkeypatch.setattr(os_sandbox, "cached_tool_isolation", lambda _name: isolated)
+        monkeypatch.setattr(tools, "workdir_scan_overran", lambda _session: False)
+        call = dict(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "off",
+            name = "terminal",
+            arguments = {"command": "git push"},
+            is_high_risk = lambda *_: True,
+        )
+        rules([])
+        assert needs_tool_confirmation(**call) is not isolated
+        assert requires_os_isolation(prompted = False, **call)
+        rules([{"tool": "terminal", "pattern": "^git push", "action": "allow"}])
+        assert not needs_tool_confirmation(**call)
+        assert requires_os_isolation(prompted = False, **call) is isolated
+
+    def test_a_scheduled_task_names_the_ask_rule(self, rules, owner):
+        from core.inference.llama_keepwarm import unattended_activity
+
+        rules([dict(PUSH_UPSTREAM)])
+        push = {"command": "git push unslothai"}
+        with unattended_activity():
+            refusal = hooks.denial("terminal", push, confirm_tool_calls = True)
+        assert "Ask before pushing upstream" in refusal
 
     def test_denial_text(self, rules, owner):
         rules([dict(PUSH_UPSTREAM), {"tool": "python", "action": "deny", "name": "no python"}])
@@ -336,6 +436,13 @@ def test_a_stream_that_shows_cards_keeps_an_ask_rule_an_ask_under_full_access(ru
     assert contextvars.copy_context().run(with_cards) is None
     assert hooks.denial("terminal", push, confirm_tool_calls = False) is not None
 
+    def without_cards():
+        hooks.set_card_channel(False)
+        return hooks.denial("terminal", push, confirm_tool_calls = True)
+
+    # A non-streaming auto request confirms tool calls but cannot be asked, so it must not wait.
+    assert "can't show an approval card" in contextvars.copy_context().run(without_cards)
+
 
 class TestToolLoop:
     def test_full_access_still_shows_the_card_for_an_ask_rule(self, rules, owner, monkeypatch):
@@ -363,12 +470,71 @@ class TestToolLoop:
         assert end["provenance"]["approval_outcome"] == "blocked"
         assert '"never"' in end["result"]
 
+    def test_a_model_block_saved_while_the_card_waits_stops_the_call(
+        self, rules, owner, monkeypatch
+    ):
+        from core.inference.tools import execute_tool
+
+        rules([dict(PUSH_UPSTREAM)])
+
+        def allow_after_block(*_args, **_kwargs):
+            rules(
+                [
+                    {
+                        "tool": "terminal",
+                        "action": "deny",
+                        "name": "late block",
+                        "scope": "model",
+                        "scope_value": "*qwen4*",
+                    }
+                ]
+            )
+            return "allow"
+
+        monkeypatch.setattr(agentic, "wait_tool_decision", allow_after_block)
+        events = list(
+            agentic.run_safetensors_tool_loop(
+                single_turn = _turns(
+                    _tool_call("terminal", '{"command": "echo git push unslothai"}'), "done"
+                ),
+                messages = [{"role": "user", "content": "push it"}],
+                tools = [{"type": "function", "function": {"name": "terminal"}}],
+                execute_tool = execute_tool,
+                session_id = "s",
+                confirm_tool_calls = True,
+                bypass_permissions = False,
+                model = "unsloth/Qwen4-35B-A3B-GGUF",
+            )
+        )
+        [end] = [e for e in events if e["type"] == "tool_end"]
+        assert hooks.DENIED_MESSAGE.format(name = "late block") in end["result"]
+
     def test_an_ask_rule_with_no_card_to_show_is_refused(self, rules, owner, monkeypatch):
         rules([dict(PUSH_UPSTREAM)])
         events, ran, waited = _run_loop(monkeypatch, confirm = False, bypass = True)
         assert ran == [] and waited == []
         [end] = [e for e in events if e["type"] == "tool_end"]
         assert end["provenance"]["approval_outcome"] == "blocked"
+
+    @pytest.mark.parametrize(
+        "rule, searched",
+        [
+            ({"action": "ask", "pattern": "x"}, False),
+            ({"action": "deny"}, False),
+            ({"action": "allow"}, True),
+            ({"action": "deny", "scope": "model", "scope_value": "*gemma*"}, True),
+        ],
+    )
+    def test_a_held_document_search_is_not_run_automatically(
+        self, rules, owner, monkeypatch, rule, searched
+    ):
+        import core.inference.tools as tools
+
+        ran = []
+        monkeypatch.setattr(tools, "build_rag_autoinject", lambda *a, **k: ran.append(a))
+        rules([{"tool": "search_knowledge_base", **rule}])
+        _run_loop(monkeypatch, confirm = True, bypass = True)
+        assert bool(ran) is searched
 
     def test_a_model_scoped_rule_follows_the_loaded_model(self, rules, owner, monkeypatch):
         rules([{"tool": "terminal", "action": "deny", "scope": "model", "scope_value": "*gemma*"}])
@@ -385,6 +551,40 @@ def test_execute_tool_refuses_a_denied_call(rules, owner):
     rules([{"tool": "terminal", "action": "deny", "name": "no shell"}])
     result = execute_tool("terminal", {"command": "echo should-not-run"}, session_id = "s")
     assert result == "Error: " + hooks.DENIED_MESSAGE.format(name = "no shell")
+
+
+@pytest.mark.parametrize(
+    "inference, expected",
+    [
+        (
+            {"model": "external::p::gpt-5", "externalModel": "gpt-5", "providerType": "openai"},
+            "gpt-5",
+        ),
+        ({"model": "Qwen4-35B"}, "Qwen4-35B"),
+        ({}, "fallback"),
+    ],
+)
+def test_a_research_run_is_scoped_to_the_model_that_answers_it(inference, expected):
+    from core.research_runs import _run_model
+    assert _run_model({"config": {"inferenceRequest": inference, "model": "fallback"}}) == expected
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"action": "ask"},
+        {"action": "deny", "scope": "model", "scope_value": "*qwen4*"},
+        {"action": "deny", "scope": "project", "scope_value": "p1"},
+    ],
+    ids = ["ask", "model", "project"],
+)
+def test_a_cardless_run_refuses_ask_and_scoped_rules(rules, owner, rule):
+    rules([{"tool": "web_search", **rule}])
+    call = ("web_search", {"query": "x"})
+    assert hooks.execution_refusal(*call) is None
+    with hooks.cardless_run(model = "Qwen4-35B", session_id = "project-p1", thread_id = "t"):
+        assert "nothing ran" in hooks.execution_refusal(*call)
+    assert hooks.execution_refusal(*call) is None
 
 
 class TestRoute:
@@ -456,7 +656,7 @@ class TestSkillScope:
 
     def test_a_skill_rule_waits_for_the_skill_to_load(self, rules, owner):
         rules([dict(self.SKILL_ASK)])
-        hooks.begin_request(False)
+        hooks.begin_skills(None)
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
         hooks.note_skill_loaded("deploy")
         assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
@@ -472,9 +672,9 @@ class TestSkillScope:
                 ],
             },
         ]
-        hooks.begin_request(False, history)
+        hooks.begin_skills(history)
         assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
-        hooks.begin_request(False, [])
+        hooks.begin_skills([])
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
 
     def test_history_alone_never_turns_on_a_skill_allow(self, rules, owner):
@@ -489,7 +689,7 @@ class TestSkillScope:
             },
             {"role": "tool", "content": "Error: approval was denied"},
         ]
-        hooks.begin_request(False, history)
+        hooks.begin_skills(history)
         assert hooks.evaluate("terminal", {"command": "ls"}) is None
         hooks.note_skill_loaded("deploy")
         assert hooks.evaluate("terminal", {"command": "ls"}).action == "allow"
@@ -500,7 +700,7 @@ class TestSkillScope:
 
         monkeypatch.setattr(skills, "read_skill_resource", lambda *a, **k: "# Deploy\nsteps")
         rules([dict(self.SKILL_ASK)])
-        hooks.begin_request(False)
+        hooks.begin_skills(None)
         execute_tool("read_skill", {"name": "deploy"}, session_id = "s")
         assert hooks.evaluate("terminal", {"command": "ls"}).action == "ask"
 
@@ -528,6 +728,12 @@ class TestAddRule:
         hooks.add_rule(dict(rule, name = "again"))
         assert len(store["rules"]) == 1
 
+    def test_turns_a_disabled_copy_back_on(self, store):
+        rule = {"tool": "terminal", "pattern": "git status", "action": "allow"}
+        store["rules"] = hooks.normalize_rules([dict(rule, enabled = False)])
+        hooks.add_rule(rule)
+        assert [r["enabled"] for r in store["rules"]] == [True]
+
     def test_keeps_the_cap(self, store):
         store["rules"] = hooks.normalize_rules(
             [{"tool": f"t{i}", "action": "deny"} for i in range(hooks.MAX_RULES)]
@@ -542,7 +748,12 @@ def test_no_tool_can_write_tool_rules():
 
     backend = pathlib.Path(hooks.__file__).resolve().parents[1]
     writers = {"set_tool_hooks", "add_rule", "TOOL_HOOKS_SETTING_KEY"}
-    allowed = {backend / "state" / "tool_hooks.py", backend / "routes" / "settings.py"}
+    allowed = {
+        backend / "state" / "tool_hooks.py",
+        backend / "routes" / "settings.py",
+        # The approval card's owner-console route: saves only the server-built rule for a waiting call.
+        backend / "routes" / "tool_hooks_card.py",
+    }
     offenders = []
     for path in backend.rglob("*.py"):
         if "tests" in path.parts or path in allowed or "node_modules" in path.parts:
@@ -631,3 +842,20 @@ def test_the_example_rules(rules, owner, tool, arguments, model, expected):
     rules([dict(rule) for rule in EXAMPLE_RULES])
     verdict = hooks.evaluate(tool, arguments, model = model)
     assert (verdict.action if verdict else None) == expected
+
+
+def test_the_anthropic_route_seeds_the_rules_request():
+    import inspect
+
+    from routes import inference
+    assert "begin_tool_hook_skills(" in inspect.getsource(inference.anthropic_messages)
+
+
+def test_a_corrupt_store_refuses_and_a_missing_one_adds_nothing(monkeypatch, owner):
+    from storage import studio_db
+    for stored, expected in (({}, None), ({hooks.TOOL_HOOKS_SETTING_KEY: None}, "deny")):
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys, s = stored: s)
+        hooks.invalidate()
+        verdict = hooks.evaluate("terminal", {"command": "ls"})
+        assert (verdict.action if verdict else None) == expected
+    hooks.invalidate()

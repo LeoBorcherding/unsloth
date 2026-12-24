@@ -769,6 +769,8 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
     askedByRule: "“{name}” araç kuralınız bu çağrıdan önce, Tam erişim açıkken bile onay ister.",
+    alwaysAllowCommand: "{command} komutuna her zaman izin ver",
+    alwaysAllowCommandError: "Her zaman izin verilen komutlara eklenemedi. Tekrar deneyin.",
   },
   askUser: {
     label: "Soru",
@@ -1239,6 +1241,9 @@ export const tr = {
     unifiedTightFit: "Sınırda",
     unifiedTightFitHint:
       "Bu bilgisayarda daha kısa bir bağlamla yüklenebilir veya daha yavaş çalışabilir.",
+    unifiedTooLarge: "Bu bilgisayar için çok büyük",
+    unifiedTooLargeHint:
+      "Bu bilgisayardaki bellekten fazlasını gerektirir. Bir kısmı SSD'den okunur, bu yüzden yanıtlar yavaş olur. Daha küçük bir sürüm seçin.",
     residentToRun: "çalıştırmak için",
     residentToRunHint:
       "Yükleme denetiminin çalışırken gerektirdiği GPU belleği",
@@ -9495,6 +9500,7 @@ export const tr = {
       codexFastHint: "Hızlı mod abonelik kotanızdan daha fazla harcar",
       fastMode: "Hızlı mod",
       effort: "Çaba",
+      inklingTools: "Araçlar açıkken Inkling 2 yine de kısa süre düşünebilir.",
     },
     toasts: {
       notAudioModel: "{model}, Unsloth'un henüz çalıştırabildiği bir ses modeli değil. Ses sayfası desteklenen aileleri listeler.",

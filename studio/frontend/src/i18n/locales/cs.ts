@@ -769,6 +769,8 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
     askedByRule: "Vaše pravidlo nástrojů „{name}“ se před tímto voláním ptá, i s Úplným přístupem.",
+    alwaysAllowCommand: "Vždy povolit {command}",
+    alwaysAllowCommandError: "Nepodařilo se ho přidat do vždy povolených příkazů. Zkuste to znovu.",
   },
   askUser: {
     label: "Otázka",
@@ -1246,6 +1248,9 @@ export const cs = {
     unifiedTightFit: "Těsně se vejde",
     unifiedTightFitHint:
       "Na tomto počítači se model může načíst s kratším kontextem nebo běžet pomaleji.",
+    unifiedTooLarge: "Pro tento počítač příliš velký",
+    unifiedTooLargeHint:
+      "Potřebuje více paměti, než tento počítač má. Část by se četla z SSD, takže by odpovědi byly pomalé. Vyberte menší verzi.",
     residentToRun: "ke spuštění",
     residentToRunHint: "Paměť GPU, kterou kontrola načtení vyžaduje za běhu",
     onDevice: "V zařízení",
@@ -9518,6 +9523,7 @@ export const cs = {
       codexFastHint: "Rychlý režim vyčerpá limit předplatného rychleji",
       fastMode: "Rychlý režim",
       effort: "Úroveň uvažování",
+      inklingTools: "Se zapnutými nástroji může Inkling 2 stále krátce přemýšlet.",
     },
     toasts: {
       notAudioModel: "{model} zatím není zvukový model, který Unsloth umí spustit. Podporované rodiny najdete na stránce Zvuk.",

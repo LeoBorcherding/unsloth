@@ -82,6 +82,7 @@ from core.research.prompts import (
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
+from state.tool_hooks import cardless_run
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import credential_secrets, providers_db
 from storage import research_runs_db as db
@@ -453,14 +454,12 @@ def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
 
 
-def _rule_model(run: dict) -> str | None:
-    """The model a tool rule is checked against, as in the chat loops."""
+def _run_model(run: dict) -> str | None:
+    """The model that answers the run, by the id chat's tool rules match on."""
     inference = _run_inference_request(run)
-    return (
-        inference.get("externalModel")
-        or inference.get("model")
-        or (run.get("config") or {}).get("model")
-    )
+    if _external_provider_run(inference):
+        return inference.get("externalModel")
+    return inference.get("model") or run["config"].get("model")
 
 
 def _uses_local_marco(run: dict) -> bool:
@@ -1412,7 +1411,6 @@ class ResearchSupervisor:
                     execute_tool,
                     "web_search",
                     {"url": source["url"]},
-                    model = _rule_model(run),
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
@@ -1486,7 +1484,6 @@ class ResearchSupervisor:
                     execute_mcp_tool,
                     tool["name"],
                     arguments,
-                    model = _rule_model(run),
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     session_id = session_id,
@@ -2393,7 +2390,13 @@ class ResearchSupervisor:
             if run["status"] == "planning":
                 await self._plan(run)
             else:
-                await self._research(run)
+                session_id, _servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
+                with cardless_run(
+                    model = _run_model(run),
+                    session_id = session_id,
+                    thread_id = run["threadId"],
+                ):
+                    await self._research(run)
         except RunCancelled:
             actual_status = await asyncio.to_thread(
                 db.finish, run["id"], self.worker_id, "cancelled"
@@ -2929,7 +2932,6 @@ class ResearchSupervisor:
                     execute_tool,
                     "web_search",
                     {"url": argument},
-                    model = _rule_model(run),
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
@@ -2944,7 +2946,6 @@ class ResearchSupervisor:
                             execute_tool,
                             "search_knowledge_base",
                             {"query": argument},
-                            model = _rule_model(run),
                             cancel_event = self._cancel_event(run["id"]),
                             timeout = tool_timeout,
                             rag_scope = run["config"]["ragScope"],
@@ -2966,7 +2967,6 @@ class ResearchSupervisor:
                         execute_tool,
                         "web_search",
                         {"query": argument},
-                        model = _rule_model(run),
                         cancel_event = self._cancel_event(run["id"]),
                         timeout = tool_timeout,
                         website_policy = website_policy,

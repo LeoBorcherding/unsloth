@@ -335,6 +335,87 @@ def test_a_hosted_code_execution_is_not_dropped(monkeypatch):
     assert "code_execution" in (FakeExternalClient.last["passthrough"]["enabled_tools"] or [])
 
 
+@pytest.mark.parametrize(
+    "rule, sent",
+    [
+        ({"action": "deny"}, ["web_search"]),
+        ({"action": "ask", "pattern": "x"}, ["web_search"]),
+        ({"action": "allow"}, ["web_search", "code_execution"]),
+        (
+            {"action": "deny", "scope": "model", "scope_value": "other"},
+            ["web_search", "code_execution"],
+        ),
+    ],
+)
+def test_a_tool_rule_withholds_a_hosted_tool(monkeypatch, rule, sent):
+    from state import tool_hooks
+
+    inf = _install(monkeypatch, "openai")
+    rules = tool_hooks.normalize_rules([{"tool": "code_execution", **rule}])
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: rules)
+    tool_hooks.invalidate()
+    try:
+        _run(inf, _payload(enable_tools = True, enabled_tools = ["web_search", "code_execution"]))
+    finally:
+        tool_hooks.invalidate()
+    assert FakeExternalClient.last["passthrough"]["enabled_tools"] == sent
+    withheld = FakeExternalClient.last["passthrough"].get("withheld_hosted_tools", frozenset())
+    assert withheld == {"web_search", "code_execution"} - set(sent)
+
+
+def test_a_rule_saved_between_provider_rounds_applies_to_the_next_one(monkeypatch):
+    """The tool loop keeps one transport for the whole answer, which can wait on an approval card."""
+    import threading
+
+    from state import tool_hooks
+
+    inf = _install(monkeypatch, "anthropic")
+    transports = []
+
+    def capture(transport, **kwargs):
+        transports.append(transport)
+        raise LoopEntered(kwargs.get("policy"))
+
+    monkeypatch.setattr(inf, "stream_with_studio_tools", capture)
+    rules = []
+    monkeypatch.setattr(tool_hooks, "get_tool_hooks", lambda: tool_hooks.normalize_rules(rules))
+    tool_hooks.invalidate()
+
+    async def send():
+        async for _ in transports[0].stream(
+            messages = [{"role": "user", "content": "hi"}],
+            tools = None,
+            tool_choice = "auto",
+            cancel_event = threading.Event(),
+        ):
+            pass
+        return FakeExternalClient.last["passthrough"]
+
+    try:
+        with pytest.raises(LoopEntered):
+            _run(
+                inf,
+                _payload(
+                    external_model = "claude-sonnet-4-6",
+                    enable_tools = True,
+                    enabled_tools = ["code_execution", "edit_file"],
+                    permission_mode = "ask",
+                    confirm_tool_calls = True,
+                    session_id = "s",
+                ),
+            )
+        first = _drive(send())
+        rules.append({"tool": "code_execution", "action": "deny"})
+        tool_hooks.invalidate()
+        second = _drive(send())
+    finally:
+        tool_hooks.invalidate()
+    assert first["enabled_tools"] == ["code_execution"]
+    assert "withheld_hosted_tools" not in first
+    assert not second["enabled_tools"]
+    assert second["withheld_hosted_tools"] == {"code_execution"}
+
+
 def test_a_code_execution_with_run_tools_locally_still_answers_the_confirm_gate(monkeypatch):
     """run_tools_locally must not let a hosted-only code_execution turn skip the confirm-gate 400."""
     from fastapi import HTTPException

@@ -15685,6 +15685,13 @@ def _mcp_tool_names(server: dict, mcp_tools: list[dict]) -> dict[str, str]:
     return names
 
 
+def mcp_catalog_name(server: dict, tool_name: str) -> str:
+    """The name chat calls this tool by; an app-only tool has none, so its name is composed."""
+    names = _mcp_tool_names(server, get_cached_tools(server["id"]) or [])
+    composed = f"{_mcp_tool_prefix(server)}{tool_name}"
+    return next((name for name, raw_name in names.items() if raw_name == tool_name), composed)
+
+
 # Kept apart from the tool cache so an in-flight call still resolves after eviction.
 _MCP_TOOL_ALIASES: dict[str, str] = {}
 
@@ -16254,7 +16261,8 @@ async def mcp_search_tools(
             if argument:
                 found.append(
                     {
-                        "name": name,
+                        # The name chat uses, so a tool rule on it also covers research.
+                        "name": mcp_catalog_name(server, raw_name),
                         "serverId": server["id"],
                         "serverName": server.get("display_name") or server["id"],
                         "tool": raw_name,
@@ -16443,7 +16451,7 @@ def execute_tool(
     background_tasks: bool = False,
     edit_version = None,
     result_reader: str | None = None,
-    model: str | None = None,
+    rules_model: str | None = None,
 ) -> str:
     """Runs a tool by name; disable_sandbox skips python/terminal checks, blocklist and caps (secrets stay stripped); tool_execution_mode full is refused here."""
     from state.tool_policy import require_tool_access
@@ -16483,20 +16491,13 @@ def execute_tool(
             "out in full."
         )
     # Backstop for callers outside the tool loops; the loops refuse before showing a card.
-    from state.tool_hooks import (
-        DENIED_MESSAGE,
-        UNANSWERABLE_MESSAGE,
-        evaluate as evaluate_tool_hooks,
-    )
+    from state.tool_hooks import execution_refusal
 
-    hook = evaluate_tool_hooks(
-        name, arguments, model = model, session_id = session_id, thread_id = thread_id
+    refusal = execution_refusal(
+        name, arguments, model = rules_model, session_id = session_id, thread_id = thread_id
     )
-    # "Error:", or Deep Research cites the refusal as something it read.
-    if hook is not None and hook.action == "deny":
-        return "Error: " + DENIED_MESSAGE.format(name = hook.rule_name)
-    if hook is not None and hook.action == "ask" and not host_access_approved:
-        return "Error: " + UNANSWERABLE_MESSAGE.format(name = hook.rule_name)
+    if refusal is not None:
+        return f"Error: {refusal}"
     # By type, not `is _TIMEOUT_UNSET`: see `_request_context_tokens`.
     effective_timeout = (
         timeout if timeout is None or isinstance(timeout, (int, float)) else _EXEC_TIMEOUT

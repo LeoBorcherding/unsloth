@@ -768,6 +768,8 @@ export const fa = {
     readOnly: "{path} (فقط خواندنی)",
     writable: "{path} (قابل نوشتن)",
     askedByRule: "قانون ابزار «{name}» پیش از این فراخوانی، حتی با دسترسی کامل، تأیید می‌خواهد.",
+    alwaysAllowCommand: "همیشه {command} را مجاز کن",
+    alwaysAllowCommandError: "افزودن آن به فرمان\u200cهای همیشه مجاز ممکن نشد. دوباره امتحان کنید.",
   },
   askUser: {
     label: "پرسش",
@@ -1241,6 +1243,9 @@ export const fa = {
     unifiedTightFit: "جای تنگ",
     unifiedTightFitHint:
       "ممکن است با زمینهٔ کوتاه‌تر بارگذاری شود یا روی این رایانه کندتر اجرا شود.",
+    unifiedTooLarge: "برای این رایانه بیش از حد بزرگ است",
+    unifiedTooLargeHint:
+      "به حافظه‌ای بیشتر از حافظهٔ این رایانه نیاز دارد. بخشی از آن از SSD خوانده می‌شود و پاسخ‌ها کند خواهند بود. نسخهٔ کوچک‌تری انتخاب کنید.",
     residentToRun: "برای اجرا",
     residentToRunHint: "حافظه GPU که بررسی بارگذاری هنگام اجرا لازم دارد",
     onDevice: "روی دستگاه",
@@ -9467,6 +9472,7 @@ export const fa = {
       codexFastHint: "حالت سریع سهم بیشتری از سهمیهٔ اشتراک شما مصرف می‌کند",
       fastMode: "حالت سریع",
       effort: "میزان تلاش",
+      inklingTools: "وقتی ابزارها روشن باشند، Inkling 2 ممکن است همچنان کمی فکر کند.",
     },
     toasts: {
       notAudioModel: "{model} هنوز مدل صوتی‌ای نیست که Unsloth بتواند اجرا کند. صفحهٔ صدا خانواده‌های پشتیبانی‌شده را فهرست می‌کند.",

@@ -11,17 +11,22 @@ from __future__ import annotations
 
 import contextvars
 import fnmatch
-import functools
 import json
+import logging
 import re
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Iterator, Optional
+from urllib.parse import unquote
 
-from loggers import get_logger
+try:
+    import regex as _engine
+except ImportError:
+    _engine = None
 
-logger = get_logger(__name__)
+logger = logging.getLogger(__name__)
 
 TOOL_HOOKS_SETTING_KEY = "tool_hooks"
 EVENTS = ("pre_tool_use",)
@@ -29,16 +34,23 @@ ACTIONS = ("allow", "ask", "deny")
 SCOPES = ("global", "model", "project", "skill")
 MAX_RULES = 200
 MAX_TEXT = 1000
-# Arguments longer or deeper than this can't be checked: Ask and Block then match, Allow never does.
-MAX_SUBJECT_CHARS = 200_000
-_MAX_DEPTH = 12
+# A pattern that backtracks past this counts as matched for ask and deny, and unmatched for allow.
+MATCH_TIMEOUT_S = 0.25
 _RANK = {"allow": 0, "ask": 1, "deny": 2}
+# Redirects that write no file, dropped before an allow pattern reads a terminal command.
+_INERT_REDIRECT = re.compile(r"\s(?:[0-9]?>&[0-9]|[0-9&]?>{1,2}\s*/dev/null)(?=[\s;&|]|$)")
+_COMMAND_SEPARATOR = re.compile(r"[;&|\r\n]+")
+# These run more than the words an allow pattern reads; any `$` but $NAME counts, as `${p@P}` runs a substitution.
+_COMMAND_NESTING = re.compile(r"[`<>(){}]|\$[^\w\s]")
 
 DENIED_MESSAGE = 'This tool call was blocked by the tool rule "{name}", so nothing ran.'
 UNANSWERABLE_MESSAGE = (
     'The tool rule "{name}" needs your approval for this call, and this request can\'t show an '
     "approval card, so nothing ran."
 )
+# Their call is itself a card the user answers, so an ask rule adds nothing; deny still applies.
+SELF_ASKING_TOOLS = frozenset({"ask_user", "connect_app"})
+UNREADABLE_RULE_NAME = "tool rules could not be read"
 
 
 @dataclass(frozen = True)
@@ -54,36 +66,46 @@ class _Rule:
     name: str
     tool: tuple[str, ...]
     field: str
-    pattern: Optional[re.Pattern]
+    pattern: Any
     action: str
     scope: str
     scope_value: str
 
 
-# Stands in while the rules can't be read: what they would stop is not known, so nothing runs.
-_UNREADABLE = _Rule(
-    id = "",
-    name = "The tool rules could not be read",
-    tool = ("*",),
-    field = "",
-    pattern = None,
-    action = "deny",
-    scope = "global",
-    scope_value = "",
-)
-
 _lock = threading.Lock()
 _write_lock = threading.RLock()
 _cache: Optional[tuple[_Rule, ...]] = None
-_generation = 0
-# Whether this request's stream can show an approval card; Full access sends confirm_tool_calls=false.
-_card_channel: contextvars.ContextVar[bool] = contextvars.ContextVar(
-    "tool_hooks_card_channel", default = False
+# Whether this request can show an approval card; None when no route said, so confirm_tool_calls decides.
+_card_channel: contextvars.ContextVar[Optional[bool]] = contextvars.ContextVar(
+    "tool_hooks_card_channel", default = None
 )
 
 
+@dataclass(frozen = True)
+class _CardlessRun:
+    model: Optional[str]
+    session_id: Optional[str]
+    thread_id: Optional[str]
+
+
+_cardless_run: contextvars.ContextVar[Optional[_CardlessRun]] = contextvars.ContextVar(
+    "tool_hooks_cardless_run", default = None
+)
+
+
+@contextmanager
+def cardless_run(
+    *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> Iterator[None]:
+    """For a run that calls ``execute_tool`` with no approval step, such as Deep Research."""
+    token = _cardless_run.set(_CardlessRun(model, session_id, thread_id))
+    try:
+        yield
+    finally:
+        _cardless_run.reset(token)
+
+
 def set_card_channel(available: bool) -> None:
-    """Called by the chat routes once they know whether the client renders approval cards."""
     _card_channel.set(bool(available))
 
 
@@ -97,9 +119,8 @@ _history_skills: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar
 )
 
 
-def begin_request(card_channel: bool, messages: Any = None) -> None:
-    """Called once per chat request: whether cards can show, and the skills earlier turns read."""
-    set_card_channel(card_channel)
+def begin_skills(messages: Any) -> None:
+    """Once per chat request: the skills earlier turns read, and none loaded yet in this one."""
     read: set[str] = set()
     for message in messages if isinstance(messages, list) else ():
         if not isinstance(message, dict) and hasattr(message, "model_dump"):
@@ -137,12 +158,14 @@ def _text(
     number: int,
     *,
     required: bool = False,
+    strip: bool = True,
 ) -> str:
     if value is None:
         value = ""
     if not isinstance(value, str):
         raise ValueError(f"Rule {number}: {label} must be text.")
-    value = value.strip()
+    if strip:
+        value = value.strip()
     if len(value) > MAX_TEXT:
         raise ValueError(f"Rule {number}: {label} is longer than {MAX_TEXT} characters.")
     if required and not value:
@@ -158,8 +181,11 @@ def _choice(value: Any, options: tuple[str, ...], label: str, number: int, defau
     return value.strip().lower()
 
 
+def _compile_pattern(pattern: str) -> Any:
+    return (_engine or re).compile(pattern, re.IGNORECASE)
+
+
 def normalize_rules(value: Any) -> list[dict[str, Any]]:
-    """Validates a rule list from the settings page; raises ValueError with a message for the user."""
     if not isinstance(value, list):
         raise ValueError("Tool rules must be a list.")
     if len(value) > MAX_RULES:
@@ -174,11 +200,13 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
             rule_id = uuid.uuid4().hex[:12]
         seen.add(rule_id)
         tool = _text(item.get("tool"), "tool", number) or "*"
-        pattern = _text(item.get("pattern"), "pattern", number)
+        pattern = _text(item.get("pattern"), "pattern", number, strip = False)
+        if not pattern.strip():
+            pattern = ""
         if pattern:
             try:
-                re.compile(pattern, re.IGNORECASE)
-            except re.error as exc:
+                _compile_pattern(pattern)
+            except (re.error, getattr(_engine, "error", re.error)) as exc:
                 raise ValueError(
                     f"Rule {number}: pattern is not a valid regular expression ({exc})."
                 ) from None
@@ -208,16 +236,19 @@ def normalize_rules(value: Any) -> list[dict[str, Any]]:
 
 def get_tool_hooks() -> list[dict[str, Any]]:
     """Raises when the store cannot be read, so the settings page never shows an empty list for it."""
-    from storage.studio_db import get_app_setting
+    from storage.studio_db import get_app_settings
     from utils.account_context import OWNER, run_as
 
-    value = run_as(OWNER, get_app_setting, TOOL_HOOKS_SETTING_KEY, None)
-    if not isinstance(value, list):
+    stored = run_as(OWNER, get_app_settings, [TOOL_HOOKS_SETTING_KEY])
+    if TOOL_HOOKS_SETTING_KEY not in stored:
         return []
+    value = stored[TOOL_HOOKS_SETTING_KEY]
+    if not isinstance(value, list):
+        # Corrupt JSON reads back as None: refuse rather than run with no rules.
+        raise ValueError("The stored tool rules could not be read.")
     try:
         return normalize_rules(value)
     except ValueError:
-        # A hand-edited store: keep the rules that still read, drop the rest.
         kept = []
         for item in value:
             try:
@@ -232,9 +263,10 @@ def set_tool_hooks(value: Any) -> list[dict[str, Any]]:
     from utils.account_context import OWNER, run_as
 
     rules = normalize_rules(value)
-    with _write_lock:
+    global _cache
+    with _write_lock, _lock:
         run_as(OWNER, upsert_app_settings, {TOOL_HOOKS_SETTING_KEY: rules})
-        invalidate()
+        _cache = _compile(rules)
     return rules
 
 
@@ -242,21 +274,25 @@ _RULE_KEY = ("tool", "field", "pattern", "action", "scope", "scope_value")
 
 
 def add_rule(rule: Any) -> list[dict[str, Any]]:
-    """Appends one rule under a lock, keeping the list as is when the same rule is already there."""
+    """Appends one rule under a lock; the same rule already there is turned back on instead."""
     with _write_lock:
         current = get_tool_hooks()
         (candidate,) = normalize_rules([rule])
         key = tuple(candidate[field] for field in _RULE_KEY)
-        if any(tuple(existing[field] for field in _RULE_KEY) == key for existing in current):
-            return current
+        for existing in current:
+            if tuple(existing[field] for field in _RULE_KEY) == key:
+                if existing["enabled"]:
+                    return current
+                return set_tool_hooks(
+                    [dict(r, enabled = True) if r is existing else r for r in current]
+                )
         return set_tool_hooks([*current, candidate])
 
 
 def invalidate() -> None:
-    global _cache, _generation
+    global _cache
     with _lock:
         _cache = None
-        _generation += 1
 
 
 def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
@@ -271,7 +307,7 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
                 tool = tuple(part.strip() for part in rule["tool"].split("|") if part.strip())
                 or ("*",),
                 field = rule["field"],
-                pattern = re.compile(rule["pattern"], re.IGNORECASE) if rule["pattern"] else None,
+                pattern = _compile_pattern(rule["pattern"]) if rule["pattern"] else None,
                 action = rule["action"],
                 scope = rule["scope"],
                 scope_value = rule["scope_value"],
@@ -280,141 +316,99 @@ def _compile(rules: list[dict[str, Any]]) -> tuple[_Rule, ...]:
     return tuple(compiled)
 
 
-def _active_rules() -> tuple[_Rule, ...]:
+def _active_rules() -> Optional[tuple[_Rule, ...]]:
+    """None when the store cannot be read, which callers refuse on: a block rule may be in it."""
     global _cache
+    # Read under the lock, so a save cannot land between the read and the cache write.
     with _lock:
-        if _cache is not None:
-            return _cache
-        generation = _generation
-    try:
-        rules = _compile(get_tool_hooks())
-    except Exception as exc:  # noqa: BLE001 - whatever the reason, the rules are not known
-        logger.warning("The tool rules could not be read: %s", exc)
-        return (_UNREADABLE,)
-    with _lock:
-        # A save that landed while this read ran must not be shadowed by the older snapshot.
-        if generation == _generation:
-            _cache = rules
-    return rules
+        if _cache is None:
+            try:
+                _cache = _compile(get_tool_hooks())
+            except Exception:  # noqa: BLE001 - retried on the next call
+                logger.warning("tool_hooks.read_failed", exc_info = True)
+        return _cache
 
 
-def _texts(value: Any, *, yes_or_no: bool) -> Optional[list[str]]:
-    """Every string or number, keys too, or None when the value is too long or too deep to check whole."""
-    texts: list[str] = []
-
-    def walk(item: Any, depth: int) -> bool:
-        if depth > _MAX_DEPTH:
-            return False
+def _strings(value: Any) -> Iterator[str]:
+    # A stack, not recursion: every level is matched, however deep the call nests it.
+    pending = [value]
+    while pending:
+        item = pending.pop()
         if isinstance(item, str):
-            if len(item) > MAX_SUBJECT_CHARS:
-                return False
-            texts.append(item)
+            yield item
         elif isinstance(item, bool):
-            if yes_or_no:
-                texts.append("true" if item else "false")
+            yield "true" if item else "false"
         elif isinstance(item, (int, float)):
-            texts.append(str(item))
+            yield str(item)
         elif isinstance(item, dict):
-            return all(walk(child, depth + 1) for pair in item.items() for child in pair)
+            pending.extend(item.values())
         elif isinstance(item, (list, tuple)):
-            return all(walk(child, depth + 1) for child in item)
-        return True
-
-    return texts if walk(value, 0) else None
+            pending.extend(item)
 
 
-def _readings(text: str, pattern: str) -> set[str]:
-    """What a shell and Windows make of it: a line that ends in a backslash goes on, and either slash will do.
-
-    Only the slash the pattern is written with: "all but /my/project/" matches every path in the other one.
-    """
-    joined = text.replace("\\\r\n", "").replace("\\\n", "")
-    slashes = joined.replace("\\\\", "\\").replace("\\", "/")
-    if "/" in pattern:
-        return {text, joined, slashes}
-    if "\\\\" in pattern:
-        return {text, joined, slashes.replace("/", "\\")}
-    return {text, joined}
-
-
-def _named_after_server(name: str) -> Optional[str]:
-    """An MCP tool as mcp__github__..., where its real name has the server's random id; None if that can't be read."""
-    try:
-        from core.inference.tools import _mcp_raw_tool_name
-        from storage.mcp_servers_db import get_server_for_tool
-
-        server = get_server_for_tool(name.split("__", 2)[1]) or {}
-        tool = _mcp_raw_tool_name(name)
-    except Exception as exc:  # noqa: BLE001 - whatever the reason, the server is not known
-        logger.warning("The server of %s could not be read: %s", name, exc)
-        return None
-    shown = re.sub(r"\W+", "_", str(server.get("display_name") or "").lower()).strip("_")
-    return f"mcp__{shown}__{tool.lower()}"
-
-
-def _tool_matches(rule: _Rule, name: str, by_server: Callable[[], Optional[str]]) -> bool:
+def _tool_matches(rule: _Rule, name: str) -> bool:
     lowered = name.lower()
-    globs = [glob.lower() for glob in rule.tool]
-    if any(fnmatch.fnmatchcase(lowered, glob) for glob in globs):
-        return True
-    globs = [glob for glob in globs if glob.startswith("mcp__")]
-    if not globs or not name.startswith("mcp__"):
+    return any(fnmatch.fnmatchcase(lowered, glob.lower()) for glob in rule.tool)
+
+
+def _run(rule: _Rule, method: str, text: str) -> Any:
+    """``search``, ``match`` or ``fullmatch``; a timeout matches for ask and deny, never for allow."""
+    find = getattr(rule.pattern, method)
+    if _engine is None:
+        return find(text)
+    try:
+        return find(text, timeout = MATCH_TIMEOUT_S, concurrent = True)
+    except TimeoutError:
+        logger.warning("tool_hooks.pattern_timed_out rule=%s", rule.id)
+        return rule.action != "allow" or None
+
+
+def _pattern_matches(rule: _Rule, text: str) -> bool:
+    return _run(rule, "search", text) not in (None, False)
+
+
+def _command_covered(rule: _Rule, command: str) -> bool:
+    # From the start to a word boundary: an unanchored "git status" must not allow "rm -rf x git status".
+    found = _run(rule, "match", command)
+    return found is not None and (found.end() == len(command) or command[found.end()].isspace())
+
+
+def _allows_command(rule: _Rule, arguments: Any) -> bool:
+    """Every command in the line must match, or `^git status` would also allow `git status; rm -rf x`."""
+    command = arguments.get("command") if isinstance(arguments, dict) else None
+    if not isinstance(command, str):
         return False
-    shown = by_server()
-    if shown is None:
-        # It may be the server in the rule: ask and deny hold, allow does not.
-        return rule.action != "allow"
-    return any(fnmatch.fnmatchcase(shown, glob) for glob in globs)
+    command = _INERT_REDIRECT.sub(" ", command)
+    if _COMMAND_NESTING.search(command):
+        return False
+    parts = [part.strip() for part in _COMMAND_SEPARATOR.split(command) if part.strip()]
+    return bool(parts) and all(_command_covered(rule, part) for part in parts)
+
+
+def allows_terminal_command(pattern: str, command: str) -> bool:
+    """Whether an allow rule with ``pattern`` would let this terminal command run unasked."""
+    rule = _Rule("", "", ("terminal",), "", _compile_pattern(pattern), "allow", "global", "")
+    return _allows_command(rule, {"command": command})
 
 
 def _arguments_match(rule: _Rule, name: str, arguments: Any) -> bool:
+    allow = rule.action == "allow" and rule.pattern is not None
+    if allow and name.lower() == "terminal" and rule.field in ("", "command"):
+        return _allows_command(rule, arguments)
     if rule.field:
         if not isinstance(arguments, dict) or rule.field not in arguments:
             return False
         subject = arguments[rule.field]
     else:
-        # Without the names of the arguments themselves.
-        subject = list(arguments.values()) if isinstance(arguments, dict) else arguments
+        subject = arguments
     if rule.pattern is None:
         return True
-    # true and false count only in a field the rule names: elsewhere they would trip "all but this command".
-    texts = _texts(subject, yes_or_no = bool(rule.field))
-    if rule.action == "allow":
-        # Allow widens what runs unasked, so a stray match must not carry a chained command with it.
-        shell = name.lower() in _SHELL_TOOLS
-        return bool(texts) and all(_allow_covers(rule.pattern, text, shell) for text in texts)
-    return texts is None or any(
-        rule.pattern.search(reading)
-        for text in texts
-        for reading in _readings(text, rule.pattern.pattern)
-    )
-
-
-# A shell allow may cover a command plus its arguments; any other tool's payload must match whole.
-_SHELL_TOOLS = frozenset({"terminal"})
-# Anything that could chain, substitute or redirect a second command after the allowed one.
-_SHELL_CONTROL = re.compile(r"[;&|`$<>\n\r\x00]")
-
-
-def _allow_covers(pattern: re.Pattern, text: str, shell: bool) -> bool:
-    """Shell: the command and its arguments, with no control characters. Otherwise the whole text."""
-    if not shell:
-        return pattern.fullmatch(text.strip()) is not None
-    if _SHELL_CONTROL.search(text):
-        return False
-    subject = text.strip()
-    found = pattern.match(subject)
-    return found is not None and (found.end() == len(subject) or subject[found.end()].isspace())
-
-
-def _model_matches(glob: str, model: str) -> bool:
-    """By id or path, or by the name Unsloth shows for it; [ ] are part of a file's name, not a set."""
-    from core.inference.model_ids import public_model_id
-
-    names = [name.replace("\\", "/").lower() for name in (model, public_model_id(model))]
-    names += [name.rsplit("/", 1)[-1] for name in names]
-    glob = glob.replace("\\", "/").lower().replace("[", "[[]")
-    return any(fnmatch.fnmatchcase(name, glob) for name in names)
+    if allow:
+        # Every value, or an extra argument could carry the match for one the pattern never saw.
+        # Whole values: `print\(\d+\)` must not allow `print(1); import os`.
+        texts = list(_strings(subject))
+        return bool(texts) and all(_run(rule, "fullmatch", t.strip()) is not None for t in texts)
+    return any(_pattern_matches(rule, text) for text in _strings(subject))
 
 
 def _scope_matches(
@@ -422,16 +416,28 @@ def _scope_matches(
 ) -> bool:
     if rule.scope == "global":
         return True
-    if rule.scope == "model":
-        return bool(model) and _model_matches(rule.scope_value, str(model))
     if rule.scope == "skill":
         skill = rule.scope_value.strip().lower()
         if skill in (_loaded_skills.get() or ()):
             return True
         return rule.action != "allow" and skill in _history_skills.get()
+    if rule.scope == "model":
+        return bool(model) and fnmatch.fnmatchcase(str(model).lower(), rule.scope_value.lower())
     # A project's chats share session_id "project-<id>"; a lone chat's session is its thread.
     wanted = {rule.scope_value, f"project-{rule.scope_value}"}
     return bool(wanted & {session_id or "", thread_id or ""} - {""})
+
+
+def chat_model(thread_id: Optional[str]) -> Optional[str]:
+    """The model a saved chat last ran, by the id the tool loops match rules on."""
+    if not thread_id:
+        return None
+    from storage.studio_db import get_chat_thread
+
+    model = str((get_chat_thread(thread_id) or {}).get("modelId") or "")
+    if model.startswith("external::"):
+        model = unquote(model.split("::", 2)[-1])
+    return model or None
 
 
 def _owner_chat() -> bool:
@@ -450,19 +456,21 @@ def evaluate(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
 ) -> Optional[HookVerdict]:
-    """The strongest matching rule's verdict, or None when no rule matches."""
     if not isinstance(name, str) or not name:
         return None
     rules = _active_rules()
+    if rules is None:
+        return HookVerdict("deny", "", UNREADABLE_RULE_NAME)
     if not rules:
         return None
-    by_server = functools.cache(lambda: _named_after_server(name))
     best: Optional[_Rule] = None
     for rule in rules:
+        if rule.action == "ask" and name in SELF_ASKING_TOOLS:
+            continue
         if best is not None and _RANK[rule.action] <= _RANK[best.action]:
             continue
         if (
-            _tool_matches(rule, name, by_server)
+            _tool_matches(rule, name)
             and _scope_matches(rule, model, session_id, thread_id)
             and _arguments_match(rule, name, arguments)
         ):
@@ -488,23 +496,79 @@ def denial(
 ) -> Optional[str]:
     """The tool result for a call a rule stops outright, or None to carry on to the approval check."""
     verdict = evaluate(name, arguments, model = model, session_id = session_id, thread_id = thread_id)
-    if verdict is None:
+    if verdict is None or verdict.action == "allow":
         return None
     if verdict.action == "deny":
-        return DENIED_MESSAGE.format(name = verdict.rule_name)
-    if verdict.action == "ask" and not (confirm_tool_calls or _card_channel.get()):
+        return denied_message(verdict)
+    from core.inference.llama_keepwarm import is_unattended
+
+    cards = _card_channel.get()
+    if is_unattended() or not (confirm_tool_calls if cards is None else cards):
         return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name)
     return None
+
+
+def denied_message(verdict: HookVerdict) -> str:
+    if verdict.rule_name == UNREADABLE_RULE_NAME and not verdict.rule_id:
+        return "Studio could not read the tool rules, so nothing ran. Try again."
+    return DENIED_MESSAGE.format(name = verdict.rule_name)
+
+
+def execution_refusal(
+    name: str,
+    arguments: Any,
+    *,
+    model: Optional[str] = None,
+    session_id: Optional[str] = None,
+    thread_id: Optional[str] = None,
+) -> Optional[str]:
+    """``execute_tool``'s last check. The tool loops settle ask before they get here; a cardless run cannot."""
+    run = _cardless_run.get()
+    verdict = evaluate(
+        name,
+        arguments,
+        model = model or (run.model if run else None),
+        session_id = session_id or (run.session_id if run else None),
+        thread_id = thread_id or (run.thread_id if run else None),
+    )
+    if verdict is None or verdict.action == "allow":
+        return None
+    if verdict.action == "deny":
+        return denied_message(verdict)
+    return UNANSWERABLE_MESSAGE.format(name = verdict.rule_name) if run else None
 
 
 def may_gate(name: str) -> bool:
     """Before the arguments are known: whether an ask or deny rule could stop a call to ``name``."""
     if not isinstance(name, str) or not name:
         return False
-    # Runs on every piece of a streamed call, so it takes the server as not known instead of reading its name.
-    return any(
-        rule.action != "allow" and _tool_matches(rule, name, lambda: None)
-        for rule in _active_rules()
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow" and _tool_matches(rule, name) for rule in rules
+    )
+
+
+def held_without_card(
+    name: str, *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> bool:
+    """``may_gate`` in one chat, for calls Unsloth cannot stop: automatic document search, provider-run tools."""
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow"
+        and _tool_matches(rule, name)
+        and _scope_matches(rule, model, session_id, thread_id)
+        for rule in rules
+    )
+
+
+def restricts_chat(
+    *, model: Optional[str], session_id: Optional[str], thread_id: Optional[str]
+) -> bool:
+    """Whether any ask or deny rule applies in this chat, for a caller that would run its tools elsewhere."""
+    rules = _active_rules()
+    return rules is None or any(
+        rule.action != "allow" and _scope_matches(rule, model, session_id, thread_id)
+        for rule in rules
     )
 
 
@@ -516,6 +580,5 @@ def asking_rule(
     session_id: Optional[str] = None,
     thread_id: Optional[str] = None,
 ) -> Optional[str]:
-    """The name of the ask rule behind an approval card; the client never answers that card from memory."""
     verdict = evaluate(name, arguments, model = model, session_id = session_id, thread_id = thread_id)
     return verdict.rule_name if verdict is not None and verdict.action == "ask" else None

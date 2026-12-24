@@ -72,8 +72,11 @@ import {
   resolveInitialConfig,
 } from "@/features/model-picker/model-config/per-model-config";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
-import { fetchLoadExtraArgs } from "@/features/model-picker/api/model-overrides";
-import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
+import { fetchLoadExtraArgs, resolvePickConfig } from "@/features/model-picker/api/model-overrides";
+import {
+  dropShadowedExtraArgs,
+  sanitizeStoredExtraArgs,
+} from "@/features/model-picker/model-config/llama-extra-args";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
@@ -4171,10 +4174,15 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     const currentStore = useChatRuntimeStore.getState();
     const modelPath = candidate.loadId ?? candidate.id;
     const failureLabel = failureLabelFor(candidate);
-    const { config } = resolveInitialConfig(
-      candidate.id,
-      candidate.ggufVariant,
-    );
+    const readLocal = () =>
+      resolveInitialConfig(candidate.id, candidate.ggufVariant).config;
+    const config =
+      (await resolvePickConfig(
+        modelPath,
+        candidate.id,
+        candidate.ggufVariant,
+        readLocal,
+      )) ?? readLocal();
     const platform = usePlatformStore.getState();
     const effectiveMaxSeqLength = resolveLoadMaxSeqLength({
       modelId: candidate.id,
@@ -4246,14 +4254,9 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             candidate.id,
             candidate.ggufVariant ?? null,
           );
-          if (stored.tokens.length > 0) {
-            const cleaned = clean(stored.tokens);
-            if (cleaned.length > 0) {
-              resolvedExtraArgs = cleaned;
-            }
-          } else if (stored.explicit) {
+          if (stored.explicit) {
             // An empty list clears; omitting the field would let /load carry old arguments over.
-            resolvedExtraArgs = [];
+            resolvedExtraArgs = dropShadowedExtraArgs(clean(stored.tokens), config);
           }
         } else if (resolvedExtraArgs !== null && resolvedExtraArgs.length > 0) {
           // Clean the local copy too: newly managed flags would be sent explicitly and get a 400.
@@ -6759,6 +6762,7 @@ export function createOpenAIStreamAdapter(
         generationToolCallId?: string;
         toolApprovalId?: string;
         mcpConnection?: string;
+        toolRule?: string;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8715,6 +8719,7 @@ export function createOpenAIStreamAdapter(
                   );
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
+                  const toolRule = typeof toolEvent.tool_rule === "string" ? toolEvent.tool_rule : undefined;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8723,6 +8728,8 @@ export function createOpenAIStreamAdapter(
                         }
                       : {}),
                     ...(approvalId ? { toolApprovalId: approvalId, mcpConnection } : {}),
+                    // Saved with the card, so a reload does not let Full access answer an ask rule.
+                    ...(toolRule ? { toolRule } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8771,7 +8778,7 @@ export function createOpenAIStreamAdapter(
                         toolEvent.tool_name as string,
                         sandboxPathsFrom(toolEvent.sandbox_paths),
                         mcpConnection,
-                        typeof toolEvent.tool_rule === "string" ? toolEvent.tool_rule : undefined,
+                        toolRule,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

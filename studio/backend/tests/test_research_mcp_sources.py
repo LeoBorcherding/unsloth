@@ -12,8 +12,6 @@ from storage import mcp_servers_db
 from storage import research_runs_db as research_db
 from storage import studio_db
 
-from .test_tool_hooks import rules  # noqa: F401
-
 PLAN = {"title": "Zephyr", "steps": [{"title": "Launch", "query": "zephyr beta launch"}]}
 
 
@@ -144,6 +142,34 @@ def test_run_discovery_only_probes_selected_servers(monkeypatch):
 
     assert calls == ["https://selected.example/mcp"]
     assert [tool["serverId"] for tool in tools] == ["selected"]
+
+
+def test_research_calls_a_tool_by_the_name_chat_uses(monkeypatch):
+    from core.inference import tools as tools_mod
+
+    server = {
+        "id": "notes",
+        "display_name": "Notes",
+        "url": "https://notes.example/mcp",
+        "is_enabled": True,
+        "use_oauth": False,
+    }
+
+    async def fake_list_tools(url, **kwargs):
+        return [_tool("search.docs", "query")]
+
+    monkeypatch.setattr(mcp_client, "_tool_cache", {})
+    monkeypatch.setattr(mcp_servers_db, "list_servers", lambda: [server])
+    monkeypatch.setattr(tools_mod, "list_tools_async", fake_list_tools)
+
+    async def names():
+        [spec] = await tools_mod.get_enabled_mcp_tools()
+        [found] = await tools_mod.mcp_search_tools()
+        return spec["function"]["name"], found["name"]
+
+    chat, research = asyncio.run(names())
+    assert research == chat != "mcp__notes__search.docs"
+    assert tools_mod._mcp_raw_tool_name(research) == "search.docs"
 
 
 def test_research_drops_mcp_servers_the_account_does_not_have(notes_server):
@@ -421,44 +447,6 @@ def test_research_ignores_mcp_sources_while_tools_are_disabled(notes_server):
 def test_research_mcp_calls_cannot_reach_built_in_tools():
     from core.inference.tools import execute_mcp_tool
     assert execute_mcp_tool("terminal", {"command": "id"}).startswith("Error:")
-
-
-@pytest.mark.parametrize(
-    "rule",
-    [
-        {"action": "deny"},
-        {"action": "deny", "scope": "model", "scope_value": "*qwen4*"},
-        {"action": "ask"},
-    ],
-    ids = ["block", "block-this-model", "ask"],
-)
-def test_tool_rules_hold_and_a_refusal_is_no_source(notes_server, rules, monkeypatch, rule):  # noqa: F811
-    from core import research_runs as worker
-    from core.inference import tools
-
-    called = []
-    monkeypatch.setattr(tools, "call_tool_sync", lambda **kw: called.append(kw) or "Evidence")
-    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
-    config = {"inferenceRequest": {"model": "unsloth/Qwen4-35B-A3B-GGUF"}}
-    run = {"id": "r", "threadId": "thread-1", "config": config}
-    [notes, _papers] = asyncio.run(tools.mcp_search_tools())
-
-    def search():
-        return asyncio.run(supervisor._search_mcp_tools(run, [notes], "query", 0, 10))
-
-    assert [source["snippet"] for source in search()] == ["Evidence"]
-    called.clear()
-    rules([{"tool": "mcp__*", **rule}])
-    assert search() == [] and called == []
-
-
-def test_a_page_a_rule_refused_counts_as_not_read(rules):  # noqa: F811
-    from core import research_runs as worker
-    from core.inference.tools import execute_tool
-
-    rules([{"tool": "web_search", "action": "deny"}])
-    result = execute_tool("web_search", {"url": "https://example.com"})
-    assert worker._research_step_failed(result, [])
 
 
 def test_identically_named_mcp_sources_have_distinct_citations(monkeypatch):

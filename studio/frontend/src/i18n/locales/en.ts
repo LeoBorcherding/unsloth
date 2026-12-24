@@ -704,6 +704,8 @@ export const en = {
     readOnly: "{path} (read-only)",
     writable: "{path} (writable)",
     askedByRule: "Your tool rule “{name}” asks before this call, even with Full access.",
+    alwaysAllowCommand: "Always allow {command}",
+    alwaysAllowCommandError: "Could not save it as an allow rule. Try again.",
   },
   askUser: {
     label: "Question",
@@ -1152,6 +1154,9 @@ export const en = {
   picker: {
     unifiedTightFit: "Tight fit",
     unifiedTightFitHint: "May load with a shorter context or run slower on this computer.",
+    unifiedTooLarge: "Too large for this computer",
+    unifiedTooLargeHint:
+      "Needs more memory than this computer has. Part of it would be read from the SSD, so replies would be slow. Pick a smaller version.",
     residentToRun: "to run",
     residentToRunHint: "GPU memory the load check needs while running",
     onDevice: "On Device",
@@ -9529,6 +9534,7 @@ export const en = {
       codexFastHint: "Fast mode uses more of your subscription limit",
       fastMode: "Fast mode",
       effort: "Effort",
+      inklingTools: "Inkling 2 may still think briefly when tools are on.",
     },
     toasts: {
       notAudioModel: "{model} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.",

@@ -707,6 +707,8 @@ export const zhCN = {
     readOnly: "{path}（只读）",
     writable: "{path}（可写）",
     askedByRule: "你的工具规则“{name}”会在此调用前询问，即使开启了完全访问。",
+    alwaysAllowCommand: "始终允许 {command}",
+    alwaysAllowCommandError: "无法添加到始终允许的命令中。请重试。",
   },
   askUser: {
     label: "问题",
@@ -1145,6 +1147,9 @@ export const zhCN = {
   picker: {
     unifiedTightFit: "勉强可用",
     unifiedTightFitHint: "在这台电脑上可能以更短的上下文加载，或运行更慢。",
+    unifiedTooLarge: "对这台电脑来说太大",
+    unifiedTooLargeHint:
+      "所需内存超过这台电脑的内存。一部分需要从 SSD 读取，因此回复会很慢。请选择更小的版本。",
     residentToRun: "运行所需",
     residentToRunHint: "加载检查要求的运行时 GPU 显存",
     onDevice: "本机",
@@ -8936,6 +8941,7 @@ export const zhCN = {
       codexFastHint: "快速模式会消耗更多订阅额度",
       fastMode: "快速模式",
       effort: "推理强度",
+      inklingTools: "开启工具时，Inkling 2 可能仍会短暂思考。",
     },
     toasts: {
       notAudioModel: "{model} 不是 Unsloth 目前能够运行的音频模型。“音频”页面列出了支持的模型系列。",

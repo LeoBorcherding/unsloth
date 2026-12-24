@@ -693,7 +693,11 @@ def run_safetensors_tool_loop(
         runs_without_os_sandbox,
         tool_call_may_prompt,
     )
-    from state.tool_hooks import asking_rule as asking_tool_rule, denial as tool_hook_denial
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        held_without_card,
+    )
 
     permission_mode, bypass_permissions = normalize_tool_permissions(
         permission_mode, bypass_permissions
@@ -724,7 +728,13 @@ def run_safetensors_tool_loop(
 
     # Resumed turn keeps partial trailing (autoinject would move the boundary); off/auto never prompt, so keep first-pass RAG despite a stale confirm flag.
     _skip_autoinject = (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        (confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off"))
+        or held_without_card(
+            "search_knowledge_base",
+            model = model,
+            session_id = session_id,
+            thread_id = thread_id,
+        )
     ) or bool(continue_final_message and trailing_assistant_resume_kind(conversation) is not None)
     _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
     if _auto:
@@ -1727,6 +1737,9 @@ def run_safetensors_tool_loop(
                 prompted = needs_confirm,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
+                session_id = session_id,
+                thread_id = thread_id,
+                model = model,
             )
             approval_id = new_approval_id() if needs_confirm else ""
             decision_slot = begin_tool_decision(session_id, approval_id) if needs_confirm else None
@@ -1863,9 +1876,6 @@ def run_safetensors_tool_loop(
                     kwargs["conversation_branch"] = _extend_live_branch(conversation)
                 if _approved and _accepts_kwarg(execute_tool, "host_access_approved"):
                     kwargs["host_access_approved"] = True
-                # Its last look at the tool rules needs the model too.
-                if _accepts_kwarg(execute_tool, "model"):
-                    kwargs["model"] = model
                 # Without a budget the tool clamp is skipped and top_k=8 adds ~4K tokens.
                 if context_length and _accepts_kwarg(execute_tool, "conversation_budget_tokens"):
                     from core.inference.context_window import retrieval_budget
@@ -1963,6 +1973,9 @@ def run_safetensors_tool_loop(
                     kwargs["background_tasks"] = True
                 if _read is not None:
                     kwargs["started_read"] = _read
+                # A Block saved while the approval card was open still stops the call.
+                if _accepts_kwarg(execute_tool, "rules_model"):
+                    kwargs["rules_model"] = model
                 return execute_tool(_decision.tool_name, _decision.arguments, **kwargs)
 
             try:

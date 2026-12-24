@@ -1592,7 +1592,11 @@ async def _stream_with_studio_tools(
     tool_choice = run.tool_choice if run.tool_choice is not None else "auto"
     allowed_tool_names = _tool_names(tools)
     tool_call_timeout = policy.timeout
-    from state.tool_hooks import asking_rule as asking_tool_rule, denial as tool_hook_denial
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        held_without_card,
+    )
     from state.tool_policy import (
         account_tool_stream,
         needs_tool_confirmation,
@@ -1655,8 +1659,17 @@ async def _stream_with_studio_tools(
     )
     transport_sanitizes = bool(getattr(transport, "sanitizes_provider_frames", False))
 
-    skip_autoinject = run.continue_final_message or (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+    skip_autoinject = (
+        run.continue_final_message
+        or (
+            confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        )
+        or held_without_card(
+            "search_knowledge_base",
+            model = run.model,
+            session_id = session_id,
+            thread_id = thread_id,
+        )
     )
     autoinject = (
         None
@@ -2242,6 +2255,9 @@ async def _stream_with_studio_tools(
                 is_high_risk = is_high_risk_tool_call,
                 sandbox_level = sandbox_level,
                 python_analyses = python_analyses,
+                session_id = session_id,
+                thread_id = thread_id,
+                model = run.model,
             )
             approval_id = new_approval_id() if needs_confirmation else ""
             decision_slot = (
@@ -2371,9 +2387,6 @@ async def _stream_with_studio_tools(
                     kwargs["conversation_branch"] = extend_live_branch()
                 if approved and accepts_kwarg(execute_tool, "host_access_approved"):
                     kwargs["host_access_approved"] = True
-                # Its last look at the tool rules needs the model too.
-                if accepts_kwarg(execute_tool, "model"):
-                    kwargs["model"] = run.model
                 # 0, not the served window: tools would count with a local GGUF loaded at that window.
                 if accepts_kwarg(execute_tool, "context_tokens"):
                     kwargs["context_tokens"] = 0
@@ -2412,6 +2425,9 @@ async def _stream_with_studio_tools(
                     execute_tool, "background_tasks"
                 ):
                     kwargs["background_tasks"] = True
+                # A Block saved while the approval card was open still stops the call.
+                if accepts_kwarg(execute_tool, "rules_model"):
+                    kwargs["rules_model"] = run.model
                 return execute_tool(call.tool_name, call.arguments, **kwargs)
 
             tool_stream: Any = started_fetches.pop(call_index, None)

@@ -707,6 +707,8 @@ export const ar = {
     readOnly: "{path} (قراءة فقط)",
     writable: "{path} (قابل للكتابة)",
     askedByRule: "قاعدة الأدوات «{name}» تطلب الموافقة قبل هذا الاستدعاء، حتى مع الوصول الكامل.",
+    alwaysAllowCommand: "السماح دائمًا بـ {command}",
+    alwaysAllowCommandError: "تعذّرت إضافته إلى الأوامر المسموح بها دائمًا. حاول مرة أخرى.",
   },
   askUser: {
     label: "سؤال",
@@ -1146,6 +1148,9 @@ export const ar = {
   picker: {
     unifiedTightFit: "ملاءمة محدودة",
     unifiedTightFitHint: "قد يُحمَّل بسياق أقصر أو يعمل بشكل أبطأ على هذا الجهاز.",
+    unifiedTooLarge: "أكبر من سعة هذا الجهاز",
+    unifiedTooLargeHint:
+      "يحتاج إلى ذاكرة أكبر مما في هذا الجهاز. سيُقرأ جزء منه من قرص SSD، لذا ستكون الردود بطيئة. اختر نسخة أصغر.",
     residentToRun: "للتشغيل",
     residentToRunHint: "ذاكرة GPU التي يتطلبها فحص التحميل أثناء التشغيل",
     onDevice: "على الجهاز",
@@ -9086,6 +9091,7 @@ export const ar = {
       codexFastHint: "يستهلك الوضع السريع قدرًا أكبر من حصة اشتراكك",
       fastMode: "الوضع السريع",
       effort: "الجهد",
+      inklingTools: "قد يستمر Inkling 2 في التفكير لفترة وجيزة عند تفعيل الأدوات.",
     },
     toasts: {
       notAudioModel: "{model} ليس نموذج صوت يستطيع Unsloth تشغيله بعد. تعرض صفحة الصوت العائلات التي يدعمها.",

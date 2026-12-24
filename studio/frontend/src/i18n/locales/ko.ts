@@ -707,6 +707,8 @@ export const ko = {
     readOnly: "{path} (읽기 전용)",
     writable: "{path} (쓰기 가능)",
     askedByRule: "도구 규칙 “{name}”이(가) 전체 액세스에서도 이 호출 전에 확인을 요청합니다.",
+    alwaysAllowCommand: "{command} 항상 허용",
+    alwaysAllowCommandError: "항상 허용되는 명령에 추가하지 못했습니다. 다시 시도하세요.",
   },
   askUser: {
     label: "질문",
@@ -1145,6 +1147,9 @@ export const ko = {
   picker: {
     unifiedTightFit: "빠듯함",
     unifiedTightFitHint: "이 컴퓨터에서는 더 짧은 컨텍스트로 로드되거나 느리게 실행될 수 있습니다.",
+    unifiedTooLarge: "이 컴퓨터에는 너무 큽니다",
+    unifiedTooLargeHint:
+      "이 컴퓨터의 메모리보다 더 많은 메모리가 필요합니다. 일부를 SSD에서 읽게 되어 응답이 느려집니다. 더 작은 버전을 선택하세요.",
     residentToRun: "실행에 필요",
     residentToRunHint: "실행 중 로드 검사가 요구하는 GPU 메모리",
     onDevice: "기기",
@@ -9038,6 +9043,7 @@ export const ko = {
       codexFastHint: "빠른 모드는 구독 사용 한도를 더 많이 소모합니다",
       fastMode: "빠른 모드",
       effort: "추론 강도",
+      inklingTools: "도구가 켜져 있으면 Inkling 2가 잠시 생각할 수 있습니다.",
     },
     toasts: {
       notAudioModel: "{model}은(는) 아직 Unsloth가 실행할 수 있는 오디오 모델이 아닙니다. 지원되는 모델 계열은 오디오 페이지에서 확인하세요.",

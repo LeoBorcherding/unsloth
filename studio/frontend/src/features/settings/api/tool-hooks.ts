@@ -67,3 +67,32 @@ export async function updateToolHooks(
   if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
   return ((await res.json()) as { rules: ToolHookRule[] }).rules;
 }
+
+/** What a waiting terminal call's card may offer to always allow; null when there's nothing safe to show. */
+export async function loadApprovalAllowSuggestion(
+  sessionId: string,
+  approvalId: string,
+): Promise<string | null> {
+  const params = new URLSearchParams({ session_id: sessionId, approval_id: approvalId });
+  const res = await authFetch(`${ROUTE}/suggestion?${params}`);
+  // Non-owners and older backends get no offer.
+  if (!res.ok) return null;
+  const command = ((await res.json()) as { command?: unknown } | undefined)?.command;
+  return typeof command === "string" && command ? command : null;
+}
+
+/** Saves the card's command as an allow rule; the server refuses anything but what the waiting call suggests. */
+export async function allowCommandFromApproval(
+  sessionId: string,
+  approvalId: string,
+  command: string,
+  fallbackMessage: string,
+): Promise<ToolHookRule[]> {
+  const res = await authFetch(`${ROUTE}/from-approval`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ session_id: sessionId, approval_id: approvalId, command }),
+  });
+  if (!res.ok) throw new Error(await readFastApiError(res, fallbackMessage));
+  return ((await res.json()) as { rules: ToolHookRule[] }).rules;
+}

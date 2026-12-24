@@ -708,6 +708,8 @@ export const ja = {
     readOnly: "{path} (読み取り専用)",
     writable: "{path} (書き込み可)",
     askedByRule: "ツールルール「{name}」により、フルアクセスでもこの呼び出しの前に確認します。",
+    alwaysAllowCommand: "{command} を常に許可",
+    alwaysAllowCommandError: "常に許可するコマンドに追加できませんでした。もう一度お試しください。",
   },
   askUser: {
     label: "質問",
@@ -1146,6 +1148,9 @@ export const ja = {
   picker: {
     unifiedTightFit: "ぎりぎり",
     unifiedTightFitHint: "このコンピューターでは短いコンテキストで読み込まれるか、動作が遅くなる可能性があります。",
+    unifiedTooLarge: "このコンピューターには大きすぎます",
+    unifiedTooLargeHint:
+      "このコンピューターの搭載量より多くのメモリが必要です。一部を SSD から読み込むため、応答が遅くなります。より小さいバージョンを選んでください。",
     residentToRun: "実行に必要",
     residentToRunHint: "実行中に読み込みチェックが必要とする GPU メモリ",
     onDevice: "デバイス上",
@@ -8999,6 +9004,7 @@ export const ja = {
       codexFastHint: "高速モードではサブスクリプションの利用枠をより多く消費します",
       fastMode: "高速モード",
       effort: "思考の深さ",
+      inklingTools: "ツールがオンの場合、Inkling 2 は短く思考することがあります。",
     },
     toasts: {
       notAudioModel: "{model} は、Unsloth がまだ実行できない音声モデルです。対応しているモデルファミリーは「音声」ページに一覧表示されています。",

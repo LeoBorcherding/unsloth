@@ -707,6 +707,8 @@ export const fr = {
     readOnly: "{path} (lecture seule)",
     writable: "{path} (modifiable)",
     askedByRule: "Votre règle d’outil « {name} » demande avant cet appel, même avec l’accès complet.",
+    alwaysAllowCommand: "Toujours autoriser {command}",
+    alwaysAllowCommandError: "Impossible de l'ajouter aux commandes toujours autorisées. Réessayez.",
   },
   askUser: {
     label: "Question",
@@ -1149,6 +1151,9 @@ export const fr = {
   picker: {
     unifiedTightFit: "Juste",
     unifiedTightFitHint: "Peut se charger avec un contexte plus court ou être plus lent sur cet ordinateur.",
+    unifiedTooLarge: "Trop volumineux pour cet ordinateur",
+    unifiedTooLargeHint:
+      "Demande plus de mémoire que cet ordinateur n'en a. Une partie serait lue depuis le SSD, donc les réponses seraient lentes. Choisissez une version plus petite.",
     residentToRun: "pour l'exécution",
     residentToRunHint: "Mémoire GPU que la vérification de chargement exige pendant l'exécution",
     onDevice: "Sur l'appareil",
@@ -9207,6 +9212,7 @@ export const fr = {
       codexFastHint: "Le mode rapide consomme davantage de votre quota d’abonnement",
       fastMode: "Mode rapide",
       effort: "Effort de réflexion",
+      inklingTools: "Avec les outils activés, Inkling 2 peut encore réfléchir brièvement.",
     },
     toasts: {
       notAudioModel: "{model} n'est pas un modèle audio qu'Unsloth peut encore exécuter. La page Audio liste les familles prises en charge.",
