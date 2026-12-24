@@ -180,3 +180,9 @@ test("a trained run is named by its project", () => {
   assert.equal(trainedRunLabel("org_odd__project--name__project-mine"), "mine");
   assert.equal(trainedRunLabel("org_odd__project--name"), "org_odd__project--name");
 });
+
+test("a stacked adapter keeps the name the list showed it under", () => {
+  const src = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(src, /const label = known\?\.name \?\? loraAdapterLabel\(entry\.path\);/);
+  assert.match(src, /<SourceBadge source=\{known\?\.source \?\? "file"\} \/>/);
+});

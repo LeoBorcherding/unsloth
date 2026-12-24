@@ -382,8 +382,8 @@ export function LoraManager({
     () => loraOptions(trained, downloaded, modelKey),
     [trained, downloaded, modelKey],
   );
-  const sourceOf = useMemo(
-    () => new Map(options.flatMap((o) => (o.path ? [[o.path, o.source] as const] : []))),
+  const optionOf = useMemo(
+    () => new Map(options.flatMap((o) => (o.path ? [[o.path, o] as const] : []))),
     [options],
   );
   const args = config.llamaExtraArgs;
@@ -447,7 +447,9 @@ export function LoraManager({
       {collection.length > 0 && (
         <ul className="space-y-1" aria-label={t("modelConfigPage.lora.listAria")}>
           {collection.map((entry) => {
-            const label = loraAdapterLabel(entry.path);
+            const known = optionOf.get(entry.path);
+            // Same name as in the list; a typed path falls back to its file name.
+            const label = known?.name ?? loraAdapterLabel(entry.path);
             return (
               <li
                 key={entry.path}
@@ -476,7 +478,7 @@ export function LoraManager({
                   >
                     {label}
                   </span>
-                  <SourceBadge source={sourceOf.get(entry.path) ?? "file"} />
+                  <SourceBadge source={known?.source ?? "file"} />
                   <button
                     type="button"
                     aria-label={t("modelConfigPage.lora.removeAria", { name: label })}
