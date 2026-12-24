@@ -258,6 +258,8 @@ pub(crate) struct App {
     pending_session_open: Option<transition::PendingTransition>,
     session_navigation: Option<transition::SessionNavigation>,
     session_retirements: HashMap<String, tokio::task::JoinHandle<Result<(), String>>>,
+    /// The fresh session `--continue`/`--resume` open before switching to the saved one.
+    startup_placeholder: Option<String>,
     pub(crate) prepared_transcript_cache: Option<Box<crate::ui::TranscriptRenderCache>>,
     release_heap_after_draw: bool,
     pending_shell_command: Option<PendingShellCommand>,
@@ -400,6 +402,7 @@ impl App {
             pending_session_open: None,
             session_navigation: None,
             session_retirements: HashMap::new(),
+            startup_placeholder: None,
             prepared_transcript_cache: None,
             release_heap_after_draw: false,
             pending_shell_command: None,
