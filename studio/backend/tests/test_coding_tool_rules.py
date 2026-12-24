@@ -145,41 +145,127 @@ def test_the_tool_rules_package_installs_after_the_frontend(monkeypatch, tmp_pat
         asyncio.run(runtime._install({}))
 
 
-def test_coding_refuses_to_start_without_the_plugin_when_a_rule_is_set(monkeypatch, tmp_path, rules):
-    import asyncio
+
+def plugin_list(monkeypatch, output, returncode = 0):
+    """Answers ``mimir plugin list --json`` with ``output``; returns the argv of every call."""
     from core import coding_runtime
 
-    frontend = tmp_path / "frontend"
-    frontend.mkdir()
-    (frontend / "mimir-plugin.toml").write_text('id = "studio.frontend"\n')
-    monkeypatch.setenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", str(frontend))
-    monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+    calls = []
 
-    class Installer:
-        returncode = 0
+    class Listing:
+        def __init__(self):
+            self.returncode = None
+
+        async def communicate(self):
+            self.returncode = returncode
+            return json.dumps(output).encode() if not isinstance(output, bytes) else output, b""
 
         async def wait(self):
+            self.returncode = 0
             return 0
 
     async def fake_exec(*argv, **_):
-        return Installer()
+        calls.append(argv[1:])
+        return Listing()
 
     monkeypatch.setattr(coding_runtime.asyncio, "create_subprocess_exec", fake_exec)
+    return calls
+
+
+def installed(plugin_id = "studio.tool-rules", compatible = True, frontends = ("tui", "headless")):
+    return {"packages": [{"id": plugin_id, "version": "0.1.0", "lifetime": "session",
+                          "enabled_frontends": list(frontends), "compatible": compatible}], "diagnostics": []}
+
+
+@pytest.fixture
+def no_packages(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", raising = False)
+    monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+
+
+@pytest.mark.parametrize(("stored", "listing", "starts"), [
+    ([], {"packages": [], "diagnostics": []}, True),
+    # A rule limited to a chat project never reaches Coding, and a disabled one applies nowhere.
+    ([dict(RULES[0], project_id = "p1")], {"packages": [], "diagnostics": []}, True),
+    ([dict(RULES[0], enabled = False)], {"packages": [], "diagnostics": []}, True),
+    (RULES[:1], installed(), True),
+    (RULES[:1], {"packages": [], "diagnostics": []}, False),
+    (RULES[:1], installed("studio.frontend"), False),
+    (RULES[:1], installed(compatible = False), False),
+    (RULES[:1], installed(frontends = ("tui",)), False),
+    (RULES[:1], b"not json", False),
+])
+def test_a_rule_needs_the_plugin_installed(monkeypatch, rules, no_packages, stored, listing, starts):
+    import asyncio
+    from core import coding_runtime
+
+    plugin_list(monkeypatch, listing)
+    rules(stored)
     runtime = run_as(OWNER, CodingRuntime, "mimir")
-    asyncio.run(runtime._install({}))
+    if starts:
+        asyncio.run(runtime._require_tool_rules({}))
+    else:
+        with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
+            asyncio.run(runtime._require_tool_rules({}))
 
-    # A rule limited to a chat project never reaches Coding, so it doesn't block the start.
-    rules([dict(RULES[0], project_id = "p1")])
-    asyncio.run(runtime._install({}))
 
+def test_a_failed_plugin_list_or_unreadable_store_refuses(monkeypatch, rules, no_packages):
+    import asyncio
+    from core import coding_runtime
+
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
     rules(RULES[:1])
+    plugin_list(monkeypatch, installed(), returncode = 1)
     with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
-        asyncio.run(runtime._install({}))
+        asyncio.run(runtime._require_tool_rules({}))
 
-    rules([dict(RULES[0], enabled = False)])
-    asyncio.run(runtime._install({}))
-
+    plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
     monkeypatch.setattr(hooks, "get_tool_hooks", lambda: (_ for _ in ()).throw(OSError("locked")))
     hooks.invalidate()
     with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
-        asyncio.run(runtime._install({}))
+        asyncio.run(runtime._require_tool_rules({}))
+
+
+def test_the_rules_package_setting_needs_no_listing(monkeypatch, rules, tmp_path):
+    import asyncio
+
+    monkeypatch.setenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", str(tmp_path))
+    calls = plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
+    rules(RULES[:1])
+    asyncio.run(run_as(OWNER, CodingRuntime, "mimir")._require_tool_rules({}))
+    assert calls == []
+
+
+@pytest.mark.parametrize("frontend_set", [True, False])
+def test_every_start_checks_the_rules(monkeypatch, rules, tmp_path, frontend_set):
+    """Also with the frontend installed by hand, when start never calls _install."""
+    import asyncio
+    from core import coding_runtime
+
+    monkeypatch.delenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", raising = False)
+    if frontend_set:
+        frontend = tmp_path / "frontend"
+        frontend.mkdir()
+        (frontend / "mimir-plugin.toml").write_text('id = "studio.frontend"\n')
+        monkeypatch.setenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", str(frontend))
+    else:
+        monkeypatch.delenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", raising = False)
+    plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
+    rules(RULES[:1])
+    runtime = run_as(OWNER, CodingRuntime, "mimir")
+    with pytest.raises(coding_runtime.CodingRuntimeError, match = "studio.tool-rules"):
+        asyncio.run(runtime.start())
+    assert runtime.process is None
+
+
+def test_the_rules_package_installs_with_a_hand_installed_frontend(monkeypatch, rules, tmp_path):
+    import asyncio
+
+    package = tmp_path / "rules"
+    package.mkdir()
+    (package / "mimir-plugin.toml").write_text('id = "studio.tool-rules"\n')
+    monkeypatch.delenv("UNSLOTH_MIMIR_PLUGIN_PACKAGE", raising = False)
+    monkeypatch.setenv("UNSLOTH_MIMIR_TOOL_RULES_PACKAGE", str(package))
+    calls = plugin_list(monkeypatch, {"packages": [], "diagnostics": []})
+    asyncio.run(run_as(OWNER, CodingRuntime, "mimir")._install({}))
+    assert calls == [("plugin", "install", str(package))]

@@ -217,14 +217,24 @@ class CodingRuntime:
         return environment
 
     async def _install(self, environment: dict[str, str]) -> None:
-        await self._install_package(environment, self.package, PLUGIN_ID)
+        if self.package:
+            await self._install_package(environment, self.package, PLUGIN_ID)
         if self.tool_rules_package:
             await self._install_package(environment, self.tool_rules_package, TOOL_RULES_PLUGIN_ID)
-            return
+
+    async def _require_tool_rules(self, environment: dict[str, str]) -> None:
         from state import tool_hooks
-        # Without the plugin no rule reaches Coding's tool calls, so a Block rule would silently not hold.
-        if tool_hooks.may_restrict(None):
-            raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
+        if self.tool_rules_package or not tool_hooks.may_restrict(None):
+            return
+        # Installed by hand is fine; otherwise no rule reaches Coding's tool calls and a Block rule would not hold.
+        packages = await self._installed_packages(environment)
+        if packages is not None and any(
+            package.get("id") == TOOL_RULES_PLUGIN_ID and package.get("compatible") is True
+            and isinstance(package.get("enabled_frontends"), list) and "headless" in package["enabled_frontends"]
+            for package in packages
+        ):
+            return
+        raise CodingRuntimeError("unavailable", f"Coding didn't start because tool rules are set in Settings and the {TOOL_RULES_PLUGIN_ID} plugin isn't installed, so they wouldn't apply. Build it and set UNSLOTH_MIMIR_TOOL_RULES_PACKAGE on the Studio host.")
 
     async def _install_package(self, environment: dict[str, str], package: str, plugin_id: str) -> None:
         import tomllib
@@ -274,19 +284,35 @@ class CodingRuntime:
             state = "running"
         return {"state": state, "generation": self._generation, "cleanup": self._cleanup}
 
-    async def _inspect_terminal_package(self) -> TerminalPermissions:
-        from packaging.version import Version
+    async def _installed_packages(self, environment: dict[str, str]) -> list[dict[str, Any]] | None:
+        """``mimir plugin list``'s packages, or None when it can't be read."""
         proc = None
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.executable, "plugin", "list", "--json",
                 stdin = asyncio.subprocess.DEVNULL, stdout = asyncio.subprocess.PIPE,
-                stderr = asyncio.subprocess.DEVNULL, env = self._environment(),
+                stderr = asyncio.subprocess.DEVNULL, env = environment,
             )
             stdout, _ = await asyncio.wait_for(proc.communicate(), timeout = 60)
             if proc.returncode != 0:
-                return "unavailable"
-            for package in json.loads(stdout)["packages"]:
+                return None
+            packages = json.loads(stdout)["packages"]
+            return packages if isinstance(packages, list) and all(isinstance(p, dict) for p in packages) else None
+        except (OSError, TimeoutError, ValueError, TypeError, KeyError):
+            return None
+        finally:
+            if proc is not None and proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    proc.kill()
+                await proc.communicate()
+
+    async def _inspect_terminal_package(self) -> TerminalPermissions:
+        from packaging.version import Version
+        packages = await self._installed_packages(self._environment())
+        if packages is None:
+            return "unavailable"
+        try:
+            for package in packages:
                 if package["id"] != "studio.sandbox-terminal":
                     continue
                 if package["compatible"] is not True or Version(package["version"]) < Version("0.4.0"):
@@ -294,13 +320,8 @@ class CodingRuntime:
                 if package["lifetime"] == "session" and "headless" in package["enabled_frontends"]:
                     return "available"
             return "unavailable"
-        except (OSError, TimeoutError, ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError):
             return "unavailable"
-        finally:
-            if proc is not None and proc.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    proc.kill()
-                await proc.communicate()
 
     def _terminal_permissions_hint(self) -> TerminalPermissions | None:
         if self._closing or self._failure or self._maintaining or not self._terminal_runner_allowed():
@@ -446,8 +467,9 @@ class CodingRuntime:
                 environment = self._environment()
                 if self._preinstalled:
                     self._preinstalled = False
-                elif self.package:
+                elif self.package or self.tool_rules_package:
                     await self._install(environment)
+                await self._require_tool_rules(environment)
                 if self._owner_session:
                     self._capability_directory = tempfile.TemporaryDirectory(prefix = "studio-coding-")
                     catalog = Path(self._capability_directory.name) / "capabilities.json"
