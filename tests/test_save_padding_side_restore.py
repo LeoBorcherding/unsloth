@@ -46,6 +46,19 @@ def test_left_padding_side_restores(padding_side, processor, fail):
     assert source.padding_side == padding_side
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_mistral_common_raw_inner_tokenizer_is_not_flipped(fail):
+    raw = types.SimpleNamespace()
+    backend = types.SimpleNamespace(tokenizer = raw, padding_side = "right")
+    with pytest.raises(OSError) if fail else contextlib.nullcontext():
+        with _guard()(backend):
+            assert backend.padding_side == "left"
+            if fail:
+                raise OSError("No space left on device")
+    assert backend.padding_side == "right"
+    assert not hasattr(raw, "padding_side")
+
+
 def test_every_left_flip_goes_through_the_guard():
     flips = []
     for fn in ast.walk(_TREE):
