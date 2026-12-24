@@ -11,7 +11,8 @@ import { RlMetricsChartCard } from "./charts/rl-metrics-chart-card";
 import { TrainingLossChartCard } from "./charts/training-loss-chart-card";
 import type { TrainingChartSeries } from "./charts/types";
 import type { RlMetricPoint } from "@/features/training";
-import { type TranslationKey, useT } from "@/i18n";
+import { useT } from "@/i18n";
+import { rlRewardLabel } from "./charts/grpo-sample-items";
 import {
   MAX_RENDER_POINTS,
   applyOutlierCap,
@@ -57,15 +58,7 @@ function collectLossValues(
   return values;
 }
 
-const DUPLICATE_SUFFIX = /_\d+$/;
 const REWARD_COLORS = ["#10b981", "#6366f1", "#f59e0b", "#ec4899", "#14b8a6", "#8b5cf6", "#ef4444", "#84cc16"];
-const REWARD_NAME_KEYS: Record<string, TranslationKey> = {
-  exact_match: "studio.params.grpoRewardExactMatch",
-  numeric_match: "studio.params.grpoRewardNumericMatch",
-  regex_match: "studio.params.grpoRewardRegexMatch",
-  length_penalty: "studio.params.grpoRewardLengthPenalty",
-  xml_format: "studio.params.grpoRewardXmlFormat",
-};
 
 /** Chart rows for one GRPO metric family; per-reward keys get a CSS-safe prefix. */
 function rlChartRows(
@@ -372,12 +365,7 @@ export function ChartsContent({
       })),
     [rlHistory],
   );
-  const rewardLabel = (name: string): string => {
-    const base = name.replace(DUPLICATE_SUFFIX, "");
-    const key = REWARD_NAME_KEYS[base];
-    const suffix = name.slice(base.length).replace("_", " ");
-    return key ? `${t(key)}${suffix}` : name;
-  };
+  const rewardLabel = (name: string): string => rlRewardLabel(name, t);
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">

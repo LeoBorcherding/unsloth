@@ -6300,8 +6300,13 @@ def _create_trainer_progress_callback(event_queue: Any) -> Callable[[TrainingPro
 
     sent_warnings: set[str] = set()
     last_metrics: list = [None]
+    last_sample_seq: list = [None]
 
     def _on_progress(progress: TrainingProgress) -> None:
+        sample = getattr(progress, "rl_sample", None)
+        if isinstance(sample, dict) and sample.get("seq") != last_sample_seq[0]:
+            last_sample_seq[0] = sample.get("seq")
+            event_queue.put({"type": "rl_sample", "sample": sample, "ts": time.time()})
         has_train_loss = progress.step > 0 and progress.loss is not None
         has_eval_loss = progress.eval_loss is not None
         # The run summary flag marks the terminal record (early-stopped runs never reach total_steps).

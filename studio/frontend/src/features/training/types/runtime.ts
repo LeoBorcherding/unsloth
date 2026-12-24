@@ -60,6 +60,8 @@ export interface TrainingStatusResponse {
     eval_steps?: number[];
     rl?: RlMetricPoint[];
   } | null;
+  /** GRPO: the latest sample group, so a reloaded page shows it again. */
+  rl_sample?: RlSample | null;
 }
 
 export interface RlMetrics {
@@ -89,6 +91,22 @@ export interface RlMetricPoint extends RlMetrics {
   step: number;
 }
 
+/** One GRPO completion and the score each reward gave it (null: the reward returned nothing). */
+export interface RlSampleItem {
+  completion: string;
+  total: number;
+  rewards: Record<string, number | null>;
+}
+
+/** One prompt's group of GRPO completions, captured about every 15 s while training. */
+export interface RlSample {
+  seq: number;
+  step: number | null;
+  prompt: string;
+  answer: string | null;
+  items: RlSampleItem[];
+}
+
 export interface TrainingMetricsResponse {
   job_id: string;
   loss_history: number[];
@@ -116,6 +134,8 @@ export interface TrainingProgressPayload {
   num_tokens: number | null;
   eval_loss: number | null;
   rl_metrics?: RlMetrics | null;
+  /** Sent once per new sample group, absent otherwise. */
+  rl_sample?: RlSample | null;
 }
 
 export interface TrainingSeriesPoint {
@@ -165,6 +185,7 @@ export interface TrainingRuntimeState {
   gradNormHistory: TrainingSeriesPoint[];
   evalLossHistory: TrainingSeriesPoint[];
   rlHistory: RlMetricPoint[];
+  rlSample: RlSample | null;
   resetGeneration: number;
   stopRequested: boolean;
   configureRequest: number;

@@ -12,6 +12,7 @@ import type { ReactElement } from "react";
 import { useEffect, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { ChartsSection } from "./sections/charts-section";
+import { GrpoSamplesCard } from "./sections/charts/grpo-samples-card";
 import { OffloadPanel } from "./sections/offload-panel";
 import { ProgressSection } from "./sections/progress-section";
 import {
@@ -66,6 +67,7 @@ export function LiveTrainingView(): ReactElement {
       gradNormHistory: state.gradNormHistory,
       evalLossHistory: state.evalLossHistory,
       rlHistory: state.rlHistory,
+      rlSample: state.rlSample,
       firstStepReceived: state.firstStepReceived,
       isStarting: state.isStarting,
     })),
@@ -208,6 +210,12 @@ export function LiveTrainingView(): ReactElement {
           evalLossHistory={viewData.evalLossHistory}
           rlHistory={runtime.rlHistory}
         />
+        {runtime.rlSample ? (
+          <GrpoSamplesCard
+            key={runtime.jobId ?? "no-job"}
+            sample={runtime.rlSample}
+          />
+        ) : null}
       </div>
       {showOverlay ? (
         <TrainingStartOverlay

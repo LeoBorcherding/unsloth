@@ -6,10 +6,12 @@ import { create } from "zustand";
 // `node --experimental-strip-types`, which cannot resolve `@/`.
 import { AUTH_SESSION_CLEARED_EVENT } from "../../auth/session-events.ts";
 import { normalizeRunParallel } from "../lib/parallel-plan.ts";
+import { parseRlSample } from "../lib/training-sse-stream.ts";
 import { isTrainingProgressForJob } from "../lib/training-stream-scope.ts";
 import type { RunParallelInfo } from "../types/parallel";
 import type {
   RlMetricPoint,
+  RlSample,
   TrainingMetricsResponse,
   TrainingPhase,
   TrainingProgressPayload,
@@ -105,6 +107,7 @@ const initialState: TrainingRuntimeState = {
   gradNormHistory: [],
   evalLossHistory: [],
   rlHistory: [],
+  rlSample: null,
   resetGeneration: 0,
   stopRequested: false,
   configureRequest: 0,
@@ -168,6 +171,14 @@ export function upsertRlPoint(
   next.push(existing ? { ...existing, ...point } : point);
   next.sort((a, b) => a.step - b.step);
   return next;
+}
+
+/** Keeps the shown sample group unless a different one arrives; only a new run clears it. */
+export function newerRlSample(
+  current: RlSample | null,
+  incoming: RlSample | null,
+): RlSample | null {
+  return incoming && incoming.seq !== current?.seq ? incoming : current;
 }
 
 function sameRlValue(a: unknown, b: unknown): boolean {
@@ -364,6 +375,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
         gradNormHistory: [],
         evalLossHistory: [],
         rlHistory: [],
+        rlSample: null,
         resetGeneration: state.resetGeneration + 1,
       })),
 
@@ -409,6 +421,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           gradNormHistory: [],
           evalLossHistory: [],
           rlHistory: [],
+          rlSample: null,
           resetGeneration: state.resetGeneration + 1,
         };
       }),
@@ -491,6 +504,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
               gradNormHistory: [],
               evalLossHistory: [],
               rlHistory: [],
+              rlSample: null,
               resetGeneration: state.resetGeneration + 1,
               stopRequested: false,
             }
@@ -570,6 +584,10 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
           rlHistory: mergeRlHistory(
             runtimeState.rlHistory,
             payload.metric_history?.rl,
+          ),
+          rlSample: newerRlSample(
+            runtimeState.rlSample,
+            parseRlSample(payload.rl_sample),
           ),
         };
       }),
@@ -701,6 +719,7 @@ export const useTrainingRuntimeStore = create<TrainingRuntimeStore>()(
             step > 0 && payload.rl_metrics
               ? upsertRlPoint(state.rlHistory, { step, ...payload.rl_metrics })
               : state.rlHistory,
+          rlSample: newerRlSample(state.rlSample, payload.rl_sample ?? null),
         };
       }),
   }),

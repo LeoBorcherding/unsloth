@@ -919,6 +919,8 @@ class TrainingProgress:
     is_run_summary: bool = False
     # GRPO numbers from the last logged step: reward, reward_std, kl, completion_length, rewards {name: mean}.
     rl_metrics: Optional[dict] = None
+    # GRPO: the latest sample group (grpo_samples), replaced every ~15 s; only the newest is kept.
+    rl_sample: Optional[dict] = None
     # Drafter phase after the fine-tune: {strategy, step, total_steps, loss, top1, state}. Kept apart
     # from the SFT fields so its step counter never lands in the SFT loss history.
     drafter: Optional[dict] = None
@@ -3397,6 +3399,11 @@ class TrainingBackend:
             return
         if event.get("member_run_id"):
             self._handle_member_event(event)
+            return
+        if etype == "rl_sample":
+            if isinstance(event.get("sample"), dict):
+                with self._lock:
+                    self._progress.rl_sample = event["sample"]
             return
 
         with self._lock:

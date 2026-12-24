@@ -3977,6 +3977,9 @@ def _build_training_status(
         memory_peaks = (
             getattr(progress, "memory_peaks", None) if progress and exposes_owner_state else None
         ),
+        rl_sample = (
+            getattr(progress, "rl_sample", None) if progress and exposes_owner_state else None
+        ),
     )
 
 
@@ -4142,6 +4145,7 @@ async def stream_training_progress(
             grad_norm_override: Optional[float] = None,
             eval_loss_override: Optional[float] = None,
             rl_metrics_override: Optional[dict] = None,
+            rl_sample: Optional[dict] = None,
         ) -> TrainingProgress:
             total = max(total_steps, 0)
             if step < 0 or total == 0:
@@ -4178,7 +4182,18 @@ async def stream_training_progress(
                 rl_metrics = rl_metrics_override
                 if rl_metrics_override is not None
                 else (getattr(progress, "rl_metrics", None) if progress else None),
+                rl_sample = rl_sample,
             )
+
+        last_sample_seq: list = [None]
+
+        def fresh_sample(progress: Optional[Any]) -> Optional[dict]:
+            # The sample group is large next to a step's numbers, so each client gets it once.
+            sample = getattr(progress, "rl_sample", None) if progress else None
+            if not isinstance(sample, dict) or sample.get("seq") == last_sample_seq[0]:
+                return None
+            last_sample_seq[0] = sample.get("seq")
+            return sample
 
         def format_sse(
             data: str,
@@ -4261,6 +4276,7 @@ async def stream_training_progress(
                 total_steps = initial_total_steps,
                 epoch = initial_epoch,
                 progress = tp,
+                rl_sample = fresh_sample(tp),
             )
             if not is_current_job():
                 return
@@ -4353,6 +4369,7 @@ async def stream_training_progress(
                             current_total_steps,
                             current_epoch,
                             progress = tp_inner,
+                            rl_sample = fresh_sample(tp_inner),
                         )
                         if not is_current_job():
                             return
@@ -4375,6 +4392,7 @@ async def stream_training_progress(
                                 current_total_steps,
                                 current_epoch,
                                 progress = tp_inner,
+                                rl_sample = fresh_sample(tp_inner),
                             )
                             if not is_current_job():
                                 return

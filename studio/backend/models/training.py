@@ -1556,13 +1556,17 @@ class TrainingStatus(BaseModel):
         None,
         description = "Memory peaks of the training process so far; absent until it reports them.",
     )
+    rl_sample: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "GRPO runs: the latest sample group, so a reloaded page shows it again.",
+    )
 
     @model_serializer(mode = "wrap")
     def _omit_absent_layout(self, handler):
-        # Byte-identical status JSON for runs without a layout or memory peaks.
+        # Byte-identical status JSON for runs without a layout, memory peaks or sample group.
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("parallel", "memory_peaks"):
+            for key in ("parallel", "memory_peaks", "rl_sample"):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data
@@ -1601,6 +1605,18 @@ class TrainingProgress(BaseModel):
         "(rewards) from the latest logged step. DPO / ORPO / KTO runs: chosen_reward, rejected_reward, "
         "reward_margin, reward_accuracy (and kl, log_odds_ratio, nll_loss where the method logs them)",
     )
+    rl_sample: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "GRPO runs: the latest sample group (seq, step, prompt, answer, items of "
+        "completion, total and per-reward scores); sent only when it changes.",
+    )
+
+    @model_serializer(mode = "wrap")
+    def _omit_absent_sample(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("rl_sample") is None:
+            data.pop("rl_sample", None)
+        return data
 
 
 class TrainingRunSummary(BaseModel):

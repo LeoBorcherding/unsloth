@@ -1204,6 +1204,9 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         def add_callback(self, callback):
             self.callbacks.append(callback)
 
+        def evaluate(self):
+            return {}
+
         def train(self, resume_from_checkpoint = None):
             recorded["resume"] = resume_from_checkpoint
             funcs = recorded["trainer"]["reward_funcs"]
@@ -1260,6 +1263,11 @@ def _grpo_trainer_harness(monkeypatch, tmp_path):
         "get_training_chat_template": lambda tok, name, fmt: tok,
         "allow_null_thinking": allow_null_thinking,
         "build_reward_functions": grpo.build_reward_functions,
+        "reward_names": grpo.reward_names,
+        "record_samples": __import__("core.training.grpo_samples", fromlist = ["x"]).record_samples,
+        "track_evaluation": __import__(
+            "core.training.grpo_samples", fromlist = ["x"]
+        ).track_evaluation,
         "grpo_config_kwargs": grpo.grpo_config_kwargs,
         "total_grpo_steps": grpo.total_grpo_steps,
         "drop_overlong_prompts": grpo.drop_overlong_prompts,

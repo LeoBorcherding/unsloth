@@ -80,6 +80,8 @@ export type {
 export type {
   RlMetricPoint,
   RlMetrics,
+  RlSample,
+  RlSampleItem,
   TrainingPhase,
   TrainingViewData,
   TrainingSeriesPoint,

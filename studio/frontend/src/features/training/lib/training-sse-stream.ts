@@ -5,6 +5,8 @@ import { takeSseFrame } from "../../../lib/sse-framing.ts";
 import type {
   RlMetricPoint,
   RlMetrics,
+  RlSample,
+  RlSampleItem,
   TrainingProgressPayload,
 } from "../types/runtime";
 
@@ -100,6 +102,52 @@ function parseTrainingProgressPayload(
     num_tokens: normalizeNullableFiniteNumber(payload.num_tokens),
     eval_loss: normalizeNullableFiniteNumber(payload.eval_loss),
     rl_metrics: parseRlMetrics(payload.rl_metrics),
+    rl_sample: parseRlSample(payload.rl_sample),
+  };
+}
+
+function parseRlSampleItem(value: unknown): RlSampleItem | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.completion !== "string") {
+    return null;
+  }
+  const rewards: Record<string, number | null> = {};
+  if (typeof raw.rewards === "object" && raw.rewards !== null) {
+    for (const [name, score] of Object.entries(raw.rewards)) {
+      rewards[name] = isFiniteNumber(score) ? score : null;
+    }
+  }
+  return {
+    completion: raw.completion,
+    total: isFiniteNumber(raw.total) ? raw.total : 0,
+    rewards,
+  };
+}
+
+/** A GRPO sample group (`rl_sample`); null when absent or malformed, or when it has no completions. */
+export function parseRlSample(value: unknown): RlSample | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  if (!isFiniteNumber(raw.seq) || !Array.isArray(raw.items)) {
+    return null;
+  }
+  const items = raw.items
+    .map(parseRlSampleItem)
+    .filter((item): item is RlSampleItem => item !== null);
+  if (items.length === 0) {
+    return null;
+  }
+  return {
+    seq: raw.seq,
+    step: isFiniteNumber(raw.step) ? raw.step : null,
+    prompt: typeof raw.prompt === "string" ? raw.prompt : "",
+    answer: typeof raw.answer === "string" ? raw.answer : null,
+    items,
   };
 }
 
