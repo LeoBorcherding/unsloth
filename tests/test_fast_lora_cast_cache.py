@@ -142,6 +142,19 @@ def test_cast_cache_follows_data_writes_on_the_next_generate_call(mode):
     assert torch.equal(B2, B.detach().to(torch.bfloat16))
 
 
+def test_cast_cache_follows_writes_to_inference_tensors():
+    with torch.inference_mode():
+        A, B = _adapters()
+        assert A.is_inference() and B.is_inference()
+        A16, B16 = U._fast_lora_weights(A, B, torch.bfloat16)
+        A.data.copy_(torch.randn_like(A))
+        B.data.copy_(torch.randn_like(B))
+        U._count_generate_call()
+        A2, B2 = U._fast_lora_weights(A, B, torch.bfloat16)
+        assert A2 is A16 and B2 is B16
+        assert torch.equal(A2, A.to(torch.bfloat16)) and torch.equal(B2, B.to(torch.bfloat16))
+
+
 def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path):
     peft = pytest.importorskip("peft")
     from peft.utils.hotswap import hotswap_adapter
@@ -162,12 +175,12 @@ def test_peft_hotswap_adapter_reaches_the_decode_casts(tmp_path):
         A.copy_(torch.randn_like(A))
         B.copy_(torch.randn_like(B))
     with torch.inference_mode():
-        casts = U._fast_lora_weights(A, B, torch.bfloat16)
+        U._fast_lora_weights(A, B, torch.bfloat16)
     hotswap_adapter(model, str(tmp_path), adapter_name = "default")
     assert torch.equal(A, saved[0]) and torch.equal(B, saved[1])
     U._count_generate_call()
     with torch.inference_mode():
         again = U._fast_lora_weights(A, B, torch.bfloat16)
-    assert again[0] is casts[0] and again[1] is casts[1]
+    # PEFT < 0.20 swaps the tensors themselves, so only the values are the same on every version.
     assert torch.equal(again[0], saved[0].to(torch.bfloat16))
     assert torch.equal(again[1], saved[1].to(torch.bfloat16))
