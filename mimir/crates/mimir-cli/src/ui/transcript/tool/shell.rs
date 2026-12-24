@@ -104,6 +104,12 @@ pub(super) fn heading(tool: &ToolCall) -> (&str, ToolStatus) {
     match (&tool.shell_execution, tool.status) {
         (None, ToolStatus::Interrupted) => ("Interrupted", ToolStatus::Interrupted),
         (None, ToolStatus::Running | ToolStatus::Done) => ("Running", ToolStatus::Running),
+        // The call returned while its process kept running in the background.
+        (Some(shell), _)
+            if action(tool) == "run" && shell.status == Some(RetainedTerminalStatus::Running) =>
+        {
+            ("Started", status)
+        }
         _ => ("Ran", status),
     }
 }

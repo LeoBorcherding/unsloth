@@ -455,6 +455,7 @@ impl App {
     }
 
     pub(crate) fn open_startup_session(&mut self, startup: crate::session::StartupSession) {
+        self.startup_placeholder = Some(self.session.config.id.clone());
         match startup {
             crate::session::StartupSession::Open(session) => self.resume_session(session),
             crate::session::StartupSession::Pick(query) => {

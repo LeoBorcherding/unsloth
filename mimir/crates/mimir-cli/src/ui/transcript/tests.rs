@@ -291,6 +291,36 @@ fn turn_lines_preserves_text_tool_text_order() {
     assert_eq!(rendered[tool + 2], "");
 }
 
+#[test]
+fn shell_call_left_running_in_the_background_reads_started() {
+    let mut tool = finished_tool(
+        "tool-1",
+        "shell",
+        &serde_json::json!({ "command": "sleep 40; echo done" }),
+        "",
+    );
+    tool.shell_execution = mimir_tools::ShellExecutionMetadata::from_metadata(&serde_json::json!({
+        "command": "sleep 40; echo done",
+        "status": "running", "sessionId": 9165, "outputEmpty": true,
+    }));
+    let turn = Turn {
+        role: TurnRole::Assistant,
+        parts: vec![TurnPart::Tool(tool)],
+    };
+
+    let rendered = turn_lines(&turn, 80)
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>();
+
+    assert!(
+        rendered
+            .iter()
+            .any(|line| line == "◆︎ Started sleep 40; echo done"),
+        "{rendered:?}"
+    );
+}
+
 fn workflow_items() -> Vec<mimir_tools::status_update::StatusItem> {
     use mimir_tools::status_update::{StatusItem, StatusItemStatus};
 

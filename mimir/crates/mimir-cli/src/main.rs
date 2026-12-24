@@ -146,6 +146,16 @@ async fn run_tui(
                 crate::session::resolve_startup_session(request, &runtime.session_discovery, &cwd)
                     .await
                     .map_err(color_eyre::eyre::Error::msg)?;
+            // Checked before the TUI opens a fresh session that the failed load would leave active.
+            if let crate::session::StartupSession::Open(session) = &startup
+                && let Some(dir) = session.path.as_deref().and_then(std::path::Path::parent)
+                && mimir_memory::SessionLease::try_acquire(dir, &session.id)?.is_none()
+            {
+                return Err(color_eyre::eyre::eyre!(
+                    "Session {} is open in another Mimir process; close it there first",
+                    session.id
+                ));
+            }
             // Trust, instructions and tools apply to the folder the session was saved in.
             if let crate::session::StartupSession::Open(session) = &startup
                 && let Some(saved) = session.cwd.as_deref()

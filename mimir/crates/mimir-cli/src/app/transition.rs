@@ -522,6 +522,10 @@ impl App {
         extension_tasks: Vec<tokio::task::JoinHandle<()>>,
     ) {
         let session_id = attachment.controller.presentation().config.id.clone();
+        let placeholder = self
+            .startup_placeholder
+            .take_if(|id| *id == session_id)
+            .map(|id| (attachment.controller.memory().clone(), id));
         let sender = self.events.sender();
         let task = tokio::spawn(async move {
             for task in extension_tasks {
@@ -529,6 +533,11 @@ impl App {
             }
             attachment.controller.detach_tui().await;
             let result = attachment.release().await;
+            if result.is_ok()
+                && let Some((memory, id)) = placeholder
+            {
+                discard_unused_session(&memory, &id).await;
+            }
             // The retired session's history is freed by now, often after the new
             // session's first frame already trimmed.
             super::release_freed_heap();
@@ -756,5 +765,21 @@ impl App {
             }
         }
         self.state.request_redraw();
+    }
+}
+
+/// Drops a session nobody wrote to, with its lock files; the store keeps the
+/// lock files of a deleted session, but nothing will ever open this one again.
+async fn discard_unused_session(memory: &mimir_memory::JsonlSessionStore, session_id: &str) {
+    let unused = memory
+        .session_info(session_id)
+        .await
+        .is_ok_and(|info| info.is_some_and(|info| info.message_count == 0));
+    if !unused || memory.delete_session(session_id).await.is_err() {
+        return;
+    }
+    let journal = memory.session_path(session_id);
+    for suffix in ["owner", "lock"] {
+        let _ = std::fs::remove_file(journal.with_extension(format!("jsonl.{suffix}")));
     }
 }
