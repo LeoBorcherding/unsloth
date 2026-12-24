@@ -172,11 +172,17 @@ impl ChangeApproval {
     /// Whether a call of `tool` with `input` needs this approval.
     #[must_use]
     pub fn covers(tool: &str, input: &Value) -> bool {
-        match tool {
-            crate::tool_names::WRITE_FILE | crate::tool_names::EDIT_FILE => true,
-            crate::tool_names::SHELL => input.get("action").is_none_or(|action| action == "run"),
-            _ => false,
-        }
+        matches!(
+            tool,
+            crate::tool_names::WRITE_FILE | crate::tool_names::EDIT_FILE
+        ) || Self::covers_command(tool, input)
+    }
+
+    /// Whether a call starts a shell command.
+    #[must_use]
+    pub fn covers_command(tool: &str, input: &Value) -> bool {
+        tool == crate::tool_names::SHELL
+            && input.get("action").is_none_or(|action| action == "run")
     }
 }
 
