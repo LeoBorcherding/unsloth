@@ -3,21 +3,13 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { visibleInterval } from "@/lib/visible-interval";
 import { useAppliedMaterial, useGlassStrength, useMaterialStore } from "./material";
 import { GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR } from "./glass-motion";
 import { LENS_CLEAR_HOSTS, LENS_HOSTS, LENS_SCALE, lensDrawn } from "./model";
+import { STATIC_GLASS_ATTR, glassLayer } from "./static-glass";
 
 const HOST_FLAG = "data-glass-lens-host";
-
-// The style drawing a surface's glass: its own, or its ::before (the Desktop sidebar frame, layered panels).
-function glassLayer(el: HTMLElement): CSSStyleDeclaration | null {
-  for (const pseudo of [null, "::before"]) {
-    const style = getComputedStyle(el, pseudo);
-    const filter = style.backdropFilter || style.getPropertyValue("-webkit-backdrop-filter");
-    if (filter && filter !== "none") return style;
-  }
-  return null;
-}
 
 // React rewrites a text-only element with textContent, which would delete a portaled lens.
 const textOnly = (el: HTMLElement) =>
@@ -43,16 +35,32 @@ function drawsGlass(el: HTMLElement): boolean {
 const painted = (s: CSSStyleDeclaration) =>
   (s.backgroundColor !== "rgba(0, 0, 0, 0)" && s.backgroundColor !== "transparent") || s.backgroundImage !== "none";
 
-// One lens per sidebar column: legacy WebKitGTK masks the frame's ::before to the caption and gives the sidebar its
-// own glass, elsewhere the frame holds it. Keyed on the compositor, not the motion flag both carry while moving.
+// One lens per sidebar column: legacy WebKitGTK masks the frame's ::before (and its lens) to the caption and gives the
+// sidebar its own glass, elsewhere the frame holds it. Keyed on the compositor, not the motion flag both carry while moving.
+const FRAME = '[data-slot="sidebar-container"][data-windows-glass-frame]';
 const FRAME_SIDEBAR = '[data-windows-glass-frame] > [data-slot="sidebar-inner"]';
+// Beside the side panel Run settings is a popover over the chat, off the strip.
+const POPOVER_PANEL = "[data-run-settings-dock] > *";
+const legacyCompositor = () => document.documentElement.classList.contains("webkit-legacy-compositor");
 function oneSidebarLens(found: HTMLElement[]): HTMLElement[] {
+  const legacy = legacyCompositor();
   const inner = found.filter((h) => h.matches(FRAME_SIDEBAR) && found.includes(h.parentElement as HTMLElement));
-  if (!inner.length) return found;
-  const drop = new Set<Element | null>(
-    document.documentElement.classList.contains("webkit-legacy-compositor") ? inner.map((h) => h.parentElement) : inner,
-  );
-  return found.filter((h) => !drop.has(h));
+  const drop = new Set<Element | null>(legacy ? [] : inner);
+  // The frame's lens spans the whole strip (index.css), docked Run settings included: a second lens there seams.
+  const stripLens = !legacy && found.some((h) => h.matches(FRAME));
+  return found.filter((h) => !drop.has(h) && !(stripLens && h.matches(STRIP_PANEL) && !h.matches(POPOVER_PANEL)));
+}
+
+// Legacy WebKitGTK draws the strip as three lenses: scaled about one origin, their copies line up where they meet.
+const LEGACY_STRIP_HOSTS = `${FRAME}, ${FRAME_SIDEBAR}, html[data-sidebar-glass-frame] aside[data-slot="chat-settings-panel"]:not(${POPOVER_PANEL})`;
+type Box = { left: number; top: number; width: number; height: number };
+function legacyStripBox(host: HTMLElement): Box | null {
+  if (!legacyCompositor() || !host.matches(LEGACY_STRIP_HOSTS)) return null;
+  const frame = host.matches(FRAME) ? host : document.querySelector<HTMLElement>(FRAME);
+  if (!frame) return null;
+  // The frame's lens box: inset 0 auto 0 0, 100vw wide (index.css).
+  const r = frame.getBoundingClientRect();
+  return { left: r.left, top: r.top, width: window.innerWidth, height: r.height };
 }
 
 const PREVIEW_HOSTS = ".wallpaper-preview-composer";
@@ -153,15 +161,17 @@ function Lens({
       const sy = host.scrollTop;
       el.style.translate = sx || sy ? `${sx}px ${sy}px` : "";
       const w = wallpaper.getBoundingClientRect();
-      const h = host.getBoundingClientRect();
+      // The frame's lens is the strip's width, not the sidebar's.
+      const h = (host.matches(FRAME) ? el : host).getBoundingClientRect();
+      const o = legacyStripBox(host) ?? h;
       const opacity = getComputedStyle(wallpaper).opacity;
       const source = glassSource(host);
       const glass = glassLayer(source);
       const own = getComputedStyle(source);
       // Settings and layered panels blur on ::before but keep their fill on the host.
-      const fill = !glass || painted(own) ? own : glass;
+      const fill = !glass || painted(own) ? own : glass.style;
       // The copy takes the surface's own blur: menus and dialogs blur more than the shared --glass-blur.
-      const blur = glass ? glass.backdropFilter || glass.getPropertyValue("-webkit-backdrop-filter") : "";
+      const blur = glass ? glass.filter : "";
       const key = [
         w.left,
         w.top,
@@ -171,6 +181,10 @@ function Lens({
         h.top,
         h.width,
         h.height,
+        o.left,
+        o.top,
+        o.width,
+        o.height,
         opacity,
         fill.backgroundColor,
         fill.backgroundImage,
@@ -184,16 +198,17 @@ function Lens({
         copy.style.width = `${w.width}px`;
         copy.style.height = `${w.height}px`;
         copy.style.opacity = opacity;
-        copy.style.transformOrigin = `${h.left - w.left + h.width / 2}px ${h.top - w.top + h.height / 2}px`;
+        copy.style.transformOrigin = `${o.left - w.left + o.width / 2}px ${o.top - w.top + o.height / 2}px`;
         copy.style.transform = `scale(${scale})`;
       }
       // A moving host drops its backdrop filter (glass-motion.ts); the copy drops its blur with it instead of the CSS fallback.
       if (fillCopy) fillCopy.style.filter = blur || (host.hasAttribute(GLASS_MOVING_ATTR) ? "none" : "");
       if (wash) {
         const fills: string[] = [];
+        // Ancestors holding the workspace (<body>, the Desktop shell) paint under the wallpaper.
         for (
           let node = host.parentElement;
-          node && node !== workspace && node !== document.body;
+          node && node !== document.body && !node.contains(workspace);
           node = node.parentElement
         ) {
           const color = getComputedStyle(node).backgroundColor;
@@ -229,7 +244,7 @@ function Lens({
     const motion = new MutationObserver(place);
     // Dragged panels move by a transform on the host or a wrapper, which no resize or scroll event reports.
     // One observe() per target: a second call replaces its options.
-    motion.observe(host, { attributes: true, attributeFilter: [GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, "style"] });
+    motion.observe(host, { attributes: true, attributeFilter: [GLASS_MOVING_ATTR, GLASS_SETTLING_ATTR, STATIC_GLASS_ATTR, "style"] });
     for (let node = host.parentElement; node && node !== document.body; node = node.parentElement)
       motion.observe(node, { attributes: true, attributeFilter: ["style"] });
     const mutations = new MutationObserver(recopy);
@@ -238,7 +253,7 @@ function Lens({
       subtree: true,
       attributes: true,
     });
-    const poll = window.setInterval(place, 300);
+    const stopPoll = visibleInterval(place, 300);
     window.addEventListener("resize", place);
     return () => {
       host.removeAttribute(HOST_FLAG);
@@ -247,7 +262,7 @@ function Lens({
       resize.disconnect();
       motion.disconnect();
       mutations.disconnect();
-      window.clearInterval(poll);
+      stopPoll();
       window.removeEventListener("resize", place);
       cancelAnimationFrame(frame);
     };
