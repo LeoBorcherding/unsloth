@@ -276,6 +276,36 @@ struct ProjectTrustChoice {
 
 fn prompt_project_trust(cwd: &Path) -> io::Result<ProjectTrustChoice> {
     let cwd = canonical_project_path(cwd);
+    let choices = project_trust_choices(&cwd);
+
+    eprintln!("Trust project folder?");
+    eprintln!("{}", display_path(&cwd));
+    eprintln!(
+        "This allows Mimir to load executable and model-visible project resources (settings, hooks, MCP servers, skills, and custom agents)."
+    );
+    for (index, (label, _choice)) in choices.iter().enumerate() {
+        eprintln!("  {}. {label}", index + 1);
+    }
+    eprint!("Select an option: ");
+    io::stderr().flush()?;
+
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    let selected = answer
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| choices.get(index))
+        .map(|(_label, choice)| choice.clone());
+
+    Ok(selected.unwrap_or(ProjectTrustChoice {
+        kind: ProjectTrustChoiceKind::DistrustSessionOnly,
+        trusted: false,
+    }))
+}
+
+fn project_trust_choices(cwd: &Path) -> Vec<(String, ProjectTrustChoice)> {
     let parent = cwd.parent().map(Path::to_path_buf);
     let mut choices = vec![(
         "Trust this folder".to_string(),
@@ -286,7 +316,7 @@ fn prompt_project_trust(cwd: &Path) -> io::Result<ProjectTrustChoice> {
     )];
     if let Some(parent) = &parent {
         choices.push((
-            format!("Trust parent folder ({})", parent.display()),
+            format!("Trust parent folder ({})", display_path(parent)),
             ProjectTrustChoice {
                 kind: ProjectTrustChoiceKind::TrustParent,
                 trusted: true,
@@ -314,32 +344,14 @@ fn prompt_project_trust(cwd: &Path) -> io::Result<ProjectTrustChoice> {
             trusted: false,
         },
     ));
+    choices
+}
 
-    eprintln!("Trust project folder?");
-    eprintln!("{}", cwd.display());
-    eprintln!(
-        "This allows Mimir to load executable and model-visible project resources (settings, hooks, MCP servers, skills, and custom agents)."
-    );
-    for (index, (label, _choice)) in choices.iter().enumerate() {
-        eprintln!("  {}. {label}", index + 1);
-    }
-    eprint!("Select an option: ");
-    io::stderr().flush()?;
-
-    let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
-    let selected = answer
-        .trim()
-        .parse::<usize>()
-        .ok()
-        .and_then(|index| index.checked_sub(1))
-        .and_then(|index| choices.get(index))
-        .map(|(_label, choice)| choice.clone());
-
-    Ok(selected.unwrap_or(ProjectTrustChoice {
-        kind: ProjectTrustChoiceKind::DistrustSessionOnly,
-        trusted: false,
-    }))
+// Display only: storage and lookups keep the canonical (verbatim) path.
+fn display_path(path: &Path) -> String {
+    mimir_memory::without_verbatim_prefix(path.to_path_buf())
+        .display()
+        .to_string()
 }
 
 fn read_trust_file(path: &Path) -> io::Result<BTreeMap<String, bool>> {
@@ -384,4 +396,28 @@ fn canonical_project_path(path: &Path) -> PathBuf {
             .join(path)
     };
     fs::canonicalize(&absolute).unwrap_or(absolute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_path_leaves_posix_paths_alone() {
+        assert_eq!(display_path(Path::new("/home/u/project")), "/home/u/project");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn display_path_drops_windows_verbatim_prefix() {
+        assert_eq!(display_path(Path::new(r"\\?\C:\a\b")), r"C:\a\b");
+        assert_eq!(display_path(Path::new(r"\\?\UNC\s\sh\x")), r"\\s\sh\x");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn trust_parent_choice_names_plain_windows_path() {
+        let choices = project_trust_choices(Path::new(r"\\?\C:\a\b"));
+        assert_eq!(choices[1].0, r"Trust parent folder (C:\a)");
+    }
 }

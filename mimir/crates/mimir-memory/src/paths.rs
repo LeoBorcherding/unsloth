@@ -100,9 +100,10 @@ pub fn session_cwd(cwd: &Path) -> PathBuf {
 }
 
 /// `canonicalize` returns `\\?\C:\...` on Windows while the process working
-/// directory is `C:\...`; both must name the same session folder.
+/// directory is `C:\...`; both must name the same folder. A no-op elsewhere.
 #[cfg(windows)]
-fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+#[must_use]
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     use std::path::{Component, Prefix};
     let mut components = path.components();
     let prefix = match components.next() {
@@ -123,7 +124,8 @@ fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
 }
 
 #[cfg(not(windows))]
-fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+#[must_use]
+pub fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
