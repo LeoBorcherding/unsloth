@@ -2565,8 +2565,16 @@ def _scan_loras_sync(
             )
         )
 
+    from core.library import _export_metadata
+
     exported = scan_exported_models(exports_dir = resolved_exports_dir)
+    exports_root_path = Path(resolved_exports_dir)
     for display_name, model_path, export_type, base_model in exported:
+        try:
+            meta = _export_metadata(model_path, exports_root_path) or {}
+        except OSError:
+            meta = {}
+        source = meta.get("source_checkpoint")
         gguf_target = _gguf_lora_target(model_path) if export_type == "gguf" else None
         gguf_adapter = gguf_target.lora_gguf if gguf_target is not None else None
         if export_type == "lora":
@@ -2584,8 +2592,21 @@ def _scan_loras_sync(
                 size_bytes = _disk_bytes(model_path, export_type),
                 audio_type = _audio_type_of_checkpoint(model_path, base_model, hf_token),
                 adapter_features = parse_adapter_features(model_path),
+                source_checkpoint = source if isinstance(source, str) and source else None,
             )
         )
+
+    # Point source_checkpoint at the training row's own adapter_path (the metadata stores it resolved).
+    runs_by_real = {
+        os.path.realpath(row.adapter_path): row.adapter_path
+        for row in lora_list
+        if row.source == "training"
+    }
+    for row in lora_list:
+        if row.source_checkpoint:
+            row.source_checkpoint = runs_by_real.get(
+                os.path.realpath(row.source_checkpoint), row.source_checkpoint
+            )
 
     return lora_list
 

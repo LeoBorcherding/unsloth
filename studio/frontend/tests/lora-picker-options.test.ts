@@ -7,7 +7,7 @@ import { enText } from "./helpers/en-text.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { loraBaseLabel, loraFit, loraOptions, loraPickerGroups, searchLoraOptions } = await import(
+const { loraBaseLabel, loraFit, loraOptions, loraPickerGroups, searchLoraOptions, trainedRunLabel } = await import(
   "../src/features/model-picker/model-config/lora-picker-options.ts"
 );
 
@@ -160,4 +160,23 @@ test("the scale is a 0 to 2 slider in 0.05 steps that writes once per drag", () 
   assert.match(manager, /const SCALE_STEP = 0\.05;/);
   assert.match(manager, /<Slider[^>]*onValueChange=\{\(\[next\]\) => setDraft\(next\)\}[^>]*onValueCommit=/s);
   assert.doesNotMatch(manager, /type="number"/);
+});
+
+test("a run already exported to an adapter GGUF is offered once, through that export", () => {
+  const run = "/outputs/unsloth_Qwen3-0.6B__project-lora-run-a_1798147840";
+  const rows = [
+    { id: run, name: "unsloth_Qwen3-0.6B__project-lora-run-a", baseModel: "unsloth/Qwen3-0.6B", source: "training" as const, exportType: "lora" as const, ggufAdapter: null },
+    { id: "/outputs/unsloth_Qwen3-0.6B__project-lora-run-b_1798149644", name: "unsloth_Qwen3-0.6B__project-lora-run-b", baseModel: "unsloth/Qwen3-0.6B", source: "training" as const, exportType: "lora" as const, ggufAdapter: null },
+    { id: "/exports/lora-run-a/Qwen3-0.6B-lora-f16.gguf", name: "lora-run-a", baseModel: "unsloth/Qwen3-0.6B", source: "exported" as const, exportType: "gguf" as const, ggufAdapter: "/exports/lora-run-a/Qwen3-0.6B-lora-f16.gguf", sourceCheckpoint: run },
+  ];
+  const options = loraOptions(rows, [], MODEL);
+  assert.deepEqual(options.map((o) => [o.name, o.path === null]), [["lora-run-a", false], ["lora-run-b", true]]);
+});
+
+test("a trained run is named by its project", () => {
+  assert.equal(trainedRunLabel("unsloth_Qwen3-0.6B__project-lora-run-b"), "lora-run-b");
+  assert.equal(trainedRunLabel("unsloth_Qwen3-0.6B"), "unsloth_Qwen3-0.6B");
+  // A marker inside the model segment is escaped as "__project--" and is not the project.
+  assert.equal(trainedRunLabel("org_odd__project--name__project-mine"), "mine");
+  assert.equal(trainedRunLabel("org_odd__project--name"), "org_odd__project--name");
 });
