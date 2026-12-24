@@ -101,6 +101,102 @@ _EXPORT_AUTO_OFFLOAD_KWARGS = {
 }
 
 
+_EXPORT_RAM_HEADROOM_BYTES = 4 << 30
+
+
+def _checkpoint_files(model_id: str, token, local_files_only: bool):
+    if Path(model_id).is_dir():
+        folder = Path(model_id)
+    elif local_files_only:
+        from huggingface_hub import snapshot_download
+        folder = Path(snapshot_download(model_id, token = token, local_files_only = True))
+    else:
+        info = HfApi(token = token).model_info(model_id, files_metadata = True)
+        return [(f.rfilename, f.size or 0) for f in info.siblings or []], None
+    return [(p.name, p.stat().st_size) for p in folder.iterdir() if p.is_file()], folder
+
+
+def _checkpoint_dtype(model_id: str, folder, token) -> Optional[str]:
+    try:
+        if folder is not None:
+            path = folder / "config.json"
+        else:
+            from huggingface_hub import hf_hub_download
+            path = Path(hf_hub_download(model_id, "config.json", token = token))
+        config = json.loads(path.read_text(encoding = "utf-8"))
+        text = config.get("text_config") or {}
+        return (
+            str(
+                config.get("dtype")
+                or config.get("torch_dtype")
+                or text.get("dtype")
+                or text.get("torch_dtype")
+                or ""
+            )
+            or None
+        )
+    except Exception:
+        return None
+
+
+def _default_weight_bytes(files, suffix: str, stem: str) -> int:
+    single = [size for name, size in files if name == stem + suffix]
+    if single:
+        return single[0]
+    shards = re.compile(rf"{re.escape(stem)}-\d+-of-\d+{re.escape(suffix)}")
+    chosen = [size for name, size in files if shards.fullmatch(name)]
+    if chosen:
+        return sum(chosen)
+    return sum(size for name, size in files if name.endswith(suffix) and name.startswith(stem))
+
+
+def _checkpoint_weight_bytes(model_id: str, token, local_files_only: bool) -> Optional[int]:
+    try:
+        files, folder = _checkpoint_files(model_id, token, local_files_only)
+        serialized = _default_weight_bytes(files, ".safetensors", "model") or _default_weight_bytes(
+            files, ".bin", "pytorch_model"
+        )
+        if not serialized:
+            return None
+        dtype = _checkpoint_dtype(model_id, folder, token)
+        if dtype in ("float32", "float"):
+            return serialized // 2
+        return serialized
+    except Exception:
+        return None
+
+
+def _export_memory_budget() -> Optional[Tuple[int, int]]:
+    try:
+        import psutil
+        from utils.hardware.hardware import trusted_mem_get_info
+
+        if torch is None or not torch.cuda.is_available():
+            return None
+        free, _total = trusted_mem_get_info(torch.cuda.current_device())
+        return int(free), int(psutil.virtual_memory().available)
+    except Exception:
+        return None
+
+
+def _adapter_base_fit(
+    weight_bytes: int, free_vram: int, free_ram: int
+) -> Tuple[dict, Optional[str]]:
+    """(load kwargs, refusal) for a 16-bit base: a GPU spill lands on meta, which the merge cannot read."""
+    reserve = _EXPORT_AUTO_OFFLOAD_KWARGS["device_map_planner_kwargs"]["reserve_bytes"]
+    if weight_bytes <= free_vram - reserve:
+        return {}, None
+    if weight_bytes <= free_vram - reserve + free_ram - _EXPORT_RAM_HEADROOM_BYTES:
+        return _EXPORT_AUTO_OFFLOAD_KWARGS, None
+    gb = 1024**3
+    return {}, (
+        f"This base model needs about {weight_bytes / gb:.0f} GB to merge the LoRA, but this "
+        f"computer only has {free_vram / gb:.0f} GB of free GPU memory and {free_ram / gb:.0f} GB "
+        f"of free system memory, so the merged export would fail. Run the export on a machine "
+        f"with more GPU or system memory, or export the LoRA adapter alone."
+    )
+
+
 def _offload_layers_kwargs(offload_layers, device_map_kw: Optional[dict] = None) -> dict:
     if not offload_layers or offload_layers == "auto":
         return {}
@@ -1227,6 +1323,32 @@ def _adapter_on_gguf_base(checkpoint_path: str, gguf_base: str):
         yield staged
 
 
+def _newer_lora_converter(zoo_llama_cpp, converter: str, base_dir: Optional[str]) -> str:
+    """The latest llama.cpp release's convert_lora_to_gguf.py, from unsloth_zoo's converter cache, when the one at
+    hand does not know the base model; else `converter`. unsloth_zoo keeps a pinned or offline choice."""
+    newer_converter_for = getattr(
+        zoo_llama_cpp, "_newer_converter_for", None
+    )  # absent in an older unsloth_zoo
+    if newer_converter_for is None or not base_dir:
+        return converter
+    if not getattr(zoo_llama_cpp, "_auto_install_enabled", lambda: True)():
+        return converter
+    try:
+        with open(os.path.join(base_dir, "config.json"), encoding = "utf-8") as f:
+            architectures = json.load(f).get("architectures")
+    except (OSError, ValueError, AttributeError):
+        return converter
+    if not isinstance(architectures, list) or not architectures:
+        return converter
+    newer = newer_converter_for(
+        architectures[0], os.path.join(os.path.dirname(converter), "convert_hf_to_gguf.py")
+    )
+    if newer is None:
+        return converter
+    found = os.path.join(os.path.dirname(newer[0]), "convert_lora_to_gguf.py")
+    return found if os.path.isfile(found) else converter
+
+
 class ExportBackend:
     # {"layout", "adapter_only"} for a decision checkpoint (GGUF only), else None.
     decision: Optional[dict] = None
@@ -1245,6 +1367,9 @@ class ExportBackend:
         self.diffusion_lm_profile = None
         # True from a load's start until cleanup_memory clears the GPU cache.
         self._gpu_cache_dirty = False
+
+    def _peft_merge_refusal(self) -> Optional[str]:
+        return getattr(self, "_merge_refusal", None) if getattr(self, "is_peft", False) else None
 
     def _diffusion_refusal(self, method: str) -> Optional[str]:
         profile = getattr(self, "diffusion_lm_profile", None)
@@ -1383,6 +1508,7 @@ class ExportBackend:
             self.diffusion_lm_profile = None
             self._gguf_base = None
             self._qat_export_applied = False
+            self._merge_refusal = None
 
             # Before the base / audio / vision probes: a decision run never reaches the chat loaders.
             from core.export.decision import decision_kind
@@ -1485,6 +1611,20 @@ class ExportBackend:
             refusal = _checkpoint_load_refusal(checkpoint_path, pinned_base, adapter_free)
             if refusal:
                 return False, refusal
+
+            if (
+                base_model
+                and not load_in_4bit
+                and not _IS_MLX
+                and offload_layers == "auto"
+                and not _offload_kw
+                and not _device_map_kw
+                and not self.diffusion_lm_profile
+            ):
+                weight_bytes = _checkpoint_weight_bytes(base_model, token, local_files_only)
+                budget = _export_memory_budget() if weight_bytes else None
+                if budget:
+                    _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -1667,6 +1807,13 @@ class ExportBackend:
                 self.is_peft = adapter_config.exists()
             else:
                 self.is_peft = isinstance(model, (PeftModel, PeftModelForCausalLM))
+                # A single-GPU full-precision spill loads silently; the merge cannot read the spilled weights.
+                if self.is_peft and not _device_map_kw and _cpu_offloaded_modules(model):
+                    self._merge_refusal = self._merge_refusal or (
+                        "The base model did not fit in GPU memory, so part of it was left in system "
+                        "memory where the LoRA merge cannot read it. Run the export on a machine "
+                        "with more GPU memory, or export the LoRA adapter alone."
+                    )
                 _restore_use_cache(model)
 
             restored_repo_id = restore_hf_cache_repo_identity(model, base_model)
@@ -2070,7 +2217,7 @@ class ExportBackend:
             return False, _export_runtime_message(), None
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("merged")
+        refusal = self._diffusion_refusal("merged") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
         if compressed_method == QAT_EXPORT_METHOD:
@@ -2636,7 +2783,7 @@ class ExportBackend:
             )
         if not self.current_model or not self.current_tokenizer:
             return False, "No model loaded. Please select a checkpoint first.", None
-        refusal = self._diffusion_refusal("gguf")
+        refusal = self._diffusion_refusal("gguf") or self._peft_merge_refusal()
         if refusal:
             return False, refusal, None
 
@@ -3304,14 +3451,6 @@ class ExportBackend:
             converter = os.path.join(str(fetched), "convert_lora_to_gguf.py")
             if not os.path.exists(converter):
                 raise RuntimeError(f"convert_lora_to_gguf.py is missing from {fetched}.")
-        if importlib.util.find_spec("gguf") is None and not os.path.isdir(
-            os.path.join(os.path.dirname(converter), "gguf-py")
-        ):
-            raise RuntimeError(
-                "GGUF adapter export needs the 'gguf' Python package (or a "
-                "full llama.cpp checkout with gguf-py); install it and retry."
-            )
-
         base_model_id = peft_cfg.get("base_model_name_or_path") or getattr(
             self.current_model, "_hf_repo", None
         )
@@ -3320,17 +3459,6 @@ class ExportBackend:
                 "Could not determine the adapter's base model for GGUF "
                 "conversion (no base_model_name_or_path)."
             )
-        model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
-        out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
-        cmd = [
-            _sys.executable,
-            converter,
-            save_directory,
-            "--outfile",
-            out_gguf,
-            "--outtype",
-            outtype,
-        ]
         # The snapshot the model was loaded from carries the adapter's pinned base revision.
         loaded_base = next(
             (
@@ -3345,6 +3473,31 @@ class ExportBackend:
             ),
             None,
         )
+        converter = _newer_lora_converter(_zoo_llama_cpp, converter, loaded_base)
+        if importlib.util.find_spec("gguf") is None and not os.path.isdir(
+            os.path.join(os.path.dirname(converter), "gguf-py")
+        ):
+            raise RuntimeError(
+                "GGUF adapter export needs the 'gguf' Python package (or a "
+                "full llama.cpp checkout with gguf-py); install it and retry."
+            )
+
+        # transformers 5 renames Granite hybrid layer_types; unpatched, q_proj / k_proj are written unpermuted.
+        patch_granite = getattr(_zoo_llama_cpp, "_patch_granite_layer_types", None)
+        if patch_granite is not None:
+            patch_granite(os.path.dirname(converter))
+
+        model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
+        out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        cmd = [
+            _sys.executable,
+            converter,
+            save_directory,
+            "--outfile",
+            out_gguf,
+            "--outtype",
+            outtype,
+        ]
         if loaded_base:
             cmd += ["--base", loaded_base]
         else:
