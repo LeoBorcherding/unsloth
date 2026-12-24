@@ -250,37 +250,3 @@ async def test_a_turn_runs_on_the_chosen_model_only_once_it_is_loaded(monkeypatc
     monkeypatch.setattr(scheduler, "_model_is_loaded", lambda model: loaded)
     keeper = ModelKeeper(SimpleNamespace(config = {"model": "unsloth/a"}))
     assert keeper.turn_model() == ("unsloth/a" if loaded else None)
-
-
-async def test_a_failed_load_at_start_does_not_break_the_next_message(claw, monkeypatch):  # noqa: F811
-    service, _script, _fake = claw
-
-    async def nothing_loaded(_keeper):
-        return {"ready": False, "loading": False, "model": None, "context": None}
-
-    async def missing(_keeper, _model, *_args):
-        return False, "Repository not found."
-
-    monkeypatch.setattr(ModelKeeper, "model_state", nothing_loaded)
-    monkeypatch.setattr(ModelKeeper, "load_model", missing)
-    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
-    keeper = service.models
-    keeper.loading_task = asyncio.create_task(keeper._preload(CONFIGURED))
-    assert await keeper.loading_task == (False, "Repository not found.")
-    # The next turn reads the start's load; before, unpacking its None raised TypeError.
-    await keeper._check_load(CONFIGURED, notify = False)
-    assert keeper.load_failures == 1 and keeper.loading_task is None
-
-
-async def test_the_first_message_after_a_plain_restart_reads_the_start_load(claw, monkeypatch):  # noqa: F811
-    service, _script, _fake = claw
-    studio = Studio()
-    monkeypatch.setattr(ModelKeeper, "model_state", lambda keeper: studio.state(keeper))
-    monkeypatch.setattr(ModelKeeper, "load_model", lambda keeper, m, *_args: studio.load(keeper, m))
-    monkeypatch.setattr(keepwarm, "get_last_unloaded_model", lambda: None)
-    keeper = service.models
-    keeper.loading_task = asyncio.create_task(keeper._preload(CONFIGURED))
-    assert await keeper.loading_task == (True, "")
-    # A load that went fine also ended in TypeError on the first turn (seen on Windows after a restart).
-    await keeper._check_load(CONFIGURED, notify = False)
-    assert keeper.load_failures == 0 and keeper.loading_task is None

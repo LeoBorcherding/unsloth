@@ -113,7 +113,7 @@ def _fixed_parts(service, kind: str, window: int) -> tuple[str, set[str], int]:
     fields = service.tool_fields(kind, True, context = context)
     enabled = fields["enabled_tools"]
     with _active(context):
-        specs = fit._specs(enabled, tools.offered(), "read_skill" in enabled)
+        specs = fit._specs(enabled, tools.offered(), "read_skill" in enabled and bool(fit._skill_list()))
     background = "background_task" not in context.left_out
     assert fields["background_tool_calls"] is background
     specs = [spec for spec in specs if background or fit._name(spec) != "background_task"]
