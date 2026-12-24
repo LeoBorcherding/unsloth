@@ -11,13 +11,15 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 _BACKEND = Path(__file__).resolve().parent.parent
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 from core.training import grpo_samples  # noqa: E402
 from core.training.grpo import build_reward_functions, reward_names  # noqa: E402
-from core.training.grpo_samples import SampleRecorder, record_samples  # noqa: E402
+from core.training.grpo_samples import SampleRecorder, record_samples, track_evaluation  # noqa: E402
 
 REWARDS = [
     {"type": "numeric_match", "weight": 2.0},
@@ -141,11 +143,25 @@ def test_window_opening_mid_batch_waits_for_the_next_full_batch():
 
 def test_evaluation_batches_are_not_shown():
     sent = []
-    training = [False]
-    _, wrapped = _recorded(sent, active = lambda: training[0])
-    _call_all(wrapped)
+    evaluating = {"now": False}
+    _, wrapped = _recorded(sent, active = lambda: not evaluating["now"])
+
+    class Trainer:
+        # Unsloth's GRPO leaves the model in training mode while it scores an eval batch.
+        model = type("Model", (), {"training": True})()
+
+        def evaluate(self, fail = False):
+            _call_all(wrapped)
+            if fail:
+                raise RuntimeError("eval failed")
+            return {"eval_loss": 1.0}
+
+    trainer = Trainer()
+    track_evaluation(trainer, evaluating)
+    assert trainer.evaluate() == {"eval_loss": 1.0}
+    with pytest.raises(RuntimeError):
+        trainer.evaluate(fail = True)
     assert sent == []
-    training[0] = True
     _call_all(wrapped)
     assert len(sent) == 1
 
@@ -286,4 +302,5 @@ def test_trainer_wraps_the_rewards_before_building_grpo_trainer():
     source = ast.unparse(next(n for n in cls.body if getattr(n, "name", "") == "_train_grpo"))
     wrap = source.index("reward_funcs = record_samples(")
     assert wrap < source.index("self.trainer = GRPOTrainer(")
+    assert "track_evaluation(self.trainer, evaluating)" in source
     assert "rl_sample=sample" in source and "is_main_rank()" in source
