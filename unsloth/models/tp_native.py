@@ -3166,6 +3166,8 @@ def _slot_weights(shard, index, weights):
     return weights.gather(1, index.clamp(max = shard.experts - 1))
 
 
+# Per-layer row counts recompile it; a checkpoint recompute then runs a later layer's graph (CheckpointError).
+@torch.compiler.disable
 def _sharded_experts(shard, prior, hidden, index, weights):
     dense = weights.dim() == 2
     if dense:
@@ -5618,6 +5620,36 @@ def _unsloth_imported():
     return getattr(sys.modules.get(__name__.split(".")[0]), "__version__", None) is not None
 
 
+_TP_BLOCK_SWAP_REFUSAL = (
+    "Unsloth: tensor parallel cannot be combined with offload_layers (block swap): a layer moved to host RAM leaves "
+    "only an empty placeholder on the GPU, and there is nothing to shard. Load with offload_layers = 0 (and "
+    "get_peft_model(offload_layers = 0)), which already keeps only a part of every layer on each GPU, or unset "
+    "UNSLOTH_TP_SIZE (tp in UNSLOTH_PARALLEL) to train with DDP and offload_layers."
+)
+
+
+def tp_refuse_offload_layers(values):
+    """from_pretrained / get_peft_model, before anything loads: a layer count asks for block swap ("auto" may swap
+    nothing, so apply_tensor_parallel decides). Without a GPU the loader ignores offload_layers."""
+    if not torch.cuda.is_available():
+        return
+    for key in ("offload_layers", "block_swap_layers"):
+        value = values.get(key)
+        if isinstance(value, int) and value > 0:
+            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" (got {key} = {value!r})")
+
+
+def tp_refuse_swapped_layers(model):
+    """Before anything reads the shapes: block swap already moved layers of `model` to host RAM."""
+    if not isinstance(model, nn.Module):
+        return
+    for module in model.modules():
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        count = len(getattr(swapper, "indices", None) or ())
+        if count:
+            raise NotImplementedError(_TP_BLOCK_SWAP_REFUSAL + f" ({count} layers are swapped)")
+
+
 def apply_tensor_parallel(
     model,
     tp_mesh = None,
@@ -5631,9 +5663,13 @@ def apply_tensor_parallel(
             "Unsloth: apply_tensor_parallel cannot shard an expert parallel model (apply_expert_parallel): its "
             "experts are already split by index over the ranks. ep with tensor parallel is not supported."
         )
+    tp_refuse_swapped_layers(model)
     from .fsdp2_save import install_dcp_frozen_table_state_dict
 
     install_dcp_frozen_table_state_dict()  # Trainer / DCP checkpoints never hold a frozen lookup table
+    from .adafactor_sharded import install_sharded_adafactor
+
+    install_sharded_adafactor()
     config = config or TPConfig()
     if plan is None:
         plan = config.plan
@@ -6826,7 +6862,8 @@ class _SliceReader:
                     f"Unsloth: the checkpoint experts stacked into one tensor ({key[0][0]} ...) differ in shape."
                 )
             return (len(key), sum(s[0] for s in parts)) + tail
-        return tuple(self._open(key).get_slice(key).get_shape())
+        from .bnb_sharded_load import stored_shape
+        return stored_shape(self._open(key).get_slice(key))
 
     def full(self, key):
         t = self._open(key).get_tensor(key)
@@ -6872,11 +6909,15 @@ class _SliceReader:
                     offset += part.shape[0]
             return out
         view = self._open(key).get_slice(key)
-        shape = tuple(view.get_shape())
-        tail = shape[1:]
-        from .bnb_sharded_load import _SAFETENSORS_DTYPES
+        from .bnb_sharded_load import stored_dtype, stored_shape
 
-        itemsize = _SAFETENSORS_DTYPES[view.get_dtype()].itemsize
+        shape = stored_shape(view)
+        tail = shape[1:]
+        itemsize = stored_dtype(view, key).itemsize
+        if view.get_dtype() == "F4":
+            view = self._open(key).get_tensor(
+                key
+            )  # safetensors cannot slice its two-in-one elements
         row_bytes = max(1, math.prod(tail) * itemsize)
         rows = stop - start
         if rows * row_bytes <= _READ_SLICE_BYTES:
@@ -7046,11 +7087,11 @@ def _expert_number(pattern, key):
 
 def _buffer_skeleton(model):
     """The model rebuilt with meta parameters and real buffers (RoPE tables), as from_pretrained builds them."""
-    from accelerate import init_empty_weights
+    from ._meta_init import init_empty_weights_no_alloc
 
     dtype = next((p.dtype for p in model.parameters() if p.is_floating_point()), torch.float32)
     previous = torch.get_default_dtype()
-    with torch.random.fork_rng(devices = []), init_empty_weights(include_buffers = False):
+    with torch.random.fork_rng(devices = []), init_empty_weights_no_alloc():
         torch.set_default_dtype(dtype)
         try:
             return type(model)(copy.deepcopy(model.config))
@@ -8307,7 +8348,14 @@ def _from_pretrained_sharded(original, cls, name, args, kwargs, state):
         if quantized is not None:
             reader = _SliceReader(_checkpoint_index(name, kwargs))
             loaded = prequantized_skeleton(
-                original, cls, name, args, kwargs, kwargs["config"], meta_state_dict(reader)
+                original,
+                cls,
+                name,
+                args,
+                kwargs,
+                kwargs["config"],
+                meta_state_dict(reader),
+                files = reader.index.values(),
             )
         else:
             kwargs = meta_load_kwargs(dict(kwargs, device_map = "meta"))
@@ -9431,9 +9479,10 @@ def _load_optimizer_local_state(optimizer, saved):
     from .portable_resume import _is_bnb
 
     host = callable(on_host) and not _is_bnb(inner)  # bitsandbytes state: loaded as before
-    # A bitsandbytes Adam checkpoint resumed by torch Adam / AdamW (Studio steps sharded full finetunes with torch
-    # AdamW): its moments become exp_avg / exp_avg_sq, 8-bit codes dequantized on this rank's shard.
-    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW))
+    from .portable_resume import _is_adamw_bf16
+
+    is_bf16_adam = _is_adamw_bf16(inner)
+    to_torch_adam = isinstance(inner, (torch.optim.Adam, torch.optim.AdamW)) or is_bf16_adam
     saved_eps = {i: g.get("eps", 1e-8) for g in param_groups for i in g["params"]}
     state, converted_any = {}, False
     for index, entry in saved["state"].items():
@@ -9477,8 +9526,18 @@ def _load_optimizer_local_state(optimizer, saved):
             out[key] = value
         state[index] = out
         converted_any = converted_any or bool(origin)
-    # AdamW4bit groups (dense DTensor moments convert nothing) lack torch Adam's own keys (amsgrad, fused, ...).
-    if converted_any or (to_torch_adam and any("amsgrad" not in g for g in param_groups)):
+    # AdamW4bit / cross-backend groups lack the live optimizer's own keys (amsgrad/fused for AdamW, seed for AdamWBF16).
+    if converted_any or (
+        to_torch_adam
+        and (
+            any(
+                set(g) - {"params"} != set(live) - {"params"}
+                for g, live in zip(param_groups, inner.param_groups)
+            )
+            if is_bf16_adam
+            else any("amsgrad" not in g for g in param_groups)
+        )
+    ):
         from .fsdp2_bnb_optim import _align_param_group_keys
 
         # bitsandbytes' group keys (optim_bits, ...) out, torch AdamW's (foreach, fused, ...) in.
@@ -9662,6 +9721,9 @@ def _tp_resume_payload(self, checkpoint):
     cached = self.__dict__.get("_unsloth_tp_resume")
     if cached is not None and cached[0] == checkpoint:
         return cached[1]
+    from .adafactor_sharded import refuse_adafactor_on_another_layout
+
+    refuse_adafactor_on_another_layout(self, checkpoint)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(checkpoint, rank)
     payload, error = None, None
@@ -9812,9 +9874,9 @@ def _tp_load_optimizer_and_scheduler(self, checkpoint, *args, **kwargs):
             saved = _tp_unpack_adam_shards(inner, saved)
         groups = saved.get("param_groups", ())
         # embedding_bits = 32 also drops the Trainer's empty groups, even when no embedding trains (LoRA).
-        from .portable_resume import _is_bnb_adam, _torchao_low_bit
+        from .portable_resume import _is_adamw_bf16, _is_bnb_adam, _torchao_low_bit
 
-        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW)
+        torch_adam = type(inner) in (torch.optim.Adam, torch.optim.AdamW) or _is_adamw_bf16(inner)
         dense_reader = torch_adam or _torchao_low_bit(inner) or _is_bnb_adam(inner)
         if dense_reader and (
             any(g.get("optim_bits") == 32 for g in groups) or len(groups) != len(inner.param_groups)
