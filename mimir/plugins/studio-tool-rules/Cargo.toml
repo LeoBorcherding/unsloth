@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "studio-tool-rules"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+# Built on its own, like studio-frontend, not as a host workspace member.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mimir-plugin-sdk = { version = "=0.18.0", path = "../../crates/mimir-plugin-sdk" }
+futures = "0.3"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+codegen-units = 1
+
+[profile.dev.package.mimir-plugin-sdk]
+debug-assertions = false
+overflow-checks = false
+
+[profile.release.package.mimir-plugin-sdk]
+opt-level = "z"
