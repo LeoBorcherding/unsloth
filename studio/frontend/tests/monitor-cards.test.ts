@@ -48,7 +48,7 @@ test("the floating monitor and Settings both read VRAM through vramCards", () =>
   assert.match(readSrc("features/settings/tabs/resources-tab.tsx"), /vramCards\(memoryDisplay\.usageDevices, memoryDisplay\.usageGpu\)/);
   // Each card is a full-size MeterRow, not a smaller sub-list.
   const monitor = readSrc("components/floating-monitor.tsx");
-  assert.match(monitor, /vram\.rows\.map\(\(row\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
+  assert.match(monitor, /vram\.rows\.map\(\(row, position\) => \{[\s\S]*?<MeterRow[\s\S]*?testId="floating-monitor-gpu-card"/);
   assert.doesNotMatch(monitor, /CardRows/);
 });
 
@@ -157,8 +157,18 @@ test("every locale labels the NPU card", () => {
   assert.equal(locales.length, 25);
   for (const name of locales) {
     const source = readFileSync(new URL(name, dir), "utf8");
-    for (const key of ["npu", "npuDriver", "npuModelInRam"]) {
+    for (const key of ["npu", "npuDriver", "npuModelInRam", "swap"]) {
       assert.match(source, new RegExp(String.raw`\n\s+${key}: "`), `${name} lacks liveMonitor.${key}`);
     }
   }
+});
+
+test("the per-process Unsloth VRAM sums across cards, and one card without it leaves it unknown", () => {
+  const both = [{ ...r9700(0, 6), unsloth_used_gb: 5 }, { ...r9700(1, 7), unsloth_used_gb: 6.5 }];
+  assert.equal(vramCards(both, { devices: both }).unslothGb, 11.5);
+  const one = [both[0], r9700(1, 7)];
+  assert.equal(vramCards(one, { devices: one }).unslothGb, null);
+  // An iGPU beside them is not a VRAM card, so its missing figure does not blank the sum.
+  const withIgpu = [...both, igpu];
+  assert.equal(vramCards(withIgpu, { devices: withIgpu }).unslothGb, 11.5);
 });

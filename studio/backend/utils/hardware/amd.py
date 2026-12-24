@@ -17,7 +17,7 @@ import subprocess
 import threading
 import time
 from pathlib import PurePath
-from typing import Any, Optional
+from typing import Any, Collection, Optional
 
 from loggers import get_logger
 from utils.native_path_leases import child_env_without_native_path_secret
@@ -196,7 +196,6 @@ def _parse_memory_mb(value: Any) -> Optional[float]:
         unit = str(value.get("unit", "")).strip().lower()
         raw_value = value.get("value")
     elif isinstance(value, str):
-        # Extract unit suffix from strings like "192 GiB" or "8192 MB"
         m = re.match(r"^\s*([\d.]+)\s*([A-Za-z]+)\s*$", value.strip())
         if m:
             unit = m.group(2).lower()
@@ -494,6 +493,52 @@ def get_primary_gpu_utilization() -> dict[str, Any]:
     return metrics
 
 
+def _process_entries(gpu_data: dict) -> Optional[list[dict]]:
+    """One GPU's ``amd-smi process`` rows, with or without the ``process_info`` wrapper older
+    releases use. None when the list has an unexpected shape."""
+    listed = gpu_data.get("process_list")
+    if listed is None:
+        return []
+    if not isinstance(listed, list):
+        return None
+    rows = []
+    for item in listed:
+        info = item.get("process_info", item) if isinstance(item, dict) else None
+        # "No running processes detected" is a string where a row would be.
+        if isinstance(info, dict):
+            rows.append(info)
+    return rows
+
+
+def get_process_vram_mib_by_gpu(pids: Collection[int]) -> Optional[dict[int, float]]:
+    """{amd-smi gpu id: VRAM MiB held by ``pids``} for every GPU amd-smi lists. None when none of
+    them is listed or one's VRAM is unreadable, so the caller keeps its model-sum fallback."""
+    data = _run_amd_smi("process", count_failures = False)
+    if data is None:
+        return None
+    totals: dict[int, float] = {}
+    matched = False
+    for idx, gpu_data in _gpu_entries(data):
+        rows = _process_entries(gpu_data) if isinstance(gpu_data, dict) else None
+        if rows is None:
+            return None
+        totals.setdefault(idx, 0.0)
+        for row in rows:
+            try:
+                pid = int(row.get("pid"))
+            except (TypeError, ValueError):
+                continue
+            if pid not in pids:
+                continue
+            usage = row.get("memory_usage")
+            vram = _parse_memory_mb(usage.get("vram_mem")) if isinstance(usage, dict) else None
+            if vram is None:
+                return None
+            totals[idx] += vram
+            matched = True
+    return totals if matched else None
+
+
 def get_visible_gpu_utilization(
     parent_visible_ids: Optional[list[int]], parent_cuda_visible_devices: Optional[str] = None
 ) -> dict[str, Any]:
@@ -520,6 +565,14 @@ def get_visible_gpu_utilization(
     visible_set = set(parent_visible_ids)
     ordinal_map = {gpu_id: ordinal for ordinal, gpu_id in enumerate(parent_visible_ids)}
 
+    from utils.hardware import gpu_query
+    from utils.process_tree import own_process_tree_pids
+
+    unsloth_mib = (
+        get_process_vram_mib_by_gpu(own_process_tree_pids())
+        if gpu_query.process_vram_wanted()
+        else None
+    )
     devices = []
     for idx, gpu_data in _gpu_entries(data):
         if idx not in visible_set:
@@ -531,6 +584,8 @@ def get_visible_gpu_utilization(
         metrics["index"] = idx
         metrics["index_kind"] = "physical"
         metrics["visible_ordinal"] = ordinal_map.get(idx, len(devices))
+        if unsloth_mib is not None and idx in unsloth_mib:
+            metrics["unsloth_used_gb"] = round(unsloth_mib[idx] / 1024, 2)
         devices.append(metrics)
 
     return {
@@ -1323,8 +1378,7 @@ def _amd_nodes_the_runtime_lacks(*, needs_kfd: bool = True) -> "list[str]":
 
 
 def amd_closed_nodes_block_the_runtime(*, needs_kfd: bool = True) -> bool:
-    """A closed node blocks only with no open sibling; /dev/kfd has no sibling, so it blocks HIP
-    outright."""
+    """Closed node blocks only if no open sibling; /dev/kfd has none, so it always blocks HIP."""
     # Missing nodes block like closed ones, so they must not suppress the hint.
     if _amd_nodes_the_runtime_lacks(needs_kfd = needs_kfd):
         return True
@@ -1392,15 +1446,8 @@ def _a_per_gpu_mask_narrows_the_runtime() -> bool:
 
 
 def _shell_word(value: str) -> str:
-    """``value`` as a single shell word, for a command the user is going to paste.
-
-    NSS names are not identifiers: winbind hands back DOMAIN\\user, and a group name may
-    carry whitespace or a metacharacter, so interpolating one raw lets the shell de-escape,
-    split or expand it -- and usermod then names an account that is not the one holding the
-    node shut, or runs something nobody typed under the sudo the line already carries.
-    shlex.quote leaves an ordinary name exactly as it was, so the common command is
-    unchanged; install.sh's _shell_quote is the same safe set for the same reason.
-    """
+    """Quote as one word: winbind DOMAIN prefixes or whitespace could split or expand, so usermod
+    names the wrong account or runs unintended text under sudo; same safe set as install.sh."""
     if value == "$USER":
         # The no-pwd placeholder is meant to be expanded, not named.
         return value
@@ -1562,3 +1609,35 @@ def amd_node_permission_hint(*, needs_kfd: bool = True) -> Optional[str]:
     if trailing_command:
         parts.append(trailing_command)
     return " ".join(parts) or None
+
+
+def _rocm_detectable() -> bool:
+    """Explicit ROCm needs a probed tool or an amdkfd AMD GPU (the bundle has its own runtime)."""
+    roots = (os.environ.get("HIP_PATH"), os.environ.get("ROCM_PATH"), "/opt/rocm")
+    for name in ("rocminfo", "amd-smi"):
+        if shutil.which(name) or any(
+            root and os.access(os.path.join(root, "bin", name), os.X_OK) for root in roots
+        ):
+            return True
+    return any(amd_kfd_gpu_gfx_targets() or [])
+
+
+def rocm_runtime_blocker() -> "tuple[str, str] | None":
+    """Why ROCm cannot run for this Linux user: ("rocm_not_installed" | "rocm_no_access", hint), else None."""
+    if platform.system() != "Linux":
+        return None
+    if not _rocm_detectable():
+        return (
+            "rocm_not_installed",
+            "No ROCm-capable AMD GPU was found: the kernel lists none in /sys/class/kfd, and "
+            "rocminfo and amd-smi are missing. Check that the amdgpu driver is loaded, or "
+            "install ROCm, then reopen Settings.",
+        )
+    if amd_closed_nodes_block_the_runtime():
+        return (
+            "rocm_no_access",
+            amd_node_permission_hint()
+            or "This account cannot open /dev/kfd and an AMD render node (/dev/dri/renderD*). "
+            "Add it to the render and video groups, then log out and back in.",
+        )
+    return None

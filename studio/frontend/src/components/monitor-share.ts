@@ -35,40 +35,98 @@ export function memoryShare(
   return { unsloth, other: used - unsloth, free: totalGb - used };
 }
 
-/** llama.cpp's inference GPUs share no backend with the displayed ones ("cuda+vulkan" includes "cuda"). */
-export function inferenceGpuDisjoint(
-  systemBackend: string | null | undefined,
-  inferenceBackend: string | null | undefined,
-): boolean {
-  if (!systemBackend || !inferenceBackend) return false;
-  return !inferenceBackend.split("+").includes(systemBackend);
+interface GpuInventory {
+  backend?: string | null;
+  available?: boolean;
+  devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
 }
 
-/** `gpuOnly`: only models known to sit on the displayed GPUs. */
+/** llama.cpp's cards against the cards the VRAM bar shows, by Vulkan ordinal (is_displayed_gpu).
+ * An ordinal in neither set (null, unlisted) is unknown. */
+export interface InferenceCards {
+  /** Proven to be a card the bar shows. */
+  displayed: ReadonlySet<number>;
+  /** Proven not to be one (another card, an iGPU). */
+  elsewhere: ReadonlySet<number>;
+  /** llama.cpp runs on a backend torch does not report: none of its buffers is on the bar's cards. */
+  otherBackend: boolean;
+}
+
+/** Null when llama.cpp's cards are the ones the bar shows: models are then placed by
+ * residentOnGpu alone. A Vulkan build is placed per card by the backend's marks. Any other
+ * inventory on a backend torch does not report ("cuda+vulkan" includes "cuda") is another card,
+ * as a combined build's two ordinal spaces cannot be told apart by ordinal. */
+export function displayedInferenceCards(
+  systemGpu: GpuInventory | null | undefined,
+  inferenceGpu: GpuInventory | null | undefined,
+): InferenceCards | null {
+  const inferenceBackend = inferenceGpu?.backend;
+  if (inferenceBackend === "vulkan") {
+    const devices = inferenceGpu?.available === false ? [] : (inferenceGpu?.devices ?? []);
+    if (!devices.some((device) => device.is_displayed_gpu !== undefined)) return null;
+    const displayed = new Set<number>();
+    const elsewhere = new Set<number>();
+    for (const device of devices) {
+      if (typeof device.index !== "number") continue;
+      if (device.is_displayed_gpu === true) displayed.add(device.index);
+      else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
+    }
+    return { displayed, elsewhere, otherBackend: false };
+  }
+  const systemBackend = systemGpu?.available ? systemGpu.backend : undefined;
+  if (!systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
+    return null;
+  }
+  return { displayed: new Set(), elsewhere: new Set(), otherBackend: true };
+}
+
+type ShareEntry = {
+  id: string;
+  name: string;
+  label?: string;
+  source?: string;
+  residentMib?: number;
+  residentOnGpu?: boolean;
+  /** A Vulkan llama.cpp's buffer sizes in MiB by Vulkan ordinal. */
+  residentVulkanMib?: Readonly<Record<string, number>>;
+};
+
+/** MiB of a chat model on llama.cpp's cards that sits on cards the bar shows, or null when that
+ * is not proven: each sized card must be proven displayed (billed) or elsewhere (0), and a card
+ * the inventory does not list, or a model without per-card sizes, is unknown. */
+function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
+  if (cards.otherBackend) return 0;
+  const sizes = entry.residentVulkanMib;
+  if (!sizes) return null;
+  let sum = 0;
+  for (const [ordinal, mib] of Object.entries(sizes)) {
+    const index = Number(ordinal);
+    if (cards.displayed.has(index)) sum += mib;
+    else if (!cards.elsewhere.has(index)) return null;
+  }
+  return sum;
+}
+
+/** `gpuOnly`: only models known to sit on the displayed GPUs. `inferenceCards`
+ * (displayedInferenceCards): a chat model counts only its buffers on proven-displayed cards. */
 export function modelShares(
-  entries: readonly {
-    id: string;
-    name: string;
-    label?: string;
-    source?: string;
-    residentMib?: number;
-    residentOnGpu?: boolean;
-  }[],
+  entries: readonly ShareEntry[],
   gpuOnly = false,
-  inferenceGpuElsewhere = false,
+  inferenceCards: InferenceCards | null = null,
 ): ModelShare[] {
+  // An untellable placement adds nothing here; poolSplit then leaves the VRAM bar unsplit.
+  const mibOf = (entry: ShareEntry) => {
+    if (!gpuOnly) return entry.residentMib ?? 0;
+    if (entry.residentOnGpu === false) return 0;
+    if (inferenceCards && entry.source === "chat") return displayedVulkanMib(entry, inferenceCards) ?? 0;
+    return entry.residentOnGpu === true ? (entry.residentMib ?? 0) : 0;
+  };
   return entries
-    .filter(
-      (entry) =>
-        (entry.residentMib ?? 0) > 0 &&
-        (!gpuOnly ||
-          (entry.residentOnGpu === true &&
-            !(inferenceGpuElsewhere && entry.source === "chat"))),
-    )
+    .filter((entry) => mibOf(entry) > 0)
     .map((entry) => ({
       id: entry.id,
       name: entry.label || entry.name.split("/").pop() || entry.name,
-      gb: (entry.residentMib ?? 0) / MIB_PER_GIB,
+      gb: mibOf(entry) / MIB_PER_GIB,
       ...(entry.source === "chat" ? { measured: true } : {}),
     }))
     .sort((a, b) => b.gb - a.gb);
@@ -108,7 +166,7 @@ export interface MemorySegment {
 export function memorySegments(
   share: MemoryShare,
   breakdown: ModelBreakdown | null,
-  /** False on VRAM: the rest may be Unsloth's own KV cache or a training run, not other apps. */
+  /** False on VRAM unless measured per process: the rest may be Unsloth's own training run, not other apps. */
   restIsOtherApps = true,
 ): MemorySegment[] {
   const parts = breakdown && breakdown.models.length > 0
@@ -150,12 +208,15 @@ export interface PoolSplitInput {
   showShare: boolean;
   showBreakdown: boolean;
   modelsInVram: boolean;
-  inferenceGpuElsewhere: boolean;
+  /** displayedInferenceCards: null when llama.cpp's cards are the ones the bar shows. */
+  inferenceCards: InferenceCards | null;
   processGb: number | null;
   ramUsedGb: number;
   ramTotalGb: number;
   vramUsedGb: number | null;
   vramTotalGb: number;
+  /** VRAM the backend's process tree holds (driver per-process sizes); absent on WDDM, Apple, MIG. */
+  vramUnslothGb?: number | null;
 }
 
 export interface PoolSplit {
@@ -170,7 +231,7 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
   const sum = (list: ModelShare[]) => list.reduce((total, model) => total + model.gb, 0);
   // On a GPU host each model goes to the pool it sits in; a proven CPU model stays in RAM.
   const vramModels = modelsInVram
-    ? modelShares(input.entries, true, input.inferenceGpuElsewhere)
+    ? modelShares(input.entries, true, input.inferenceCards)
     : [];
   const ramModels = modelShares(
     modelsInVram ? input.entries.filter((entry) => entry.residentOnGpu === false) : input.entries,
@@ -185,21 +246,41 @@ export function poolSplit(input: PoolSplitInput): PoolSplit {
       ? memoryShare(input.ramUsedGb, input.ramTotalGb, unslothRamGb)
       : null;
   // An unsized or unknown-pool model would read as Unsloth holding 0 GiB of VRAM.
+  const cards = input.inferenceCards;
   const unsized = input.entries.some(
     (entry) =>
       !((entry.residentMib ?? 0) > 0) ||
-      (typeof entry.residentOnGpu !== "boolean" &&
-        !(input.inferenceGpuElsewhere && entry.source === "chat")),
+      // Known to be in RAM (a CPU build, an NPU): no VRAM, whatever llama.cpp's inventory says.
+      (entry.residentOnGpu !== false &&
+        (cards && entry.source === "chat"
+          ? displayedVulkanMib(entry, cards) === null
+          : typeof entry.residentOnGpu !== "boolean")),
   );
+  // nvidia-smi's compute list leaves out a Vulkan llama-server, so the sized models stay the floor.
+  const measuredGb = Number.isFinite(input.vramUnslothGb) ? (input.vramUnslothGb as number) : null;
+  const vulkanMib = cards
+    ? input.entries
+        .filter((entry) => entry.source === "chat" && entry.residentOnGpu !== false)
+        .map((entry) => displayedVulkanMib(entry, cards))
+    : [];
+  const vramModelsGb = sum(vramModels);
+  const vramUnslothGb =
+    vulkanMib.includes(null) || (measuredGb === null && unsized)
+      ? null
+      : Math.max(measuredGb ?? 0, vramModelsGb);
+  // The rest is other apps only when the measurement covers every model.
+  const measuredAll =
+    measuredGb !== null && measuredGb >= vramModelsGb && vulkanMib.every((mib) => !mib);
   const vramShare =
-    modelsInVram && !unsized && input.vramUsedGb !== null
-      ? memoryShare(input.vramUsedGb, input.vramTotalGb, sum(vramModels))
+    modelsInVram && vramUnslothGb !== null && input.vramUsedGb !== null
+      ? memoryShare(input.vramUsedGb, input.vramTotalGb, vramUnslothGb)
       : null;
+  const vramBreakdown = showBreakdown
+    ? modelBreakdown(measuredGb === null ? null : vramUnslothGb, vramModels, true)
+    : null;
   return {
     ram: ramShare && memorySegments(ramShare, ramBreakdown),
-    vram:
-      vramShare &&
-      memorySegments(vramShare, showBreakdown ? { models: vramModels, app: null } : null, false),
+    vram: vramShare && memorySegments(vramShare, vramBreakdown, measuredAll),
     noModels: showBreakdown && input.entries.length === 0,
   };
 }
