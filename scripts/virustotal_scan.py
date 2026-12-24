@@ -671,8 +671,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     reports: list[FileReport] = []
     for path in targets:
         if time.monotonic() >= deadline:
-            # Hashed anyway: the submission packet is keyed by it.
-            report = FileReport(name = path.name, sha256 = sha256_of(path), size = path.stat().st_size)
+            report = FileReport(name = path.name, size = path.stat().st_size)
+            # Only installers go in the submission packet, which is keyed by hash.
+            if path.name.lower().endswith(".exe"):
+                report.sha256 = sha256_of(path)
             report.source = "skipped"
             report.note = "overall scan timeout reached before this asset was submitted"
             reports.append(report)

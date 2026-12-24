@@ -178,6 +178,15 @@ class TestDeadlineSkippedAssets:
         assert "overall scan timeout reached" in text
         assert f"`{vt.sha256_of(bundle)}`" in text.split("Not scanned before the deadline", 1)[1]
 
+    def test_a_skipped_non_installer_is_not_hashed(self, tmp_path, monkeypatch):
+        bundle = tmp_path / "Unsloth-Desktop-Linux.AppImage"
+        bundle.write_bytes(b"appimage")
+        monkeypatch.setenv(vt.API_KEY_ENV, "test-key")
+        monkeypatch.setattr(vt, "sha256_of", lambda path: pytest.fail(f"hashed {path.name}"))
+        out = tmp_path / "summary.md"
+        assert vt.main([str(bundle), "--timeout-seconds", "0", "--output-markdown", str(out)]) == 0
+        assert "False-positive submission packet" not in out.read_text(encoding = "utf-8")
+
 
 class TestMissingKey:
     def test_missing_key_skips_without_failing(self, tmp_path, monkeypatch, capsys):
