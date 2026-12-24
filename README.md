@@ -86,7 +86,8 @@ If endpoint protection blocks `irm ... | iex` on a managed PC, use winget.
 Unsloth works on **Windows, Linux, WSL** and **macOS**. We support **Multi GPU setups, NVIDIA, AMD, Intel GPUs, CPUs** and the **Vulkan** backend.
 
 ### Run & Build with AI
-* Run and train LLMs, MLX, GGUF, NVFP4, FP8, diffusion, decision, embedding, audio models: [Qwen4](https://unsloth.ai/docs/models/qwen4), [Qwen3.8](https://unsloth.ai/docs/models/qwen3.8), [GLM-5.3-Flash](https://unsloth.ai/docs/models/glm-5.3-flash), [Kimi K3](https://unsloth.ai/docs/models/kimi-k3), [Qwen-Image-2.1](https://unsloth.ai/docs/models/qwen-image-2.1), MiniMax-H3, [DeepSeek-V4](https://unsloth.ai/docs/models/deepseek-v4), [Gemma 4](https://unsloth.ai/docs/models/gemma-4).
+* Run and train LLMs, MLX, GGUF, NVFP4, FP8, diffusion, decision, embedding, video and audio models: [Qwen4](https://unsloth.ai/docs/models/qwen4), [DeepSeek-V4.1](https://unsloth.ai/docs/models/deepseek-v4.1-flash), [Muse Glimmer 1.5](https://unsloth.ai/docs/models/muse-glimmer), [Qwen3.8-Flash-Next](https://unsloth.ai/docs/models/qwen3.8-next), [Qwen3.8-27B](https://unsloth.ai/docs/models/qwen3.8), [GLM-5.3-Flash](https://unsloth.ai/docs/models/glm-5.3-flash), [Gemma 4](https://unsloth.ai/docs/models/gemma-4), [Qwen-Image-2.1](https://unsloth.ai/docs/models/qwen-image-2.1), [MiniMax-H3](https://unsloth.ai/docs/models/minimax-h3), [FLUX 3](https://unsloth.ai/docs/models/flux-3).
+* **Fast inference:** Custom kernels and automatic MoE/engram offloading for ultra fast Qwen4 (400 tok/s on an RTX 5090), DeepSeek-V4.1 inference.
 * **Agents & Tools:** Use local models with [Claude Code](https://unsloth.ai/docs/basics/claude-code), [Codex](https://unsloth.ai/docs/basics/codex), and [MCP](https://unsloth.ai/docs/basics/mcp), including tool calling and code execution.
 * **Browser & Computer use:** Have local LLMs [edit your desktop](https://unsloth.ai/docs/basics/computer-use), [Edit files & sites](https://unsloth.ai/docs/basics/browser-use), fill out forms, read PDFs
 * **Sandboxing:** [Limit file access](https://unsloth.ai/docs/new/studio/sandboxing-in-unsloth) for commands your model runs.
@@ -157,7 +158,7 @@ Unsloth can be used in three ways: **[Unsloth Desktop](https://unsloth.ai/downlo
   </tr>
 </table>
 
-For Desktop's local HTTP port, set `UNSLOTH_DESKTOP_PORT=9000` in its launch environment and fully restart the app. Unset or empty uses `8888`. Choose `1024–65515`. If the port is busy, Desktop tries the next 20. It rejects ranges with browser-restricted ports. This covers backend restarts after updates. `unsloth studio -p` and LAN use separate ports.
+For Desktop's local HTTP port, enter it in Settings > General > Desktop app > Server port and restart the app, or set `UNSLOTH_DESKTOP_PORT=9000` in its launch environment, which takes precedence. Empty uses `8888`. Choose `1024–65515`. If the port is busy, Desktop tries the next 20. It rejects ranges with browser-restricted ports. This covers backend restarts after updates. `unsloth studio -p` and LAN use separate ports.
 
 ### Unsloth Studio (web UI)
 
@@ -358,7 +359,7 @@ In PowerShell, quote text values, e.g. `$env:UNSLOTH_STUDIO_HOME='C:\path'`.
 | --- | --- |
 | `UNSLOTH_NO_TORCH=1` | Skip PyTorch. Chat only mode: GGUF models, plus MLX models on Apple Silicon. |
 | `UNSLOTH_LLAMA_CPP_BACKEND=vulkan` | Pick the `llama.cpp` build for GGUF chat: `vulkan`, `cpu`, `cuda`, `rocm` or `auto`. PyTorch is chosen separately. |
-| `UNSLOTH_RDNA4_VULKAN=0` | Keep the ROCm `llama.cpp` build on a Linux AMD RDNA 4 GPU with 24 GB or more (Radeon AI PRO R9700), which otherwise gets the faster decoding Vulkan build. `=1` also moves 16 GB RDNA 4 cards to Vulkan. |
+| `UNSLOTH_RDNA4_VULKAN=1` | Use the Vulkan `llama.cpp` build on Linux AMD RDNA 4 GPUs (Radeon AI PRO R9700, RX 9000), which otherwise get the ROCm build. `=0` keeps ROCm on hosts with several of these GPUs too. |
 | `UNSLOTH_PYTHON=3.12` | Pin the Python version. |
 | `UNSLOTH_STUDIO_HOME=/abs/path` | Install to a custom location (`C:\path` on Windows). |
 | `UNSLOTH_SKIP_AUTOSTART=1` | Skip the post-install prompt that starts Unsloth, for automated installs: `curl -fsSL https://unsloth.ai/install.sh \| UNSLOTH_SKIP_AUTOSTART=1 sh` or `$env:UNSLOTH_SKIP_AUTOSTART=1; irm https://unsloth.ai/install.ps1 \| iex`. |
@@ -371,6 +372,7 @@ Cap Unsloth's native CPU thread pools on high-core hosts at launch: `UNSLOTH_CPU
 | Variable | Local flag | Effect |
 | --- | --- | --- |
 | `UNSLOTH_TORCH_INDEX_FAMILY=cpu` | | Set the PyTorch index family, e.g. `cpu` or `rocm7.2`. |
+| `UNSLOTH_TORCH_INDEX_URL=https://...` | | Use a full PyTorch index URL instead; it takes precedence over the family. |
 | `UNSLOTH_ISOLATE_UV_CACHE=1` | `--isolated-uv-cache` | Keep the package cache under the Studio directory instead of reusing an existing uv cache. Slower first download; an explicit `UV_CACHE_DIR` still wins. |
 | `UNSLOTH_INSTALL_NO_ROLLBACK=1` | `--no-rollback` | Discard the previous environment immediately on reinstall. Needs disk room for one environment instead of two, but a failed install cannot be undone. |
 | `UNSLOTH_NPM_REGISTRY=https://...` | | Point the frontend build at a corporate npm mirror or proxy (`./install.sh --local`). |
@@ -383,6 +385,26 @@ Setup also installs [audio.cpp](https://github.com/0xShug0/audio.cpp) (prebuilt 
 - `AUDIOCPP_SERVER_PATH=/path/to/audiocpp_server` uses your own build.
 
 </details>
+
+#### NVIDIA and AMD GPUs in one machine:
+
+Each engine picks its own GPU:
+- PyTorch (training, image, video): one install drives one vendor, and the installer picks CUDA.
+- llama.cpp (GGUF chat and vision): Settings > System and Engine > GGUF inference engine > Compute backend. Vulkan sees both cards; to pin a model to one, tick it under GPUs in the model's load settings. The ROCm build brings its own runtime: on Linux your user needs access to the GPU, usually through the `render` and `video` groups, and on Windows the HIP SDK is only needed if ROCm is not offered for your card.
+- audio.cpp (speech, music, speech-to-text): the CUDA build on the NVIDIA card by default. Install with `UNSLOTH_AUDIO_CPP_ACCELERATOR=vulkan` to run it on the AMD card.
+
+To move PyTorch to the AMD card (the NVIDIA card is then not used for it):
+```bash
+curl -fsSL https://unsloth.ai/install.sh | UNSLOTH_FORCE_ROCM_TORCH=1 sh
+```
+```powershell
+$env:UNSLOTH_FORCE_ROCM_TORCH=1; irm https://unsloth.ai/install.ps1 | iex
+```
+In Unsloth Desktop, launch it with `UNSLOTH_FORCE_ROCM_TORCH=1` set, then use Settings > General > Repair installation.
+
+If Compute backend is on Automatic, this also moves llama.cpp to ROCm. The installer remembers `UNSLOTH_FORCE_ROCM_TORCH=1` across updates and reinstalls: to return to CUDA, run the installer or the repair again with `UNSLOTH_FORCE_ROCM_TORCH=0`.
+
+ROCm also reads `CUDA_VISIBLE_DEVICES` when `HIP_VISIBLE_DEVICES` is unset, so `CUDA_VISIBLE_DEVICES=""` hides the AMD cards too. Pick AMD cards with `HIP_VISIBLE_DEVICES` or `ROCR_VISIBLE_DEVICES`.
 
 #### Uninstall
 
@@ -424,13 +446,9 @@ You can cite the Unsloth repo as follows:
 If you trained a model with 🦥Unsloth, you can use this cool sticker!   <img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/made%20with%20unsloth.png" width="200" align="center" />
 
 ### License
-Unsloth uses a dual-licensing model of Apache 2.0 and AGPL-3.0. The core Unsloth package remains licensed under **[Apache 2.0](https://github.com/unslothai/unsloth?tab=Apache-2.0-1-ov-file)**, while certain optional components, such as the Unsloth Studio UI are licensed under the open-source license **[AGPL-3.0](https://github.com/unslothai/unsloth?tab=AGPL-3.0-2-ov-file)**.
+Unsloth uses a dual-licensing model of Apache 2.0 and AGPL-3.0. The core Unsloth package remains licensed under **[Apache 2.0](https://github.com/unslothai/unsloth?tab=Apache-2.0-1-ov-file)**, while Unsloth Desktop and Unsloth Studio UI are licensed under the open-source license **[AGPL-3.0](https://github.com/unslothai/unsloth?tab=AGPL-3.0-2-ov-file)**.
 
 This structure helps support ongoing Unsloth development while keeping the project open source and enabling the broader ecosystem to continue growing.
 
 ### Thank You to
-- The [llama.cpp library](https://github.com/ggml-org/llama.cpp) that lets users run and save models with Unsloth
-- The Hugging Face team and their libraries: [transformers](https://github.com/huggingface/transformers) and [TRL](https://github.com/huggingface/trl)
-- The Pytorch and [Torch AO](https://github.com/unslothai/unsloth/pull/3391) team for their contributions
-- NVIDIA for their [NeMo DataDesigner](https://github.com/NVIDIA-NeMo/DataDesigner) library and their contributions
-- And of course for every single person who has contributed or has used Unsloth!
+Thank you to everyone who has contributed to or used Unsloth. Also thanks to the libraries [llama.cpp](https://github.com/ggml-org/llama.cpp), [Hugging Face](https://github.com/huggingface/transformers), [TRL](https://github.com/huggingface/trl) and [diffusers](https://github.com/huggingface/diffusers), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), [audio.cpp](https://github.com/0xShug0/audio.cpp), [assistant-ui](https://github.com/assistant-ui/assistant-ui), the PyTorch and [Torch AO](https://github.com/unslothai/unsloth/pull/3391) teams, and NVIDIA for [NeMo DataDesigner](https://github.com/NVIDIA-NeMo/DataDesigner) and their contributions.
