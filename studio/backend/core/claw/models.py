@@ -338,7 +338,6 @@ class ModelKeeper:
         self.loading_task = asyncio.create_task(self._preload(configured), name = "claw-preload")
 
     async def _preload(self, configured: str) -> tuple[bool, str]:
-        """Returns like reload_model: the next turn's _check_load reads this task's result."""
         claw = self.claw
         claw.emit("model", model_state = "loading")
         try:

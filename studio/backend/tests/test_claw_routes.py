@@ -515,3 +515,11 @@ def test_a_model_switch_refused_for_the_agents_reply_names_the_agent(monkeypatch
     agent = inference._active_generations_conflict("Loading", 1, ["a"]).detail["message"]
     user = inference._active_generations_conflict("Loading", 1, ["u"]).detail["message"]
     assert "the Agent's reply" in agent and "Agent" not in user
+
+
+def test_the_event_stream_opens_with_post_and_get():
+    methods = set()
+    for route in claw_router.routes:
+        if isinstance(route, APIRoute) and route.path == "/events":
+            methods |= route.methods
+    assert methods == {"GET", "POST"}
