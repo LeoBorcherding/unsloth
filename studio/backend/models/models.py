@@ -209,6 +209,11 @@ class LoRAInfo(BaseModel):
         "run or a LoRA Only > GGUF export), whether or not its base was found. Chat can attach "
         "it to a matching base GGUF with llama-server --lora.",
     )
+    source_checkpoint: Optional[str] = Field(
+        None,
+        description = "For an export: the training output it was exported from, per its "
+        "export_metadata.json.",
+    )
 
 
 class LoRAScanResponse(BaseModel):

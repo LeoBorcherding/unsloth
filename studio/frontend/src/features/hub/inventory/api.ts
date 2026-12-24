@@ -321,6 +321,9 @@ export interface CachedLoraAdapter {
   filename: string;
   /** Path on the server, as llama-server's --lora takes it. */
   path: string;
+  /** Base model the adapter's GGUF header names, when it names one. */
+  base_model?: string | null;
+  architecture?: string | null;
 }
 
 export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {
