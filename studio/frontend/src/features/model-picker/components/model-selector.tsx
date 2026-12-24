@@ -53,6 +53,7 @@ import {
   modelConfigTarget,
 } from "../model-config/model-config-handoff";
 import { modelConfigInstanceKey } from "../model-config/config-signature";
+import { keepOpenForLoraList } from "../model-config/lora-picker-options";
 import {
   modelDisplayName,
 } from "../model-config/model-identity";
@@ -525,12 +526,7 @@ function ModelSelectorContent({
           : undefined
       }
       onKeyDown={handlePickerEntryKeyDown}
-      onEscapeKeyDown={(event) => {
-        // Run settings' inline LoRA list closes itself first.
-        if ((event.target as Element | null)?.closest?.("[data-lora-picker]")) {
-          event.preventDefault();
-        }
-      }}
+      onEscapeKeyDown={keepOpenForLoraList}
       onOpenAutoFocus={(event) => {
         if (openedByTouch?.current) {
           openedByTouch.current = false;
