@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
+
 export const TASK_LIST_TOOL = "update_todos";
 
 export function taskListTools(multiStep: boolean): string[] {
@@ -41,8 +43,11 @@ export function parseTaskList(args: unknown): TaskItem[] | null {
   return items.length > 0 ? items : null;
 }
 
-function rejected(result: unknown): boolean {
-  return typeof result === "string" && result.startsWith("Error:");
+function rejected(part: PartLike): boolean {
+  // A tool rule can refuse the call, and then its list was never accepted.
+  if (approvalOutcomeOf(part) !== null) return true;
+  const text = (part.result as { text?: unknown } | null)?.text ?? part.result;
+  return typeof text === "string" && text.startsWith("Error:");
 }
 
 const settledLists = new WeakMap<object, TaskItem[] | null>();
@@ -53,13 +58,17 @@ function messageTaskList(message: MessageLike): TaskItem[] | null {
     if (
       part?.type !== "tool-call" ||
       part.toolName !== TASK_LIST_TOOL ||
-      rejected(part.result)
+      rejected(part)
     )
       continue;
     const items = parseTaskList(part.args);
     if (items) return items;
   }
   return null;
+}
+
+export function updatesTaskList(message: MessageLike | undefined): boolean {
+  return message !== undefined && messageTaskList(message) !== null;
 }
 
 export function latestTaskList(

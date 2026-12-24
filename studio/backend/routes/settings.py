@@ -7,6 +7,7 @@ import asyncio
 import functools
 import hashlib
 import re
+import sys
 import threading
 import time
 from contextvars import ContextVar
@@ -235,6 +236,11 @@ from utils.current_date_prompt_settings import (
     DEFAULT_CURRENT_DATE_PROMPT_ENABLED,
     get_current_date_prompt_enabled,
     set_current_date_prompt_enabled,
+)
+from state.tool_hooks import (
+    MAX_RULES as MAX_TOOL_HOOK_RULES,
+    get_tool_hooks,
+    set_tool_hooks,
 )
 from utils.trusted_tool_folders_settings import (
     MAX_TRUSTED_TOOL_FOLDERS,
@@ -1066,6 +1072,7 @@ class VramBudgetResponse(BaseModel):
     max_fraction: float = VRAM_FRACTION_MAX
     # Read when a load sizes itself, so a change cannot reach a running child.
     reload_required: bool
+    moe_reserve_mib: Optional[int] = None
 
 
 class HuggingFaceCachePayload(BaseModel):
@@ -1554,12 +1561,27 @@ def _vram_budget_reload_required(fraction: float) -> bool:
         return False
 
 
+def _vram_budget_moe_reserve_mib() -> Optional[int]:
+    if sys.platform != "win32":
+        return None
+    try:
+        from core.inference import llama_cpp as lc
+
+        if not lc.LlamaCppBackend._sysmem_fallback_risk():
+            return None
+        mib = lc._windows_sysmem_fit_margin_mib(lc._WINDOWS_SYSMEM_FIT_MARGIN_FULL_MIN_TOTAL_MIB)
+        return int(mib) if mib > lc._LLAMA_FIT_TARGET_DEFAULT_MIB else None
+    except Exception:
+        return None
+
+
 def _vram_budget_response() -> VramBudgetResponse:
     fraction, is_stored = get_vram_budget_state()
     return VramBudgetResponse(
         fraction = fraction,
         is_stored = is_stored,
         reload_required = _vram_budget_reload_required(fraction),
+        moe_reserve_mib = _vram_budget_moe_reserve_mib(),
     )
 
 
@@ -2849,7 +2871,7 @@ def change_connection_model_access(
     require_ui_session(via_api_key)
     # A removed or disabled model must still be revocable.
     if payload.enabled and payload.model not in available_models():
-        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Connections.")
+        raise HTTPException(status_code = 409, detail = "Model unavailable. Refresh Model providers.")
     try:
         updated = storage.set_connection_model_access(
             *credential, payload.key_id, payload.model, payload.enabled
@@ -4689,6 +4711,29 @@ class TrustedToolFoldersResponse(BaseModel):
     folders: list[str]
 
 
+class ToolHookRule(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    id: Optional[StrictStr] = None
+    name: StrictStr = ""
+    enabled: StrictBool = True
+    tool: StrictStr = "*"
+    field: StrictStr = ""
+    pattern: StrictStr = ""
+    action: Literal["ask", "deny"] = "ask"
+    project_id: StrictStr = ""
+
+
+class ToolHooksPayload(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    rules: list[ToolHookRule] = Field(max_length = MAX_TOOL_HOOK_RULES)
+
+
+class ToolHooksResponse(BaseModel):
+    rules: list[ToolHookRule]
+
+
 class ChatMemoryPayload(BaseModel):
     enabled: Optional[StrictBool] = None
     text: Optional[StrictStr] = None
@@ -5138,6 +5183,44 @@ def update_trusted_tool_folders_setting(
     return TrustedToolFoldersResponse(folders = folders)
 
 
+@_owner_settings_router.get("/tool-hooks", response_model = ToolHooksResponse)
+def get_tool_hooks_setting(
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHooksResponse:
+    try:
+        rules = get_tool_hooks()
+    except Exception as exc:
+        raise log_and_http_error(
+            exc,
+            500,
+            "Could not read the tool rules.",
+            event = "settings.tool_hooks_read_failed",
+            log = logger,
+        ) from exc
+    return ToolHooksResponse(rules = rules)
+
+
+@_owner_settings_router.put("/tool-hooks", response_model = ToolHooksResponse)
+def update_tool_hooks_setting(
+    payload: ToolHooksPayload,
+    current_subject: str = Depends(get_current_subject),
+    _ui_session: None = Depends(_require_ui_session),
+) -> ToolHooksResponse:
+    try:
+        rules = set_tool_hooks([rule.model_dump() for rule in payload.rules])
+    except ValueError as exc:
+        raise log_and_http_error(
+            exc,
+            400,
+            safe_curated_detail(exc, fallback = "Invalid tool rules."),
+            event = "settings.update_tool_hooks_failed",
+            log = logger,
+        ) from exc
+    logger.info("settings.tool_hooks_updated subject=%s count=%s", current_subject, len(rules))
+    return ToolHooksResponse(rules = rules)
+
+
 def _chat_memory_response() -> ChatMemoryResponse:
     from core import agents_md
     return ChatMemoryResponse(
@@ -5518,12 +5601,12 @@ SIDEBAR_NAV_ITEM_DEFAULTS = {
     "video": False,
     "audio": False,
     "train": True,
-    "recipes": False,
-    "export": False,
     "api": False,
     "tasks": False,
     "translate": False,
     "characters": False,
+    "recipes": False,
+    "export": False,
     "monitor": False,
     "assistants": False,
 }
