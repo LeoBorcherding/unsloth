@@ -11,6 +11,8 @@ from utils.hardware import hardware as hw
 
 # 0x1a5c9, the shape Get-PnpDeviceProperty returns DEVPKEY_GPU_LUID in.
 _NPU_LUID = 107977
+# The module's own starting value, so the fixture can't hide a bad default.
+_LUID_AT_START = hw._npu_luid_at
 _COUNTERS = (
     # Two processes on engine 0 add up; engine 1 is a separate engine, so the busiest one wins.
     "pid_10_luid_0x00000000_0x0001a5c9_phys_0_eng_0_engtype_Compute|30\n"
@@ -37,7 +39,7 @@ def host(monkeypatch):
     monkeypatch.setattr(hw.platform, "system", lambda: "Windows")
     monkeypatch.setattr(hw, "_npu_load_cache", None, raising = False)
     monkeypatch.setattr(hw, "_npu_luid", None, raising = False)
-    monkeypatch.setattr(hw, "_npu_luid_at", 0.0, raising = False)
+    monkeypatch.setattr(hw, "_npu_luid_at", _LUID_AT_START, raising = False)
     monkeypatch.setattr(hw, "_npu_hardware", {"present": True, "supported": True}, raising = False)
     clock = _Clock()
     monkeypatch.setattr(hw, "time", clock)
@@ -53,6 +55,8 @@ def host(monkeypatch):
         raise AssertionError(ps)
 
     monkeypatch.setattr(hw, "_rocm_windows_counter_stdout_uncached", run)
+    # Exercise the legacy fallback unless a test provides PDH samples.
+    monkeypatch.setattr(hw, "_rocm_windows_adapter_engine_samples", lambda luid: None)
     state["clock"] = clock
     return state
 
@@ -96,6 +100,12 @@ def test_a_missing_luid_is_looked_up_once_a_minute(host):
     host["clock"].now += 60.0
     hw.npu_load_percent()
     assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 2
+
+
+def test_the_first_sample_looks_up_the_luid_even_right_after_boot(host):
+    host["clock"].now = 5.0
+    assert hw.npu_load_percent() == 42.5
+    assert sum("Get-PnpDeviceProperty" in ps for ps in host["calls"]) == 1
 
 
 def test_an_idle_npu_reads_zero(host):
@@ -159,3 +169,29 @@ def test_system_route_reports_the_npu_load(monkeypatch):
     )
     monkeypatch.setattr(utils.hardware, "npu_load_percent", lambda: 17.5)
     assert main.get_system_info(current_subject = "test")["npu_load_percent"] == 17.5
+
+
+def test_windows_npu_samples_the_adapter_in_process(host, monkeypatch):
+    rows = [(line.split("|")[0], float(line.split("|")[1])) for line in _COUNTERS.splitlines()]
+    seen = []
+
+    def samples(luid):
+        seen.append(luid)
+        return rows
+
+    monkeypatch.setattr(hw, "_rocm_windows_adapter_engine_samples", samples)
+    assert hw.npu_load_percent() == 42.5
+    assert seen == [_NPU_LUID]
+    assert len(host["calls"]) == 1 and "Get-PnpDeviceProperty" in host["calls"][0]
+    host["clock"].now += 30.0
+    rows.clear()
+    assert hw.npu_load_percent() is None
+    assert len(host["calls"]) == 1
+
+
+def test_gpu_inventory_does_not_discard_an_active_npu_query(host, monkeypatch):
+    entry = [object(), object(), 0.0, None]
+    monkeypatch.setattr(hw, "_npu_luid", _NPU_LUID)
+    monkeypatch.setattr(hw, "_rocm_win_pdh_queries", {_NPU_LUID: entry})
+    hw._rocm_windows_pdh_prune({1234})
+    assert hw._rocm_win_pdh_queries[_NPU_LUID] is entry
