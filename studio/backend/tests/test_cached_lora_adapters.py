@@ -25,6 +25,7 @@ def _cached(
     filename: str,
     kind = "adapter",
     commit = "a" * 40,
+    base_url = None,
 ) -> Path:
     """One finished file in an HF cache, laid out as a blob plus its snapshot link."""
     repo = cache / f"models--{repo_id.replace('/', '--')}"
@@ -32,6 +33,8 @@ def _cached(
     blob.parent.mkdir(parents = True, exist_ok = True)
     writer = gguf.GGUFWriter(str(blob), arch = "qwen3")
     writer.add_type(kind)
+    if base_url:
+        writer.add_string("general.base_model.0.repo_url", base_url)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.close()
@@ -63,9 +66,25 @@ def test_every_adapter_is_listed_and_models_are_not(cache):
     _cached(cache, "org/model", "Qwen3-0.6B-Q4_K_M.gguf", "model")
 
     assert cache_inventory._scan_cached_lora_adapters() == [
-        {"repo_id": "org/loras", "filename": name, "path": str(link)}
+        {
+            "repo_id": "org/loras",
+            "filename": name,
+            "path": str(link),
+            "base_model": None,
+            "architecture": "qwen3",
+        }
         for name, link in zip(files, links)
     ]
+
+
+def test_each_adapter_carries_the_base_its_header_names(cache):
+    _cached(cache, "org/qwen-lora", "a.gguf", base_url = "https://huggingface.co/Qwen/Qwen3-0.6B")
+    _cached(cache, "org/odd-lora", "b.gguf", base_url = "https://example.com/some/model")
+    rows = {row["repo_id"]: row for row in cache_inventory._scan_cached_lora_adapters()}
+    assert rows["org/qwen-lora"]["base_model"] == "Qwen/Qwen3-0.6B"
+    assert rows["org/qwen-lora"]["architecture"] == "qwen3"
+    # A URL off the Hub is not a repo id, so the base stays unknown rather than wrong.
+    assert rows["org/odd-lora"]["base_model"] is None
 
 
 def test_the_newest_copy_of_a_file_is_listed_once(cache):

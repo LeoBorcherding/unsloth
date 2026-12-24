@@ -83,6 +83,28 @@ def is_adapter_gguf(path: Union[str, Path]) -> bool:
     return str(read_gguf_lora_keys(path).get("general.type") or "").strip().lower() == "adapter"
 
 
+def adapter_gguf_base(path: Union[str, Path]) -> Tuple[Optional[str], Optional[str]]:
+    """(base model, architecture) an adapter GGUF names in its header; either may be None."""
+    from utils.models.gguf_metadata import read_gguf_general_metadata
+
+    meta = read_gguf_general_metadata(str(path)) or {}
+    url = (meta.get("general.base_model.0.repo_url") or "").strip()
+    host, _, rest = url.split("://", 1)[-1].partition("/")
+    parts = [part for part in rest.split("/") if part]
+    base: Optional[str] = None
+    if host.lower() in ("huggingface.co", "www.huggingface.co", "hf.co") and len(parts) >= 2:
+        base = "/".join(parts[:2])
+    if base is None:
+        name = (meta.get("general.base_model.0.name") or "").strip()
+        org = (meta.get("general.base_model.0.organization") or "").strip()
+        base = f"{org}/{name}" if org and name else name or None
+    if base is None:
+        # Unsloth's own GGUF LoRA export stamps the repo of the base it was trained on.
+        repo = read_gguf_lora_keys(path).get(f"{_STAMP_KEY}.repo")
+        base = repo if isinstance(repo, str) and repo.count("/") == 1 else None
+    return base, (meta.get("general.architecture") or "").strip() or None
+
+
 def _base_size(base: Path) -> int:
     """Bytes of the whole base: Unsloth stamps a split GGUF with the sum of its shards."""
     from utils.models.model_config import colocated_split_shards

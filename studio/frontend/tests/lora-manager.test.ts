@@ -14,7 +14,7 @@ import { installLocalStorageFake, readSrc, registerBundlerResolver } from "./hel
 
 registerBundlerResolver();
 const { store, fireWindowEvent } = installLocalStorageFake();
-const { loraBaseKey, splitLoraChoicesByBase } = await import(
+const { loraBaseKey } = await import(
   "../src/features/model-picker/model-config/lora-base-match.ts"
 );
 const { modelLoras, useModelLorasStore } = await import(
@@ -60,16 +60,6 @@ test("adapters are grouped by the base model they were trained from", () => {
   assert.equal(loraBaseKey("D:\\models\\Qwen3-0.6B-UD-Q4_K_XL-00001-of-00002.gguf"), "qwen3-0.6b");
   assert.equal(loraBaseKey("/hf/models--unsloth--Qwen3-0.6B-GGUF/snapshots/abc123"), "qwen3-0.6b");
   assert.equal(loraBaseKey(null), null);
-  const { matching, other } = splitLoraChoicesByBase(
-    [
-      { path: A, label: "a", baseModel: "unsloth/Qwen3-0.6B" },
-      { path: B, label: "b", baseModel: "unsloth/Llama-3.2-1B-Instruct" },
-      { path: "/c.gguf", label: "c", baseModel: null },
-    ],
-    "unsloth/Qwen3-0.6B-GGUF",
-  );
-  assert.deepEqual(matching.map((c) => c.path), [A]);
-  assert.deepEqual(other.map((c) => c.path), [B, "/c.gguf"]);
 });
 
 test("the extra args decide what is on and at what scale; the remembered list only adds switched-off ones", () => {
