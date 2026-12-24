@@ -101,6 +101,17 @@ impl GuestInterception<'_> {
         )
     }
 
+    /// Holds this identity's tool pre-execution slot, empty, so a callback that
+    /// registers later (or again) runs from here, not after newer listeners.
+    pub fn reserve_tool_pre_execution(self, placement: InterceptionPlacement) {
+        self.interception
+            .core
+            .tool_pre
+            .lock()
+            .expect("interception registry lock")
+            .reserve(self.identity, placement);
+    }
+
     /// Registers a tool pre-execution callback in its stable guest slot.
     ///
     /// # Errors

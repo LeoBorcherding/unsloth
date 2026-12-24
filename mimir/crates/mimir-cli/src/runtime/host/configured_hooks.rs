@@ -161,6 +161,7 @@ pub(super) async fn start(
     observations: &SessionObservationBroker,
     session: &SessionConfig,
 ) -> Vec<String> {
+    command_interception::reserve_pre_tool(interception);
     let kind = HookKind {
         interception,
         observations,

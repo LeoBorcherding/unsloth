@@ -9,9 +9,9 @@ use std::{
 };
 
 use mimir_agent::{
-    InterceptionOwner, InterceptionPlacement, InterceptionRegistration, ObservationOwner,
-    ObservationRegistration, SessionEvent, SessionObservation, SessionObservationBroker,
-    ToolPreExecutionOutcome, TurnEvent, TurnStoppingOutcome,
+    GuestInterceptionIdentity, InterceptionOwner, InterceptionPlacement, InterceptionRegistration,
+    ObservationOwner, ObservationRegistration, SessionEvent, SessionObservation,
+    SessionObservationBroker, ToolPreExecutionOutcome, TurnEvent, TurnStoppingOutcome,
 };
 use mimir_hooks::{
     CommandDecision, CommandInput, CommandOutput, CommandPoint, CommandProcess, CommandToolResult,
@@ -138,6 +138,19 @@ pub(crate) fn register(
     registrations
 }
 
+/// One label, so never a valid plugin ID: no guest can take this slot.
+fn pre_tool_slot() -> GuestInterceptionIdentity {
+    GuestInterceptionIdentity::new("configured-command", "PreToolUse")
+}
+
+/// Holds the `PreToolUse` hooks' place from session start, ahead of plugins,
+/// so hooks added or reloaded later still run before them.
+pub(crate) fn reserve_pre_tool(interception: &mimir_agent::AgentInterception) {
+    interception
+        .guest(pre_tool_slot())
+        .reserve_tool_pre_execution(InterceptionPlacement::Normal);
+}
+
 fn register_pre_tool(
     interception: &mimir_agent::AgentInterception,
     processes: Vec<Arc<CommandProcess>>,
@@ -147,46 +160,50 @@ fn register_pre_tool(
     let owner = InterceptionOwner::native("configured-command:PreToolUse");
     let session_id = session_id.to_string();
     let cwd = cwd.to_path_buf();
-    interception.intercept_tool_pre_execution(
-        owner,
-        InterceptionPlacement::Normal,
-        move |mut candidate| {
-            let processes = processes.clone();
-            let session_id = session_id.clone();
-            let cwd = cwd.clone();
-            async move {
-                let original_input = candidate.input.clone();
-                let mut input = command_input(
-                    CommandPoint::PreToolUse,
-                    &session_id,
-                    &cwd,
-                    candidate.turn(),
-                    candidate.message_count(),
-                );
-                input.tool_id = Some(candidate.tool_call_id().to_string());
-                input.tool_name = Some(candidate.tool_name().to_string());
-                input.tool_input = Some(original_input.clone());
-                let output = run_pre_tool_processes(&processes, &input).await;
-                candidate.context.extend(output.context);
-                if let Some(update) = output.updated_input {
-                    candidate.input = apply_input_update(&original_input, update);
-                }
-                let denial = match output.decision {
-                    CommandDecision::Deny { reason } => Some(reason),
-                    CommandDecision::NoOpinion | CommandDecision::Allow => None,
-                };
-                if let Some(mut reason) = denial {
-                    if !candidate.context.is_empty() {
-                        reason.push('\n');
-                        reason.push_str(&candidate.context.join("\n"));
+    interception
+        .guest(pre_tool_slot())
+        .intercept_tool_pre_execution(
+            owner,
+            InterceptionPlacement::Normal,
+            move |mut candidate| {
+                let processes = processes.clone();
+                let session_id = session_id.clone();
+                let cwd = cwd.clone();
+                async move {
+                    let original_input = candidate.input.clone();
+                    let mut input = command_input(
+                        CommandPoint::PreToolUse,
+                        &session_id,
+                        &cwd,
+                        candidate.turn(),
+                        candidate.message_count(),
+                    );
+                    input.tool_id = Some(candidate.tool_call_id().to_string());
+                    input.tool_name = Some(candidate.tool_name().to_string());
+                    input.tool_input = Some(original_input.clone());
+                    let output = run_pre_tool_processes(&processes, &input).await;
+                    candidate.context.extend(output.context);
+                    if let Some(update) = output.updated_input {
+                        candidate.input = apply_input_update(&original_input, update);
                     }
-                    Ok(ToolPreExecutionOutcome::Deny(candidate, reason))
-                } else {
-                    Ok(ToolPreExecutionOutcome::Continue(candidate))
+                    let denial = match output.decision {
+                        CommandDecision::Deny { reason } => Some(reason),
+                        CommandDecision::NoOpinion | CommandDecision::Allow => None,
+                    };
+                    if let Some(mut reason) = denial {
+                        if !candidate.context.is_empty() {
+                            reason.push('\n');
+                            reason.push_str(&candidate.context.join("\n"));
+                        }
+                        Ok(ToolPreExecutionOutcome::Deny(candidate, reason))
+                    } else {
+                        Ok(ToolPreExecutionOutcome::Continue(candidate))
+                    }
                 }
-            }
-        },
-    )
+            },
+        )
+        // A reload retires the previous hooks before it registers these.
+        .expect("configured PreToolUse hooks are live once per session")
 }
 
 fn register_post_tool(
@@ -458,5 +475,53 @@ fn warn_ignored_control(process: &CommandProcess, point: CommandPoint, output: &
             point = %point,
             "Command process control output ignored at observation/additive boundary"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pre_tool_hook() -> CommandProcess {
+        let definition = serde_json::from_value(json!({"command": "true"})).unwrap();
+        CommandProcess::from_definition_with_source(CommandPoint::PreToolUse, definition, None)
+            .unwrap()
+    }
+
+    fn slot_is_live(interception: &mimir_agent::AgentInterception) -> bool {
+        interception
+            .guest(pre_tool_slot())
+            .intercept_tool_pre_execution(
+                InterceptionOwner::native("probe"),
+                InterceptionPlacement::Normal,
+                |input| async move { Ok(ToolPreExecutionOutcome::Continue(input)) },
+            )
+            .is_err()
+    }
+
+    #[tokio::test]
+    async fn reloaded_pre_tool_hooks_take_the_slot_reserved_at_session_start() {
+        let interception = mimir_agent::AgentInterception::default();
+        let observations = SessionObservationBroker::new();
+        let cwd = std::env::temp_dir();
+        reserve_pre_tool(&interception);
+        let _plugin = interception.intercept_tool_pre_execution(
+            InterceptionOwner::native("plugin"),
+            InterceptionPlacement::Normal,
+            |input| async move { Ok(ToolPreExecutionOutcome::Continue(input)) },
+        );
+        for _ in 0..2 {
+            let hooks = register(
+                vec![pre_tool_hook()],
+                &interception,
+                &observations,
+                "session",
+                &cwd,
+            );
+            // The hooks fill the reserved slot, which sits ahead of the plugin.
+            assert!(slot_is_live(&interception));
+            hooks.retire().await;
+            assert!(!slot_is_live(&interception));
+        }
     }
 }

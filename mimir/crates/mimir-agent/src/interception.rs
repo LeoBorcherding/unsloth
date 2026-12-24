@@ -864,6 +864,26 @@ impl<C> Registry<C> {
         Ok(())
     }
 
+    /// An empty stable slot that a listener with `identity` registers into later.
+    fn reserve(&mut self, identity: GuestInterceptionIdentity, placement: InterceptionPlacement) {
+        if self
+            .slots
+            .iter()
+            .any(|slot| slot.stable_identity.as_ref() == Some(&identity))
+        {
+            return;
+        }
+        let slot = Slot {
+            stable_identity: Some(identity),
+            placement,
+            entry: None,
+        };
+        match placement {
+            InterceptionPlacement::Normal => self.slots.push(slot),
+            InterceptionPlacement::Prepend => self.slots.insert(0, slot),
+        }
+    }
+
     fn snapshot(&self) -> DispatchSnapshot<C> {
         let entries = self
             .slots

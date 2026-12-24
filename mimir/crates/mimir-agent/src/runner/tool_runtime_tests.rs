@@ -2517,6 +2517,87 @@ mod tests {
         (results, executions.load(Ordering::SeqCst))
     }
 
+    /// Runs the pre-execution chain once; returns the labels listeners recorded, in order.
+    async fn pre_execution_order(
+        interception: &crate::AgentInterception,
+        order: &Arc<std::sync::Mutex<Vec<&'static str>>>,
+    ) -> Vec<&'static str> {
+        order.lock().unwrap().clear();
+        let agent = Agent::builder()
+            .provider(mimir_test_support::NoopProvider::new())
+            .tool(StrictSchemaTool(Arc::new(AtomicUsize::new(0))))
+            .build()
+            .expect("agent should build");
+        let state = tool_state(&agent);
+        let candidate = crate::ToolPreExecution::new(
+            state.tool_ctx.clone(),
+            "StrictSchema".into(),
+            json!({"value": "order.txt"}),
+            1,
+            0,
+        );
+        interception
+            .tool_pre_execution(candidate)
+            .await
+            .expect("listeners continue");
+        order.lock().unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn a_reserved_slot_keeps_its_place_when_its_listener_registers_again() {
+        let order = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let listener = |label: &'static str| {
+            let order = Arc::clone(&order);
+            move |input| {
+                order.lock().unwrap().push(label);
+                async move { Ok(crate::ToolPreExecutionOutcome::Continue(input)) }
+            }
+        };
+        let interception = crate::AgentInterception::default();
+        let slot = crate::GuestInterceptionIdentity::new("configured-command", "PreToolUse");
+        let normal = crate::InterceptionPlacement::Normal;
+        interception
+            .guest(slot.clone())
+            .reserve_tool_pre_execution(normal);
+        let _plugin = interception.intercept_tool_pre_execution(
+            crate::InterceptionOwner::native("plugin"),
+            normal,
+            listener("plugin"),
+        );
+        let hooks = interception
+            .guest(slot.clone())
+            .intercept_tool_pre_execution(
+                crate::InterceptionOwner::native("hooks"),
+                normal,
+                listener("hooks"),
+            )
+            .unwrap();
+        assert_eq!(
+            pre_execution_order(&interception, &order).await,
+            ["hooks", "plugin"]
+        );
+        hooks.retire().await;
+        assert_eq!(pre_execution_order(&interception, &order).await, ["plugin"]);
+        let _reloaded = interception
+            .guest(slot.clone())
+            .intercept_tool_pre_execution(
+                crate::InterceptionOwner::native("hooks"),
+                normal,
+                listener("hooks"),
+            )
+            .unwrap();
+        assert_eq!(
+            pre_execution_order(&interception, &order).await,
+            ["hooks", "plugin"]
+        );
+        // Reserving again keeps the first reservation's place.
+        interception.guest(slot).reserve_tool_pre_execution(normal);
+        assert_eq!(
+            pre_execution_order(&interception, &order).await,
+            ["hooks", "plugin"]
+        );
+    }
+
     /// Two pre-execution listeners: the first asks, the second denies with
     /// `deny` or continues, and counts its calls. Every approval is approved.
     async fn run_asked_then(
