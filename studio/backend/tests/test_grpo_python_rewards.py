@@ -622,5 +622,7 @@ def test_dataset_columns_reach_python_rewards_only():
 
 def test_the_test_endpoint_passes_the_prompt_to_the_reward(client, unsandboxed):
     code = "def reward(prompts, completions, **kwargs):\n    return [len(p[-1]['content']) for p in prompts]\n"
-    rows = _test(client, [{"type": "python", "code": code}], "a", prompt = "seven c").json()["results"]
+    rows = _test(client, [{"type": "python", "code": code}], "a", prompt = "seven c").json()[
+        "results"
+    ]
     assert rows[0]["score"] == 7.0

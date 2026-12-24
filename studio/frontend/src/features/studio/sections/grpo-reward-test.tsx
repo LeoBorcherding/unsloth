@@ -13,6 +13,7 @@ import type { GrpoConfig } from "@/config/training";
 import { grpoRewardRequests, testGrpoRewards } from "@/features/training";
 import type { GrpoRewardTestResult } from "@/features/training/types/api";
 import { useT } from "@/i18n";
+import "@/i18n/en/surfaces";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useState } from "react";
