@@ -49,12 +49,11 @@ def _name(spec: dict) -> str:
 
 
 def _specs(enabled: Iterable[str], own: Iterable[dict], skills: bool) -> list[dict]:
-    """``skills``: a catalog exists, so read_skill is sent. create_skill goes out on demand without one."""
     from core.inference.browser_agent import BROWSER_TOOLS
     from core.inference.tool_tasks import BACKGROUND_TASK_TOOL
     from core.inference.tools import ALL_TOOLS, CREATE_SKILL_TOOL, READ_SKILL_TOOL
 
-    known = [*ALL_TOOLS, *BROWSER_TOOLS, *([READ_SKILL_TOOL] if skills else []), CREATE_SKILL_TOOL]
+    known = [*ALL_TOOLS, *BROWSER_TOOLS, *([READ_SKILL_TOOL, CREATE_SKILL_TOOL] if skills else [])]
     wanted = set(enabled)
     return [*(spec for spec in known if _name(spec) in wanted), *own, BACKGROUND_TASK_TOOL]
 
