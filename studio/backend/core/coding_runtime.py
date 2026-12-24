@@ -1221,6 +1221,17 @@ async def _restart_for_rules(runtime: CodingRuntime) -> None:
         runtime._rules_restart_pending = False
 
 
+def hold_new_work_for_rules(app) -> None:
+    """Before a rule save is acknowledged: Coding without studio.tool-rules refuses new work at once."""
+    from state import tool_hooks
+
+    if not tool_hooks.may_restrict(None):
+        return
+    for runtime in active_runtimes(app):
+        if runtime.process is not None and not runtime._rules_live and not runtime._closing:
+            runtime._rules_restart_pending = True
+
+
 async def apply_tool_rules(app) -> None:
     """After a rule save: restart each running Coding whose process has no studio.tool-rules.
 
@@ -1229,17 +1240,19 @@ async def apply_tool_rules(app) -> None:
     """
     from state import tool_hooks
 
-    if not tool_hooks.may_restrict(None):
-        return
+    restrict = tool_hooks.may_restrict(None)
     for runtime in list(active_runtimes(app)):
         # A start in flight decides its plugin first; wait for it.
         async with runtime._start_lock:
             pass
-        if runtime.process is None or runtime._rules_live or runtime._closing:
+        task = runtime._rules_restart_task
+        if task is not None and not task.done():
             continue
-        if runtime._rules_restart_task is None or runtime._rules_restart_task.done():
-            runtime._rules_restart_pending = True
-            runtime._rules_restart_task = asyncio.create_task(_restart_for_rules(runtime))
+        if not restrict or runtime.process is None or runtime._rules_live or runtime._closing:
+            runtime._rules_restart_pending = False
+            continue
+        runtime._rules_restart_pending = True
+        runtime._rules_restart_task = asyncio.create_task(_restart_for_rules(runtime))
 
 
 async def close_coding_runtime(app) -> None:

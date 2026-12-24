@@ -457,18 +457,20 @@ class TestRoute:
     def test_a_save_has_coding_apply_the_rules(self, build, monkeypatch):
         import core.coding_runtime as coding_runtime
 
-        applied = []
+        calls = []
 
         async def apply(app):
-            applied.append(app)
+            calls.append(("apply", app))
 
         monkeypatch.setattr(coding_runtime, "apply_tool_rules", apply)
+        monkeypatch.setattr(coding_runtime, "hold_new_work_for_rules", lambda app: calls.append(("hold", app)))
         make, _ = build
         with make(OWNER) as client:
             assert client.put("/tool-hooks", json = {"rules": [PUSH_UPSTREAM]}).status_code == 200
-            assert applied == [client.app]
+            # The hold happens in the request, before the response; the restart after it.
+            assert calls == [("hold", client.app), ("apply", client.app)]
             assert client.put("/tool-hooks", json = {"rules": [{"tool": "*", "pattern": "("}]}).status_code == 400
-            assert applied == [client.app]
+            assert len(calls) == 2
 
     def test_a_bad_pattern_is_a_400_with_the_reason(self, build):
         make, state = build

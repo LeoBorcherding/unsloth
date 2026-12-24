@@ -5056,9 +5056,11 @@ def update_tool_hooks_setting(
             log = logger,
         ) from exc
     logger.info("settings.tool_hooks_updated subject=%s count=%s", current_subject, len(rules))
-    from core.coding_runtime import apply_tool_rules
+    from core.coding_runtime import apply_tool_rules, hold_new_work_for_rules
 
-    # A Coding session started without the rules plugin must not keep running past a new rule.
+    # A Coding session started without the rules plugin refuses new work before this returns,
+    # then restarts once its running work ends.
+    hold_new_work_for_rules(request.app)
     background_tasks.add_task(apply_tool_rules, request.app)
     return ToolHooksResponse(rules = rules)
 

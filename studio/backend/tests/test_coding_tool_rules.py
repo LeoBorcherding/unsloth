@@ -427,6 +427,22 @@ def test_a_session_busy_mid_turn_restarts_at_its_turn_boundary(monkeypatch, rule
     assert not getattr(runtime, "_rules_restart_pending", False)
 
 
+def test_the_save_holds_new_work_before_it_returns(monkeypatch, rules):
+    from core.coding_runtime import CodingRuntimeError, hold_new_work_for_rules
+
+    bare = rules_runtime(monkeypatch)
+    enforced = rules_runtime(monkeypatch, rules_live = True)
+    stopped = rules_runtime(monkeypatch, live = False)
+    app = app_with(bare, enforced, stopped)
+    hold_new_work_for_rules(app)
+    assert not bare._rules_restart_pending  # no rule yet
+    rules(RULES[:1])
+    hold_new_work_for_rules(app)
+    assert [r._rules_restart_pending for r in (bare, enforced, stopped)] == [True, False, False]
+    with pytest.raises(CodingRuntimeError, match = "tool rules changed"):
+        asyncio.run(bare.command("prompt", {"conversation_id": "c"}))
+
+
 def test_removing_the_rule_while_waiting_stops_the_restart(monkeypatch, rules):
     from core import coding_runtime
 
