@@ -172,6 +172,16 @@ export interface LoraAdapterChoice {
   baseModel: string | null;
 }
 
+/** Hub downloads as scan rows. The name keeps the file's folder: a repo can hold a/adapter.gguf and b/adapter.gguf. */
+export function downloadedLoraRows(
+  adapters: readonly { repo_id: string; filename: string; path: string }[],
+) {
+  return adapters.map(({ repo_id, filename, path }) => ({
+    name: [repo_id, ...filename.split("/").slice(0, -1)].join("/"),
+    ggufAdapter: path,
+  }));
+}
+
 export function loraAdapterChoices(
   rows: readonly {
     name: string;
@@ -197,4 +207,22 @@ export function loraAdapterChoices(
     });
   }
   return choices;
+}
+
+export function withLoraScale(
+  tokens: readonly string[] | null | undefined,
+  path: string,
+  scale: number,
+): string[] {
+  const rest = withoutLoraAdapter(tokens, path) ?? [];
+  return scale === 1
+    ? withLoraAdapter(rest, path)
+    : [...rest, "--lora-scaled", `${path}:${scale}`];
+}
+
+export function loraArgsSignature(tokens: readonly string[] | null | undefined): string {
+  return attachedLoraAdapters(tokens)
+    .map((a) => `${a.path}\u0000${a.scale ?? 1}`)
+    .sort()
+    .join("\n");
 }
