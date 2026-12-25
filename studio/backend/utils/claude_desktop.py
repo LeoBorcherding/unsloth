@@ -182,6 +182,12 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            # Claude Desktop 19 stays on the signed-in Claude.ai account unless the
+            # applied profile forces third-party mode: a person who picked Claude.ai at
+            # the sign-in chooser has deploymentMode "1p" in claude_desktop_config.json,
+            # and that choice wins over appliedId. The profile-scoped key applies only
+            # while this profile is applied and reverts on disconnect.
+            "deploymentMode": "3p",
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
@@ -217,7 +223,8 @@ def set_model(expected: dict, label: str, window: int) -> None:
     except FileNotFoundError:
         raise OSError("Its Unsloth profile is missing. Disconnect, then connect again.") from None
     models = [{"name": MODEL_NAME, "labelOverride": label}]
-    _write(profile, {**current, "inferenceModels": models})
+    # Profiles written before the deploymentMode fix stay in 1p otherwise.
+    _write(profile, {**current, "deploymentMode": "3p", "inferenceModels": models})
     _write(state_path, {**expected, "model": label, "window": window})
 
 

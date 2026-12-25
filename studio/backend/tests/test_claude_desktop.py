@@ -108,6 +108,7 @@ def test_connect_writes_a_profile_that_points_at_studio(library):
 
     profile = _json(library / f"{desktop.PROFILE_ID}.json")
     assert profile["inferenceProvider"] == "gateway"
+    assert profile["deploymentMode"] == "3p"
     assert profile["inferenceGatewayBaseUrl"] == BASE
     assert profile["inferenceGatewayApiKey"] == "sk-unsloth-key"
     assert profile["inferenceModels"] == [
@@ -880,6 +881,23 @@ def test_open_relaunches_with_the_current_model_and_keeps_the_key(client, librar
     assert _json(library / f"{desktop.PROFILE_ID}.json") == profile
     calls["running"] = [4242]
     assert http.get("/claude-desktop").json()["notice"] is None
+
+
+def test_open_repairs_a_profile_written_before_the_deployment_mode_fix(
+    client, library, monkeypatch
+):
+    http, _ = client
+    monkeypatch.setattr(route.storage, "desktop_key_active", lambda *args: True)
+    assert http.post("/claude-desktop/connect").status_code == 200
+    profile = library / f"{desktop.PROFILE_ID}.json"
+    before = _json(profile)
+    del before["deploymentMode"]
+    profile.write_text(json.dumps(before), encoding = "utf-8")
+
+    response = http.post("/claude-desktop/open")
+
+    assert response.status_code == 200, response.text
+    assert _json(profile)["deploymentMode"] == "3p"
 
 
 @pytest.mark.parametrize(
