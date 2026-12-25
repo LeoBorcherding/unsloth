@@ -182,6 +182,9 @@ def connect(
         {
             "deploymentDisplayName": "Unsloth",
             "inferenceProvider": "gateway",
+            # Otherwise a saved Claude.ai sign-in choice ("deploymentMode": "1p" in
+            # claude_desktop_config.json) wins over the applied profile.
+            "deploymentMode": "3p",
             "inferenceGatewayBaseUrl": base,
             "inferenceGatewayApiKey": key,
             "inferenceGatewayAuthScheme": "bearer",
