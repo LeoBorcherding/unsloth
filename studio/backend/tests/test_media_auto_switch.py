@@ -835,7 +835,7 @@ def test_the_load_runs_on_the_card_the_locality_check_planned(
         dd, "resolve_diffusion_device_target", lambda: types.SimpleNamespace(device = "cuda")
     )
     ranks = itertools.chain([1, 1], itertools.repeat(0))
-    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda: next(ranks))
+    monkeypatch.setattr(dd, "resolve_auto_cuda_ordinal", lambda **_rule: next(ranks))
     monkeypatch.setattr(dd, "auto_cuda_ranking_possible", lambda: True)
     planned: list = []
     backend.download_plan = lambda model_path, **kw: planned.append(kw["gpu_ordinal"]) or {
@@ -956,7 +956,7 @@ def test_a_bare_single_file_directory_is_planned_as_the_load_reads_it(
             return {"total_bytes": 0, "entries": []}
 
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
 
     assert mas.missing_download_bytes(arb.DIFFUSION, pick) == 0
     assert seen == [("model.safetensors", "single_file")]
@@ -1816,6 +1816,73 @@ def test_cpu_switch_ignores_a_chat_load_under_always(flux, enabled, backend, loa
         _switch("black-forest-labs/FLUX.1-dev")
 
     assert [pick.model_id for _owner, pick in loads] == ["black-forest-labs/FLUX.1-dev"]
+
+
+@pytest.mark.parametrize("api", [False, True])
+@pytest.mark.parametrize(
+    "size, explicit, refusal",
+    [((512, 64), False, "1:4 to 4:1"), ((4097, 16), True, "4096px"), ((512, 64), True, None)],
+)
+def test_ltx25_start_frame_checked_before_switch(
+    api, size, explicit, refusal, catalog, enabled, tmp_path, backend, loads, monkeypatch
+):
+    import base64
+    import io
+    from PIL import Image
+    from routes import video as routes
+
+    target = "unsloth/LTX-2.5-GGUF"
+    repo, _ = _hf_cache_repo(
+        tmp_path, target, files = ["ltx-2.5-22b-distilled-transformer-Q4_K_M.gguf"]
+    )
+    catalog.append(_gguf_image_info(target, repo, task = mas.VIDEO_TASK))
+    backend.repo_id = "other/resident"
+    state = types.SimpleNamespace(family = _a_real_video_family("ltx-2.5"), h3_task = None)
+    engine = _video_load_backend(generation_snapshot = lambda: (backend.status(), state))
+    engine._state = state
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: engine)
+    opened = []
+    original_open = Image.open
+
+    def count_open(*args, **kwargs):
+        opened.append(1)
+        return original_open(*args, **kwargs)
+
+    monkeypatch.setattr(Image, "open", count_open)
+    if not refusal:
+
+        def reserve(**kw):
+            assert kw.get("decoded_reference_images") is None
+            return {"width": 768, "height": 512}
+
+        monkeypatch.setattr(engine, "begin_generate", reserve)
+        monkeypatch.setattr(routes, "_remember_job", lambda job: None)
+        monkeypatch.setattr(routes, "_note_generation_account", lambda: None)
+
+    buf = io.BytesIO()
+    Image.new("RGB", size).save(buf, format = "PNG")
+    image = "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    body = {"prompt": "waves", "model": target}
+    if api:
+        body["input_reference"] = {"image_url": image}
+        if explicit:
+            body["size"] = "768x512"
+        resp = _client(routes.openai_router, "/v1").post("/v1/videos", json = body)
+    else:
+        body["first_frame"] = image
+        if explicit:
+            body.update(width = 768, height = 512)
+        resp = _client(video_router, "/api/inference").post(
+            "/api/inference/video/generate", json = body
+        )
+    if refusal:
+        assert resp.status_code == 400 and refusal in resp.text, resp.text
+        if api:
+            assert resp.json()["error"]["param"] == "input_reference"
+        assert not loads and backend.repo_id == "other/resident"
+        assert len(opened) == 1
+    else:
+        assert resp.status_code == 200 and len(loads) == 1, resp.text
 
 
 def test_the_video_route_refuses_a_flow_control_the_target_does_not_expose(monkeypatch):

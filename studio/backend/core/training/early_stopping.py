@@ -47,6 +47,9 @@ class _DiskBestWeights:
         directory = tempfile.TemporaryDirectory(
             prefix = EARLY_STOPPING_SNAPSHOT_PREFIX, dir = output_dir
         )
+        from core.export.reap import _register_staging
+
+        _register_staging(directory.name)
         snapshot = cls(Path(directory.name) / "weights.pt", uuid.uuid4().hex, directory)
         try:
             # torch.save copies one storage at a time to the host, so no full host copy is built.
@@ -547,6 +550,19 @@ def create_early_stopping_callback(
                 logger.warning(f"Could not keep a copy of the best weights: {exc}")
 
     return EvalLossEarlyStopping()
+
+
+def early_stopping_summary(callback) -> str:
+    if callback is None:
+        return ""
+    summary = (
+        f"Stopped early at step {callback.stopped_at}. " if callback.stopped_at is not None else ""
+    )
+    if callback.restored:
+        summary += f"Kept the weights from step {callback.best_step} (eval loss {callback.best_loss:.4f}). "
+    elif callback.restore_failed:
+        summary += f"Could not restore the best weights from step {callback.best_step}. "
+    return summary
 
 
 def attach_early_stopping(

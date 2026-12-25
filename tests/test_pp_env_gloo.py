@@ -13,7 +13,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -842,7 +843,7 @@ def test_pp_env_layout_and_refusals():
     ]
     if res["sft"] != "no trl":
         assert res["sft"] is None, res["sft"]
-        assert "packing" in (res["packing"] or ""), res["packing"]
+        assert res["packing"] is None, res["packing"]
     # Since #18165 a mixture-of-experts model loads under pp with its router aux loss off (the default); the
     # aux-on refusal is covered in test_pp_moe_aux_off_gloo.py.
     assert res["moe"] is None, res["moe"]

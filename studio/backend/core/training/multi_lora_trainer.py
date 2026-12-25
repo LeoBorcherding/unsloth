@@ -63,6 +63,11 @@ class _Member:
     kept_row_fraction: float = 1.0
 
 
+def _adam_betas(config: dict) -> tuple[float, float]:
+    beta1, beta2 = config.get("adam_beta1"), config.get("adam_beta2")
+    return (0.9 if beta1 is None else float(beta1), 0.999 if beta2 is None else float(beta2))
+
+
 def _send(
     event_queue,
     kind: str,
@@ -411,6 +416,16 @@ def _enable_training(model, gradient_checkpointing, max_seq_length: int) -> None
         for_training(use_gradient_checkpointing = gradient_checkpointing)
     else:
         model.train()
+
+
+def _model_device(model):
+    """Where the layers run. On a full card the input embedding stays in host RAM (offload_embedding = "auto")."""
+    device = model.get_input_embeddings().weight.device
+    if device.type != "cpu":
+        return device
+    return next(
+        (p.device for p in model.parameters() if p.device.type not in ("cpu", "meta")), device
+    )
 
 
 def _check_routed(model, device) -> None:
@@ -799,7 +814,7 @@ def _packed_forward_isolated(model) -> bool:
     import torch
 
     embeddings = model.get_input_embeddings()
-    device, vocab = embeddings.weight.device, embeddings.num_embeddings
+    device, vocab = _model_device(model), embeddings.num_embeddings
     generator = torch.Generator().manual_seed(0)
     first = torch.randint(0, vocab, (48,), generator = generator).to(device)
     second = torch.randint(0, vocab, (32,), generator = generator).to(device)
@@ -864,6 +879,12 @@ def _pack_rows(
     from trl.data_utils import pack_dataset
 
     dataset = Dataset.from_dict({"input_ids": [r[0] for r in rows], "labels": [r[1] for r in rows]})
+    try:
+        from unsloth_zoo.dataset_utils import same_rows_when_packed
+    except ImportError:
+        pass  # an older unsloth_zoo: the single job's rows depend on its workers too
+    else:
+        dataset = same_rows_when_packed(dataset)
     if "strategy" in inspect.signature(pack_dataset).parameters:
         strategy = next(
             (f.default for f in dataclasses.fields(SFTConfig) if f.name == "packing_strategy"),
@@ -1384,7 +1405,7 @@ def _run(
         normalize_gradient_checkpointing(config.get("gradient_checkpointing", "unsloth")),
         max_length,
     )
-    device = model.get_input_embeddings().weight.device
+    device = _model_device(model)
     _check_routed(model, device)
 
     layers = _multi_lora_layers(model)
@@ -1503,6 +1524,7 @@ def _build_sft_trainer(
         adapter_token_counts,
         clip_grad_norm_per_adapter_,
         drop_absent_adapter_grads_,
+        per_adapter_grad_norm,
         per_adapter_loss,
         set_multi_lora_batch,
     )
@@ -1590,13 +1612,15 @@ def _build_sft_trainer(
                 # adamw_bnb_8bit is the same optimizer as adamw_8bit (Studio relabels it).
                 if optim in ("adamw_8bit", "adamw_bnb_8bit"):
                     import bitsandbytes as bnb
-                    self.optimizer = bnb.optim.AdamW8bit(groups)
+                    self.optimizer = bnb.optim.AdamW8bit(groups, betas = _adam_betas(config))
                 elif optim == "adamw_4bit_unsloth":
                     from unsloth.optimizers.adamw_4bit import AdamW4bit
-                    self.optimizer = AdamW4bit(groups)
+                    self.optimizer = AdamW4bit(groups, betas = _adam_betas(config))
                 elif optim in ("adamw_torch", "adamw_torch_fused"):
                     fused = optim == "adamw_torch_fused" and device.type == "cuda"
-                    self.optimizer = torch.optim.AdamW(groups, fused = fused)
+                    self.optimizer = torch.optim.AdamW(
+                        groups, betas = _adam_betas(config), fused = fused
+                    )
                 elif optim == "muon":
                     from unsloth.optimizers.muon import UnslothMuon
 
@@ -1734,7 +1758,12 @@ def _build_sft_trainer(
                     if not self.loss_scale.unscale_(member.slot, member.params):
                         self.skipped.add(member.slot)
                 self.lr_scheduler.skip = self.skipped
-            self.member_norms = clip_grad_norm_per_adapter_(self.model, max_norm).float().cpu()
+            # args keep 1.0 for a requested 0 so Trainer still calls this hook; 0 means no clipping.
+            if config.get("max_grad_norm") == 0:
+                norms = per_adapter_grad_norm(self.model)
+            else:
+                norms = clip_grad_norm_per_adapter_(self.model, max_norm)
+            self.member_norms = norms.float().cpu()
             return self.member_norms.norm()
 
         def _save_checkpoint(self, model, trial):

@@ -93,12 +93,13 @@ def test_ep_with_its_expert_parallel_vllm_engine_passes():
 
 @pytest.mark.parametrize(
     "axis",
-    [dict(tp = 2), dict(pp = 2), dict(fsdp2 = True), dict(cp = 2, cp_backend = "ulysses", fsdp2 = True)],
-    ids = ["tp", "pp", "fsdp2", "cp_fsdp2"],
+    [dict(tp = 2), dict(pp = 2), dict(cp = 2, cp_backend = "ulysses", fsdp2 = True)],
+    ids = ["tp", "pp", "cp_fsdp2"],
 )
-def test_ep_with_another_model_axis_or_fsdp2_is_refused(axis):
+def test_ep_with_another_model_axis_is_refused(axis):
     message = _refusal(_ep_query(**axis))
-    assert message.startswith("Unsloth: ep x tp / pp / fsdp2: "), message
+    axis_name = "ep x cp x fsdp2" if axis.get("fsdp2") else "ep x tp / pp"
+    assert message.startswith(f"Unsloth: {axis_name}: "), message
     assert "ep 2" in message, message
 
 
@@ -465,7 +466,7 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
 
 @pytest.mark.parametrize(
     "optim",
-    ["muon", "torch.optim.muon", "unslothmuon", "adafactor"],
+    ["torch.optim.muon", "othermuon", "torch.optim.adafactor"],
 )
 @pytest.mark.parametrize(
     "trained",
@@ -473,16 +474,18 @@ def test_gpt_oss_with_zoo_bnb4bit_experts_shards_by_structure():
     ids = ["expert_lora", "full"],
 )
 def test_ep_refuses_whole_parameter_optimizers_on_expert_slices(optim, trained):
-    """Muon / Adafactor would step this rank's expert slice as a whole parameter."""
+    """They would step this rank's expert slice as a whole parameter."""
     message = _refusal(_ep_query(optim = optim, **trained))
     assert message.startswith(
-        "Unsloth: ep x optimizer: Muon or Adafactor under expert parallel"
+        "Unsloth: ep x optimizer: another library's Muon or torch.optim.Adafactor under expert parallel"
     ), message
-    assert "adamw_torch" in message and "ep 2" in message, message
+    assert "AdamW" in message and "ep 2" in message, message
 
 
 def test_ep_keeps_adamw_and_muon_without_trainable_experts():
-    for optim in ("adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth"):
+    for optim in (
+        "adamw_torch", "adamw_torch_fused", "adamw_8bit", "adamw_4bit_unsloth", "muon", "muon_8bit", "adafactor",
+    ):  # fmt: skip
         caps.check(_ep_query(optim = optim, expert_lora = True, mode = "lora"), cells = False)
     # Expert stacks frozen (LoRA on attention / shared layers only): every trained parameter is whole on each rank.
     caps.check(_ep_query(optim = "muon", expert_lora = False, mode = "lora"), cells = False)
@@ -556,6 +559,54 @@ def test_trainer_precheck_refuses_a_prebuilt_muon_under_ep(clean_env, monkeypatc
     )
 
 
+@pytest.mark.parametrize("positional", [False, True, "varargs"])
+def test_ep_optimizer_class_overrides_optim(clean_env, positional):
+    from transformers.optimization import Adafactor
+    from unsloth.models import _utils
+
+    clean_env.setenv("UNSLOTH_EP_SIZE", "2")
+    clean_env.setenv("WORLD_SIZE", "2")
+    clean_env.setattr(caps, "_ep_stacks", lambda m, ep: True)
+    clean_env.setattr(caps, "_mode", lambda m: "lora")
+    clean_env.setattr(caps, "_expert_lora", lambda m: True)
+    model = _meta("qwen3_moe")
+
+    class Trainer:
+        def __init__(
+            self,
+            model = None,
+            args = None,
+            optimizer_cls_and_kwargs = None,
+        ):
+            pass
+
+    class Wrapped(Trainer):
+        def __init__(self, *args, **kwargs):  # no functools.wraps: the signature cannot be read
+            super().__init__(*args, **kwargs)
+
+    def check(cls, optim = "adamw_torch"):
+        args = types.SimpleNamespace(packing = False, optim = optim, optim_args = None)
+        override = (cls, {"lr": 0.01})
+        if positional == "varargs":
+            trainer, values = Wrapped, (model, args) + (None,) * 9 + (override,)
+            call = (values, {})
+        else:
+            trainer, values = (
+                Trainer,
+                dict(model = model, args = args, optimizer_cls_and_kwargs = override),
+            )
+            call = (tuple(values.values()), {}) if positional else ((), values)
+        _utils._parallel_capabilities_pre(trainer(), trainer.__init__, *call, model)
+
+    check(Adafactor)
+    for cls in (torch.optim.Adafactor, getattr(torch.optim, "Muon", type("Muon", (), {}))):
+        with pytest.raises(NotImplementedError, match = r"^Unsloth: ep x optimizer: "):
+            check(cls)
+    check(torch.optim.AdamW, optim = "adafactor")
+    clean_env.setattr(caps, "_expert_lora", lambda m: False)
+    check(Adafactor)
+
+
 @pytest.mark.parametrize("name", ["AsyncGRPO", "AsyncDistillation"])
 def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
     # TRL's async trainers always sync a vLLM server but have no use_vllm, so the vLLM rules missed them.
@@ -575,3 +626,28 @@ def test_async_vllm_trainers_count_as_vllm_under_ep_and_tp(name):
         _ep_layout(), None, _meta("qwen3_moe"), types.SimpleNamespace(packing = False)
     )
     assert not plain.vllm
+
+
+def test_ep_with_fsdp2_has_a_supported_cell():
+    query = _ep_query(fsdp2 = True, expert_lora = True, mode = "lora")
+    status, cell = caps.cell_status(query)
+    assert status == "supported" and "ep_fsdp2" in cell.name, (status, cell)
+    caps.check(query)
+
+
+def test_offload_layers_needs_ep_or_fsdp2_alone():
+    message = _refusal(_ep_query(fsdp2 = True, block_swap = True))
+    assert message.startswith("Unsloth: ep x fsdp2 x memory: "), message
+    caps.check(_ep_query(fsdp2 = True, expert_lora = True, mode = "lora"))
+
+
+def test_shard_model_refuses_offload_layers_under_ep(monkeypatch):
+    import torch.nn as nn
+
+    from unsloth.models import fsdp2_native, layout_offload
+
+    model = nn.Linear(2, 2)
+    model.__dict__["_unsloth_ep"] = object()
+    monkeypatch.setattr(layout_offload, "asked", lambda model: (1, None))
+    with pytest.raises(RuntimeError, match = "offload_layers"):
+        fsdp2_native.shard_model(model, fsdp2_native.FSDP2Config())

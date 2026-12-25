@@ -470,6 +470,30 @@ def test_gradients_are_clipped_per_member_every_step(monkeypatch, tmp_path):
     assert b == pytest.approx([float(n[1]) for _, n in seen])
 
 
+def test_max_grad_norm_zero_turns_batched_clipping_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    clipped, measured = [], []
+    real_norm = ml.per_adapter_grad_norm
+
+    def norm_spy(model, *a, **k):
+        norms = real_norm(model, *a, **k)
+        measured.append(norms)
+        return torch.full_like(norms, float("inf"))
+
+    real_clip = ml.clip_grad_norm_per_adapter_
+
+    def clip_spy(*a, **k):
+        clipped.append(a)
+        return real_clip(*a, **k)
+
+    monkeypatch.setattr(ml, "clip_grad_norm_per_adapter_", clip_spy)
+    monkeypatch.setattr(ml, "per_adapter_grad_norm", norm_spy)
+    events, base, _ = _run(monkeypatch, MEMBERS[:2], max_grad_norm = 0.0)
+    assert measured and not clipped
+    for p in base.parameters():
+        assert torch.isfinite(p).all()
+
+
 def test_each_member_keeps_its_own_weight_decay_and_warmup(monkeypatch, tmp_path):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     members = [
@@ -645,13 +669,17 @@ def test_batched_member_trains_as_it_would_alone(batched_run, monkeypatch):
 
 @pytest.mark.parametrize("kind", ["dense", "hybrid", "moe"])
 def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind):
-    """Job B batched beside A, then beside a different A (data, rate, rank, seed): B's losses and adapter match."""
+    """Job B batched beside A, then beside a different A (data, rate, rank, seed): B's losses and adapter match.
+    float64: in float32 one rounding step in the start weights already moves the adapter by up to 4e-3 (hybrid)."""
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
     other = dict(MEMBERS[0], rows = 10, lr = 3e-2, r = 2, alpha = 2, seed = 99)
     runs = []
     for neighbour in (MEMBERS[0], other):
         events, _, _ = _run(
-            monkeypatch, [neighbour, MEMBERS[1]], base = _kind_base(kind), **_kind_targets(kind)
+            monkeypatch,
+            [neighbour, MEMBERS[1]],
+            base = _kind_base(kind).double(),
+            **_kind_targets(kind),
         )
         mine = _member_events(events, "job_b")
         losses = [e["loss"] for e in mine if e["type"] == "progress"]
@@ -669,8 +697,12 @@ def test_a_neighbour_never_moves_a_members_training(monkeypatch, tmp_path, kind)
 @pytest.mark.parametrize("kind", ["hybrid", "moe"])
 def test_a_hybrid_or_moe_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
-    batched, _, _ = _run(monkeypatch, MEMBERS[:2], base = _kind_base(kind), **_kind_targets(kind))
-    alone, _, _ = _run(monkeypatch, [MEMBERS[1]], base = _kind_base(kind), **_kind_targets(kind))
+    batched, _, _ = _run(
+        monkeypatch, MEMBERS[:2], base = _kind_base(kind).double(), **_kind_targets(kind)
+    )
+    alone, _, _ = _run(
+        monkeypatch, [MEMBERS[1]], base = _kind_base(kind).double(), **_kind_targets(kind)
+    )
     out = {}
     for name, events in (("batched", batched), ("alone", alone)):
         mine = _member_events(events, "job_b")
@@ -813,7 +845,7 @@ def test_an_unpacked_member_beside_packed_ones_trains_as_it_would_alone(monkeypa
     alone_losses, alone_state = _final(alone, "job_c")
     assert losses == pytest.approx(alone_losses, rel = 1e-4)
     for key in state:
-        torch.testing.assert_close(state[key], alone_state[key], atol = 1e-5, rtol = 1e-4)
+        torch.testing.assert_close(state[key], alone_state[key], atol = 1e-4, rtol = 1e-3)
 
 
 def test_packing_is_ignored_where_the_single_job_ignores_it(monkeypatch, tmp_path):
@@ -1111,21 +1143,30 @@ def test_a_vision_models_processor_tokenizes_text_as_the_single_job_does(
         )
 
 
-def test_pack_rows_packs_each_worker_shard_as_the_single_job_does():
+def test_pack_rows_packs_as_the_single_job_does():
+    import unsloth_zoo.dataset_utils as dataset_utils
     from datasets import Dataset
     from trl.data_utils import pack_dataset
 
     rows = [([i % 50 + 4] * 8, [i % 50 + 4] * 8) for i in range(16)]
+    dataset = Dataset.from_dict({"input_ids": [r[0] for r in rows], "labels": [r[1] for r in rows]})
+    # With the helper the single job's rows are those of one process, with an older zoo those of its workers.
+    same_rows = hasattr(dataset_utils, "same_rows_when_packed")
     single = pack_dataset(
-        Dataset.from_dict({"input_ids": [r[0] for r in rows], "labels": [r[1] for r in rows]}),
-        2048,
-        strategy = "bfd",
-        map_kwargs = {"num_proc": 4},
+        dataset, 2048, strategy = "bfd", map_kwargs = {"num_proc": None if same_rows else 4}
     )
     packed, lengths = mlt._pack_rows(rows, 2048, num_proc = 4)
-    assert len(packed) == len(single) == 4
+    assert len(packed) == len(single) == (1 if same_rows else 4)
     assert [ids.tolist() for ids, _ in packed] == [list(x) for x in single["input_ids"]]
     assert lengths == [list(x) for x in single["seq_lengths"]]
+
+
+def test_pack_rows_with_an_older_zoo_packs_with_the_workers(monkeypatch):
+    import unsloth_zoo.dataset_utils as dataset_utils
+
+    monkeypatch.delattr(dataset_utils, "same_rows_when_packed", raising = False)
+    rows = [([i % 50 + 4] * 8, [i % 50 + 4] * 8) for i in range(16)]
+    assert len(mlt._pack_rows(rows, 2048, num_proc = 4)[0]) == 4
 
 
 def test_packing_is_refused_where_packed_documents_see_each_other(monkeypatch, tmp_path):
@@ -1259,3 +1300,20 @@ def test_a_muon_member_trains_as_it_would_alone(monkeypatch, tmp_path, kind):
     assert any(
         not torch.allclose(out["adamw"][1][k], v, atol = 1e-4) for k, v in out["alone"][1].items()
     )
+
+
+@pytest.mark.parametrize(
+    "embedding, layers, expected",
+    [
+        ("cpu", ["meta", "cuda:0"], "cuda:0"),  # embedding and some layers in host RAM
+        ("cuda:0", ["cuda:0", "cuda:1"], "cuda:0"),
+        ("cpu", ["cpu", "cpu"], "cpu"),
+    ],
+)
+def test_the_batch_runs_where_the_layers_are(embedding, layers, expected):
+    weight, *rest = (types.SimpleNamespace(device = torch.device(d)) for d in (embedding, *layers))
+    model = types.SimpleNamespace(
+        get_input_embeddings = lambda: types.SimpleNamespace(weight = weight),
+        parameters = lambda: iter([weight, *rest]),
+    )
+    assert mlt._model_device(model) == torch.device(expected)

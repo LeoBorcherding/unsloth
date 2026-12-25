@@ -328,6 +328,75 @@ def test_lora_freezes_a_16_bit_encoder_and_trains_the_head_in_fp32(checkpoint):
         FastDecisionModel.get_peft_model(model)
 
 
+def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
+    import random
+
+    import numpy as np
+
+    def load():
+        model, _ = FastDecisionModel.from_pretrained(
+            str(checkpoint), use_gradient_checkpointing = False
+        )
+        return model
+
+    def adapters(model, **kwargs):
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, **kwargs)
+        return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_A" in n}
+
+    def state():
+        return np.random.get_state()[1].copy(), random.getstate()
+
+    model = load()
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = state()
+    adapters(model)
+    after = state()
+    # LoRA init draws only from torch, so a moved numpy or python RNG means a reseed (#14327).
+    assert np.array_equal(after[0], before[0]) and after[1] == before[1]
+
+    first, second = adapters(load(), random_state = 3407), adapters(load(), random_state = 3407)
+    assert first and all(torch.equal(first[n], second[n]) for n in first)
+
+
+def test_omitted_random_state_seeds_each_call_and_restores_the_rng(checkpoint):
+    import random
+
+    import numpy as np
+
+    lora_init_seed = pytest.importorskip("unsloth_zoo.lora_init_seed")
+
+    def load():
+        model, _ = FastDecisionModel.from_pretrained(
+            str(checkpoint), use_gradient_checkpointing = False
+        )
+        return model
+
+    def adapters(model, **kwargs):
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, **kwargs)
+        return {n: p.detach().clone() for n, p in model.named_parameters() if "lora_A" in n}
+
+    def snapshot():
+        return torch.get_rng_state(), np.random.get_state()[1].copy(), random.getstate()
+
+    explicit = adapters(load(), random_state = 3407)
+    lora_init_seed.reset_default_lora_seed_counter()
+    model = load()
+    random.seed(1)
+    np.random.seed(1)
+    torch.manual_seed(1)
+    before = snapshot()
+    first = adapters(model)
+    after = snapshot()
+    assert torch.equal(after[0], before[0])
+    assert np.array_equal(after[1], before[1]) and after[2] == before[2]
+    # First omitted seed == 3407, so fresh processes and ranks agree.
+    assert first and all(torch.equal(first[n], explicit[n]) for n in first)
+    second = adapters(load())
+    assert all(not torch.equal(first[n], second[n]) for n in first)
+
+
 @pytest.mark.parametrize("lora", [True, False])
 def test_head_learning_rate_and_weight_decay(checkpoint, tmp_path, lora):
     model, tokenizer = FastDecisionModel.from_pretrained(
@@ -539,6 +608,47 @@ def test_long_runs_compile_the_encoder_layers_and_leave_them_eager(
     assert not _decision_fast._wants_compile(model, 10**6)
 
 
+@pytest.mark.parametrize("lora", [True, False])
+def test_a_compiled_run_trains_to_the_eager_losses(checkpoint, tmp_path, monkeypatch, lora):
+    """The whole path a long GPU run takes, with the real warm up; only Inductor is replaced."""
+    from unsloth.models import _decision_fast as fast
+
+    traced = []
+
+    def backend(graph, example_inputs):
+        traced.append(graph)
+        return graph.forward
+
+    monkeypatch.setattr(
+        fast, "_compile_static", lambda fn: torch.compile(fn, dynamic = False, backend = backend)
+    )
+    losses = {}
+    for choice in ("0", "1"):
+        monkeypatch.setenv("UNSLOTH_DECISION_COMPILE", choice)
+        model, tokenizer = FastDecisionModel.from_pretrained(
+            str(checkpoint), full_finetuning = not lora, use_gradient_checkpointing = False
+        )
+        if lora:
+            model = FastDecisionModel.get_peft_model(
+                model, r = 4, lora_alpha = 8, random_state = 3407, use_gradient_checkpointing = False
+            )
+        for module in model.modules():
+            if isinstance(module, torch.nn.Dropout):
+                module.p = 0.0
+            if isinstance(module, torch.nn.MultiheadAttention):
+                module.dropout = 0.0
+        items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+        args = _args(tmp_path, max_steps = 3, logging_steps = 1, logging_strategy = "steps")
+        trainer = DecisionTrainer(model = model, args = args, train_dataset = items)
+        trainer.train()
+        assert model._unsloth_decision_compiled is (choice == "1")
+        assert model.encoder.config._attn_implementation == "sdpa"
+        losses[choice] = [log["loss"] for log in trainer.state.log_history if "loss" in log]
+    torch._dynamo.reset()
+    assert traced and len(losses["1"]) == 3
+    assert losses["1"] == pytest.approx(losses["0"], abs = 2e-3)
+
+
 def test_a_failing_compile_trains_eagerly(checkpoint, tmp_path, monkeypatch):
     from unsloth.models import _decision_fast as fast
 
@@ -748,7 +858,8 @@ def test_toy_task_beats_the_base_model(checkpoint, tmp_path, monkeypatch):
     model, tokenizer = FastDecisionModel.from_pretrained(
         str(checkpoint), use_gradient_checkpointing = False
     )
-    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16)
+    # Pin the init: an omitted random_state is 3407 + earlier calls in this process.
+    model = FastDecisionModel.get_peft_model(model, r = 8, lora_alpha = 16, random_state = 3407)
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(120)], tokenizer, model)
     train, held = FastDecisionModel.split_holdout(items, 3407, fraction = 0.25)
     base = FastDecisionModel.evaluate(model, tokenizer, held)
@@ -897,7 +1008,7 @@ def test_gradient_accumulation_matches_one_large_batch(checkpoint, tmp_path):
                 dtype = torch.float32,
                 use_gradient_checkpointing = False,
             )
-            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+            model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4, random_state = 3407)
             model.eval()
             items, _ = FastDecisionModel.build_dataset(
                 [_row(i) for i in range(16)], tokenizer, model
@@ -1092,11 +1203,39 @@ def test_memo_tokenizer_returns_fresh_lists_and_passes_other_calls_through():
         == tokenizer(long, add_special_tokens = False).input_ids
     )
     assert long not in memo.cache
+    assert memo.long[0] == long and memo.mask_token == tokenizer.mask_token
     assert memo("hi").input_ids == tokenizer("hi").input_ids
     assert (
         memo(["a", "b"], add_special_tokens = False).input_ids
         == tokenizer(["a", "b"], add_special_tokens = False).input_ids
     )
+
+
+def test_each_text_is_tokenized_once(checkpoint, monkeypatch):
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    long = [{**_row(i), "state": f"row {i} " + "help " * 200} for i in range(4)]
+    rows = [_row(i) for i in range(6)] + long
+    calls = []
+
+    class Counted:
+        def __getattr__(self, name):
+            return getattr(tokenizer, name)
+
+        def __call__(self, text, **kwargs):
+            calls.append(text)
+            return tokenizer(text, **kwargs)
+
+    items, report = FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) == len(set(calls))
+    answers = FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
+    monkeypatch.setattr(decision, "_MemoTokenizer", lambda tokenizer: tokenizer)
+    remembered = len(calls)
+    calls.clear()
+    assert (items, report) == FastDecisionModel.build_dataset(rows, Counted(), model)
+    assert len(calls) > 3 * remembered
+    assert answers == FastDecisionModel.predict(model, tokenizer, _row(0)["state"], QUESTIONS)
 
 
 def test_clef_encoding_is_token_identical_to_cloudflares():
@@ -1924,15 +2063,17 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         str(checkpoint), full_finetuning = True, use_gradient_checkpointing = True
     )
     items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(4)], tokenizer, model)
-    layer = model.encoder.layers[0]
+    # Spy on the attention inside the layer: transformers >= 5.27 checkpoints the layer class's own forward, so the
+    # recompute never goes through an instance-level layer.forward.
+    attn = model.encoder.layers[0].attn
     cudnn = []
-    forward = layer.forward
+    forward = attn.forward
 
     def spy(*args, **kwargs):
         cudnn.append(torch.backends.cuda.cudnn_sdp_enabled())
         return forward(*args, **kwargs)
 
-    layer.forward = spy
+    attn.forward = spy
     trainer = DecisionTrainer(
         model = model, args = _args(tmp_path), train_dataset = items, processing_class = tokenizer
     )
@@ -1941,7 +2082,7 @@ def test_checkpointed_recompute_never_picks_cudnn_attention(checkpoint, tmp_path
         k: v.to(device) for k, v in DecisionDataCollator(tokenizer.pad_token_id)(items).items()
     }
     trainer.accelerator.backward(trainer.compute_loss(model, batch))
-    assert len(cudnn) == 2 and not any(cudnn)
+    assert len(cudnn) == 2 and not any(cudnn)  # the forward and its recompute
 
 
 def test_logits_batch_similar_lengths_and_keep_the_callers_order(checkpoint):
@@ -2019,7 +2160,13 @@ def test_compiled_layers_use_plain_sdpa_and_put_the_attention_back(checkpoint):
     with _decision_fast._compilable_attention(model, False):
         assert config._attn_implementation == "sdpa"
     with _decision_fast._compilable_attention(model, True):
-        assert config._attn_implementation == "unsloth_decision_sdpa"
+        # transformers 4's ModernBERT knows only its own names and keeps "sdpa"; either way the encoder runs.
+        modeling = sys.modules[type(model.encoder.layers[0]).__module__]
+        registry = hasattr(modeling, "ALL_ATTENTION_FUNCTIONS")
+        assert config._attn_implementation == ("unsloth_decision_sdpa" if registry else "sdpa")
+        ids = torch.full((1, 4), 5, device = next(model.parameters()).device)
+        with torch.no_grad():
+            model.encoder(input_ids = ids, attention_mask = torch.ones_like(ids))
     assert config._attn_implementation == "sdpa"
     q, k, v = (torch.randn(2, 4, 6, 8) for _ in range(3))
     mask = torch.ones(2, 1, 6, 6, dtype = torch.bool)

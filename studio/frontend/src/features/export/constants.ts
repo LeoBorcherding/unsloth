@@ -78,9 +78,6 @@ export type MergedFormatOption = {
   formatType?: string;
 };
 
-/** Kept as a string alias for back-compat with callers that typed the old union. */
-export type MergedFormat = string;
-
 export const MERGED_FORMATS: MergedFormatOption[] = [
   {
     value: "16-bit",
@@ -355,6 +352,8 @@ export const METHOD_LABELS: Record<TrainingMethod, string> = {
   lora: "LoRA",
   full: "Full Fine-tune",
   cpt: "Continued Pretraining",
+  grpo: "GRPO",
+  preference: "Preference (DPO / ORPO / KTO)",
 };
 
 export const GUIDE_STEPS = [

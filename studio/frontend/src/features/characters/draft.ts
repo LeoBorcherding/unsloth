@@ -122,13 +122,10 @@ export function toSavePayload(draft: CharacterDraft): {
   };
 }
 
-export function isAssistant(character: { assistant?: AssistantSettings | null }): boolean {
-  return Boolean(character.assistant);
-}
-
 export function cleanAssistant(assistant: AssistantSettings): AssistantSettings {
   const { temperature, topP, webSearch, codeTools, knowledgeBaseId, contextMessages, replyLanguage } = assistant;
   const { mcpTools, thinking, thinkingEffort } = assistant;
+  const { topK, minP, repetitionPenalty, presencePenalty, webFetch, deepResearch } = assistant;
   const language = replyLanguage?.trim();
   const model = assistant.preferredModel?.trim();
   return {
@@ -136,12 +133,19 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
     starters: assistant.starters.map((s) => s.trim()).filter(Boolean).slice(0, MAX_ASSISTANT_STARTERS),
     ...(temperature === undefined ? {} : { temperature }),
     ...(topP === undefined ? {} : { topP }),
+    ...(topK === undefined ? {} : { topK: clampNumber(Math.round(topK), -1, 100) }),
+    ...(minP === undefined ? {} : { minP }),
+    ...(repetitionPenalty === undefined ? {} : { repetitionPenalty }),
+    ...(presencePenalty === undefined ? {} : { presencePenalty }),
     ...(webSearch ? { webSearch } : {}),
+    ...(webFetch ? { webFetch } : {}),
+    ...(deepResearch ? { deepResearch } : {}),
     ...(codeTools ? { codeTools } : {}),
     ...(knowledgeBaseId ? { knowledgeBaseId } : {}),
     ...(contextMessages === undefined ? {} : { contextMessages: clampNumber(contextMessages, 1, MAX_CONTEXT_MESSAGES) }),
     ...(language ? { replyLanguage: language } : {}),
     ...(mcpTools ? { mcpTools } : {}),
+    ...(mcpTools && assistant.mcpServers ? { mcpServers: assistant.mcpServers.slice(0, 64) } : {}),
     ...(thinking === undefined ? {} : { thinking }),
     ...(thinking !== false && thinkingEffort ? { thinkingEffort } : {}),
     ...(model ? { preferredModel: model } : {}),
@@ -152,7 +156,7 @@ export function cleanAssistant(assistant: AssistantSettings): AssistantSettings 
 export function hasVoice(voice: CharacterVoice | null | undefined): voice is CharacterVoice {
   return Boolean(
     voice &&
-      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
+      (voice.engine || voice.studioModel || voice.studioVoiceId || voice.systemVoiceURI || voice.providerVoice?.trim() || voice.providerId || voice.providerModel?.trim() || voice.providerInstructions?.trim() || voice.rate !== undefined || voice.pitch !== undefined),
   );
 }
 

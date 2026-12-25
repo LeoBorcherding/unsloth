@@ -27,7 +27,7 @@ def _inkling2():
     return mod
 
 
-def _tiny(loop = True):
+def _tiny(loop = True, experts = 4):
     from transformers import AutoModelForImageTextToText
     from transformers.models.inkling2.configuration_inkling2 import Inkling2Config
     from transformers.models.inkling2_loop.configuration_inkling2_loop import Inkling2LoopConfig
@@ -46,7 +46,7 @@ def _tiny(loop = True):
         d_rel = 4,
         rel_extent = 8,
         sliding_window_size = 4,
-        n_routed_experts = 4,
+        n_routed_experts = experts,
         num_experts_per_tok = 2,
         moe_intermediate_size = 32,
     )
@@ -214,6 +214,37 @@ def _mxfp8(w):
     return (blocks / torch.exp2(exp)[..., None]).to(torch.float8_e4m3fn).view(E, R, C), (
         exp + 127
     ).to(torch.uint8)
+
+
+def test_expert_stacks_unpack_to_the_bytes_of_the_transformers_op():
+    from transformers.core_model_loading import Inkling2LoopDequantizeExperts
+
+    unpack = _inkling2()._unpack_expert_stack
+    names = ["weight", "weight_scale", "weight_amax", "weight_outer_scale_denominator"]
+
+    def check(*parts):
+        found = {n: p for n, p in zip(names, parts) if p is not None}
+        want = Inkling2LoopDequantizeExperts().convert(found, names, ["out"], model = None)["out"]
+        got = unpack(*parts)
+        assert got.shape == want.shape and got.dtype == want.dtype
+        numbers = ~want.isnan()
+        assert torch.equal(got.isnan(), want.isnan()) and numbers.any()
+        assert torch.equal(got.view(torch.int16)[numbers], want.view(torch.int16)[numbers])
+
+    # Every scale and code byte; 260 rows, so the 16-row chunks end on a short one.
+    byte = torch.arange(256, dtype = torch.uint8)
+    codes = byte.expand(3, 260, 256)
+    scales = torch.cat([byte, byte[:4]])[None, :, None]
+    amax = torch.tensor([0.21, 3e-4, 17.0])
+    fp8 = torch.float8_e4m3fn
+    check(codes, scales.expand(3, 260, 32).contiguous().view(fp8), amax, torch.tensor([2688.0]))
+    check(codes.contiguous().view(fp8), scales.expand(3, 260, 8), None, None)
+    weights = torch.randn(3, 20, 64) * 0.05
+    check(*_nvfp4(weights))
+    check(*_mxfp8(weights), None, None)
+    packed = _nvfp4(weights)
+    assert unpack(packed[0].float(), *packed[1:]) is None
+    assert unpack(packed[0], packed[1][..., :1], *packed[2:]) is None
 
 
 @pytest.mark.parametrize("loop", [True, False])
@@ -738,10 +769,16 @@ def test_residual_init_export_before_training_is_the_checkpoint(tmp_path, init):
     # PiSSA / OLoRA subtract the initial adapter from the live base. The writer rereads the original checkpoint, so
     # it must add the delta relative to it (zero before training), not the adapter's full contribution.
     import unsloth  # noqa: F401
-    from unsloth.models._utils import snapshot_residual_lora_init
+    from unsloth.models._utils import lora_relative_to_original_base, snapshot_residual_lora_init
 
     model = _export_setup(tmp_path, init_lora_weights = init)
     snapshot_residual_lora_init(model, init)
+    # Exactly zero before the bf16 cast too: a delta that only cancels to the GEMM's rounding moves a near-zero
+    # weight by an ulp on CPUs whose BLAS accumulates in another order, which this host's rounding may hide.
+    deltas = _inkling2()._inkling2_lora_deltas(model)
+    with lora_relative_to_original_base(model):
+        residue = {k: float(f().abs().max()) for k, f in deltas.items()}
+    assert residue and not any(residue.values()), max(residue.items(), key = lambda kv: kv[1])
     _inkling2().save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
     original, merged = _checkpoint(tmp_path / "base"), _checkpoint(tmp_path / "merged")
     assert original.keys() == merged.keys()
@@ -870,6 +907,172 @@ def test_expert_delta_without_the_peft_019_swap_flag(tmp_path):
         )
         got = deltas[f"{inkling2._peft_name(name)}.{module.parameter_name}"]()
         assert torch.allclose(got, expected), name
+
+
+def test_expert_merge_in_blocks(tmp_path, monkeypatch):
+    # Ten experts: the merge goes eight at a time, so the second block is shorter than the first.
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    _tiny(True, 10).to(torch.bfloat16).save_pretrained(tmp_path / "base")
+    base = AutoModelForImageTextToText.from_pretrained(tmp_path / "base", dtype = torch.float32)
+    inkling2 = _inkling2()
+    targets = inkling2.inkling2_lora_target_modules(base, ["q_proj"])
+    stacks = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"]
+    config = peft.LoraConfig(r = 4, lora_alpha = 8, target_modules = targets, target_parameters = stacks)
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    deltas = {k: f for k, f in inkling2._inkling2_lora_deltas(model).items() if ".experts." in k}
+    assert deltas
+    whole, scratch = {k: f() for k, f in deltas.items()}, {}
+    copied, to_float = [], torch.Tensor.float
+    monkeypatch.setattr(torch.Tensor, "float", lambda t: (copied.append(t.shape), to_float(t))[1])
+    for key, delta in deltas.items():
+        for block in (slice(0, 8), slice(8, 16)):
+            copied.clear()
+            assert torch.equal(delta(block, scratch = scratch), whole[key][block]), key
+            # Only the factors of the asked experts are converted and copied.
+            assert [shape[0] for shape in copied] == [len(range(10)[block])] * 2
+        assert len(scratch) == 1
+    monkeypatch.undo()
+    default = torch.get_default_dtype()
+    torch.set_default_dtype(torch.bfloat16)
+    try:
+        for key, delta in deltas.items():
+            assert torch.equal(delta(slice(0, 8), scratch = {}), whole[key][:8]), key
+    finally:
+        torch.set_default_dtype(default)
+
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    load = AutoModelForImageTextToText.from_pretrained
+    before = load(tmp_path / "base", dtype = torch.float32).state_dict()
+    after = load(tmp_path / "merged", dtype = torch.float32).state_dict()
+    checked = 0
+    for key, value in after.items():
+        delta = next((d for k, d in whole.items() if k.endswith(key) or key.endswith(k)), None)
+        if delta is not None:
+            checked += 1
+            assert delta.abs().max() > 0.01
+            assert torch.equal(value, (before[key] + delta).to(torch.bfloat16).float()), key
+    assert checked == len(whole)
+
+
+@pytest.mark.parametrize("room", [8, 2, 0])
+def test_expert_merge_on_the_card_equals_the_cpu_merge(tmp_path, monkeypatch, room):
+    """The card's route, run on `cuda` when there is one and on the CPU otherwise. `room`: the experts that fit."""
+    import peft
+    from transformers import AutoModelForImageTextToText
+
+    inkling2 = _inkling2()
+    assert inkling2.register_inkling2_expert_dequantization()
+    tiny = _tiny
+    monkeypatch.setitem(globals(), "_tiny", lambda loop: tiny(loop, 10))
+    q, _ = _quantized_checkpoint(tmp_path, True)
+    base = AutoModelForImageTextToText.from_pretrained(q, dtype = torch.bfloat16)
+    config = peft.LoraConfig(
+        r = 4,
+        lora_alpha = 8,
+        target_modules = inkling2.inkling2_lora_target_modules(base, ["q_proj"]),
+        target_parameters = ["mlp.experts.gate_up_proj", "mlp.experts.down_proj"],
+    )
+    model = peft.get_peft_model(base, config)
+    torch.manual_seed(6)
+    for name, param in model.named_parameters():
+        if "lora_" in name:
+            param.data.normal_(0, 0.1)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "cpu"))
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    collect, merge, steps = inkling2._inkling2_lora_deltas, inkling2._merge_experts_on_card, []
+
+    def on_the_card(model):
+        deltas = collect(model)
+        for delta in deltas.values():
+            if hasattr(delta, "device"):
+                delta.device = torch.device("cuda")
+        return deltas
+
+    def merge_here(unpack, found, delta, _, *rest):
+        def small(part):
+            if len(part["weight"]) > room:
+                raise torch.OutOfMemoryError("no room")
+            return unpack(part)
+
+        result = merge(small, found, delta, device, *rest)
+        steps.append((rest[-1]["step"], result is not None))
+        return result
+
+    monkeypatch.setattr(inkling2, "_inkling2_lora_deltas", on_the_card)
+    monkeypatch.setattr(inkling2, "_merge_experts_on_card", merge_here)
+    inkling2.save_inkling2_merged_16bit(model, None, str(tmp_path / "card"))
+    assert set(steps) == {(room, room > 0)}
+    assert len(steps) == 1 if room == 0 else len(steps) > 2  # a full card is asked only once
+    want, got = _checkpoint(tmp_path / "cpu"), _checkpoint(tmp_path / "card")
+    assert want.keys() == got.keys()
+    for key, value in want.items():
+        if device.type == "cpu" or not value.is_floating_point():
+            assert torch.equal(got[key], value), key
+        else:  # a product on the card may differ in its last float32 bit
+            assert torch.allclose(got[key].float(), value.float(), rtol = 2**-7, atol = 1e-6), key
+
+
+def test_expert_delta_relative_to_residual_snapshot(tmp_path):
+    # Experts subtract the snapshot themselves: exactly zero while the factors equal it, s B A - s0 B0 A0 after.
+    from peft.tuners.lora.layer import ParamWrapper
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    torch.manual_seed(5)
+    wrappers = {n: m for n, m in model.named_modules() if isinstance(m, ParamWrapper)}
+    assert wrappers
+    for module in wrappers.values():
+        for factor in (module.lora_A["default"].weight, module.lora_B["default"].weight):
+            factor.data.normal_(0, 0.1)
+        module._unsloth_initial_lora = {
+            "default": (
+                module.lora_A["default"].weight.detach().clone(),
+                module.lora_B["default"].weight.detach().clone(),
+                module.scaling["default"],
+            )
+        }
+    from unsloth.models._utils import lora_relative_to_original_base
+
+    inkling2 = _inkling2()
+    deltas = inkling2._inkling2_lora_deltas(model)
+    keys = {n: f"{inkling2._peft_name(n)}.{m.parameter_name}" for n, m in wrappers.items()}
+    # Evaluated inside the swap, as the writer does: the expert terms are bound before it.
+    with lora_relative_to_original_base(model):
+        assert all(not deltas[k]().any() for k in keys.values())
+    for name, module in wrappers.items():
+        A0, B0, s0 = module._unsloth_initial_lora["default"]
+        module.lora_A["default"].weight.data.add_(torch.randn_like(A0) * 0.01)
+        module.lora_B["default"].weight.data.add_(torch.randn_like(B0) * 0.01)
+        module.scaling["default"] = s0 * 1.5
+        E = module.num_experts
+        pattern = (
+            "o r e, e r i -> e o i"
+            if getattr(module, "_did_swap_in_out_features", False)
+            else "o r e, e r i -> e i o"
+        )
+
+        def product(A, B):
+            A, B = A.detach().double(), B.detach().double()
+            return torch.einsum(
+                pattern, B.reshape(B.shape[0], -1, E), A.reshape(E, -1, A.shape[-1])
+            )
+
+        expected = (
+            product(module.lora_A["default"].weight, module.lora_B["default"].weight) * (s0 * 1.5)
+            - product(A0, B0) * s0
+        )
+        bound = inkling2._inkling2_lora_deltas(model)[keys[name]]
+        with lora_relative_to_original_base(model):
+            got, sliced = bound().double(), bound([0]).double()
+        assert expected.abs().max() > 1e-4
+        assert torch.allclose(got, expected, atol = 1e-6, rtol = 0), name
+        assert torch.allclose(sliced, expected[:1], atol = 1e-6, rtol = 0)
 
 
 def test_float32_export_writes_float32_merge(tmp_path):
@@ -1012,6 +1215,8 @@ def _saved_bytes_and_grads(model, ids):
 def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeypatch):
     """The loop message residual runs between the checkpointed layers: without its own checkpoint everything its
     fp32 attention saves stays on the GPU for the whole step (1.4 GB on Inkling-2-Mini at 1024 tokens)."""
+    # The messages unfolded (an input of the next layer's checkpoint), as before folding: the residual's checkpoint.
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1042,6 +1247,131 @@ def test_loop_message_input_is_checkpointed_under_gradient_checkpointing(monkeyp
     assert saved_off > saved0
 
 
+def _fold_steps(
+    model,
+    ids,
+    monkeypatch,
+    fold,
+    steps = 3,
+):
+    """``steps`` SGD steps: per step the loss, the bytes saved for backward and the gradients."""
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "1" if fold else "0")
+    torch.manual_seed(0)
+    optimizer = torch.optim.SGD(model.parameters(), lr = 0.1)
+    out = []
+    for _ in range(steps):
+        out.append(_saved_bytes_and_grads(model, ids))
+        optimizer.step()
+    return out
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_loop_messages_fold_into_the_consuming_layers_checkpoint(monkeypatch, reentrant):
+    """Mini's loop messages (4 fp32 hidden-size vectors per token and loop layer) were an input of the next layer's
+    checkpoint, so every later pass kept all of them until backward (36 MiB per loop layer at 1024 tokens). Folded,
+    the layer's checkpoint computes them from the block states it reads anyway: same losses and gradients, bit for
+    bit, over 3 optimizer steps, and none of the messages saved."""
+    import copy
+
+    m = _inkling2()
+    base = _tiny(loop = True)
+    base.train()
+    base.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(base) == 1
+    folded = copy.deepcopy(base)
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    stats = getattr(m, "FOLD_MESSAGES_STATS", {"folded": 0})
+    want = _fold_steps(base, ids, monkeypatch, fold = False)
+    before = stats["folded"]
+    got = _fold_steps(folded, ids, monkeypatch, fold = True)
+    hidden = base.config.text_config.hidden_size
+    message_bytes = ids.numel() * 4 * hidden * 4  # q / k / v / mlp messages, fp32
+    for (loss0, saved0, grads0), (loss1, saved1, grads1) in zip(want, got):
+        assert loss1 == loss0
+        assert grads1.keys() == grads0.keys()
+        for n in grads0:
+            assert torch.equal(grads0[n], grads1[n]), n
+        # 1 later pass x 6 loop layers: none of their messages is saved any more.
+        assert saved0 - saved1 >= 6 * message_bytes, (saved0, saved1)
+    # 3 steps x 1 later pass x 6 loop layers took the folded checkpoint.
+    assert stats["folded"] - before == 18
+    # Off (the kill switch) keeps the messages as the layer's input: nothing folds.
+    before = stats["folded"]
+    _fold_steps(folded, ids, monkeypatch, fold = False, steps = 1)
+    assert stats["folded"] == before
+
+
+def test_loop_messages_fold_only_under_the_layers_checkpoint(monkeypatch):
+    """Without checkpointing, in eval or without gradients the residual returns the messages as before; a layer that
+    receives deferred messages outside its checkpoint computes them on first use."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    owner = model.model.language_model
+    states = torch.randn(2, 5, 1, 32, requires_grad = True)
+    partial = torch.randn(2, 5, 32, requires_grad = True)
+    model.train()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)  # checkpointing off
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})
+    deferred = owner.message_input(states, partial, 1)
+    assert isinstance(deferred, m._DeferredMessages)
+    assert isinstance(owner.layers[7]._gradient_checkpointing_func, m._FoldedMessagesCheckpoint)
+    want = m._message_input_math(
+        owner.message_input.query,
+        m._message_norm(owner.message_input.norm),
+        32**-0.5,
+        states,
+        partial,
+        1,
+    )
+    assert torch.equal(torch.stack(deferred.unbind(-2), -2), want)
+    with torch.no_grad():
+        assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.eval()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    model.train()
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    monkeypatch.delenv("UNSLOTH_INKLING2_FOLD_MESSAGES")
+    # Block swap wraps the layers' checkpoints itself.
+    owner.layers._unsloth_block_swap = object()
+    assert isinstance(owner.message_input(states, partial, 1), torch.Tensor)
+    del owner.layers._unsloth_block_swap
+    # A second call before the layer ran does not stack another folding checkpoint.
+    func = owner.layers[7]._gradient_checkpointing_func
+    owner.message_input(states, partial, 1)
+    assert owner.layers[7]._gradient_checkpointing_func is func
+
+
+@pytest.mark.parametrize("reentrant", [True, False])
+def test_folding_leaves_the_layers_checkpoint_function_in_place(reentrant):
+    """Routing replay wraps every layer's checkpoint function per forward unless it is already wrapped: a folding
+    checkpoint left on the layer hid that, so the layer was recorded twice, with message addresses that differ between
+    the forward and the recompute. Wrappers also read the layer call's keywords from the checkpointed function."""
+    m = _inkling2()
+    model = _tiny(loop = True)
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": reentrant})
+    assert m.checkpoint_inkling2_message_inputs(model) == 1
+    layer = model.model.language_model.layers[7]
+    inner, calls = layer._gradient_checkpointing_func, []
+
+    def recording(function, *args, **kwargs):
+        calls.append((set(function.keywords), all(isinstance(a, torch.Tensor) for a in args)))
+        return inner(function, *args, **kwargs)
+
+    layer._gradient_checkpointing_func = recording
+    ids = torch.randint(0, 250, (2, 16), generator = torch.Generator().manual_seed(0))
+    for _ in range(2):
+        calls.clear()
+        _saved_bytes_and_grads(model, ids)
+        assert layer._gradient_checkpointing_func is recording
+        (first, first_tensors), (later, later_tensors) = calls  # one call per pass
+        assert first_tensors and later_tensors
+        assert "attention_mask" in first and first <= later
+    assert m.FOLD_MESSAGES_STATS["folded"] == 12
+
+
 def test_message_input_checkpoint_skips_inkling2_small():
     m = _inkling2()
     assert m.checkpoint_inkling2_message_inputs(_tiny(loop = False)) == 0
@@ -1054,9 +1384,10 @@ def _message_grad(model, ids):
     return torch.autograd.grad(out.square().sum(), params)
 
 
-def test_message_checkpoint_follows_the_models_reentrant_setting():
+def test_message_checkpoint_follows_the_models_reentrant_setting(monkeypatch):
     # transformers 5.24 checkpoints the layers non-reentrant by default, where autograd.grad works; a reentrant message
     # checkpoint inside that forward raised "torch.utils.checkpoint is incompatible with .grad()".
+    monkeypatch.setenv("UNSLOTH_INKLING2_FOLD_MESSAGES", "0")
     m = _inkling2()
     model = _tiny(loop = True)
     model.train()
@@ -1111,6 +1442,9 @@ def test_message_checkpoint_keeps_accelerate_offload_hook():
 
 def _residual_grads(model, monkeypatch, enabled):
     monkeypatch.setenv("UNSLOTH_INKLING2_MESSAGE_CHECKPOINT", "1" if enabled else "0")
+    monkeypatch.setenv(
+        "UNSLOTH_INKLING2_FOLD_MESSAGES", "0"
+    )  # the residual's own checkpoint, not the layer's
     owner = model.model.language_model
     hidden = owner.config.hidden_size
     gen = torch.Generator().manual_seed(1)
@@ -1160,20 +1494,22 @@ def test_message_checkpoint_inlines_only_the_stock_norm(monkeypatch):
     m = _inkling2()
     model = _tiny(loop = True)
     norm = model.model.language_model.message_input.norm
-    assert m._message_norm(norm) == float(norm.eps)
+    # transformers 5.24 stores it as eps, later releases as variance_epsilon.
+    eps = float(getattr(norm, "eps", getattr(norm, "variance_epsilon", None)))
+    assert m._message_norm(norm) == eps
     handle = norm.register_forward_hook(lambda *_: None)
     assert m._message_norm(norm) is norm
     handle.remove()
     monkeypatch.setattr(norm, "forward", lambda x: x)
     assert m._message_norm(norm) is norm
     monkeypatch.delattr(norm, "forward")
-    assert m._message_norm(norm) == float(norm.eps)
+    assert m._message_norm(norm) == eps
     # The inlined eps and the module call give the same values bit for bit.
     x = torch.randn(2, 3, 4, 8, generator = torch.Generator().manual_seed(0))
     q = torch.randn(1, 3, 1, 8, generator = torch.Generator().manual_seed(1))
     args = (x[..., :3, :], x[..., 3, :], 0)
     assert torch.equal(
-        m._message_input_math(q, float(norm.eps), 8**-0.5, *args),
+        m._message_input_math(q, eps, 8**-0.5, *args),
         m._message_input_math(q, norm, 8**-0.5, *args),
     )
 
@@ -1273,3 +1609,37 @@ def test_push_deletes_stale_remote_weights(tmp_path, monkeypatch):
         "model.safetensors",
         "pytorch_model.bin",
     ]
+
+
+def test_a_failed_push_leaves_no_merge_beside_a_temp_folder_in_ram(tmp_path, monkeypatch):
+    import gc
+    import os
+    import types
+    import unittest.mock
+
+    import huggingface_hub
+
+    import unsloth.save
+
+    model = _export_setup(tmp_path, target_parameters = ["mlp.experts.gate_up_proj"])
+    disk = tmp_path / "disk"
+    disk.mkdir()
+    monkeypatch.setattr(unsloth.save, "_temporary_merge_parent", lambda: str(disk))
+    seen = []
+
+    def upload(folder_path, **kwargs):
+        seen.append(folder_path)
+        assert os.path.isfile(os.path.join(folder_path, "config.json"))
+        raise OSError("upload failed")
+
+    api = unittest.mock.MagicMock()
+    api.create_repo.return_value = types.SimpleNamespace(repo_id = "someone/inkling-merged")
+    api.upload_folder = upload
+    monkeypatch.setattr(huggingface_hub, "HfApi", lambda *a, **k: api)
+    with pytest.raises(OSError, match = "upload failed"):
+        _inkling2().save_inkling2_merged_16bit(
+            model, None, "inkling-merged", push_to_hub = True, token = "hf_x"
+        )
+    gc.collect()
+    assert os.path.dirname(seen[0]) == str(disk)
+    assert os.listdir(disk) == []

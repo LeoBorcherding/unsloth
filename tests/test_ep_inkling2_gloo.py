@@ -15,7 +15,8 @@ import os
 if multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
 ):
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
+    from real_accelerator import hide_accelerators
+    hide_accelerators()
 
 import sys  # noqa: E402
 import tempfile  # noqa: E402
@@ -700,7 +701,7 @@ def test_parallel_flag_accepts_ep_over_every_rank():
     }
     for raw, world, match in (
         ("ep=2,tp=2", "4", "cannot be combined with tp=2"),
-        ("ep=2,fsdp=1", "2", "cannot be combined with fsdp=1"),
+        ("ep=2,cp=2,fsdp=1", "4", "cannot be combined with both cp=2 and fsdp=1"),
         ("ep=3", "4", "must divide the number of ranks"),
         ("ep=2,dp=2", "4", "needs dp x pp x cp x tp"),
     ):

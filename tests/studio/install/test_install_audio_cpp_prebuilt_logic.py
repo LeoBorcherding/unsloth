@@ -209,6 +209,21 @@ def test_driver_cuda_version_keeps_no_failed_answer(monkeypatch, tmp_path):
     assert M.nvidia_driver_cuda_version() == (12, 8)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "fake nvidia-smi is a shell script")
+def test_driver_cuda_version_survives_a_process_path_cut_mid_character(monkeypatch, tmp_path):
+    # A real subprocess decodes a process row cut on half of a two-byte character.
+    exe = tmp_path / "nvidia-smi"
+    cut = "/home/u/Документы/Telegram".encode("utf-8")[:-11] + "Документы".encode("utf-8")[:3]
+    exe.write_bytes(
+        b"#!/bin/sh\n"
+        b"printf '| NVIDIA-SMI 580.196.11   Driver Version: 580.196.11   CUDA Version: 13.0 |\\n'\n"
+        b"printf '|    0   N/A  N/A  1234  G  ...%s |\\n' '" + cut + b"'\n"
+    )
+    exe.chmod(0o755)
+    monkeypatch.setattr(M.shutil, "which", lambda name: str(exe))
+    assert M.nvidia_driver_cuda_version() == (13, 0)
+
+
 def _fake_nvidia_smi(
     monkeypatch,
     caps,
@@ -312,7 +327,7 @@ def _isolated_env(monkeypatch):
     monkeypatch.setattr(M, "_RELEASE_INDEX_MEMO", {})
     # The host's torch decides this for real; tests opt in to the chat-only path explicitly.
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: False)
-    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: False)
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: False)
     # /releases/latest names FORK_TAG unless a test says otherwise.
     heads = []
     monkeypatch.setattr(
@@ -410,7 +425,7 @@ def _stub_install_io(monkeypatch, version = "audio.cpp test\nbackends: cpu"):
     monkeypatch.setattr(M, "_download", _fake_download)
     monkeypatch.setattr(M, "smoke_test_staged_server", lambda server, **kw: version)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cpu")
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: True)
     # The spec fetch is offline here; the model_specs tests below put the real one back.
     monkeypatch.setattr(M, "_fetch_model_specs", lambda *a: False)
 
@@ -908,7 +923,7 @@ def test_auto_cuda_without_a_cuda_runtime_installs_the_cpu_build_and_reruns_offl
     _stub_install_io(monkeypatch)
     seen = []
     monkeypatch.setattr(
-        M, "_linux_cuda_runtime_available", lambda major: seen.append(major) or False
+        M, "_linux_cuda_runtime_available", lambda major, cufft = True: seen.append(major) or False
     )
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
@@ -924,7 +939,7 @@ def test_auto_cuda_without_a_cuda_runtime_installs_the_cpu_build_and_reruns_offl
         M, "resolve", lambda *a, **k: pytest.fail("a matching rerun must not look up")
     )
     assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: True)
     looked = []
     monkeypatch.setattr(
         M,
@@ -936,7 +951,7 @@ def test_auto_cuda_without_a_cuda_runtime_installs_the_cpu_build_and_reruns_offl
 
 
 def test_explicit_cuda_is_not_downgraded_for_a_missing_cuda_runtime(monkeypatch):
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: False)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: False)
     asked = []
     monkeypatch.setattr(
         M,
@@ -1012,7 +1027,7 @@ def test_print_asset_resolves_like_install(monkeypatch, tmp_path, capsys):
     asked, resolve = _resolve_recording(release)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: True)
     assert M.main(["--print-asset"]) == M.EXIT_OK
     assert asked == ["cuda", "cpu"]
     assert capsys.readouterr().out.strip().splitlines()[-1] == f"{FORK} {FORK_TAG} {CPU_ZIP}"
@@ -1294,7 +1309,7 @@ def _cuda_release(monkeypatch, tmp_path):
         "_download",
         lambda url, dest: downloads.append(Path(url).name) or _fake_download(url, dest),
     )
-    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: False)
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "_cuda_runtime_dirs", lambda backend: [])
     monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, release, WIN_CUDA_ZIP))
     return release, downloads
@@ -1734,6 +1749,17 @@ def test_a_cuda_build_is_not_refused_for_a_missing_driver_it_gets_at_run_time(
         SMOKE(tmp_path / M.SERVER_NAME, backend = "cuda")
 
 
+@pytest.mark.parametrize("missing, named", [("libgomp.so.1", True), ("libcurl.so.4", False)])
+def test_a_server_stopped_by_a_missing_libgomp_names_the_package(
+    monkeypatch, tmp_path, missing, named
+):
+    said = f"error while loading shared libraries: {missing}: cannot open shared object file"
+    monkeypatch.setattr(M.subprocess, "run", lambda *a, **k: _Ran(127, stderr = said))
+    with pytest.raises(RuntimeError, match = missing) as err:
+        SMOKE(tmp_path / M.SERVER_NAME, backend = "cpu")
+    assert str(err.value).endswith(M.core.LIBGOMP_INSTALL_HINT) == named
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason = "needs an executable shell script as the server"
 )
@@ -1902,9 +1928,9 @@ def test_up_to_date_check_notices_a_lost_cuda_runtime(monkeypatch):
         "cudart_asset": None,
         "asset": f"audio-{TAG}-bin-windows-x64-cuda13.3.zip",
     }
-    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: False)
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major, cufft = True: False)
     assert M._cuda_runtime_satisfied(record) is False
-    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: major == 13)
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major, cufft = True: major == 13)
     assert M._cuda_runtime_satisfied(record) is True
     assert M._cuda_runtime_satisfied({**record, "cudart_asset": "x.zip"}) is True
     assert M._cuda_runtime_satisfied({"backend": "cpu"}) is True
@@ -1991,6 +2017,7 @@ _FORK_ASSETS = [
         "macos-arm64-metal.tar.gz",
         "macos-x64-metal.tar.gz",
         "ubuntu-arm64-cpu.tar.gz",
+        "ubuntu-arm64-cuda13.tar.gz",
         "ubuntu-x64-cpu-portable.tar.gz",
         "ubuntu-x64-cpu.tar.gz",
         "ubuntu-x64-cuda12.tar.gz",
@@ -2015,7 +2042,8 @@ _FORK_ASSETS = [
         ("Linux", "x86_64", "cuda", (12, 4), None, "ubuntu-x64-cuda12.tar.gz", None),
         ("Linux", "x86_64", "cuda", (11, 8), None, None, None),
         ("Linux", "aarch64", "cpu", None, None, "ubuntu-arm64-cpu.tar.gz", None),
-        ("Linux", "aarch64", "cuda", (13, 0), 13, None, None),
+        ("Linux", "aarch64", "cuda", (13, 0), 13, "ubuntu-arm64-cuda13.tar.gz", None),
+        ("Linux", "aarch64", "cuda", (12, 9), 12, None, None),
         ("Windows", "AMD64", "cpu", None, None, "windows-x64-cpu-portable.zip", None),
         ("Windows", "AMD64", "vulkan", None, None, "windows-x64-vulkan.zip", None),
         ("Windows", "AMD64", "cuda", (13, 2), None, "windows-x64-cuda13.zip", "cuda13"),
@@ -2512,8 +2540,8 @@ def test_the_sweep_skips_a_retired_tree_it_cannot_read(monkeypatch, tmp_path):
 
 
 def _siblings(root):
-    lock = M.core.install_lock_path(root).name
-    return sorted(p.name for p in root.parent.iterdir() if p.name != lock)
+    ours = (M.core.install_lock_path(root).name, M.core.INSTALL_STAGING_ROOT_NAME)
+    return sorted(p.name for p in root.parent.iterdir() if p.name not in ours)
 
 
 def _refuse_renaming_the_install(
@@ -2549,6 +2577,7 @@ def test_an_install_overlayfs_cannot_rename_is_copied_aside_and_replaced(
     assert server.read_bytes() == b"binary " + CPU_ZIP.encode()
     assert M.read_install_record(root)["release_tag"] == FORK_TAG
     assert not (root / "bin" / "leftover.txt").exists()
+    assert not (tmp_path / M.core.INSTALL_STAGING_ROOT_NAME).exists()
     assert _siblings(root) == ["audio.cpp", "src"]
     assert "copying" in capsys.readouterr().out
 
@@ -2645,9 +2674,11 @@ CUDA13_TAR = "a-bin-ubuntu-x64-cuda13.tar.gz"
 def _chat_only_cuda_host(monkeypatch, *, wheels_work):
     state = {"runtime": False, "installed": []}
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: state["runtime"])
+    monkeypatch.setattr(
+        M, "_linux_cuda_runtime_available", lambda major, cufft = True: state["runtime"]
+    )
 
-    def install(major):
+    def install(major, cufft = True):
         state["installed"].append(major)
         state["runtime"] = wheels_work
 
@@ -2704,7 +2735,7 @@ def test_chat_only_cpu_fallback_record_is_looked_up_once(
     monkeypatch, installable, record_extra, fits
 ):
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: installable)
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: False)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: False)
     record = {"accelerator_request": "auto", "detected_accelerator": "cuda", "accelerator": "cpu"}
     assert M._record_fits_request({**record, **record_extra}, "auto", "cuda") is fits
 
@@ -2714,8 +2745,8 @@ def test_chat_only_cpu_fallback_install_is_marked_so_reruns_stay_offline(monkeyp
     asked, resolve = _resolve_recording(release, covers = ("cpu", "cuda"))
     _stub_install_io(monkeypatch)
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
-    monkeypatch.setattr(M, "_install_linux_cuda_runtime_wheels", lambda major: None)
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: False)
+    monkeypatch.setattr(M, "_install_linux_cuda_runtime_wheels", lambda major, cufft = True: None)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
     assert M.main(["--install-dir", str(tmp_path / "audio.cpp")]) == M.EXIT_OK
@@ -2763,12 +2794,13 @@ def test_runtime_wheel_install_is_a_no_op_off_chat_only_linux(monkeypatch, insta
     [
         ("linux", "x86_64", None, True),
         ("linux", "x86_64", 12, False),
-        ("linux", "aarch64", None, False),
+        ("linux", "aarch64", None, True),
+        ("linux", "aarch64", 13, False),
         ("win32", "AMD64", None, False),
         ("darwin", "arm64", None, False),
     ],
 )
-def test_wheels_installable_only_on_linux_x86_64_without_torch(
+def test_wheels_installable_only_on_linux_without_torch(
     monkeypatch, platform_name, machine, torch_major, installable
 ):
     monkeypatch.undo()
@@ -2784,8 +2816,8 @@ def test_an_old_chat_only_cpu_install_kept_after_a_failed_wheel_install_is_marke
     release = _release(tmp_path, CPU_ZIP)
     asked, resolve = _resolve_recording(release, covers = ("cpu", "cuda"))
     _stub_install_io(monkeypatch)
-    monkeypatch.setattr(M, "_install_linux_cuda_runtime_wheels", lambda major: None)
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: False)
+    monkeypatch.setattr(M, "_install_linux_cuda_runtime_wheels", lambda major, cufft = True: None)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
     target = tmp_path / "audio.cpp"
@@ -2813,8 +2845,10 @@ def test_a_cpu_fallback_that_tried_the_wheels_does_not_retry_them_for_a_new_rele
     _stub_install_io(monkeypatch)
     attempts = []
     monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
-    monkeypatch.setattr(M, "_install_linux_cuda_runtime_wheels", attempts.append)
-    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major: False)
+    monkeypatch.setattr(
+        M, "_install_linux_cuda_runtime_wheels", lambda major, cufft = True: attempts.append(major)
+    )
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "resolve", resolve)
     monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
     target = tmp_path / "audio.cpp"
@@ -2825,6 +2859,67 @@ def test_a_cpu_fallback_that_tried_the_wheels_does_not_retry_them_for_a_new_rele
     record["release_tag"] = "v0.0.1-unsloth.1"  # a newer release is now published
     record_path.write_text(json.dumps(record))
     assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+    assert len(attempts) == 1
+
+
+@pytest.mark.parametrize("wheels_work", [True, False])
+@pytest.mark.parametrize("old_record", [False, True])
+def test_chat_only_arm64_takes_the_first_release_with_a_cuda_bundle(
+    monkeypatch, tmp_path, old_record, wheels_work
+):
+    def release(tag, *kinds):
+        parts = [
+            _release(tmp_path / tag, f"audio-{tag}-bin-ubuntu-arm64-{kind}.zip", tag = tag)
+            for kind in kinds
+        ]
+        checksums = {k: v for part in parts for k, v in part["checksums"].items()}
+        return {
+            **parts[0],
+            "assets": [a for part in parts for a in part["assets"]],
+            "checksums": checksums,
+        }
+
+    _stub_install_io(monkeypatch)
+    published = [release("v0.9.1-unsloth.1", "cpu")]
+    runtime, attempts, lookups = [], [], []
+
+    def pip_install(wheels, what):
+        attempts.append(wheels)
+        runtime.extend(wheels if wheels_work else ())
+
+    monkeypatch.setattr(M.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(M.platform, "machine", lambda: "aarch64")
+    monkeypatch.setattr(M, "torch_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "preferred_cuda_major", lambda: None)
+    monkeypatch.setattr(M, "nvidia_driver_cuda_version", lambda: (13, 0))
+    monkeypatch.setattr(M, "detect_accelerator", lambda: "cuda")
+    monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
+    monkeypatch.setattr(M, "_linux_cuda_runtime_available", lambda major, cufft = True: bool(runtime))
+    monkeypatch.setattr(M, "_pip_install_wheels", pip_install)
+    monkeypatch.setattr(M, "_release_index", lambda *a, **k: lookups.append(a) or published[-1])
+    monkeypatch.setattr(M, "_latest_tag_via_download_host", lambda repo: published[-1]["tag_name"])
+    target = tmp_path / "audio.cpp"
+    record_path = target / M.INSTALL_RECORD
+
+    def install():
+        assert M.main(["--install-dir", str(target)]) == M.EXIT_OK
+        return json.loads(record_path.read_text())
+
+    record = install()
+    if old_record:
+        record["cuda_runtime_wheels_tried"] = False
+        record.pop("cuda_bundle_missing", None)
+        record_path.write_text(json.dumps(record))
+        install()
+    asked = len(lookups)
+    assert install()["backend"] == "cpu"
+    assert (len(lookups), attempts) == (asked, [])
+
+    published.append(release("v0.9.2-unsloth.1", "cpu", "cuda13"))
+    assert install()["backend"] == ("cuda" if wheels_work else "cpu")
+    assert len(attempts) == 1
+    published.append(release("v0.9.3-unsloth.1", "cpu", "cuda13"))
+    assert install()["release_tag"] == "v0.9.3-unsloth.1"
     assert len(attempts) == 1
 
 
@@ -2942,7 +3037,7 @@ def test_windows_wheel_reuse_is_off_elsewhere(
 
 def test_windows_install_skips_the_cudart_archive_when_the_wheels_carry_it(monkeypatch, tmp_path):
     release, downloads = _cuda_release(monkeypatch, tmp_path)
-    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: major == 12)
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: major == 12)
     server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
     assert downloads == [WIN_CUDA_ZIP]
     assert not (server.parent / "cudart64_12.dll").exists()
@@ -2961,7 +3056,7 @@ def test_a_wheel_runtime_install_stays_intact_only_while_the_wheels_are_there(mo
         "cudart_asset": None,
         "asset": f"audio-{FORK_TAG}-bin-windows-x64-cuda13.zip",
     }
-    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: False)
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "_windows_wheel_runtime_present", lambda major, cufft = True: major == 13)
     assert M._cuda_runtime_satisfied(record) is True
     monkeypatch.setattr(M, "_windows_wheel_runtime_present", lambda major, cufft = True: False)
@@ -3016,11 +3111,14 @@ def _arm64_release(
     *,
     with_cufft = True,
     llama_dlls = ARM_SHARED,
+    links_cufft = True,
 ):
     release = _release(tmp_path, ARM_ZIP)
-    zips = {ARM_CUDART: (*ARM_SHARED, "cufft64_12.dll")}
-    if with_cufft:
+    zips = {ARM_CUDART: ARM_SHARED if not links_cufft else (*ARM_SHARED, "cufft64_12.dll")}
+    if with_cufft and links_cufft:
         zips[ARM_CUFFT] = ("cufft64_12.dll",)
+    if not links_cufft:
+        release["assets"][0]["cufft"] = False
     for name, members in zips.items():
         path = tmp_path / "src" / name
         with zipfile.ZipFile(path, "w") as zf:
@@ -3043,8 +3141,8 @@ def _arm64_release(
         "_download",
         lambda url, dest: downloads.append(Path(url).name) or _fake_download(url, dest),
     )
-    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major: False)
-    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: False)
+    monkeypatch.setattr(M, "torch_provides_cuda_runtime", lambda major, cufft = True: False)
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: False)
     monkeypatch.setattr(M, "_cuda_runtime_dirs", lambda backend: [])
     monkeypatch.setattr(M, "resolve", lambda accel, token, tag = None: (FORK, release, ARM_ZIP))
     _, bin_dir = _llama_install(tmp_path, "cuda13", llama_dlls)
@@ -3095,7 +3193,94 @@ def test_arm64_downloads_the_full_runtime_when_it_cannot_share(
 def test_windows_installs_without_a_cudart_archive_once_the_release_drops_it(monkeypatch, tmp_path):
     release, downloads = _cuda_release(monkeypatch, tmp_path)
     release["assets"] = [a for a in release["assets"] if a["name"] != CUDART_ZIP]
-    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major: major == 12)
+    monkeypatch.setattr(M, "_windows_runtime_from_wheels", lambda major, cufft = True: major == 12)
     M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
     assert downloads == [WIN_CUDA_ZIP]
     assert M.read_install_record(tmp_path / "audio.cpp")["cudart_asset"] is None
+
+
+def test_arm64_bundle_without_cufft_only_links_llama_cpps_runtime(monkeypatch, tmp_path):
+    downloads, llama_bin = _arm64_release(monkeypatch, tmp_path, links_cufft = False)
+    server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [ARM_ZIP]
+    for name in ARM_SHARED:
+        assert os.path.samefile(server.parent / name, llama_bin / name)
+    record = M.read_install_record(tmp_path / "audio.cpp")
+    assert record["cudart_asset"] is None and record["cuda_runtime_shared"] is True
+    assert record["cufft"] is False
+    assert M._intact_install(tmp_path / "audio.cpp", record) == server
+
+
+def test_arm64_bundle_without_cufft_falls_back_to_the_full_runtime(monkeypatch, tmp_path):
+    downloads, llama_bin = _arm64_release(monkeypatch, tmp_path, links_cufft = False)
+    calls = []
+
+    def smoke(server, **kw):
+        calls.append(server)
+        if len(calls) == 1:
+            raise RuntimeError("a DLL it loads lacks an entry point it needs")
+        return "audio.cpp test"
+
+    monkeypatch.setattr(M, "smoke_test_staged_server", smoke)
+    server = M.install(install_dir = tmp_path / "audio.cpp", accelerator = "cuda")
+    assert downloads == [ARM_ZIP, ARM_CUDART]
+    for name in ARM_SHARED:
+        assert (llama_bin / name).read_bytes() == b"llama " + name.encode()
+        assert (server.parent / name).read_bytes() == b"audio " + name.encode()
+    record = M.read_install_record(tmp_path / "audio.cpp")
+    assert record["cudart_asset"] == ARM_CUDART and record["cuda_runtime_shared"] is False
+
+
+def test_links_cufft_reads_the_manifest_flag():
+    assert M.links_cufft({"name": "x", "cufft": False}) is False
+    # Releases from before the flag linked cuFFT.
+    assert M.links_cufft({"name": "x"}) is True
+    assert M.links_cufft({"name": "x", "cufft": None}) is True
+    assert M.links_cufft(None) is True
+
+
+def test_linux_runtime_without_cufft_needs_no_libcufft(monkeypatch, tmp_path):
+    monkeypatch.setattr(M.sys, "platform", "linux")
+    monkeypatch.setattr(M, "_cuda_runtime_dirs", lambda backend: [str(tmp_path)])
+    monkeypatch.setattr(M, "_ldconfig_libs", lambda: set())
+    for name in ("libcudart.so.13", "libcublas.so.13"):
+        (tmp_path / name).write_bytes(b"")
+    assert M._linux_cuda_runtime_available(13) is False
+    assert M._linux_cuda_runtime_available(13, cufft = False) is True
+
+
+def test_linux_runtime_wheels_skip_cufft_for_bundles_without_it(monkeypatch):
+    monkeypatch.setattr(M, "_cuda_runtime_wheels_installable", lambda: True)
+    asked = []
+    monkeypatch.setattr(M, "_pip_install_wheels", lambda wheels, what: asked.append(tuple(wheels)))
+    M._install_linux_cuda_runtime_wheels(13, cufft = False)
+    M._install_linux_cuda_runtime_wheels(12)
+    assert asked == [
+        ("nvidia-cuda-runtime", "nvidia-cublas"),
+        ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12", "nvidia-cufft-cu12"),
+    ]
+
+
+def test_resolve_for_request_skips_cufft_for_bundles_without_it(monkeypatch):
+    seen = []
+    release = {"assets": [{"name": "a-bin-ubuntu-x64-cuda13.tar.gz", "cufft": False}]}
+    monkeypatch.setattr(
+        M, "resolve", lambda accel, token, tag = None: (FORK, release, release["assets"][0]["name"])
+    )
+    monkeypatch.setattr(
+        M, "_linux_cuda_runtime_available", lambda major, cufft = True: seen.append(cufft) or True
+    )
+    accel, *_ = M.resolve_for_request("auto", "cuda", None)
+    assert accel == "cuda" and seen and not any(seen)
+
+
+def test_windows_wheels_without_cufft_reuse_llamas_runtime_only(monkeypatch, tmp_path):
+    installs = _windows_chat_only_host(monkeypatch, tmp_path, LLAMA_CU13)
+    assert M._windows_runtime_from_wheels(13, cufft = False) is True
+    assert installs == []
+
+
+def test_windows_wheels_without_cufft_install_only_llamas_wheels(monkeypatch, tmp_path):
+    installs = _windows_chat_only_host(monkeypatch, tmp_path, (), pip_adds = LLAMA_CU13)
+    assert M._windows_runtime_from_wheels(13, cufft = False) is True
+    assert installs == [("nvidia-cuda-runtime", "nvidia-cublas")]

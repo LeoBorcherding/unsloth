@@ -5,8 +5,11 @@
 
 import "../../../i18n/en/surfaces.ts";
 import { normalizeTimestamp } from "../../../features/hub/inventory/inventory-timestamps.ts";
+import { jsonEqual } from "../../../features/hub/inventory/share-rows.ts";
+import { formatBytes } from "../../../features/hub/lib/format.ts";
 import { modelSearchTermsFor } from "../../../features/hub/lib/search-text.ts";
 import type { TranslationKey } from "../../../i18n/messages.ts";
+import { extractParamLabel } from "../../../lib/model-size.ts";
 import {
   compactHaystackHasTerms,
   compactSearchHaystack,
@@ -34,6 +37,27 @@ export const DEFAULT_PROVIDERS = [
   connect: string;
 }[];
 export const OFF_LEVEL = "off";
+
+/** `prev` with the changes (undefined removes a key), or `prev` itself when none differs, so a read that finds nothing new redraws nothing. */
+export function mergeChanged<T>(
+  prev: ReadonlyMap<string, T>,
+  changes: Iterable<readonly [string, T | undefined]>,
+): ReadonlyMap<string, T> {
+  let next: Map<string, T> | null = null;
+  for (const [key, value] of changes) {
+    const held: ReadonlyMap<string, T> = next ?? prev;
+    if (value === undefined) {
+      if (held.has(key)) {
+        next ??= new Map(prev);
+        next.delete(key);
+      }
+    } else if (!(held.has(key) && jsonEqual(held.get(key), value))) {
+      next ??= new Map(prev);
+      next.set(key, value);
+    }
+  }
+  return next ?? prev;
+}
 
 export type RowKind =
   | "gguf"
@@ -560,12 +584,16 @@ export function pickerDropOffset(
   return Math.max(PICKER_EDGE - triggerBottom, Math.min(PICKER_GAP, fits));
 }
 
-/** Mirrors --composer-picker-w in index.css. */
+/** Mirrors --composer-picker-w in index.css, or the Settings width override. */
 export function pickerWidth(
   viewportWidth: number,
   scale: number,
   zoomOut = 1,
+  fixed: number | null = null,
 ): number {
+  if (fixed !== null) {
+    return Math.min(fixed * zoomOut, viewportWidth - 32);
+  }
   return Math.min(
     520 * scale * zoomOut,
     Math.max(360 * scale, viewportWidth * 0.3),
@@ -714,4 +742,72 @@ export function quantUpdateCachePath(
   return (
     variant.cache_ref || variant.cache_path || repo?.cache_path || undefined
   );
+}
+
+/** A local effort model has no Off stop: its lowest one is "none". */
+export function isThinkingOffLevel(level: string): boolean {
+  return level === OFF_LEVEL || level === "none";
+}
+
+export function mayThinkWithTools(checkpoint: string): boolean {
+  return /inkling-2-mini/i.test(checkpoint);
+}
+
+export interface RowSizeInput {
+  kind: RowKind;
+  id: string;
+  format?: FormatTone;
+  baseModel?: string;
+  partial?: boolean;
+  /** The row's own bytes: its quant when it stands for one; Discover, the repo's weights. */
+  sizeBytes?: number | null;
+  hubParams?: string | null;
+}
+
+/** A favorited quant sizes only itself: once deleted, it reads unknown, not a sibling's size. */
+export function rowOwnBytes(
+  favoriteQuant: string | undefined,
+  favoriteBytes: number | null,
+  quantBytes: number | null,
+  repoBytes: number | null | undefined,
+): number | null {
+  if (favoriteQuant) {
+    return favoriteBytes;
+  }
+  return quantBytes ?? repoBytes ?? null;
+}
+
+/** Finished quants on disk, without mmproj files: the local listing leaves those out. */
+export function quantsOnDiskBytes(
+  quants: readonly { size_bytes: number }[],
+): number | null {
+  return quants.length > 0
+    ? quants.reduce((sum, quant) => sum + quant.size_bytes, 0)
+    : null;
+}
+
+export function rowSizeMeta(row: RowSizeInput): {
+  params: string | null;
+  size: string | null;
+} {
+  if (row.kind === "external") {
+    return { params: null, size: null };
+  }
+  const params =
+    row.kind === "hub"
+      ? (row.hubParams ?? null)
+      : // A folder model's baseModel is its store ("LM Studio"), so the id is the fallback.
+        ((row.baseModel ? extractParamLabel(row.baseModel) : null) ??
+        extractParamLabel(row.id));
+  // A partial download's bytes are what arrived, not the model.
+  // A GGUF repo holds several quants; its size shows once one is picked.
+  const bytes =
+    row.partial || (row.kind === "hub" && row.format === "gguf")
+      ? null
+      : row.sizeBytes;
+  const size =
+    bytes != null && Number.isFinite(bytes) && bytes > 0
+      ? formatBytes(bytes)
+      : null;
+  return { params, size };
 }

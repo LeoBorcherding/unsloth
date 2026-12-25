@@ -57,6 +57,7 @@ export interface BuildInput {
   /** The turn asks for the user's line: no post-history instructions, no character nudge at the end. */
   forUser?: boolean;
   options?: CharacterPromptOptions;
+  model?: string;
 }
 
 export type PromptSource =
@@ -232,6 +233,12 @@ function characterSection(character: PromptCharacter, expand: (value: string) =>
 const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 const isHiddenTurn = (meta: RoleplayMessageMeta | null | undefined) => meta?.kind === "opening" || meta?.kind === "turn";
+
+export function systemText(sections: readonly PromptSection[]): string {
+  return sections
+    .map((section, index) => (index === 0 ? section.text : `## ${section.label}\n${section.text}`))
+    .join("\n\n");
+}
 
 type Expand = (value: string, options?: { char?: string; original?: string; turn?: boolean }) => string;
 
@@ -432,6 +439,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
       group: names,
       original: options.original,
       random: seededRandom(`${seed}\u0001${options.turn ? history.length : "system"}\u0001${value}`),
+      model: input.model,
     });
 
   const assistant = !group && Boolean(speaker.assistant);
@@ -441,9 +449,7 @@ export function buildCharacterPrompt(input: BuildInput): BuiltPrompt {
     cast, speaker, group, persona: input.persona, personaName, user, steadyChar, scene: input.scene, lore, expand,
     examples: options.examples ?? "always",
   });
-  const system = sections
-    .map((section, index) => (index === 0 ? section.text : `## ${section.label}\n${section.text}`))
-    .join("\n\n");
+  const system = systemText(sections);
 
   // An unanswered hidden turn (no greeting) would put two user turns in a row, which strict templates reject.
   const sent = history.map((entry, index) => !isHiddenTurn(entry.meta) || history[index + 1]?.role !== "user");

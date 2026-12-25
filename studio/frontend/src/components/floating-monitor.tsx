@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import {
   FLOATING_PANEL_POSITION_KEYS,
   type PanelResizeOptions,
@@ -75,6 +76,7 @@ import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { Cancel01Icon, DragDropVerticalIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ChipIcon } from "@/lib/hugeicons-derived";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 
 function clampPercent(value: number): number {
   return Math.max(0, Math.min(100, value));
@@ -108,6 +110,7 @@ function MonitorSection({
 // A busy GPU is the normal case: only heat warns.
 function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   return (
     <>
       {row.loadPct !== null && (
@@ -123,7 +126,7 @@ function TelemetryRows({ row }: { row: GpuTelemetryRow }) {
         <MeterRow
           label={t("settings.resources.liveMonitor.temperature")}
           hint={t("settings.resources.liveMonitor.temperatureHint")}
-          readout={formatTemperature(row.temperatureC)}
+          readout={formatTemperature(row.temperatureC, temperatureUnit)}
           percent={row.temperatureC}
           level={temperatureLevel(row.temperatureC)}
           compact={true}
@@ -153,6 +156,7 @@ const TELEMETRY_LINE_TEXT = {
 
 function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
   const t = useT();
+  const temperatureUnit = useTemperatureUnit();
   const parts = [
     row.loadPct !== null && {
       key: "load",
@@ -162,7 +166,7 @@ function TelemetryLine({ row }: { row: GpuTelemetryRow }) {
     row.temperatureC !== null && {
       key: "temperature",
       title: t("settings.resources.liveMonitor.temperature"),
-      text: formatTemperature(row.temperatureC),
+      text: formatTemperature(row.temperatureC, temperatureUnit),
       className: TELEMETRY_LINE_TEXT[temperatureLevel(row.temperatureC)],
     },
     row.powerDrawW !== null && {
@@ -674,9 +678,11 @@ function FloatingMonitorPanel({
         }
       >
         {(wantsModels || npuActive(npuStatus)) && !suppressed && (
-          <Suspense fallback={null}>
-            <MonitorLoadedModels onEntries={setLoadedModels} />
-          </Suspense>
+          <LazyImportBoundary fallback={null}>
+            <Suspense fallback={null}>
+              <MonitorLoadedModels onEntries={setLoadedModels} />
+            </Suspense>
+          </LazyImportBoundary>
         )}
         {RESIZE_HANDLES.map(({ edge, edges, className }) => (
           <div

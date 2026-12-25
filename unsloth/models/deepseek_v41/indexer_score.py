@@ -28,6 +28,7 @@ from typing import Optional, Tuple
 import torch
 import torch.nn.functional as F
 
+from ...fake_tensors import dispatch_modes_active
 from ...rocm_build import is_rocm_torch
 
 __all__ = [
@@ -50,10 +51,9 @@ def _tracing():
     """True under torch.compile or any trace (dispatch mode active): Triton launches and host branches go unseen."""
     if torch.compiler.is_compiling() or _jit_tracing():
         return True
-    return _dispatch_stack_len() > 0 or _pre_dispatch_stack_len() > 0
+    return dispatch_modes_active() > 0 or _pre_dispatch_stack_len() > 0
 
 
-_dispatch_stack_len = getattr(torch._C, "_len_torch_dispatch_stack", lambda: 0)
 _jit_tracing = getattr(torch._C, "_is_tracing", lambda: False)
 try:
     from torch._ops import _len_torch_dispatch_stack_pre_dispatch as _pre_dispatch_stack_len
@@ -511,7 +511,9 @@ def _lowest_index_topk(
     if k >= score.shape[-1]:
         return score.topk(k, dim = -1, sorted = False).indices.sort(dim = -1).values
     # The key holds fp32 bits: wider dtypes would round, so they take the checked path.
-    if score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
+    # ROCm's int64 top-k returns indices past the row's end (torch 2.11 + ROCm 7.13 on gfx1151; float is right).
+    int64_topk_ok = not (score.is_cuda and is_rocm_torch(torch))
+    if int64_topk_ok and score.numel() <= _UNIQUE_KEY_MAX and score.dtype in _KEY_DTYPES:
         return _unique_key_topk(score, k)
     return _checked_topk(score, k, lens)
 
@@ -587,17 +589,22 @@ def _select_rows(
     fused,
     ranges,
     topk_fn = _sorted_topk,
+    first_row = 0,
 ):
     """Score, candidate mask and sorted top-k per query-row chunk; rows are independent, so the result does not
-    depend on the chunking. Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
+    depend on the chunking. ``first_row``: the position of q's first row in the sequence (a context parallel shard).
+    Returns (int32 indices [b, s, topk], candidate keep mask or None)."""
     seqlen, n_comp = q.shape[1], index_k.shape[1]
-    compress_lens = (torch.arange(1, seqlen + 1, device = q.device) // ratio).unsqueeze(-1)
+    rows = torch.arange(first_row + 1, first_row + seqlen + 1, device = q.device)
+    compress_lens = (rows // ratio).unsqueeze(-1)
     visible = torch.arange(n_comp, device = q.device)
     out, picked = [], []
     for start, end in ranges:
         lens = compress_lens[start:end]
         if fused:
-            score = indexer_score(q[:, start:end], index_k, weights[:, start:end], ratio, start)
+            score = indexer_score(
+                q[:, start:end], index_k, weights[:, start:end], ratio, first_row + start
+            )
         else:
             score = torch.einsum("bshd,btd->bsht", q[:, start:end].float(), index_k)
             score = (score.relu() * weights[:, start:end].unsqueeze(-1)).sum(dim = 2)  # [b, c, t]

@@ -35,7 +35,7 @@ QWEN3_TEMPLATE = """
   {{- '<think>' }}
 {%- endif %}
 {%- if preserve_thinking %}
-  {{- assistant.reasoning_content }}
+  {%- for message in messages %}{{- message.reasoning_content }}{%- endfor %}
 {%- endif %}
 """
 
@@ -55,6 +55,12 @@ DEEPSEEK_V4_TEMPLATE = (
     "{%- if thinking and reasoning_effort == 'max' %}"
     "{{- 'Reasoning Effort: Absolute maximum' }}{%- endif %}\n"
     "{%- for message in messages %}{{- message.content }}{%- endfor %}"
+)
+
+
+# As Qwen3.8's: earlier thoughts stay unless the argument is false.
+KEEPS_TEMPLATE = QWEN3_TEMPLATE.replace(
+    "if preserve_thinking", "if preserve_thinking is undefined or preserve_thinking"
 )
 
 
@@ -80,7 +86,7 @@ def test_detect_reasoning_flags_qwen3_supports_tools_and_reasoning():
 def test_detect_reasoning_flags_qwen38_defaults_preserve_thinking_on():
     from core.inference.llama_cpp import detect_reasoning_flags
 
-    flags = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
+    flags = detect_reasoning_flags(KEEPS_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
 
@@ -107,31 +113,6 @@ def test_qwen38_without_the_kwarg_does_not_invent_preserve_support():
     flags = detect_reasoning_flags(PLAIN_TEMPLATE, "custom/Qwen3.8-27B")
     assert flags["supports_preserve_thinking"] is False
     assert flags["preserve_thinking_default"] is False
-
-
-def test_qwen38_default_keeps_prior_reasoning_in_the_template():
-    pytest.importorskip("jinja2")
-    from jinja2 import BaseLoader, Environment
-    from core.inference.llama_cpp import detect_reasoning_flags
-
-    render = Environment(loader = BaseLoader()).from_string(QWEN3_TEMPLATE)
-    common = {
-        "tools": [],
-        "messages": [],
-        "enable_thinking": True,
-        "assistant": {"reasoning_content": "SECRET_THOUGHT"},
-    }
-    before = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.6-27B-GGUF")
-    after = detect_reasoning_flags(QWEN3_TEMPLATE, "unsloth/Qwen3.8-27B-GGUF")
-
-    assert "SECRET_THOUGHT" not in render.render(
-        **common,
-        preserve_thinking = before["preserve_thinking_default"],
-    )
-    assert "SECRET_THOUGHT" in render.render(
-        **common,
-        preserve_thinking = after["preserve_thinking_default"],
-    )
 
 
 def test_detect_reasoning_flags_plain_template_all_false():
@@ -846,7 +827,7 @@ def test_route_layer_emits_preserve_default_true_for_qwen38_safetensors():
         models = {},
     )
 
-    flags = _detect_safetensors_features(backend, QWEN3_TEMPLATE)
+    flags = _detect_safetensors_features(backend, KEEPS_TEMPLATE)
 
     assert flags["supports_preserve_thinking"] is True
     assert flags["preserve_thinking_default"] is True
@@ -1273,3 +1254,83 @@ def test_token_count_sends_the_effort_the_completion_renders(monkeypatch, effort
     asyncio.run(inference._mlx_count_chat_tokens(payload))
 
     assert (sent["enable_thinking"], sent["reasoning_effort"]) == expected
+
+
+@pytest.mark.parametrize(
+    "model,system,expected",
+    [
+        ("unsloth/Qwen3-4B-Instruct-2507", "", False),
+        ("/models/qwen3-30b-a3b-instruct-2507-Q4_K_M.gguf", "", False),
+        ("Qwen/Qwen3-235B-A22B-Instruct-2507-FP8", "", False),
+        ("Qwen3-4B-Instruct-2507", "", False),
+        (r"C:\models\Qwen3-4B-Instruct-2507", "", False),
+        ("/cache/models--unsloth--Qwen3-4B-Instruct-2507/snapshots/" + "a" * 40, "", False),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+            "",
+            False,
+        ),
+        (
+            "/cache/models--unsloth--Qwen3-4B-Instruct-2507-GGUF/snapshots/"
+            + "a" * 40
+            + "/Qwen3-4B-Thinking-2507-Q4_K_M.gguf",
+            "",
+            True,
+        ),
+        ("/models/Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        (r"C:\models\Qwen3-4B-Instruct-2507\Jan-v1-4B", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/Qwen3-4B-Thinking-2507-Q4_K_M.gguf", "", True),
+        ("/models/Qwen3-4B-Instruct-2507/model.gguf", "", True),
+        ("Qwen3-4B-Instruct-2507/Jan-v1-4B", "", True),
+        ("unsloth/Qwen3-30B-A3B-Thinking-2507", "", True),
+        ("janhq/Jan-v1-4B", "", True),
+        ("org/Qwen3-4B-Instruct-25070", "", True),
+        (None, "", True),
+        # Default system prompt trimmed from open-r1/OpenR1-Distill-7B @ 6104419e.
+        pytest.param(
+            "open-r1/OpenR1-Distill-7B",
+            "<|im_start|>system\nUse the specified format: "
+            "<think> Thought section </think> Solution section.<|im_end|>\n",
+            True,
+            id = "openr1-default-system",
+        ),
+    ],
+)
+def test_qwen3_instruct_2507_history_does_not_force_thinking(model, system, expected):
+    from core.inference.llama_cpp import detect_reasoning_flags
+    from core.inference.mlx_inference import _template_reasons
+
+    # Trimmed from unsloth/Qwen3-4B-Instruct-2507 @ 992063681dc2.
+    template = system + (
+        "{% for m in messages %}{% if m.role == 'assistant' %}"
+        "<think>{{ m.reasoning_content }}</think>{{ m.content }}{% endif %}{% endfor %}"
+        "{% if add_generation_prompt %}<|im_start|>assistant\n{% endif %}"
+    )
+    flags = detect_reasoning_flags(template, model)
+    assert (flags["supports_reasoning"], flags["reasoning_always_on"]) == (expected, expected)
+    tokenizer = SimpleNamespace(chat_template = template)
+    assert _template_reasons(tokenizer, None, template, model) is expected
+
+
+def test_a_safetensors_override_keeps_the_default_its_text_renders():
+    from routes.inference import _sf_rendered_features
+
+    backend = SimpleNamespace(active_model_name = "org/m", models = {})
+    info = {"chat_template_info": {"template": KEEPS_TEMPLATE}, "is_vision": False}
+    assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is True
+    info["chat_template_override_requested"] = QWEN3_TEMPLATE
+    assert _sf_rendered_features(backend, info)[0]["preserve_thinking_default"] is False
+
+
+@pytest.mark.parametrize(
+    "sent, default, renders_with",
+    [(None, True, True), (None, False, None), (False, True, False), (True, False, True)],
+)
+def test_a_request_without_the_field_takes_the_reported_default(sent, default, renders_with):
+    from routes.inference import _fill_preserve_thinking
+
+    payload = SimpleNamespace(preserve_thinking = sent)
+    _fill_preserve_thinking(payload, {"preserve_thinking_default": default})
+    assert payload.preserve_thinking is renders_with

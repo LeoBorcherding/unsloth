@@ -29,9 +29,14 @@ import {
   providerHubOrgs,
   providerSearchTerms,
 } from "../lib/provider-search";
-import { fetchWithTimeout } from "../lib/network";
+import { fetchWithTimeout, getHubPhase } from "../lib/network";
 import { LruMap } from "../lib/lru-map";
-import { modelSearchText, parseOwnerSearchQuery } from "../lib/search-text";
+import { fingerprintToken } from "../lib/token-fingerprint";
+import {
+  modelSearchText,
+  normalizeForSearch,
+  parseOwnerSearchQuery,
+} from "../lib/search-text";
 import {
   type UnslothSupport,
   type UnslothSupportStatus,
@@ -158,13 +163,17 @@ function makeHfFetch(signal?: AbortSignal): typeof fetch {
     );
 }
 
-// `firstPageLimit` caps only the first request; an SDK `limit` would end the listing instead.
-function makeSortFetch(
+/**
+ * Fetch for one Hub listing, models or datasets. Asks first for the rows a batch can read, not the
+ * SDK's 500, then pages at the SDK's size; an SDK `limit` would end the listing instead.
+ */
+export function makeSortFetch(
   sortBy: HfSortKey | undefined,
   direction: HfSortDirection,
   signal?: AbortSignal,
   parameterFilter = "",
-  firstPageLimit?: number,
+  firstPageLimit = MAX_RAW_ITEMS_PER_BATCH + 1, // mergeTaskIterators reads one row ahead
+  send = fetchWithTimeout,
 ): typeof fetch {
   let pageLimit: string | null = null;
   return (input, init) => {
@@ -177,16 +186,14 @@ function makeSortFetch(
     const url = new URL(rawUrl);
     if (parameterFilter)
       url.searchParams.set("num_parameters", parameterFilter);
-    if (firstPageLimit) {
-      if (!url.searchParams.has("cursor")) {
-        pageLimit = url.searchParams.get("limit");
-        if (!pageLimit || Number(pageLimit) > firstPageLimit) {
-          url.searchParams.set("limit", String(firstPageLimit));
-        }
-      } else if (pageLimit) {
-        // The Hub's next link repeats the first page's limit.
-        url.searchParams.set("limit", pageLimit);
+    if (!url.searchParams.has("cursor")) {
+      pageLimit = url.searchParams.get("limit");
+      if (!pageLimit || Number(pageLimit) > firstPageLimit) {
+        url.searchParams.set("limit", String(firstPageLimit));
       }
+    } else if (pageLimit) {
+      // The Hub's next link repeats the first page's limit.
+      url.searchParams.set("limit", pageLimit);
     }
 
     if (sortBy && !url.searchParams.has("sort")) {
@@ -199,8 +206,8 @@ function makeSortFetch(
       effectiveSort && DESC_ONLY_SORTS.has(effectiveSort) ? "desc" : direction;
     url.searchParams.set("direction", effectiveDir === "asc" ? "1" : "-1");
 
-    return fetchWithTimeout(
-      withGgufExpand(url),
+    return send(
+      url,
       signal ? { ...init, signal } : init,
       HF_SEARCH_TIMEOUT_MS,
     );
@@ -390,25 +397,67 @@ async function* mergedModelIterator(
     query.trim() && POPULARITY_SORTS.has(sortBy) ? UNSLOTH_QUERY_PREFETCH : UNSLOTH_PREFETCH;
   // Unfiltered phase 1 reads at most `limit` rows; avoids the Hub's default 500 (megabytes).
   // Slots go to rows the list shows: the org's top hits are often GGUFs a training search hides.
-  const unslothRows = filterPriority || parameterFilter || keepUnslothRow ? {} : { limit };
-  const unslothIter = mergeTaskIterators(
-    tasks,
-    (task, taskSignal) =>
-      listModels({
-        hubUrl: getHfEndpoint(),
-        search: { query, owner: "unsloth", ...(task ? { task } : {}) },
-        fetch: makeSortFetch(
-          sortBy,
-          direction,
-          taskSignal,
-          parameterFilter,
-          keepUnslothRow ? UNSLOTH_FILTER_REJECT_LIMIT : undefined,
+  const unslothListing = (sort: HfSortKey, rows?: number, tags?: string[]) =>
+    prefetchListing(
+      (listingSignal) =>
+        mergeTaskIterators(
+          tasks,
+          (task, taskSignal) =>
+            listModels({
+              hubUrl: getHfEndpoint(),
+              search: {
+                query,
+                owner: "unsloth",
+                ...(tags ? { tags } : {}),
+                ...(task ? { task } : {}),
+              },
+              fetch: makeSortFetch(
+                sort,
+                direction,
+                taskSignal,
+                parameterFilter,
+                keepUnslothRow ? UNSLOTH_FILTER_REJECT_LIMIT : undefined,
+              ),
+              ...(rows ? { limit: rows } : {}),
+              ...common,
+            }) as AsyncGenerator<unknown>,
+          listingSignal,
         ),
-        ...unslothRows,
-        ...common,
-      }) as AsyncGenerator<unknown>,
-    signal,
+      signal,
+    );
+  const lanes: [AsyncGenerator<unknown>, number, () => void][] = [];
+  if (query.trim() && !keepUnslothRow) {
+    // Old releases all trend at zero, and "gemma 2" also finds gemma-4-26B: family names first.
+    const ggufs = unslothListing(
+      sortBy === "fresh" || sortBy === "trendingScore" ? "downloads" : sortBy,
+      UNSLOTH_PREFETCH,
+      ["gguf"],
+    );
+    const family = normalizeForSearch(query);
+    const named = (model: unknown) =>
+      normalizeForSearch((model as { name?: string }).name ?? "").includes(family)
+        ? 0
+        : 1;
+    const ranked = async function* () {
+      const pool: unknown[] = [];
+      for await (const model of ggufs.read()) pool.push(model);
+      yield* pool.sort((a, b) => named(a) - named(b));
+    };
+    const supplemental = async function* () {
+      // Both the ranking request and its per-model metadata are optional.
+      try {
+        yield* filterPriority ? filterPriority(ranked()) : ranked();
+      } catch {
+        signal?.throwIfAborted();
+      }
+    };
+    lanes.push([supplemental(), UNSLOTH_QUERY_PREFETCH, ggufs.cancel]);
+  }
+  const head = unslothListing(
+    sortBy,
+    filterPriority || parameterFilter || keepUnslothRow ? undefined : limit,
   );
+  lanes.push([filterPriority ? filterPriority(head.read()) : head.read(), limit, head.cancel]);
   const general = prefetchListing(
     (generalSignal) =>
       mergeTaskIterators(
@@ -417,13 +466,7 @@ async function* mergedModelIterator(
           listModels({
             hubUrl: getHfEndpoint(),
             search: { query, ...(task ? { task } : {}) },
-            fetch: makeSortFetch(
-              sortBy,
-              direction,
-              taskSignal,
-              parameterFilter,
-              MAX_RAW_ITEMS_PER_BATCH,
-            ),
+            fetch: makeSortFetch(sortBy, direction, taskSignal, parameterFilter),
             ...common,
           }) as AsyncGenerator<unknown>,
         generalSignal,
@@ -433,33 +476,34 @@ async function* mergedModelIterator(
 
   // Phase 1: unsloth models first
   const seen = new Set<string>();
-  let count = 0;
-  let rejected = 0;
   let phase1Done = false;
   try {
-    for await (const model of filterPriority
-      ? filterPriority(unslothIter)
-      : unslothIter) {
-      if (model === null) {
-        yield null;
-        if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
-        continue;
+    for (const [lane, cap] of lanes) {
+      let count = 0;
+      let rejected = 0;
+      for await (const model of lane) {
+        if (model === null) {
+          yield null;
+          if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
+          continue;
+        }
+        if (keepUnslothRow && !keepUnslothRow(model)) {
+          if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
+          continue;
+        }
+        const m = model as { name?: string };
+        if (m.name) {
+          if (seen.has(m.name)) continue;
+          seen.add(m.name);
+          primeFromListing(m.name, accessToken, model);
+        }
+        yield model;
+        if (++count >= cap) break;
       }
-      if (keepUnslothRow && !keepUnslothRow(model)) {
-        if (++rejected >= UNSLOTH_FILTER_REJECT_LIMIT) break;
-        continue;
-      }
-      const m = model as { name?: string };
-      if (m.name) {
-        seen.add(m.name);
-        primeFromListing(m.name, accessToken, model);
-      }
-      yield model;
-      count++;
-      if (count >= limit) break;
     }
     phase1Done = true;
   } finally {
+    for (const [, , cancel] of lanes) cancel();
     // A failed Unsloth listing or a consumer that stops here never reads the general one.
     if (!phase1Done) general.cancel();
   }
@@ -757,6 +801,32 @@ async function* providerUnslothFirstIterator(
   }
 }
 
+const RECENT_PAGE_TTL_MS = 5 * 60 * 1000;
+const recentPages = new LruMap<string, { at: number; body: string; link: string | null }>(4);
+
+/** Reuses a listing's first page per URL and token, but never while the Hub is unavailable: only its answer ends that. */
+function reuseRecentPage(accessToken?: string): typeof fetchWithTimeout {
+  return async (input, init, timeoutMs) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (new URL(url).searchParams.has("cursor")) return fetchWithTimeout(input, init, timeoutMs);
+    const key = `${fingerprintToken(accessToken)} ${url}`;
+    let page = recentPages.get(key);
+    if (
+      !page ||
+      Date.now() - page.at >= RECENT_PAGE_TTL_MS ||
+      getHubPhase() !== "available"
+    ) {
+      const response = await fetchWithTimeout(input, init, timeoutMs);
+      if (!response.ok) return response;
+      page = { at: Date.now(), body: await response.text(), link: response.headers.get("Link") };
+      recentPages.set(key, page);
+    }
+    return new Response(page.body, {
+      headers: { "content-type": "application/json", ...(page.link ? { Link: page.link } : {}) },
+    });
+  };
+}
+
 const FRESH_POOL = 100;
 
 /** Ranks the newest and most trending together, then the rest by date. */
@@ -779,6 +849,7 @@ async function* freshChannelIterator(
           task,
           // Replaces any caller limit: the newest listing is read past its pool.
           limit,
+          reuseRecent: true,
         }),
       opts.signal,
     );
@@ -822,6 +893,7 @@ function createChannelIterator(
     parameterFilter?: string;
     task?: PipelineType;
     limit?: number;
+    reuseRecent?: boolean;
   },
 ): AsyncGenerator<unknown> {
   if (opts.sortBy === "fresh") {
@@ -844,7 +916,8 @@ function createChannelIterator(
       opts.sortDirection,
       opts.signal,
       opts.parameterFilter,
-      opts.limit ? undefined : MAX_RAW_ITEMS_PER_BATCH,
+      undefined,
+      opts.reuseRecent ? reuseRecentPage(opts.accessToken) : undefined,
     ),
     sort: hubListingSort(opts.sortBy),
     ...(opts.limit ? { limit: opts.limit } : {}),
@@ -888,6 +961,8 @@ async function* channelUnslothFirstIterator(
       opts.sortDirection,
       opts.signal,
       opts.parameterFilter,
+      // The loop below never reads further.
+      UNSLOTH_CHANNEL_PREFETCH + UNSLOTH_FILTER_REJECT_LIMIT,
     ),
     sort: hubListingSort(opts.sortBy),
     ...creds,
@@ -1247,13 +1322,7 @@ export function useHubModelSearch(
           hubUrl: getHfEndpoint(),
           search: { query: searchQuery, owner: "unsloth" },
           additionalFields: ALL_FIELDS,
-          fetch: makeSortFetch(
-            sortBy,
-            sortDirection,
-            signal,
-            filterRange,
-            MAX_RAW_ITEMS_PER_BATCH,
-          ),
+          fetch: makeSortFetch(sortBy, sortDirection, signal, filterRange),
           sort: hubListingSort(sortBy),
           ...(accessToken ? { credentials: { accessToken } } : {}),
         }) as AsyncGenerator<unknown>;
@@ -1368,7 +1437,11 @@ export function useHubModelSearch(
       const fetchJson = (path: string) => {
         let request = metadata.get(path);
         if (!request) {
-          request = requestJson(path);
+          request = requestJson(path).catch((error) => {
+            // An optional ranking lookup must not poison an ordinary listing.
+            metadata.delete(path);
+            throw error;
+          });
           metadata.set(path, request);
         }
         return request;
@@ -1415,6 +1488,11 @@ export function useHubModelSearch(
   );
 
   const search = useHubPaginatedSearch(createIter, mapModel, { enabled });
+  const { retry: restart } = search;
+  const retry = useCallback(() => {
+    recentPages.clear();
+    restart();
+  }, [restart]);
 
   // Stable-append contract: keep the sorted prefix and append only new pages, else late rows jump
   // and bump the viewport. Re-sort only when the listing resets.
@@ -1502,5 +1580,5 @@ export function useHubModelSearch(
     });
   }, [cacheNeedsUpdate, nextCache, stableCache]);
 
-  return { ...search, results };
+  return { ...search, results, retry };
 }

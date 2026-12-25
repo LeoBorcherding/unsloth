@@ -276,6 +276,9 @@ def _icon_uris(card: dict) -> list[str]:
 
 
 def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
+    # LZMA/BZIP2 decoders allocate what the member asks for, before any limit applies.
+    if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+        raise CardError("The CHARX archive must use stored or deflated entries.")
     # Streamed to the declared size: ZipFile.read inflates the whole member before it checks that size.
     with archive.open(info) as member:
         return member.read(info.file_size)
@@ -373,7 +376,13 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         if isinstance(starters, list)
         else [],
     }
-    for key, low, high in (("temperature", 0, 2), ("topP", 0, 1)):
+    for key, low, high in (
+        ("temperature", 0, 2),
+        ("topP", 0, 1),
+        ("minP", 0, 1),
+        ("repetitionPenalty", 1, 2),
+        ("presencePenalty", 0, 2),
+    ):
         number = value.get(key)
         if (
             isinstance(number, (int, float))
@@ -383,6 +392,9 @@ def assistant_config(extensions: Any) -> Optional[dict]:
             and math.isfinite(number)
         ):
             out[key] = float(number)
+    top_k = value.get("topK")
+    if isinstance(top_k, int) and not isinstance(top_k, bool) and -1 <= top_k <= 100:
+        out["topK"] = top_k
     count = value.get("contextMessages")
     if (
         isinstance(count, int)
@@ -390,9 +402,14 @@ def assistant_config(extensions: Any) -> Optional[dict]:
         and 1 <= count <= MAX_CONTEXT_MESSAGES
     ):
         out["contextMessages"] = count
-    for key in ("webSearch", "codeTools", "mcpTools", "thinking"):
+    for key in ("webSearch", "webFetch", "deepResearch", "codeTools", "mcpTools", "thinking"):
         if isinstance(value.get(key), bool):
             out[key] = value[key]
+    servers = value.get("mcpServers")
+    if isinstance(servers, list):
+        out["mcpServers"] = [s.strip()[:256] for s in servers if isinstance(s, str) and s.strip()][
+            :64
+        ]
     if value.get("thinkingEffort") in REASONING_EFFORTS:
         out["thinkingEffort"] = value["thinkingEffort"]
     for key, limit in (

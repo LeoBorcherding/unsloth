@@ -36,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, replace as dataclasses_replace
 
 from pathlib import Path, PurePath
@@ -73,8 +73,12 @@ def cuda_version_for_driver(driver_version: str) -> tuple[int, int] | None:
 
 
 from backend.utils.prebuilt.llama_backend import (  # noqa: E402
+    BACKEND_CACHE_DIR_NAME,
     INSTALL_KIND_BACKENDS,
+    PARKABLE_BACKENDS,
     REQUESTABLE_BACKENDS,
+    backend_cache_root,
+    backend_cache_slot,
     backend_for_install_kind,
     environment_backend_override,
     install_kinds_for_backend,
@@ -125,10 +129,10 @@ WINDOWS_ROCM_FAMILY_GFX_LABELS = frozenset({"gfx103x", "gfx110x", "gfx120x"})
 # Vulkan beats HIP on these APUs; an allowlist because CDNA ships no Vulkan ICD.
 # gfx1152 / gfx1153 (Krackan Point): no ROCm bundle; a gfx1150 one under HSA_OVERRIDE gave wrong output.
 VULKAN_PREFERRED_GFX_TARGETS = frozenset({"gfx1150", "gfx1151", "gfx1152", "gfx1153"})
+# Linux only: the r14.2 HIP bundle beats Vulkan on Strix Halo (pp8k +24%); gfx1150 / 1152 / 1153 unmeasured.
+LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS = frozenset({"gfx1151"})
 
-# Linux discrete RDNA 4: Vulkan (RADV) decodes faster than ROCm on a 32 GB R9700. The VRAM floor
-# exists because 16 GB cards spill MoE experts to RAM, where ROCm won and the MoE expert cache is
-# CUDA / ROCm only. Windows unmeasured. UNSLOTH_RDNA4_VULKAN=0 keeps ROCm, =1 skips the floor.
+# 24 GB+ RDNA 4: one card on ROCm (r14.2 R9700: decode +13%, 8K +12%, MoE cache); several cards on Vulkan, unmeasured.
 LINUX_VULKAN_PREFERRED_DGPU_GFX_TARGETS = frozenset({"gfx1200", "gfx1201"})
 RDNA4_VULKAN_MIN_VRAM_BYTES = 24 * 1024**3
 _KFD_TOPOLOGY_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
@@ -180,6 +184,35 @@ CONCRETE_BACKENDS = tuple(backend for backend in REQUESTABLE_BACKENDS if backend
 # RunAsInvoker does NOT stop amd-smi's runtime elevation; the real guard is _amd_smi_allowed().
 if platform.system() == "Windows":
     os.environ.setdefault("__COMPAT_LAYER", "RunAsInvoker")
+
+
+def _hip_sdk_hipinfo() -> str | None:
+    """hipinfo.exe outside this Python install: AMD torch wheels ship an unsigned copy Smart App Control blocks."""
+    _own = [
+        os.path.normcase(os.path.abspath(d)) + os.sep
+        for d in (sys.prefix, os.path.dirname(sys.executable or ""))
+        if d
+    ]
+
+    def _sdk(path: str) -> bool:
+        return not os.path.normcase(os.path.abspath(path)).startswith(tuple(_own))
+
+    found = shutil.which("hipinfo")
+    if found and _sdk(found):
+        return found
+    if found:
+        for entry in os.environ.get("PATH", "").split(os.pathsep):
+            entry = entry.strip().strip('"')
+            found = shutil.which("hipinfo", path = entry) if entry else None
+            if found and _sdk(found):
+                return found
+    for _env in ("HIP_PATH", "ROCM_PATH"):
+        _root = os.environ.get(_env)
+        if _root:
+            _candidate = os.path.join(_root, "bin", "hipinfo.exe")
+            if os.path.isfile(_candidate) and _sdk(_candidate):
+                return _candidate
+    return None
 
 
 def _amd_smi_allowed() -> bool:
@@ -270,6 +303,7 @@ DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES = env_int(
     5,
     minimum = 1,
 )
+MAX_FAILED_BUNDLE_DOWNLOADS = 3
 SERVER_PORT_BIND_ATTEMPTS = 3
 SERVER_BIND_RETRY_WINDOW_SECONDS = 5.0
 TTY_PROGRESS_START_DELAY_SECONDS = 0.5
@@ -482,6 +516,10 @@ class ExistingInstallSatisfied(RuntimeError):
         super().__init__(f"existing install already matches candidate {choice.name}")
         self.choice = choice
         self.used_fallback = used_fallback
+
+
+class BundleDownloadFailed(PrebuiltFallback):
+    count = 1
 
 
 class BackendUnavailable(PrebuiltFallback):
@@ -871,8 +909,31 @@ def fetch_json(url: str) -> Any:
     return _memoized_fetch(("json", url), lambda: _core.fetch_json(_OPS, url))
 
 
-def download_file(url: str, destination: Path) -> None:
-    _core.download_file(_OPS, url, destination)
+def download_file(url: str, destination: Path) -> bool:
+    return _core.download_file(_OPS, url, destination)
+
+
+# Set by install_prebuilt, only while it holds the install lock.
+_DOWNLOAD_CACHE: _core.DownloadCache | None = None
+
+
+@contextmanager
+def resumable_downloads(install_dir: Path) -> Iterator[_core.DownloadCache]:
+    global _DOWNLOAD_CACHE
+    cache = _core.DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log)
+    _DOWNLOAD_CACHE = cache
+    try:
+        yield cache
+    finally:
+        _DOWNLOAD_CACHE = None
+        cache.close()
+
+
+def archive_download_path(name: str, expected_sha256: str | None, work_dir: Path) -> Path:
+    """Beside the install, so a killed run resumes; in the per-run *work_dir* where that cannot be."""
+    if _DOWNLOAD_CACHE is None:
+        return work_dir / name
+    return _DOWNLOAD_CACHE.destination(name, expected_sha256, work_dir)
 
 
 def download_file_verified(
@@ -1830,10 +1891,15 @@ def load_approved_release_checksums(
 def iter_published_release_bundles(
     repo: str, published_release_tag: str = ""
 ) -> Iterable[PublishedReleaseBundle]:
+    # Sorted here: GitHub does not list releases of one base build by date.
     releases = (
         [github_release(repo, published_release_tag)]
         if published_release_tag
-        else github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES)
+        else sorted(
+            github_releases(repo, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES),
+            key = release_time_sort_key,
+            reverse = True,
+        )
     )
     for release in releases:
         if not published_release_tag and (release.get("draft") or release.get("prerelease")):
@@ -1944,6 +2010,21 @@ def _tegra_blocks_arm64_cuda(host: HostInfo) -> bool:
     )
 
 
+# The arm64 CUDA bundle is built on Ubuntu 24.04; the manifest does not say so.
+_ARM64_CUDA_MIN_GLIBC = (2, 38)
+
+
+def _glibc_below_arm64_cuda() -> str | None:
+    """This system's C library version when it is too old for the arm64 CUDA bundle."""
+    try:
+        # platform.libc_ver() names the version Python was built for, not the running one.
+        version = os.confstr("CS_GNU_LIBC_VERSION").split()[1]
+        old = tuple(int(part) for part in version.split(".")[:2]) < _ARM64_CUDA_MIN_GLIBC
+    except (AttributeError, IndexError, OSError, ValueError):
+        return None
+    return version if old else None
+
+
 def linux_cuda_choice_from_release(
     host: HostInfo,
     release: PublishedReleaseBundle,
@@ -1959,6 +2040,8 @@ def linux_cuda_choice_from_release(
                 f"{host.driver_cuda_version[0]}.{host.driver_cuda_version[1]}: the arm64 CUDA "
                 "bundle targets server ARM64, building from source instead"
             )
+        return None
+    if host.is_arm64 and _glibc_below_arm64_cuda():
         return None
     selection_preamble = list(selection_preamble)
     # An explicit host_sms is the widened try, whose miss falls back rather than warns.
@@ -2224,20 +2307,6 @@ def linux_cuda_choice_from_release(
             f"{attempt.name} runtime_line={attempt.runtime_line} coverage_class={attempt.coverage_class}"
         ]
     return LinuxCudaSelection(attempts = attempts, selection_log = selection_log)
-
-
-def latest_published_linux_cuda_tag(host: HostInfo, published_repo: str) -> str | None:
-    for release in iter_published_release_bundles(published_repo):
-        if linux_cuda_choice_from_release(host, release):
-            return release.upstream_tag
-    return None
-
-
-def iter_upstream_releases() -> Iterable[dict[str, Any]]:
-    for release in github_releases(UPSTREAM_REPO, max_pages = DEFAULT_GITHUB_RELEASE_SCAN_MAX_PAGES):
-        if release.get("draft") or release.get("prerelease"):
-            continue
-        yield release
 
 
 def pinned_published_release_bundle(
@@ -2805,6 +2874,79 @@ def _pick_rocm_gfx_target(
     return _pick
 
 
+_WIN_GPU_NAME_ARCH_TABLE: "list[tuple[str, str]]" = [
+    (r"9070|9080|R9700|R9600D", "gfx1201"),
+    (r"9060|RX 9050", "gfx1200"),
+    (r"8065S|8060S|8050S|8040S|Strix Halo|Ryzen AI Max|AI Max", "gfx1151"),
+    (r"890M|880M|Strix Point|HX 37[05]|AI 9 HX|AI 9 36[05]|Z2 Extreme", "gfx1150"),
+    (r"820M|Krackan ?(?:Point ?)?2|AI 5 (?:PRO )?330", "gfx1153"),
+    (r"860M|840M|Krackan|AI 7 35[05]|AI 5 34[05]|AI 7 PRO 35", "gfx1152"),
+    (r"RX 7900|PRO W7900|PRO W7800", "gfx1100"),
+    (r"RX 7800|RX 7700(?!S)|PRO W7700|PRO V710", "gfx1101"),
+    (
+        r"RX 7600|RX 7700S|RX 7650|PRO W7600|PRO W7500|RX 7400|RX 7300|PRO W7400|Steam Machine",
+        "gfx1102",
+    ),
+    (r"780M|760M|740M|Phoenix|Hawk Point|Z1 Extreme", "gfx1103"),
+    # RDNA 2: Navi 23 must precede Navi 22; "RX 6700S" also matches "RX 6700".
+    (r"RX 6750 GRE 10|RX 6800S|RX 6700S|RX 6650|RX 6600|PRO W6600|PRO W6650", "gfx1032"),
+    (r"RX 6850|RX 6800M|RX 6750|RX 6700", "gfx1031"),
+    (r"RX 6950|RX 6900|RX 6800|PRO W6800|PRO W6900|PRO V620", "gfx1030"),
+    (
+        r"6550S|RX 6550|RX 6500|RX 6450|RX 6400|RX 6300|PRO W6400|PRO W6500|PRO W6300",
+        "gfx1034",
+    ),
+    (r"Radeon Pro V520|Radeon Pro 5600M", "gfx1011"),
+    (r"RX 5700|RX 5600|Radeon Pro 5600 XT|Radeon Pro 5700|Radeon Pro W5700", "gfx1010"),
+    (r"RX 5500|RX 5300|Radeon Pro W5500|Radeon Pro W5300", "gfx1012"),
+]
+
+
+def _windows_amd_gfx_from_gpu_names() -> tuple[list[str], str | None]:
+    _ps = shutil.which("powershell") or shutil.which("pwsh")
+    if not _ps:
+        return [], None
+    try:
+        result = run_capture(
+            [
+                _ps,
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Get-CimInstance Win32_VideoController | Where-Object { "
+                "$_.Name -match 'AMD|Radeon' } | ForEach-Object { "
+                '"$($_.Name)|$($_.ConfigManagerErrorCode)" }',
+            ],
+            timeout = 15,
+        )
+    except Exception:
+        return [], None
+    if result.returncode != 0:
+        return [], None
+    _names = []
+    for _line in result.stdout.splitlines():
+        _name, _sep, _code = _line.strip().rpartition("|")
+        if not _sep:
+            _name, _code = _line.strip(), "0"
+        _name = _name.strip()
+        if _name and re.search(r"AMD|Radeon", _name, re.IGNORECASE) and _code.strip() in ("", "0"):
+            _names.append(_name)
+    _arches = [
+        a
+        for a in (
+            next((a for p, a in _WIN_GPU_NAME_ARCH_TABLE if re.search(p, n, re.IGNORECASE)), None)
+            for n in _names
+        )
+        if a
+    ]
+    if not _arches:
+        return [], None
+    if len(_arches) < len(_names):
+        return _arches, _arches[0]
+    _listing = "".join(f"Device #{i}\ngcnArchName: {a}\n" for i, a in enumerate(_arches))
+    return _arches, _pick_rocm_gfx_target(_listing)
+
+
 _WINDOWS_DISPLAY_CLASS_KEY = (
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
 )
@@ -3140,25 +3282,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Present without an arch stays ROCm (source build), as before.
         has_rocm = _rocm_seen
     elif is_windows and (probe_rocm_with_nvidia or not has_usable_nvidia):
-        # The HIP SDK sets HIP_PATH / ROCM_PATH but may not add its bin dir to PATH.
-        def _resolve_exe(name: str) -> str | None:
-            """Return full path to `name`, checking PATH then HIP_PATH/ROCM_PATH bin."""
-            found = shutil.which(name)
-            if found:
-                return found
-            for _env in ("HIP_PATH", "ROCM_PATH"):
-                _root = os.environ.get(_env)
-                if _root:
-                    _candidate = os.path.join(_root, "bin", f"{name}.exe")
-                    if os.path.isfile(_candidate):
-                        return _candidate
-            # AMD torch wheels ship hipInfo.exe beside python.exe, usable on driver-only hosts.
-            _venv_candidate = os.path.join(os.path.dirname(sys.executable), f"{name}.exe")
-            if os.path.isfile(_venv_candidate):
-                return _venv_candidate
-            return None
-
-        _exe = _resolve_exe("hipinfo")
+        _exe = _hip_sdk_hipinfo()
         try:
             _out = run_capture([_exe], timeout = 10).stdout if _exe else ""
         except Exception:
@@ -3168,6 +3292,17 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
             has_rocm = True
             rocm_gfx_targets = _list_rocm_gfx_targets(_out)
             rocm_gfx_target = _pick_rocm_gfx_target(_out, hip_filtered = True)
+        elif (
+            not _hip_visible_device_mask_set()
+            # GPU_DEVICE_ORDINAL renumbers HIP devices too, so names cannot say which one is visible.
+            and not os.environ.get("GPU_DEVICE_ORDINAL", "").strip()
+            and windows_amd_gpu_in_registry()
+        ):
+            _named, _pick = _windows_amd_gfx_from_gpu_names()
+            if _pick:
+                has_rocm = True
+                rocm_gfx_targets = _named
+                rocm_gfx_target = _pick
         # amdhip64.dll alone is not GPU evidence: the HIP SDK installs without an AMD GPU.
 
     # Only probed with no usable NVIDIA and no ROCm, so "without_rocm" holds by construction.
@@ -3177,7 +3312,7 @@ def detect_host(*, probe_rocm_with_nvidia: bool = False) -> HostInfo:
         # Vulkan honours no HIP mask, so a caller-hidden GPU must not be auto-routed to it. Linux reads
         # ROCR only (sysfs probe); Windows reads all three since its probe is hipinfo, a HIP app.
         _amd_hidden_by_mask = (
-            _hip_visible_device_mask_set()
+            _hip_visible_device_mask_set() or bool(os.environ.get("GPU_DEVICE_ORDINAL", "").strip())
             if is_windows
             else os.environ.get("ROCR_VISIBLE_DEVICES") is not None
         )
@@ -4545,7 +4680,9 @@ def hydrate_source_tree(
     exact_source: bool = False,
     asset_url: str | None = None,
 ) -> None:
-    archive_path = work_dir / f"llama.cpp-source-{source_ref}.tar.gz"
+    archive_path = archive_download_path(
+        f"llama.cpp-source-{source_ref}.tar.gz", expected_sha256, work_dir
+    )
     repo_urls = (
         commit_source_archive_urls(source_repo, source_ref)
         if exact_source
@@ -4559,12 +4696,13 @@ def hydrate_source_tree(
     try:
         log(f"downloading {label}")
         last_exc: Exception | None = None
+        broken: BundleDownloadFailed | None = None
         downloaded = False
         for index, source_url in enumerate(source_urls):
             try:
                 if index > 0:
                     log(f"retrying source tree download from fallback URL: {source_url}")
-                download_file_verified(
+                download_bundle_archive(
                     source_url,
                     archive_path,
                     expected_sha256 = expected_sha256,
@@ -4574,8 +4712,15 @@ def hydrate_source_tree(
                 break
             except Exception as exc:
                 last_exc = exc
+                if isinstance(exc, BundleDownloadFailed):
+                    broken = broken or exc
                 # A full disk fails every mirror; stop so a later 404 cannot mask it.
-                if _environment_fatal_reason(exc) or index == len(source_urls) - 1:
+                if _environment_fatal_reason(exc):
+                    raise
+                if index == len(source_urls) - 1:
+                    # Mirrors answer 404 for a mix build; that must not hide an earlier broken connection.
+                    if broken is not None and broken is not exc:
+                        raise broken
                     raise
                 log(f"source tree download failed from {source_url}: {exc}")
         if not downloaded:
@@ -4617,16 +4762,6 @@ def normalize_install_layout(install_dir: Path, host: HostInfo) -> tuple[Path, P
     install_dir.mkdir(parents = True, exist_ok = True)
     build_bin.mkdir(parents = True, exist_ok = True)
     return install_dir / "llama-server", install_dir / "llama-quantize"
-
-
-def discover_installed_executable(install_dir: Path, executable_name: str) -> Path:
-    direct = install_dir / executable_name
-    if direct.exists() and direct.is_file():
-        return direct
-    candidate = next((path for path in install_dir.rglob(executable_name) if path.is_file()), None)
-    if candidate is None:
-        raise PrebuiltFallback(f"{executable_name} was not installed")
-    return candidate
 
 
 def write_exec_wrapper(entrypoint: Path, target: Path) -> None:
@@ -5186,11 +5321,11 @@ def install_dir_needs_in_place_swap(install_dir: Path) -> bool:
 
 
 def _in_place_swap_entries(install_dir: Path) -> list[str]:
-    """Entries the swap moves: everything except its own work and backup dirs."""
     return sorted(
         name
         for name in os.listdir(install_dir)
         if not name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX))
+        and name != BACKEND_CACHE_DIR_NAME
     )
 
 
@@ -5271,6 +5406,16 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
                 "staged prebuilt validation passed but activation failed; restored previous install "
                 f"({details})"
             ) from exc
+        # Parked inside the mount: its parent is another, often throwaway, filesystem.
+        try:
+            park_replaced_build(
+                backup_dir,
+                install_dir,
+                install_dir / BACKEND_CACHE_DIR_NAME,
+                label = "in-place swap leftover",
+            )
+        except Exception as cleanup_exc:
+            log(f"non-fatal: in-place swap cleanup failed: {cleanup_exc}")
         # Confirmed: the backup and anything an interrupted earlier swap left are no longer needed.
         for name in os.listdir(install_dir):
             if name.startswith((IN_PLACE_BACKUP_PREFIX, IN_PLACE_NEW_PREFIX)):
@@ -5281,13 +5426,110 @@ def activate_install_tree_in_place(staging_dir: Path, install_dir: Path, host: H
         stale = prune_stale_install_side_paths(install_dir)
         if stale:
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
+        prune_backend_cache(install_dir)
     finally:
         remove_tree(new_dir)
         remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
 
 
-def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) -> None:
+def _parked_release(metadata: dict[str, Any] | None) -> tuple[Any, Any] | None:
+    if not metadata:
+        return None
+    release = metadata.get("release_tag") or metadata.get("tag")
+    return (metadata.get("published_repo"), release) if release else None
+
+
+def park_replaced_build(
+    replaced: Path,
+    install_dir: Path,
+    root: Path | None = None,
+    *,
+    label: str = "rollback path",
+) -> None:
+    old = None if _is_link_or_junction(replaced) else load_prebuilt_metadata(replaced)
+    if old is not None:
+        # Builds a mounted install parked inside itself must not ride along into a parked tree.
+        remove_tree(replaced / BACKEND_CACHE_DIR_NAME)
+    new = load_prebuilt_metadata(install_dir)
+    backend = marker_backend(old)
+    release = _parked_release(old)
+    if (
+        backend is not None
+        and release is not None
+        and backend != marker_backend(new)
+        and release == _parked_release(new)
+    ):
+        slot = backend_cache_slot(install_dir, backend, root)
+        try:
+            slot.parent.mkdir(exist_ok = True)
+            if slot.exists():
+                remove_tree_logged(slot, f"older parked {backend} build")
+            move_install_dir_aside(replaced, slot)
+            log(f"kept the replaced {backend} build at {slot} for a switch back")
+            return
+        except Exception as exc:
+            log(f"could not keep the replaced {backend} build: {exc}")
+    remove_tree_logged(replaced, label)
+
+
+def prune_backend_cache(install_dir: Path) -> None:
+    """Keep only parked builds of the active release, so an update never leaves a way back to an older llama.cpp."""
+    active = load_prebuilt_metadata(install_dir)
+    active_root = backend_cache_root(install_dir)
+    # Both places: a lookup only reads one, so whatever sits in the other is unreachable.
+    for root in (install_dir / BACKEND_CACHE_DIR_NAME, install_dir.parent / BACKEND_CACHE_DIR_NAME):
+        if not root.is_dir() or _is_link_or_junction(root):
+            continue
+        for backend in PARKABLE_BACKENDS:
+            slot = backend_cache_slot(install_dir, backend, root)
+            if not slot.is_dir() or _is_link_or_junction(slot):
+                continue
+            release = _parked_release(load_prebuilt_metadata(slot))
+            if (
+                root == active_root
+                and release is not None
+                and release == _parked_release(active)
+                and backend != marker_backend(active)
+            ):
+                continue
+            try:
+                remove_tree_logged(slot, f"stale parked {backend} build")
+            except Exception as exc:
+                log(f"non-fatal: could not remove stale parked {backend} build: {exc}")
+        try:
+            root.rmdir()
+        except OSError:
+            pass
+
+
+def parked_build_for_plan(
+    install_dir: Path, host: HostInfo, plan: InstallReleasePlan
+) -> Path | None:
+    if not plan.attempts:
+        return None
+    choice = plan.attempts[0]
+    for backend in PARKABLE_BACKENDS:
+        slot = backend_cache_slot(install_dir, backend)
+        if not slot.is_dir() or _is_link_or_junction(slot):
+            continue
+        if (load_prebuilt_metadata(slot) or {}).get("asset") != choice.name:
+            continue
+        if existing_install_matches_plan(
+            slot, host, plan
+        ) and not diffusion_visual_server_backfill_needed(slot, host, choice):
+            return slot
+    return None
+
+
+def activate_install_tree(
+    staging_dir: Path,
+    install_dir: Path,
+    host: HostInfo,
+    *,
+    keep_unused_staging: bool = False,
+) -> None:
+    """``keep_unused_staging``: a parked build is not disposable, so keep it when activation never touched it."""
     if install_dir_needs_in_place_swap(install_dir):
         activate_install_tree_in_place(staging_dir, install_dir, host)
         return
@@ -5307,6 +5549,13 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
         log(f"activating staged install {staging_dir} -> {install_dir}")
         activate_staged_dir(staging_dir, install_dir)
         log(f"activated staged install at {install_dir}")
+        # Downloaded trees lack the owner marker setup.sh wrote, and uninstall keeps unmarked trees.
+        if (
+            rollback_dir is not None
+            and (rollback_dir / STUDIO_OWNED_MARKER).is_file()
+            and not (install_dir / STUDIO_OWNED_MARKER).exists()
+        ):
+            (install_dir / STUDIO_OWNED_MARKER).touch()
         log(f"confirming activated install tree at {install_dir}")
         confirm_install_tree(install_dir, host)
         log(f"activated install tree confirmed at {install_dir}")
@@ -5457,18 +5706,20 @@ def activate_install_tree(staging_dir: Path, install_dir: Path, host: HostInfo) 
     else:
         if rollback_dir:
             try:
-                remove_tree_logged(rollback_dir, "rollback path")
+                park_replaced_build(rollback_dir, install_dir)
             except Exception as cleanup_exc:
                 log(
                     f"non-fatal: rollback cleanup failed after successful activation: {cleanup_exc}"
                 )
+        prune_backend_cache(install_dir)
         # Only safe point: confirm_install_tree just passed, so nothing retained is the last copy.
         stale = prune_stale_install_side_paths(install_dir, keep = (rollback_dir,))
         if stale:
             log(f"removed {stale} install tree(s) left behind by earlier failed updates")
     finally:
         remove_tree(failed_dir)
-        remove_tree(staging_dir)
+        if not (keep_unused_staging and not moved_aside):
+            remove_tree(staging_dir)
         prune_install_staging_root(install_dir)
 
 
@@ -5483,12 +5734,24 @@ def ensure_fit_params_executable(install_dir: Path) -> None:
         pass
 
 
+def download_bundle_archive(
+    url: str, destination: Path, *, expected_sha256: str | None, label: str
+) -> None:
+    try:
+        download_file_verified(url, destination, expected_sha256 = expected_sha256, label = label)
+    except Exception as exc:
+        # A checksum wrong after the retry or a retryable URL error is a failed download; a 404 or full disk is not.
+        if not isinstance(exc, PrebuiltFallback) and not _core.is_retryable_url_error(exc):
+            raise
+        raise BundleDownloadFailed(f"{label} could not be downloaded: {exc}") from exc
+
+
 def install_from_archives(
     choice: AssetChoice, host: HostInfo, install_dir: Path, work_dir: Path
 ) -> tuple[Path, Path]:
-    main_archive = work_dir / choice.name
+    main_archive = archive_download_path(choice.name, choice.expected_sha256, work_dir)
     log(f"downloading {choice.name} from {choice.source_label} release")
-    download_file_verified(
+    download_bundle_archive(
         choice.url,
         main_archive,
         expected_sha256 = choice.expected_sha256,
@@ -5503,12 +5766,14 @@ def install_from_archives(
         extract_archive(main_archive, extract_dir)
         # Separate temp dir avoids copy_globs's ambiguous-layout guard on shared names (LICENSE.txt).
         if choice.runtime_url and choice.runtime_name:
-            runtime_archive = work_dir / choice.runtime_name
+            runtime_archive = archive_download_path(
+                choice.runtime_name, choice.runtime_sha256, work_dir
+            )
             log(
                 f"downloading paired runtime archive {choice.runtime_name} "
                 f"from {choice.source_label} release"
             )
-            download_file_verified(
+            download_bundle_archive(
                 choice.runtime_url,
                 runtime_archive,
                 expected_sha256 = choice.runtime_sha256,
@@ -6143,6 +6408,8 @@ def preflight_linux_installed_binaries(
             f"ld_library_path={','.join(runtime_dirs) if runtime_dirs else 'none'}"
         )
 
+    if any("libgomp.so.1" in issue for issue in issues):
+        issues.append(_core.LIBGOMP_INSTALL_HINT)
     if issues:
         raise PrebuiltFallback("linux extracted binary preflight failed:\n" + "\n".join(issues))
 
@@ -8551,9 +8818,9 @@ def _memoized_api_newest_release_tag(repo: str) -> "str | None":
     """The API's notion of latest, but only when this process already has the payload.
 
     _METADATA_MEMO is populated only inside _cached_metadata_fetches (--resolve-backends
-    planning several options from one snapshot); on the install path it is None and this
-    answers None without touching the network. Free when it is there, and there is no
-    reason to prefer the cheaper, staler answer over one already in hand.
+    and a Linux arm64 install); elsewhere it is None and this answers None without touching
+    the network. Free when it is there, and there is no reason to prefer the cheaper, staler
+    answer over one already in hand.
     """
     memo = _METADATA_MEMO
     if not memo:
@@ -9748,6 +10015,7 @@ def validate_prebuilt_attempts(
     backend_request: str | None = None,
     rocm_gfx: str | None = None,
     walk_back: "_core.WalkBack | None" = None,
+    failed_downloads: int = 0,
 ) -> tuple[AssetChoice, Path, bool]:
     attempt_list = list(attempts)
     if not attempt_list:
@@ -9824,7 +10092,16 @@ def validate_prebuilt_attempts(
                 attempt_error = PrebuiltFallback(
                     f"candidate attempt failed before activation for {attempt.name}: {exc}"
                 )
-            if _environment_fatal_reason(exc) or index == len(attempt_list) - 1:
+            if isinstance(exc, BundleDownloadFailed):
+                failed_downloads += 1
+                exc.count = failed_downloads
+            else:
+                failed_downloads = 0
+            if (
+                _environment_fatal_reason(exc)
+                or index == len(attempt_list) - 1
+                or failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS
+            ):
                 if attempt_error is exc:
                     raise
                 raise attempt_error from exc
@@ -10105,13 +10382,6 @@ def _gfx_is_windows_hip_supported(gfx: str, published_repo: str | None = None) -
         # A family label, not an arch: HIP serves it either way rather than move working members to Vulkan.
         return True
     return token in _windows_hip_gfx_targets(published_repo)
-
-
-def _host_has_windows_hip_prebuilt_gfx(host: HostInfo, published_repo: str | None = None) -> bool:
-    active = _active_rocm_gfx_target(host)
-    if not active:
-        return False
-    return _gfx_is_windows_hip_supported(active, published_repo)
 
 
 def _should_auto_vulkan_for_amd_windows(host: HostInfo, published_repo: str | None = None) -> bool:
@@ -10513,7 +10783,7 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
     """True when every AMD GPU here is an integrated part Vulkan serves better.
 
     A preference, not a fallback: unlike _should_auto_vulkan_for_amd_windows these archs
-    have a working HIP prebuilt, just slower. Both platforms, the Linux fault being worse.
+    have a working HIP prebuilt, just slower.
     Every guard that fallback applies is applied here for the same reasons, over every
     PHYSICAL gfx so a masked-off discrete card is not moved.
     """
@@ -10522,16 +10792,39 @@ def _should_prefer_vulkan_for_amd_igpu(host: HostInfo) -> bool:
         return False
     if not (host.has_rocm and not host.has_physical_nvidia):
         return False
+    # Following ROCm torch clears has_physical_nvidia, but Vulkan would still reach that card.
+    if host.physical_compute_caps or host.compute_caps:
+        return False
     if _hip_visible_device_mask_set() or _vulkan_visible_device_mask_set():
         return False
     targets = list(dict.fromkeys([*_host_rocm_gfx_targets(host), active]))
     if not all(target in VULKAN_PREFERRED_GFX_TARGETS for target in targets):
         return False
+    if _linux_apu_keeps_rocm(host, targets):
+        return False
     return _amd_vulkan_icd_present()
 
 
+def _linux_apu_keeps_rocm(host: HostInfo, targets: list) -> bool:
+    if not host.is_linux:
+        return False
+    raw = (os.environ.get("UNSLOTH_LINUX_APU_ROCM") or "").strip().lower()
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    if not all(target in LINUX_ROCM_PREFERRED_IGPU_GFX_TARGETS for target in targets):
+        return False
+    return _kfd_usable()
+
+
+def _kfd_usable() -> bool:
+    """The bundle ships its own HIP runtime; without read/write on /dev/kfd (render group) it cannot start."""
+    try:
+        return os.access(_KFD_DEVICE, os.R_OK | os.W_OK)
+    except OSError:
+        return False
+
+
 def _rdna4_vulkan_setting() -> bool | None:
-    """UNSLOTH_RDNA4_VULKAN: False keeps ROCm, True skips the VRAM floor, None (unset) decides."""
     raw = (os.environ.get("UNSLOTH_RDNA4_VULKAN") or "").strip().lower()
     if raw in {"0", "false", "no", "off"}:
         return False
@@ -10541,7 +10834,12 @@ def _rdna4_vulkan_setting() -> bool | None:
 
 
 def _kfd_rdna4_min_vram_bytes() -> int | None:
-    """Smallest VRAM of the RDNA 4 GPUs in the amdkfd topology, None when unreadable.
+    sizes = _kfd_rdna4_vram_sizes()
+    return min(sizes) if sizes else None
+
+
+def _kfd_rdna4_vram_sizes() -> list[int] | None:
+    """VRAM of each RDNA 4 GPU in the amdkfd topology, None when unreadable.
 
     A node's gfx_target_version is major*10000 + minor*100 + stepping (gfx1201 = 120001);
     its VRAM is the sum of its framebuffer banks (heap_type 1 public, 2 private).
@@ -10575,7 +10873,7 @@ def _kfd_rdna4_min_vram_bytes() -> int | None:
         except (OSError, ValueError):
             return None
         sizes.append(vram)
-    return min(sizes) if sizes else None
+    return sizes
 
 
 def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
@@ -10607,6 +10905,8 @@ def _should_prefer_vulkan_for_amd_rdna4_linux(host: HostInfo) -> bool:
     if setting is None:
         vram = _kfd_rdna4_min_vram_bytes()
         if vram is None or vram < RDNA4_VULKAN_MIN_VRAM_BYTES:
+            return False
+        if len(_kfd_rdna4_vram_sizes() or ()) == 1 and _kfd_usable():
             return False
     return _amd_vulkan_icd_present()
 
@@ -10757,13 +11057,13 @@ def _route_to_vulkan_prebuilt(
         if host.is_linux:
             log(
                 f"AMD GPU arch {active} has no ROCm kernels; installing the Vulkan "
-                "llama.cpp prebuilt instead"
+                "Unsloth optimized llama.cpp prebuilt instead"
             )
         else:
             log(
                 "Active AMD GPU arch is not supported by the Windows HIP prebuilt "
-                f"({active}); installing the Vulkan llama.cpp prebuilt, which runs on "
-                "every AMD GPU here"
+                f"({active}); installing the Vulkan Unsloth optimized llama.cpp prebuilt, "
+                "which runs on every AMD GPU here"
             )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -10771,7 +11071,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD integrated GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "llama.cpp prebuilt, which is faster on these parts than ROCm"
+            "Unsloth optimized llama.cpp prebuilt, which is faster on these parts than ROCm"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -10779,8 +11079,7 @@ def _route_to_vulkan_prebuilt(
         log(
             "AMD RDNA 4 GPU detected "
             f"({_active_rocm_gfx_target(host) or 'unknown'}); installing the Vulkan "
-            "llama.cpp prebuilt, which decodes faster on these cards than ROCm "
-            "(UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
+            "Unsloth optimized llama.cpp prebuilt (UNSLOTH_RDNA4_VULKAN=0 keeps ROCm)"
         )
         host = _vulkan_only_host(host)
         persist_backend = "auto"
@@ -10793,12 +11092,13 @@ def _route_to_vulkan_prebuilt(
         # Persist as automatic so these installs stay eligible for the CPU crash recovery.
         persist_backend = "auto" if (amd_no_hip_host or amd_igpu_host) else "vulkan"
     elif auto_intel:
-        log("Intel GPU detected; installing the Vulkan llama.cpp prebuilt")
+        log("Intel GPU detected; installing the Vulkan Unsloth optimized llama.cpp prebuilt")
         persist_backend = None
     else:
         names = ", ".join(dict.fromkeys(_vulkan_auto_gpu_devices()))
         log(
-            f"Vulkan GPU found ({names}); installing the Vulkan llama.cpp prebuilt, "
+            f"Vulkan GPU found ({names}); installing the Vulkan "
+            "Unsloth optimized llama.cpp prebuilt, "
             "with the CPU bundle as fallback"
         )
         host = dataclasses_replace(_vulkan_only_host(host), vulkan_device_required = True)
@@ -11040,6 +11340,84 @@ def _installed_torch_is_rocm() -> bool | None:
         return None
 
 
+_KFD_DEVICE = "/dev/kfd"
+_DRI_DIR = "/dev/dri"
+
+
+def _device_opens(path: str) -> bool:
+    """Real open: os.access ignores device-cgroup denials. Not for /dev/kfd: its open initialises KFD."""
+    try:
+        os.close(os.open(path, os.O_RDWR | getattr(os, "O_CLOEXEC", 0)))
+    except OSError:
+        return False
+    return True
+
+
+def _kfd_rocm_gfx_targets() -> list[str]:
+    """sysfs lists every GPU, but ROCr drops those whose render node this process cannot open."""
+    try:
+        nodes = sorted(
+            (p for p in _KFD_TOPOLOGY_NODES.iterdir() if p.name.isdigit()),
+            key = lambda p: int(p.name),
+        )
+    except OSError:
+        return []
+    targets: list[str] = []
+    for node in nodes:
+        try:
+            props = (node / "properties").read_text(encoding = "utf-8")
+        except (OSError, UnicodeDecodeError):
+            return []
+        version = re.search(r"\bgfx_target_version\s+(\d+)\b", props)
+        raw = int(version.group(1)) if version else 0
+        simd = re.search(r"\bsimd_count\s+(\d+)\b", props)
+        if (
+            not re.search(r"\bvendor_id\s+4098\b", props)
+            or raw <= 0
+            or (simd is not None and int(simd.group(1)) == 0)
+        ):
+            continue
+        render = re.search(r"\bdrm_render_minor\s+(\d+)\b", props)
+        if render is None or not _device_opens(os.path.join(_DRI_DIR, f"renderD{render.group(1)}")):
+            continue
+        major, minor, step = raw // 10000, (raw // 100) % 100, raw % 100
+        if minor > 9 or step > 15:
+            return []
+        targets.append(f"gfx{major}{minor}{step:x}")
+    return targets
+
+
+def _host_with_kernel_rocm(host: HostInfo) -> HostInfo:
+    """Explicit ROCm only: the bundle's own HIP runtime means a kernel-listed AMD GPU is enough."""
+    if host.has_rocm or not host.is_linux or not os.access(_KFD_DEVICE, os.R_OK | os.W_OK):
+        return host
+    if os.environ.get("ROCR_VISIBLE_DEVICES", "x").strip() in ("", "-1"):
+        return host
+    targets = _kfd_rocm_gfx_targets()
+    if not targets:
+        return host
+    # Targets are pre-mask: keep an arch only when no mask or override can move it.
+    masked = any(
+        os.environ.get(_v) is not None
+        for _v in ("ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+    )
+    overridden = any(
+        _k.startswith("HSA_OVERRIDE_GFX_VERSION") and _v.strip() for _k, _v in os.environ.items()
+    )
+    target = (
+        None
+        if overridden or (masked and len(set(targets)) > 1)
+        else _pick_rocm_gfx_target("\n".join(targets))
+    )
+    return dataclasses_replace(
+        host,
+        has_rocm = True,
+        rocm_gfx_target = target,
+        rocm_gfx_targets = targets,
+        has_amd_gpu_without_rocm = False,
+    )
+
+
 def _rocm_torch_preferred() -> bool:
     if (os.environ.get("UNSLOTH_FORCE_ROCM_TORCH") or "").strip().lower() in (
         "1",
@@ -11087,7 +11465,7 @@ def route_backend_request(
         detected_host = host
     if backend == "rocm":
         detected_host = dataclasses_replace(
-            detected_host,
+            _host_with_kernel_rocm(detected_host),
             has_physical_nvidia = False,
             has_usable_nvidia = False,
         )
@@ -11290,6 +11668,9 @@ def install_prebuilt(
     cleanup_root = install_dir if instruction_cleanup_root is None else instruction_cleanup_root
     try:
         with install_lock(install_lock_path(install_dir)):
+            _core.remove_stale_install_staging(install_dir, INSTALL_STAGING_ROOT_NAME, log)
+            # Drops cached downloads older than a week, also when there is nothing to install.
+            _core.DownloadCache(install_dir, INSTALL_STAGING_ROOT_NAME, log).close()
             # Under the install lock so a waiting update cannot undo a concurrent backend switch.
             backend, backend_mandatory = effective_backend_request(
                 llama_backend, install_dir = install_dir
@@ -11308,11 +11689,11 @@ def install_prebuilt(
                     )
             if install_dir.exists():
                 log(
-                    f"existing llama.cpp install detected at {install_dir}; validating staged prebuilt update before replacement"
+                    f"existing Unsloth optimized llama.cpp install detected at {install_dir}; validating staged prebuilt update before replacement"
                 )
             else:
                 log(
-                    f"no existing llama.cpp install detected at {install_dir}; performing fresh prebuilt install"
+                    f"no existing Unsloth optimized llama.cpp install detected at {install_dir}; performing fresh prebuilt install"
                 )
 
             # Listing failures become PrebuiltFallback here, not in the resolver: --resolve-prebuilt turns
@@ -11355,7 +11736,7 @@ def install_prebuilt(
                 cpu_mechanism = force_cpu,
             )
             # Before the kept-install check and selection, which both read the runtime on disk.
-            ensure_linux_cuda_runtime_before_selection(initial_route)
+            ensure_linux_cuda_runtime_before_selection(initial_route, llama_tag)
             if existing_install_current_without_plan(
                 install_dir,
                 llama_tag = llama_tag,
@@ -11427,13 +11808,35 @@ def install_prebuilt(
                     )
                     _record_reused_selection(current, current.attempts[0], False)
                     return
-            with scratch_dir("unsloth-llama-prebuilt-") as work_dir:
+            parked = (
+                parked_build_for_plan(install_dir, host, release_plans[0])
+                if release_plans
+                else None
+            )
+            if parked is not None:
+                log(f"restoring {parked.name} kept by an earlier backend switch; skipping download")
+                try:
+                    activate_install_tree(parked, install_dir, host, keep_unused_staging = True)
+                except PrebuiltFallback as exc:
+                    # Activation already put the previous install back; a download is the fallback.
+                    log(
+                        "restoring the kept build failed; downloading instead "
+                        f"({textwrap.shorten(str(exc), width = 200, placeholder = '...')})"
+                    )
+                else:
+                    _record_reused_selection(release_plans[0], release_plans[0].attempts[0], False)
+                    return
+            with (
+                scratch_dir("unsloth-llama-prebuilt-") as work_dir,
+                resumable_downloads(install_dir) as download_cache,
+            ):
                 probe = lazy_validation_model(
                     work_dir / "stories260K.gguf",
                     validation_model_cache_path(install_dir),
                 )
                 probe_resolved = False
                 last_failure: PrebuiltFallback | None = None
+                failed_downloads = 0
                 for release_index, plan in enumerate(
                     iter_release_plans(release_plans, published_repo)
                 ):
@@ -11457,6 +11860,7 @@ def install_prebuilt(
                         f"{choice.name} ({choice.source_label}) from published release "
                         f"{plan.release_tag} for {host.system} {host.machine}"
                     )
+                    download_cache.begin(plan.release_tag)
                     # Outside the handler, so a transient failure cannot demote to an older release.
                     if not probe_resolved and any(
                         prebuilt_needs_functional_validation(attempt) for attempt in plan.attempts
@@ -11481,6 +11885,7 @@ def install_prebuilt(
                             backend_request = persist_backend_request,
                             rocm_gfx = persist_rocm_gfx,
                             walk_back = plan.walk_back,
+                            failed_downloads = failed_downloads,
                         )
                     except ExistingInstallSatisfied as satisfied:
                         _record_reused_selection(plan, satisfied.choice, satisfied.used_fallback)
@@ -11488,6 +11893,13 @@ def install_prebuilt(
                     except PrebuiltFallback as exc:
                         if _environment_fatal_reason(exc):
                             raise
+                        failed_downloads = exc.count if isinstance(exc, BundleDownloadFailed) else 0
+                        if failed_downloads >= MAX_FAILED_BUNDLE_DOWNLOADS:
+                            raise PrebuiltFallback(
+                                f"{failed_downloads} llama.cpp downloads in a row failed, so older "
+                                "releases are not tried. Check the internet connection, then run "
+                                f"the install again. Last error: {exc}"
+                            ) from exc
                         last_failure = exc
                         log(
                             "published release "
@@ -11498,6 +11910,7 @@ def install_prebuilt(
                         continue
 
                     activate_install_tree(selected_staging_dir, install_dir, host)
+                    download_cache.finish()
                     try:
                         ensure_converter_scripts(
                             install_dir,
@@ -11542,6 +11955,31 @@ def install_prebuilt(
             log(f"prebuilt install failed: {fatal}")
             _log_disk_space_help()
             raise SystemExit(EXIT_NO_SPACE) from exc
+        no_cuda = None
+        installed_backend = marker_backend(load_prebuilt_metadata(install_dir))
+        # A working GPU install is kept, so its card stays in use.
+        if backend in (None, "auto", "cuda") and installed_backend in (None, "cpu"):
+            no_cuda = _no_cuda_prebuilt_reason(
+                host, llama_tag, published_repo, published_release_tag, str(exc)
+            )
+        if no_cuda:
+            log(NO_CUDA_PREBUILT_NOTICE + no_cuda)
+        if no_cuda and installed_backend == "cpu" and backend != "cuda" and not force_cpu:
+            # Else the CPU build of the first install would never be updated.
+            try:
+                install_prebuilt(
+                    install_dir,
+                    llama_tag,
+                    published_repo,
+                    published_release_tag,
+                    force_cpu = True,
+                    llama_backend = llama_backend,
+                    instruction_cleanup_root = instruction_cleanup_root,
+                )
+                return
+            except SystemExit as error:
+                if error.code in (EXIT_BUSY, EXIT_NO_SPACE):
+                    raise
         preserve_backend = backend in CONCRETE_BACKENDS and host is not None and not host.is_macos
         satisfied_stored_backend = (
             preserve_backend
@@ -11859,10 +12297,13 @@ def resolve_backends_payload(
                     override_rocm_gfx = args.rocm_gfx,
                     host = host,
                 )
-            except BackendUnavailable as exc:
-                entry.update(available = False, reason = "unavailable", detail = str(exc))
             except PrebuiltFallback as exc:
-                entry.update(available = False, reason = "no_prebuilt", detail = str(exc))
+                reason = "unavailable" if isinstance(exc, BackendUnavailable) else "no_prebuilt"
+                entry.update(available = False, reason = reason, detail = str(exc))
+                if backend == "cuda":
+                    entry["hint"] = _no_cuda_prebuilt_reason(
+                        host, requested_tag, args.published_repo, pinned_to, str(exc)
+                    )
             except Exception as exc:  # noqa: BLE001 - one backend must not sink the list
                 entry.update(available = False, reason = "error", detail = str(exc))
             else:
@@ -11898,8 +12339,7 @@ def resolve_backends_payload(
     }
 
 
-# The fork's x64 CUDA bundles ship no cudart/cublas; full installs borrow torch's, chat-only installs
-# have none and llama-server silently runs on the CPU. NVIDIA's pip wheels fill the gap, once per CUDA line.
+# The fork's CUDA bundles lack cudart/cublas except Windows ARM64; chat-only installs need these wheels.
 _CUDA_RUNTIME_WHEELS = {
     ("windows-cuda", 12): ("nvidia-cuda-runtime-cu12", "nvidia-cublas-cu12==12.9.2.10"),
     ("windows-cuda", 13): ("nvidia-cuda-runtime", "nvidia-cublas"),
@@ -11908,9 +12348,9 @@ _CUDA_RUNTIME_WHEELS = {
 }
 
 
-def _x64_cuda_install_kind(asset: str) -> str | None:
-    """Maps an x64 CUDA asset to windows-cuda or linux-cuda; the marker has no install kind."""
-    if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]", asset):
+def _bare_cuda_install_kind(asset: str) -> str | None:
+    """Install kind from the asset name, since the install marker records none."""
+    if not re.search(r"cuda-?\d+", asset) or not re.search(r"-x64[-.]|-linux-arm64[-.]", asset):
         return None
     if re.search(r"-win(dows)?-", asset):
         return "windows-cuda"
@@ -11921,7 +12361,7 @@ def _missing_cuda_runtime_wheels(install_dir: Path) -> tuple[str, ...]:
     """The wheels to install when this CUDA install lacks cudart or cublas of its major, else ()."""
     asset = str((load_prebuilt_metadata(install_dir) or {}).get("asset") or "")
     match = re.search(r"cuda-?(\d+)", asset)
-    kind = _x64_cuda_install_kind(asset)
+    kind = _bare_cuda_install_kind(asset)
     wheels = _CUDA_RUNTIME_WHEELS.get((kind, int(match.group(1)) if match else 0))
     if not wheels:
         return ()
@@ -11990,11 +12430,89 @@ def _install_cuda_runtime_wheels(wheels: tuple[str, ...]) -> bool:
     return result.returncode == 0
 
 
-def _linux_cuda_runtime_wheels_to_supply(host: HostInfo) -> tuple[str, ...]:
+def _published_arm64_cuda_lines(
+    host: HostInfo, llama_tag: str, published_repo: str, published_release_tag: str
+) -> set[str]:
+    if _tegra_blocks_arm64_cuda(host):
+        return set()
+    host_sms = normalize_compute_caps(host.compute_caps)
+    release = next(
+        iter(iter_resolved_published_releases(llama_tag, published_repo, published_release_tag)),
+        None,
+    )
+    return {
+        artifact.runtime_line
+        for artifact in (release.bundle.artifacts if release else ())
+        if artifact.install_kind == "linux-arm64-cuda"
+        and artifact.runtime_line
+        and (
+            _artifact_covers_sms(artifact, host_sms)
+            if host_sms
+            else artifact.coverage_class == "portable"
+        )
+    }
+
+
+# setup.sh reads the sentence after this marker into its summary.
+NO_CUDA_PREBUILT_NOTICE = "no CUDA prebuilt for the NVIDIA card: "
+
+
+def _no_cuda_prebuilt_reason(
+    host: HostInfo | None,
+    llama_tag: str,
+    published_repo: str,
+    published_release_tag: str,
+    failure: str,
+) -> str | None:
+    """One plain sentence on why a Linux arm64 NVIDIA host, the only one setup gives the CPU
+    prebuilt, gets no CUDA prebuilt; None elsewhere. Never raises."""
+    if host is None or not (host.is_linux and host.is_arm64 and host.has_usable_nvidia):
+        return None
+    try:
+        lines = _published_arm64_cuda_lines(host, llama_tag, published_repo, published_release_tag)
+        usable = lines.intersection(compatible_linux_runtime_lines(host))
+        on_disk = usable.intersection(detected_linux_runtime_lines()[0])
+    except Exception as exc:  # noqa: BLE001 - a missing reason must not change the verdict
+        log(f"could not tell why there is no CUDA prebuilt: {exc}")
+        return None
+    # First: neither a newer system nor a newer driver helps a card without a build.
+    if not lines:
+        return "there is no CUDA build for this graphics card on arm64"
+    glibc = _glibc_below_arm64_cuda()
+    if glibc:
+        return (
+            "the CUDA build for arm64 needs a newer system: use Ubuntu 24.04 or newer "
+            f"(C library 2.38, this one has {glibc})"
+        )
+    if not usable:
+        version = ".".join(map(str, host.driver_cuda_version or ()))
+        return (
+            "the CUDA build needs CUDA 13, but the NVIDIA driver supports "
+            f"{f'CUDA {version}' if version else 'an unknown CUDA version'}: update the driver to "
+            "version 580 or newer"
+        )
+    if not on_disk:
+        return (
+            "NVIDIA's CUDA libraries are not on this computer: run 'unsloth studio update' with an "
+            "internet connection to download them (about 600 MB)"
+        )
+    missing = re.search(r"missing=(\S+)|(libcuda\.so\.1): cannot open", failure)
+    if missing:
+        return f"the CUDA build does not find {missing.group(1) or missing.group(2)} on this system"
+    detail = textwrap.shorten(failure, width = 200, placeholder = "...")
+    return f"the CUDA build could not be installed, the next update tries again ({detail})"
+
+
+def _linux_cuda_runtime_wheels_to_supply(
+    host: HostInfo,
+    llama_tag: str = "latest",
+    published_repo: str = "",
+    published_release_tag: str = "",
+) -> tuple[str, ...]:
     """Wheels a Linux NVIDIA host needs before selection, else (); selection takes only a CUDA
     bundle whose runtime line is on disk, else a source build; the line is the newest the driver
     runs; CUDA 13 drops pre-Turing GPUs, which take CUDA 12."""
-    if not (host.is_linux and host.is_x86_64 and host.has_usable_nvidia):
+    if not (host.is_linux and (host.is_x86_64 or host.is_arm64) and host.has_usable_nvidia):
         return ()
     pre_turing = any(int(sm) < _TURING_MIN_SM for sm in normalize_compute_caps(host.compute_caps))
     # A CUDA 13 runtime cannot serve a pre-Turing GPU, so it does not count as present.
@@ -12003,7 +12521,16 @@ def _linux_cuda_runtime_wheels_to_supply(host: HostInfo) -> tuple[str, ...]:
         for line in compatible_linux_runtime_lines(host)
         if not (pre_turing and int(line.removeprefix("cuda")) >= 13)
     ]
-    if any(line in driver_lines for line in detected_linux_runtime_lines()[0]):
+    detected = detected_linux_runtime_lines()[0]
+    if host.is_arm64 and driver_lines and driver_lines[0] not in detected:
+        # Not every line has an ARM64 bundle; wheels nobody could use are 500 MB.
+        if _glibc_below_arm64_cuda():
+            return ()
+        published = _published_arm64_cuda_lines(
+            host, llama_tag, published_repo, published_release_tag
+        )
+        driver_lines = [line for line in driver_lines if line in published]
+    if any(line in driver_lines for line in detected):
         return ()
     for line in driver_lines:
         major = int(line.removeprefix("cuda"))
@@ -12013,12 +12540,16 @@ def _linux_cuda_runtime_wheels_to_supply(host: HostInfo) -> tuple[str, ...]:
     return ()
 
 
-def ensure_linux_cuda_runtime_before_selection(route: BackendRoute) -> None:
+def ensure_linux_cuda_runtime_before_selection(
+    route: BackendRoute, llama_tag: str = "latest"
+) -> None:
     """Installs the CUDA runtime wheels a chat-only Linux NVIDIA host lacks; never raises."""
     try:
         if route.backend not in (None, "auto", "cuda"):
             return
-        wheels = _linux_cuda_runtime_wheels_to_supply(route.host)
+        wheels = _linux_cuda_runtime_wheels_to_supply(
+            route.host, llama_tag, route.published_repo, route.published_release_tag
+        )
         if wheels:
             _install_cuda_runtime_wheels(wheels)
     except Exception as exc:
@@ -12154,18 +12685,21 @@ def main() -> int:
     global _LOG_TO_STDOUT
     _LOG_TO_STDOUT = True
     install_arg = Path(args.install_dir).expanduser()
-    install_prebuilt(
-        install_dir = install_arg.resolve(),
-        llama_tag = args.llama_tag,
-        published_repo = args.published_repo,
-        published_release_tag = args.published_release_tag or "",
-        override_has_rocm = args.has_rocm,
-        override_rocm_gfx = args.rocm_gfx,
-        # A deliberate CPU choice comes via the backend request and persists; --cpu-fallback heals to GPU.
-        force_cpu = args.cpu_fallback,
-        llama_backend = requested_backend_arg(args),
-        instruction_cleanup_root = install_arg.absolute(),
-    )
+    # Linux arm64 reads the manifest more than once: before the runtime download, and for the reason.
+    arm64_linux = sys.platform.startswith("linux") and platform.machine() in ("aarch64", "arm64")
+    with _cached_metadata_fetches() if arm64_linux else nullcontext():
+        install_prebuilt(
+            install_dir = install_arg.resolve(),
+            llama_tag = args.llama_tag,
+            published_repo = args.published_repo,
+            published_release_tag = args.published_release_tag or "",
+            override_has_rocm = args.has_rocm,
+            override_rocm_gfx = args.rocm_gfx,
+            # A deliberate CPU choice comes via the backend request and persists; --cpu-fallback heals to GPU.
+            force_cpu = args.cpu_fallback,
+            llama_backend = requested_backend_arg(args),
+            instruction_cleanup_root = install_arg.absolute(),
+        )
     ensure_cuda_runtime_wheels(install_arg.resolve())
     return EXIT_SUCCESS
 
