@@ -270,7 +270,13 @@ class _Resp:
         self.token = token
 
 
-def _text_backend(monkeypatch, tokenizer, ids):
+def _text_backend(
+    monkeypatch,
+    tokenizer,
+    ids,
+    *,
+    prompt = "P",
+):
     from core.inference import mlx_inference
 
     mlx_lm = types.ModuleType("mlx_lm")
@@ -294,11 +300,11 @@ def _text_backend(monkeypatch, tokenizer, ids):
     monkeypatch.setattr(
         backend,
         "_render_text_prompt",
-        lambda *_a, **_k: SimpleNamespace(prompt = "P", reasoning_channel_markers = None),
+        lambda *_a, **_k: SimpleNamespace(prompt = prompt, reasoning_channel_markers = None),
         raising = False,
     )
     monkeypatch.setattr(
-        backend, "_prepare_prompt_cache", lambda _p, _a: ([1, 2], None, None, [1, 2], 0)
+        backend, "_prepare_prompt_cache", lambda _p, _a, **_k: ([1, 2], None, None, [1, 2], 0)
     )
     return backend
 
@@ -330,6 +336,67 @@ def test_the_mlx_text_stream_yields_full_redecode_snapshots_with_bounded_work(mo
     assert counter.decoded <= 32 * len(ids)
 
 
+@pytest.mark.parametrize("batched", [False, True], ids = ["single", "batch"])
+@pytest.mark.parametrize("ending", ["", "HALTignored"], ids = ["unmatched-stop", "matched-stop"])
+def test_a_plain_thinking_reply_streams_with_a_stop_string(monkeypatch, batched, ending):
+    tokenizer = _byte_level()
+    tokenizer.add_special_tokens({"sep_token": "</think>"})
+    prefix = "<think>\n"
+    reply = "Two plus two.</think>Four."
+    ids = tokenizer.encode(reply + ending, add_special_tokens = False)
+    backend = _text_backend(monkeypatch, tokenizer, ids, prompt = "<|im_start|>assistant\n" + prefix)
+    messages = [{"role": "user", "content": "What is two plus two?"}]
+    options = dict(
+        temperature = 0.0,
+        top_p = 1.0,
+        top_k = 0,
+        min_p = 0.0,
+        max_new_tokens = len(ids),
+        repetition_penalty = 1.0,
+        stop = ["HALT"],
+    )
+    if batched:
+        stream = backend._plan_text_row(messages, **options).stream
+        snapshots = []
+        for token in ids:
+            snapshots.extend(stream.feed(token = token))
+            if stream.stopped:
+                break
+        snapshots.extend(stream.settle())
+    else:
+        snapshots = list(backend._generate_text(messages, cancel_event = None, **options))
+
+    expected = prefix + reply
+    assert any(len(prefix) < len(snapshot) < len(expected) for snapshot in snapshots)
+    assert all(expected.startswith(snapshot) for snapshot in snapshots)
+    assert snapshots[-1] == expected
+
+
+def test_a_constrained_thinking_reply_preserves_spaces_in_json_strings(monkeypatch):
+    pytest.importorskip("llguidance")
+    tokenizer = _byte_level(cleanup = True)
+    tokenizer.add_special_tokens({"sep_token": "</think>"})
+    prefix = "<think>\n"
+    reply = 'Ready.</think>{"value":" ."}'
+    ids = tokenizer.encode(reply, add_special_tokens = False)
+    backend = _text_backend(monkeypatch, tokenizer, ids, prompt = prefix)
+    messages = [{"role": "user", "content": "Return the requested value."}]
+    options = dict(
+        temperature = 0.0,
+        top_p = 1.0,
+        top_k = 0,
+        min_p = 0.0,
+        max_new_tokens = len(ids),
+        repetition_penalty = 1.0,
+        reasoning_is_extracted = True,
+        response_format = {"type": "json_schema", "schema": {"const": {"value": " ."}}},
+    )
+    single = list(backend._generate_text(messages, cancel_event = None, **options))
+    stream = backend._plan_text_row(messages, **options).stream
+    batch = [snapshot for token in ids for snapshot in stream.feed(token = token)]
+    assert single[-1] == batch[-1] == prefix + reply
+
+
 def test_a_row_stream_snapshots_equal_a_full_redecode():
     from core.inference import mlx_inference
 
@@ -355,3 +422,76 @@ def test_a_cached_profile_does_not_keep_its_tokenizer_alive():
     del tokenizer, profile
     gc.collect()
     assert ref() is None
+
+
+class _RuntimeDetokenizer:
+    def __init__(
+        self,
+        tokenizer,
+        holds = False,
+    ):
+        self._tokenizer, self._holds = tokenizer, holds
+        self.reset()
+
+    def reset(self):
+        self.text, self._held, self._ids, self.offset = "", "", [], 0
+
+    def add_token(self, token_id):
+        whole = self._tokenizer.decode([*self._ids, token_id])
+        piece = whole[len(self._tokenizer.decode(self._ids)) :]
+        self._ids.append(token_id)
+        if self._holds and not piece.startswith(" "):
+            self._held += piece
+            return
+        piece, self._held = (self._held, piece) if self._holds else (piece, "")
+        self.text += piece if self.text else piece.removeprefix(" ")
+
+    def finalize(self):
+        self.text, self._held = self.text + self._held, ""
+
+    @property
+    def last_segment(self):
+        segment, self.offset = self.text[self.offset :], len(self.text)
+        return segment
+
+
+@pytest.mark.parametrize("holds", [False, True])
+def test_a_continued_mlx_reply_keeps_its_first_space(holds):
+    from core.inference import mlx_inference
+
+    source = _byte_level()
+    after = source.encode("for cell in rows")[len(source.encode("for cell")) :]
+    assert source.decode(after) == " in rows"
+
+    def reply(continued):
+        text = mlx_inference._MlxStreamedText(
+            _RuntimeDetokenizer(source, holds),
+            NativeToolTokenDecoder(source),
+            source,
+            (),
+            continued,
+        )
+        return "".join(map(text.feed_token, after)) + text.finish("")
+
+    assert reply(False) == "in rows"
+    assert reply(True) == ("in rows" if holds else " in rows")
+
+
+@pytest.mark.parametrize("name", sorted(_TOKENIZERS))
+def test_a_continued_mlx_reply_is_decoded_after_a_letter(name):
+    from core.inference import mlx_inference
+
+    source = _TOKENIZERS[name]()
+    cut = len(source.encode("for cell"))
+    before, after = (
+        part for ids in [source.encode("for cell in rows")] for part in (ids[:cut], ids[cut:])
+    )
+    text = mlx_inference._ReplyText(
+        source, {"skip_special_tokens": True}, after = mlx_inference._id_before(source)
+    )
+    for token_id in after:
+        text.feed(token_id)
+    kwargs = {"skip_special_tokens": True}
+    assert source.decode(before, **kwargs) + text.text == source.decode([*before, *after], **kwargs)
+    assert text.text.startswith(text.stable_text)
+    assert text([*after, *after]) == text.text and text.text.startswith(" in rows")

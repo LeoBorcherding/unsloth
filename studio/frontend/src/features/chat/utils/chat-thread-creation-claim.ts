@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Creation inputs captured at Send, since attachments and view switches can delay
- *  initialize(). Per send, because a blank thread id can be reused across views. */
+/** Captured at Send: initialize() can run late; blank thread ids can be reused across views. */
 export type ThreadCreationClaim = {
   projectId: string | null;
   incognito: boolean;
+  memoryOff?: boolean;
   modelId: string;
   modelGgufVariant: string | null;
   createdAt: number;
@@ -55,6 +55,7 @@ export function readThreadCreationClaim(
   return {
     projectId: claim.projectId,
     incognito: claim.incognito,
+    ...(claim.memoryOff ? { memoryOff: true } : {}),
     modelId: claim.modelId,
     modelGgufVariant: claim.modelGgufVariant,
     createdAt: claim.createdAt,

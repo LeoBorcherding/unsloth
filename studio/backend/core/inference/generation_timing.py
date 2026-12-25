@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Prefill/decode timing; each stamp waits for the device or prefill reads too fast; leaf module:
-torch and transformers only, no unsloth or peft imports"""
+"""Prefill/decode timing; stamps wait on the device; leaf module, torch and transformers only."""
 
 import time
 
@@ -55,14 +54,12 @@ class GenerationTimer:
 
     @property
     def prompt_ms(self):
-        """Prefill wall time, or None when generation never reached its first logits."""
         if self.started_at is None or self.prefill_ended_at is None:
             return None
         return max(0.0, (self.prefill_ended_at - self.started_at) * 1000.0)
 
     @property
     def predicted_ms(self):
-        """Decode wall time, or None when the prefill boundary or the end is unknown."""
         if self.prefill_ended_at is None or self.ended_at is None:
             return None
         return max(0.0, (self.ended_at - self.prefill_ended_at) * 1000.0)
@@ -92,7 +89,8 @@ def build_generation_timings(
     predicted_ms,
     cached_n = 0,
 ):
-    """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented."""
+    """A rate is omitted, not zero, when its window or token count is empty, so no speed is invented.
+    As in llama-server, the first token is not rated: it comes from the prefill logits."""
     if prompt_ms is None or predicted_ms is None:
         return None
     prompt_n = int(prompt_n or 0)
@@ -109,7 +107,8 @@ def build_generation_timings(
     if prompt_n > 0 and prompt_ms > 0:
         timings["prompt_per_token_ms"] = prompt_ms / prompt_n
         timings["prompt_per_second"] = prompt_n / (prompt_ms / 1000.0)
-    if predicted_n > 0 and predicted_ms > 0:
-        timings["predicted_per_token_ms"] = predicted_ms / predicted_n
-        timings["predicted_per_second"] = predicted_n / (predicted_ms / 1000.0)
+    decode_steps = predicted_n - 1
+    if decode_steps > 0 and predicted_ms > 0:
+        timings["predicted_per_token_ms"] = predicted_ms / decode_steps
+        timings["predicted_per_second"] = decode_steps / (predicted_ms / 1000.0)
     return timings

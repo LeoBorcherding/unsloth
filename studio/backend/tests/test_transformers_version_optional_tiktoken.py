@@ -355,7 +355,7 @@ def test_a_partial_payload_behind_an_unobtainable_lock_withholds_the_sidecar(tmp
     root.mkdir()
     _partial_tiktoken(root)
     monkeypatch.delenv("UV_OFFLINE", raising = False)
-    monkeypatch.setattr(tv, "_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target_dir: False)
 
     @contextlib.contextmanager
@@ -381,7 +381,7 @@ def test_a_sidecar_whose_top_up_remnants_will_not_go_is_not_activated(tmp_path, 
     root.mkdir()
     _partial_tiktoken(root)
     monkeypatch.delenv("UV_OFFLINE", raising = False)
-    monkeypatch.setattr(tv, "_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target_dir: False)
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: True)
     real_rmtree = tv.shutil.rmtree
@@ -559,7 +559,7 @@ def test_a_recordless_record_beside_a_complete_install_is_removed_without_a_top_
     stale = root / "tiktoken-0.7.0.dist-info"
     stale.mkdir()
     (stale / "METADATA").write_text("Name: tiktoken\nVersion: 0.7.0\n", encoding = "utf-8")
-    monkeypatch.setattr(tv, "_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     monkeypatch.delenv("UV_OFFLINE", raising = False)
     monkeypatch.setattr(
         tv, "_install_to_dir", lambda *a, **k: pytest.fail("installed over a present package")
@@ -770,7 +770,7 @@ def test_a_rebuild_takes_the_tiers_lock_and_keeps_a_tree_finished_under_it(tmp_p
     monkeypatch.setattr(tv, "_venv_dir_is_valid_and_undamaged", lambda *a, **k: next(answers))
     monkeypatch.setattr(tv, "_top_up_optional_packages", lambda *a, **k: True)
     monkeypatch.delenv("UV_OFFLINE", raising = False)
-    monkeypatch.setattr(tv, "_env_offline", lambda: False)
+    monkeypatch.setattr(tv, "hf_env_offline", lambda: False)
     monkeypatch.setattr(tv, "_runtime_repair_is_offline", lambda: False)
     installed = []
     monkeypatch.setattr(tv, "_install_to_dir", lambda pkg, target: installed.append(pkg) or True)
@@ -1035,3 +1035,20 @@ def test_a_close_that_fails_does_not_escape(tmp_path) -> None:
     tv._close_quietly(_Handle())
     assert _Handle.closed
     tv._close_quietly(None)
+
+
+@pytest.mark.parametrize(
+    "platform, wheel_only", [("win32", True), ("linux", False), ("darwin", False)]
+)
+def test_windows_takes_tiktoken_as_a_wheel_or_not_at_all(
+    tmp_path, monkeypatch, platform, wheel_only
+):
+    calls = []
+    monkeypatch.setattr(tv.sys, "platform", platform)
+    monkeypatch.setattr(
+        tv, "_install_args_to_dir", lambda uv, pip, *_, **__: calls.append((uv, pip)) or True
+    )
+    assert tv._install_to_dir("tiktoken", str(tmp_path))
+    assert tv._install_to_dir("hf_xet==1.4.2", str(tmp_path))
+    expected = ["tiktoken", "--only-binary", "tiktoken"] if wheel_only else ["tiktoken"]
+    assert calls == [(expected, expected), (["hf_xet==1.4.2"], ["hf_xet==1.4.2"])]

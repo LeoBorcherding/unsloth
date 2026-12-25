@@ -25,6 +25,7 @@ def _load(
     distributed = None,
     tensor_parallel = False,
     pipeline_parallel = False,
+    context_parallel = 1,
 ):
     sys.path.insert(0, HERE)
     import test_gc_skip_auto as T
@@ -44,8 +45,41 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    for module in (package, models, loader, tp, pp):
+    # pipeline_parallel == "tp": one stage over both ranks, which are its tp peers.
+    import torch.distributed as dist
+
+    def stage_of(model):
+        if not pipeline_parallel:
+            return None
+        if pipeline_parallel == "tp":
+            return types.SimpleNamespace(
+                schedule = "1f1b",
+                n_microbatches = 4,
+                num_stages = 1,
+                stage_index = 0,
+                stages_per_rank = 1,
+                composed = True,
+                tp_mesh = types.SimpleNamespace(get_group = lambda: dist.group.WORLD),
+                dp_mesh = None,
+                ddp_mesh = None,
+            )
+        return types.SimpleNamespace(
+            schedule = "1f1b",
+            n_microbatches = 4,
+            num_stages = int(os.environ.get("WORLD_SIZE", "1")),
+            stage_index = int(os.environ.get("RANK", "0")),
+            stages_per_rank = 1,
+        )
+
+    pp.pipeline_stage_of = stage_of
+    env = types.ModuleType("unsloth_s9stub.parallel_env")
+    env.layout_signature = lambda: {"cp": context_parallel}
+    for module in (package, models, loader, tp, pp, env):
         sys.modules[module.__name__] = module
+    if context_parallel > 1:
+        cp = types.ModuleType("unsloth.context_parallel")
+        cp.get_cp_manager = lambda: types.SimpleNamespace(size = context_parallel)
+        sys.modules[cp.__name__] = cp
     return T, ns
 
 
@@ -73,19 +107,35 @@ def _count_collectives():
 
 
 def _fake_scenario(rank, scenario, usable):
+    default = scenario.endswith("_default")
+    kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
-        tensor_parallel = scenario == "tp",
-        pipeline_parallel = scenario == "pp",
+        tensor_parallel = kind == "tp",
+        pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
+        context_parallel = 2 if kind.startswith("cp") else 1,
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
     calls = _count_collectives()
     model = T._FakeModel([GIB // 16] * 8, memory)
-    ns["skip_checkpointing"](model, "auto")
+    if default:
+        os.environ.pop("UNSLOTH_GC_KEEP_LAYERS", None)
+    ns["skip_checkpointing"](model, 0 if default else "auto")
     planner = model._unsloth_auto_skip
+    if kind == "cp_long":
+        model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
+    elif kind == "cp_packed":
+        planner.target_batch = 4  # 4 rows of 8 tokens, 4 on each rank: the 16 measured
+        model.max_seq_length = 8
     if scenario == "rank0_pretrain_forward" and rank == 0:
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
+    waited = None
+    if kind in ("pp", "pp_tp"):
+        # Pipeline stages plan only after the first optimizer step.
+        model(torch.zeros(1, 16, 4))
+        waited = planner.kept
+        planner.stepped = True
     if scenario == "rank0_eval_and_generate" and rank == 0:
         model.eval()
         model(torch.zeros(1, 16, 4))
@@ -97,7 +147,7 @@ def _fake_scenario(rank, scenario, usable):
     model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"]}
+    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"], "waited": waited}
 
 
 def _ddp_scenario(rank, scenario, usable):
@@ -326,12 +376,54 @@ def test_rank_local_forwards_do_not_desync_the_collective(scenario):
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
-@pytest.mark.parametrize("scenario", ["tp", "pp"])
-def test_tensor_and_pipeline_parallel_stay_checkpointed_without_a_collective(scenario, capfd):
-    results = _launch("fake", scenario, [4 * GIB, 4 * GIB])
-    for rank in (0, 1):
-        assert results[rank]["kept"] == []
-        assert results[rank]["all_reduce"] == 0
+def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
+    # Both tp ranks keep the MIN: the 2 GiB card fits 2 layers (0.125 GiB), the 4 GiB card 8 (1.625 GiB).
+    results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+@pytest.mark.parametrize("scenario", ["cp", "cp_default"])
+def test_context_parallel_ranks_keep_the_smallest_count_with_one_agreement(scenario):
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+@pytest.mark.parametrize("scenario, kept", [("cp_long", 4), ("cp_packed", 8)])
+def test_context_parallel_counts_the_share_of_a_rank(scenario, kept):
+    """32 tokens double the step and each layer: (4 GiB - 1 GiB) * 0.75 - 1 GiB = 1.25 GiB, 0.125 GiB a layer -> 10,
+    so 3 GiB leave (3 - 1) * 0.75 - 1 = 0.5 GiB -> 4. Packed rows of the full batch are what was measured: all 8."""
+    results = _launch("fake", scenario, [3 * GIB, 3 * GIB])
+    assert len(results[0]["kept"]) == len(results[1]["kept"]) == kept
+
+
+def test_pipeline_stages_plan_their_own_layers_without_a_collective():
+    """Stages size alone (a collective in a forward would deadlock); stage 0 holds 2 in flight, the last 1."""
+    results = _launch("fake", "pp", [2 * GIB, 2 * GIB])
+    assert results[0]["waited"] is None and results[1]["waited"] is None
+    assert results[0]["kept"] == [7]
+    assert results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+@pytest.mark.parametrize("scenario", ["tp_default", "pp_default"])
+def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    if scenario == "tp_default":
+        assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    else:
+        # stage 0 (2 in flight): 1.625 GiB fits all 8; stage 1 (1 in flight): 0.125 GiB fits 2.
+        assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
+    """Tp peers of a stage keep the same layers: a recompute re-runs tp collectives, so they must match."""
+    results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
 def test_process_group_missing_under_torchrun_keeps_every_layer(monkeypatch, capsys):

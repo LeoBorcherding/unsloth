@@ -8,24 +8,37 @@ from __future__ import annotations
 import ast
 import copy
 import json
-import math
 import re
-from dataclasses import dataclass, field
+import time
+from dataclasses import dataclass, field, replace
 from typing import Any, Collection, Literal, Mapping, Sequence
 from urllib.parse import urlparse
 
-from core.inference.browser_agent import BROWSER_TOOL_NAMES
+from core.inference.browser_agent import BROWSER_TOOL_NAMES, workspace_path_of
 from core.inference.computer_use import COMPUTER_TOOL_NAME
 from core.inference.llama_tool_schema import unrelaxed
-from core.inference.mcp_images import is_image_tool, split_images as split_mcp_images
+from core.inference.mcp_images import is_image_tool, mark_as_taken, split_images as split_mcp_images
 from core.inference.media_chat_tools import MEDIA_CHAT_TOOLS
-from core.inference.tool_facts import REPEATABLE, awaits_user, reads_only, repeatable
+from core.inference.tool_facts import (
+    ASK_USER_TOOL_NAME,
+    REPEATABLE,
+    awaits_user,
+    reads_only,
+    repeatable,
+    safe_to_rerun,
+)
 
 # Provenance the envelope is trusted on; stamped by mcp_client.
 MCP_TOOL_PREFIX = "mcp__"
 # tools.MCP_TOOL_SEARCH_NAME; tools imports this module.
 MCP_TOOL_SEARCH_NAME = "mcp_tool_search"
-from core.inference.tool_call_parser import TOOL_ERROR_NUDGE, TOOL_ERROR_PREFIXES
+from core.inference.tool_call_parser import (
+    RAG_SEARCH_TOOLS,
+    RAG_STALE_SEARCH_LIMIT,
+    RAG_STALE_SEARCH_NUDGE,
+    TOOL_ERROR_NUDGE,
+    TOOL_ERROR_PREFIXES,
+)
 
 # Never deduplicated: an identical call is new work (the page as it is now, another render).
 REPEATABLE_TOOL_NAMES = REPEATABLE
@@ -66,8 +79,7 @@ def _looks_like_broken_json(raw: str) -> bool:
     except json.JSONDecodeError as error:
         if error.msg.startswith("Unterminated string") or error.pos >= len(text):
             return True
-        # A token cut mid-way reports at its start, so check that the rest is one unfinished token.
-        # A bad property name is malformed, not truncated, and stays healable.
+        # A cut token reports at its start; a bad property name is malformed and healable.
         if error.msg.startswith("Expecting property name"):
             return False
         # A complete document with trailing junk lost nothing.
@@ -157,10 +169,17 @@ TRUNCATED_TOOL_TURN_MESSAGE = (
 )
 
 
-_ONE_SHOT_TOOLS = frozenset({"render_html"})
+_ONE_SHOT_TOOLS = frozenset({"render_html", ASK_USER_TOOL_NAME})
 
-NoopReason = Literal["duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
-ToolAction = Literal["execute", "duplicate", "disabled", "forced_mismatch", "render_html_repeat"]
+NoopReason = Literal[
+    "duplicate",
+    "disabled",
+    "forced_mismatch",
+    "render_html_repeat",
+    "awaiting_answer",
+    "schema_needed",
+]
+ToolAction = Literal["execute", NoopReason]
 
 
 @dataclass(frozen = True)
@@ -191,10 +210,30 @@ class ToolCallDecision:
     status_text: str = ""
     noop_result: str = ""
     session_id: str = ""
+    waited: bool = field(default = False, compare = False, repr = False)
+    output: int | None = field(default = None, compare = False, repr = False)
 
     @property
     def should_execute(self) -> bool:
         return self.action == "execute"
+
+    def run(self, execute, **kwargs) -> Any:
+        """Execute the call, noting how long it took and what it put out before any cut or note."""
+        from .tools import _WHOLE_OUTPUT  # noqa: PLC0415 -- import cycle
+
+        whole: list[int] = []
+        _WHOLE_OUTPUT.set(whole)
+        started = time.perf_counter()
+        result = execute(self.tool_name, self.arguments, **kwargs)
+        timed_out = bool(_TIMED_OUT.search(str(result)))
+        if self.tool_name in _SANDBOX_TOOLS:
+            shown = (
+                whole[0] if whole else strip_result_for_model(result, self.tool_name, redact = False)
+            )
+            object.__setattr__(self, "output", hash((shown, timed_out)))
+        waited = time.perf_counter() - started >= _WAITED_S and not timed_out
+        object.__setattr__(self, "waited", waited)
+        return result
 
     @property
     def card_id(self) -> str:
@@ -214,8 +253,7 @@ class ToolCallDecision:
 
     @property
     def unparsed_fragment(self) -> "str | None":
-        """Internal UNPARSED_ARGUMENTS_KEY must not leak to the card or replay, so both boundaries
-        use this."""
+        """Internal UNPARSED_ARGUMENTS_KEY must not leak to the card or replay; both use this."""
         if isinstance(self.arguments, Mapping) and UNPARSED_ARGUMENTS_KEY in self.arguments:
             return str(self.arguments.get(UNPARSED_ARGUMENTS_KEY) or "")
         return None
@@ -247,6 +285,17 @@ class ToolCallDecision:
             "tool_name": self.tool_name,
             "tool_call_id": self.card_id,
             "approval_id": approval_id,
+        }
+
+    def tool_denied_event(self, reason: str | None) -> dict[str, Any]:
+        from state.tool_approvals import DECISION_ANSWERED, denied_tool_message
+        outcome = "denied" if reason in (None, DECISION_ANSWERED) else reason
+        return {
+            "type": "tool_end",
+            "tool_name": self.tool_name,
+            "tool_call_id": self.card_id,
+            "result": denied_tool_message(reason),
+            "provenance": {**self.provenance, "approval_outcome": outcome},
         }
 
     def as_assistant_tool_call(self) -> dict[str, Any]:
@@ -316,7 +365,7 @@ class ToolCallCompletion:
         """Only MCP and image-viewer tools yield images; a plain suffix elsewhere would attach bytes."""
         if not self.executed or not is_image_tool(self.decision.tool_name):
             return []
-        return split_mcp_images(self.result)[1]
+        return mark_as_taken(split_mcp_images(self.result)[1], self.decision.tool_name)
 
 
 @dataclass(frozen = True)
@@ -351,8 +400,7 @@ _DECODE_ERRORS = (ValueError, RecursionError)
 _LITERAL_ERRORS = (*_DECODE_ERRORS, SyntaxError, MemoryError)
 
 
-# Group 1 is the closing quote. The `\?$` tail stops a started match failing, which would make
-# `finditer` rescan every later quote.
+# Group 1 is the closing quote; the optional-backslash end tail stops finditer rescanning.
 _JSON_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*(?:(")|\\?$)', re.S)
 _JSON_CLOSER = {"[": "]", "{": "}"}
 
@@ -535,8 +583,7 @@ def _coerce_declared_value(text: str, declared: str, repair: bool) -> Any:
 
 
 def _usable_container(value: Any, want: type) -> bool:
-    """A ``want`` that survives the JSON re-encoding of ``arguments``: both decoders admit
-    what ``json.dumps`` will not write back, such as an integer key returning as a STRING."""
+    """``want`` must survive json.dumps re-encoding; decoders admit int keys returning as str."""
     if not isinstance(value, want):
         return False
     try:
@@ -548,8 +595,7 @@ def _usable_container(value: Any, want: type) -> bool:
 
 
 def _coerce_container(text: str, want: type, repair: bool) -> Any:
-    """``text`` read as the DECLARED container, tolerating a Python literal and, when
-    ``repair``, unbalanced brackets. Rewriting brackets is what auto-heal opts out of."""
+    """``text`` as DECLARED container; ``repair`` rewrites brackets, which auto-heal turns off."""
     try:
         parsed = json.loads(text, strict = False)
     except _DECODE_ERRORS:
@@ -608,6 +654,25 @@ def _coerce_by_property(value: Any, spec: Any, depth: int, repair: bool) -> Any:
     return value
 
 
+def _restore_string_arguments(
+    arguments: Mapping[str, Any], tool: Mapping[str, Any]
+) -> tuple[dict, bool]:
+    """A server that never got the tool's schema (Strata) reads every value as JSON, so a string arrives as
+    ``123`` or ``true``. False when one cannot be written back exactly: ``3.10`` arrives as ``3.1``."""
+    properties = ((tool.get("function") or {}).get("parameters") or {}).get("properties") or {}
+    restored, exact = dict(arguments), True
+    for name, value in arguments.items():
+        if (
+            value is None
+            or isinstance(value, str)
+            or _read_schema(properties.get(name))[1] != "string"
+        ):
+            continue
+        restored[name] = json.dumps(value, ensure_ascii = False)
+        exact = exact and isinstance(value, int)
+    return restored, exact
+
+
 def coerce_arguments_by_schema(
     arguments: Mapping[str, Any],
     properties: Any,
@@ -630,19 +695,60 @@ def _declared_properties(tool_name: str, tool_schemas) -> Any:
     return None
 
 
-def _mcp_tool_spec(tool_name: str) -> Any:
-    try:
-        from core.inference.tools import mcp_tool_spec  # noqa: PLC0415 -- cycle at import time
-        from core.inference.chat_template_helpers import neutralize_tool_descriptions  # noqa: PLC0415
+_EMPTY_OBJECT_BLOCKERS = (
+    "$ref",
+    "allOf",
+    "anyOf",
+    "oneOf",
+    "not",
+    "if",
+    "required",
+    "minProperties",
+)
 
-        specs = neutralize_tool_descriptions([mcp_tool_spec(tool_name)])
-        return specs[0] if specs else None
+
+def _accepts_empty_object(tool_name: str, tool_schemas) -> bool:
+    """Only when `{}` is valid by the schema's own keys; a $ref or combinator could still demand one."""
+    for tool in tool_schemas or []:
+        function = tool.get("function") if isinstance(tool, Mapping) else None
+        if not isinstance(function, Mapping) or function.get("name") != tool_name:
+            continue
+        parameters = function.get("parameters")
+        if parameters is None:
+            return True
+        return (
+            isinstance(parameters, Mapping)
+            and parameters.get("type", "object") == "object"
+            and not any(parameters.get(key) for key in _EMPTY_OBJECT_BLOCKERS)
+        )
+    return False
+
+
+def _mcp_tool_specs(tool_names: Collection[str]) -> dict[str, Any]:
+    """Neutralized specs of cached MCP tools by name; one catalog build serves every name."""
+    try:
+        from core.inference.tools import mcp_tool_specs  # noqa: PLC0415 -- cycle at import time
+        from core.inference.chat_template_helpers import neutralize_tool_descriptions  # noqa: PLC0415
+        found = mcp_tool_specs(tool_names)
     except Exception:  # noqa: BLE001 -- an unknown tool stays disabled
-        return None
+        return {}
+    specs: dict[str, Any] = {}
+    for name, spec in found.items():
+        try:
+            neutralized = neutralize_tool_descriptions([spec])
+        except Exception:  # noqa: BLE001 -- an unknown tool stays disabled
+            continue
+        if neutralized and neutralized[0] is not None:
+            specs[name] = neutralized[0]
+    return specs
+
+
+def _mcp_tool_spec(tool_name: str) -> Any:
+    return _mcp_tool_specs([tool_name]).get(tool_name)
 
 
 def _mcp_tool_search_specs(result: str) -> list:
-    specs = []
+    names = []
     # The worker's result budget is absent here; its returned schemas are authoritative.
     for line in result.splitlines():
         if not line.startswith("  schema: "):
@@ -652,10 +758,10 @@ def _mcp_tool_search_specs(result: str) -> list:
         except (ValueError, TypeError):
             continue
         name = _tool_name_from_schema(schema) if isinstance(schema, Mapping) else None
-        spec = _mcp_tool_spec(name) if name else None
-        if spec is not None:
-            specs.append(spec)
-    return specs
+        if name:
+            names.append(name)
+    specs = _mcp_tool_specs(names) if names else {}
+    return [specs[name] for name in names if name in specs]
 
 
 def _tool_name_key(name: str) -> str:
@@ -663,9 +769,8 @@ def _tool_name_key(name: str) -> str:
 
 
 def _canonical_tool_name(name: str, allowed: Collection[str]) -> "str | None":
-    """The one enabled tool a sampled name means when only its case or ``-``/``_`` differ (WEB_SEARCH,
-    web-search). Never an execution-class or MCP tool: those run only under their exact name, so a bare
-    call cannot reach them by a near spelling. None when no tool, or more than one, matches."""
+    """The one enabled tool a name matches ignoring case and -/_ (WEB_SEARCH, web-search); never an
+    execution-class or MCP tool, which needs its exact name; None if none or several."""
     # ASCII only: Unicode case folding maps other letters onto ASCII ones (``ſ`` -> ``s``, Kelvin sign -> ``k``).
     if not name or not name.isascii():
         return None
@@ -677,6 +782,35 @@ def _canonical_tool_name(name: str, allowed: Collection[str]) -> "str | None":
     if match in _tool_healing_exec_names() or match.startswith(MCP_TOOL_PREFIX):
         return None
     return match
+
+
+# Page-read names other harnesses ship, which models call for web_search with a url (#18802).
+_WEB_FETCH_ALIASES = frozenset(
+    {"web_fetch", "webfetch", "fetch", "fetch_url", "url_fetch", "fetch_page", "fetch_webpage"}
+)
+
+
+def _web_fetch_alias(name: str, raw_args: Any, allowed: Collection[str]) -> bool:
+    """Whether a call to a missing page-read tool means web_search on its URL: web_search is enabled, nothing
+    enabled carries the sampled name, and the arguments name a URL. Without a URL it stays an unknown tool."""
+    if "web_search" not in allowed or not name or not name.isascii():
+        return False
+    if _tool_name_key(name) not in _WEB_FETCH_ALIASES:
+        return False
+    if any(_tool_name_key(tool) == _tool_name_key(name) for tool in allowed):
+        return False
+    args = raw_args
+    if isinstance(args, str):
+        try:
+            args = json.loads(args) if args.strip() else {}
+        except ValueError:
+            return False
+    if not isinstance(args, Mapping):
+        return False
+    from core.inference.tools import _resolve_web_search_args  # noqa: PLC0415 -- cycle at import time
+
+    _query, url = _resolve_web_search_args(dict(args))
+    return bool(url)
 
 
 def _tool_healing_exec_names() -> "frozenset[str]":
@@ -725,15 +859,13 @@ def coerce_tool_arguments(
             # Must not raise: this runs before the budget gate, so a raise aborts the whole turn.
             pass
         if heal:
-            # Near-JSON (single quotes, a trailing comma, True/None, an object encoded as a string) is the
-            # object it spells; wrapping it whole would run the tool on the call's own source text.
+            # Near-JSON spells an object; wrapping it would run the tool on the call's source.
             repaired = _relaxed_arguments(raw_args, properties)
             if repaired is not None:
                 return CoercedArguments(
                     coerce_arguments_by_schema(repaired, properties, repair = heal), True
                 )
-            # Text that opens like JSON but fails to parse is a truncated object, not a bare string;
-            # wrapping it whole would pass the fragment as the argument value.
+            # Truncated JSON object, not a bare string: wrapping it would pass the fragment.
             key = (
                 None
                 if _looks_like_broken_json(raw_args)
@@ -748,7 +880,6 @@ def coerce_tool_arguments(
 
 
 def tool_event_provenance(**flags: object) -> dict[str, object]:
-    """Return provenance metadata with falsey flags omitted."""
     provenance: dict[str, object] = {"source": "local"}
     for key, value in flags.items():
         if value is not None and value is not False:
@@ -857,6 +988,10 @@ def _browser_status(tool_name: str, arguments: Mapping[str, Any]) -> str:
                 "forward": "Going forward",
                 "reload": "Reloading the page",
             }[url.lower()]
+        path = workspace_path_of(url)
+        if path:
+            name = path.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+            return f"Opening: {name}" if name else "Opening a file..."
         try:
             host = urlparse(url if "://" in url else f"https://{url}").hostname or ""
         except ValueError:
@@ -925,16 +1060,14 @@ TOOL_MODEL_SUFFIX_KEY = "studio_model_suffix"
 
 
 def with_appended_text(content, text: str):
-    """``content`` with ``text`` at the end. A part list (an image a tool returned may have joined
-    the turn) gets a text part; formatting it as a string ships the image as base64 prose."""
+    """Append ``text``; a part list gets a text part, since str() ships images as base64 prose."""
     if isinstance(content, list):
         return [*content, {"type": "text", "text": text}]
     return f"{content}{text}"
 
 
 def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
-    """Replayed tool results as the model saw them (error nudge, folded feedback from
-    ``extra_content``, no citation map), so the cached prefix holds. Idempotent."""
+    """Tool results as the model saw them on replay, so the cached prefix holds; idempotent."""
     out = list(messages)
     for i, message in enumerate(out):
         if not isinstance(message, dict) or message.get("role") != "tool":
@@ -1017,6 +1150,9 @@ def _is_file_entry(entry: object) -> bool:
     )
 
 
+_FOLDER_SENTINEL = re.compile(r"\n__FOLDER__:\d+(?=\n__IMAGES__:|\Z)")
+
+
 def _strip_images_sentinel(result: str) -> str:
     """Validated envelopes only; every one is stripped, and cut once so long MCP output stays linear."""
     marker = "\n__IMAGES__:"
@@ -1069,7 +1205,18 @@ _MCP_TOOL_PREFIX = "mcp__"
 # than the card the user is looking at.
 _IMAGE_SENTINEL_TOOLS = _SANDBOX_TOOLS | {"code_execution", "generate_image"}
 _SOURCE_MAP_TOOLS = frozenset({"search_knowledge_base", "search_conversation"})
-_WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image"}
+# background_task: the job may have written files since, so each check is new work.
+_WORKSPACE_TOOLS = _SANDBOX_TOOLS | {"edit_file", "view_image", "background_task"}
+
+_SETTLED_RESULTS = 3
+_WAITED_S = 5.0
+POLL_TOOLS = _SANDBOX_TOOLS | {"background_task"}
+_TIMED_OUT = re.compile(r"^Execution timed out after \d+ seconds\.$", re.M)
+# Failed calls (not polls) and stale searches in a row, with nothing new between.
+_SAME_FAILURES = 10
+_SAME_RESULTS = 200
+# The same for calls that differ, all with an error the tool gave before: more, since each can be a try of its own.
+_SAME_ERRORS = 30
 
 
 def _reruns_after_new_work(tool_name: Any) -> bool:
@@ -1077,8 +1224,7 @@ def _reruns_after_new_work(tool_name: Any) -> bool:
     return tool_name in _WORKSPACE_TOOLS or str(tool_name or "").startswith(_MCP_TOOL_PREFIX)
 
 
-# Cached in the clear for CLI reuse; masked before the model, and the mask has no prefix to
-# re-match.
+# Cached in the clear for CLI reuse; masked before the model; mask has no prefix to re-match.
 _STUDIO_API_KEY_RE = re.compile(
     # 8, not 32: a truncated result can end mid-key. Hex only, so `sk-unsloth-internal-...` survives.
     r"sk-unsloth-[0-9a-fA-F]{8,}"
@@ -1111,12 +1257,50 @@ def strip_result_for_model(
     if tool_name is None or tool_name.startswith(_MCP_TOOL_PREFIX):
         result = _strip_mcp_ui_suffix(result)
     if tool_name is None or tool_name in _FILE_SENTINEL_TOOLS:
-        result = _strip_files_sentinel(result)
+        result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
         result = _strip_rag_sources_sentinel(result)
     return redact_studio_credentials(result) if redact else result
+
+
+class RagSearchProgress:
+    __slots__ = ("_seen", "_stale")
+
+    def __init__(self) -> None:
+        self._seen: set = set()
+        self._stale = 0
+
+    def annotate(self, tool_name: str, result: Any) -> Any:
+        if tool_name not in RAG_SEARCH_TOOLS or not isinstance(result, str):
+            return result
+        from core.inference.tools import RAG_SOURCES_SENTINEL, _split_frontend_suffix
+
+        body, suffix = _split_frontend_suffix(result, tool_name)
+        _, found, payload = suffix.partition(RAG_SOURCES_SENTINEL)
+        # A quoted chat message can end in text that only looks like a source map.
+        try:
+            sources = json.loads(payload) if found else []
+        except ValueError:
+            sources = []
+        # A result cut to the room left can list passages the model never received.
+        shown = {
+            source["chunkId"]
+            for source in sources
+            if isinstance(source, dict)
+            and isinstance(source.get("chunkId"), str)
+            and isinstance(source.get("text"), str)
+            and source["text"] in body
+        }
+        if shown - self._seen:
+            self._seen |= shown
+            self._stale = 0
+        elif shown or body.startswith("No "):
+            self._stale += 1
+            if self._stale >= RAG_STALE_SEARCH_LIMIT:
+                return body + RAG_STALE_SEARCH_NUDGE + suffix
+        return result
 
 
 def deferred_nudge_text(msgs: Sequence[dict]) -> str:
@@ -1182,11 +1366,22 @@ def _tool_name_from_schema(tool: Mapping[str, Any]) -> str:
     return str(name or "")
 
 
+_CUT_RESULT = re.compile(
+    r"\n\n\.\.\. \((?:tool result )?(?:truncated|\d+ chars total)|no context room left"
+)
+# A chat with many MCP tools must not pay for all their names.
+_LISTED_TOOL_NAMES = 30
+# Replies in a row that only ask for tools that do not exist before the answer is asked for.
+_MAX_WRONG_NAME_REPLIES = 3
+
+
 def _noop_result(
     reason: NoopReason,
     tool_name: str,
     *,
     final: bool = False,
+    result_shown: bool = True,
+    tool_names: Sequence[str] = (),
 ) -> str:
     if reason == "duplicate":
         follow_up = (
@@ -1195,11 +1390,21 @@ def _noop_result(
             else "Answer from the results you have; call a different tool only if it would "
             "return information you do not have yet."
         )
+        # Never longer than the shown wording: it replaces that text after the prompt was fitted.
+        result_note = (
+            "so its result above still holds. Do not repeat the same tool call."
+            if result_shown
+            else "but its result was dropped to save space; do not guess it."
+        )
         return (
             f"One earlier request to call tool '{tool_name}' in this batch was "
             "not executed because an identical call had already completed "
-            "successfully and nothing has changed since, so its result above still holds. "
-            f"Do not repeat the same tool call. {follow_up}"
+            f"successfully and nothing has changed since, {result_note} {follow_up}"
+        )
+    if reason == "render_html_repeat" and tool_name == ASK_USER_TOOL_NAME:
+        return (
+            "ask_user already asked the user a question in this response, so this one was "
+            "not shown. Do not ask again; the user's answer arrives as their next message."
         )
     if reason == "render_html_repeat":
         return (
@@ -1214,11 +1419,34 @@ def _noop_result(
             "not executed because it does not match the required tool choice. "
             "Call the required tool instead."
         )
+    if reason == "schema_needed":
+        return (
+            f"The call to tool '{tool_name}' was not executed because one of its text arguments "
+            "could not be read exactly. The tool is now in your list of tools: make the same call again."
+        )
+    shown = ", ".join(tool_names[:_LISTED_TOOL_NAMES])
+    if len(tool_names) > _LISTED_TOOL_NAMES:
+        shown += f" and {len(tool_names) - _LISTED_TOOL_NAMES} more"
+    follow_up = (
+        f"The tools you have are: {shown}. Call one of them if you still need it."
+        if shown
+        else "Provide the final answer now without calling more tools."
+    )
     return (
         f"One earlier request to call tool '{tool_name}' in this batch was "
-        "not executed because that tool is not enabled for this request. Provide the "
-        "final answer now without calling more tools."
+        f"not executed because that tool is not enabled for this request. {follow_up}"
     )
+
+
+# A fit that clips a tool result keeps at least this much of its head, and says so.
+_KEPT_HEAD_CHARS = 200
+_CLIPPED_MARKER = "to fit the context window"
+
+
+def _reworded(text: str, notes: Mapping[str, str]) -> str:
+    for note, replacement in notes.items():
+        text = text.replace(note, replacement)
+    return text
 
 
 _SCHEMA_ATOMS = (str, int, float, bool, type(None))
@@ -1252,6 +1480,8 @@ class ToolLoopController:
         duplicate_noop_limit: int = 2,
         session_id: str | None = None,
         thread_id: str | None = None,
+        loaded_mcp_tools: Collection[str] = (),
+        client_tool_names: Collection[str] = (),
     ) -> None:
         self._session_id = session_id
         self._thread_id = thread_id
@@ -1260,29 +1490,213 @@ class ToolLoopController:
         self._allowed_tool_names = {
             name for name in (_tool_name_from_schema(tool) for tool in self._tools) if name
         }
-        self._mcp_search = MCP_TOOL_SEARCH_NAME in self._allowed_tool_names
+        # Caller-run tools are offered, never a source of server behavior (MCP search, URL alias).
+        self._client_tool_names = frozenset(client_tool_names)
+        self._mcp_search = (
+            MCP_TOOL_SEARCH_NAME in self._allowed_tool_names
+            and MCP_TOOL_SEARCH_NAME not in self._client_tool_names
+        )
+        if self._mcp_search:
+            # Matched, searched or run MCP tools stay callable unlisted.
+            self._allowed_tool_names.update(
+                _mcp_tool_specs(loaded_mcp_tools) if loaded_mcp_tools else ()
+            )
         self._auto_heal_tool_calls = auto_heal_tool_calls
         self._deduplicate_tool_calls = deduplicate_tool_calls
+        # Matched MCP tools are missing from the declared ones, until a release from the next round on.
+        self.mcp_listing_held = False
+        self.release_mcp_listing = False
+        self._mcp_found: set[str] | None = None
         self._one_shot_tools = one_shot_tools
         self._completed_one_shot_tools: set[str] = set()
         self._successful_keys: set[str] = set()
+        self._results: dict[str, dict[str, Any]] = {}
+        self._unsent: set[str] = set()
+        self._rerun_grant: dict[str, str] = {}
+        self._reran: dict[str, int] = {}
+        self._shown_later: set[str] = set()
+        # Address -> key of the read that showed all of the page: other search words show nothing new.
+        self._whole_pages: dict[Any, str] = {}
+        # Duplicate note text -> (keys it was sent for, its wording once a result is dropped).
+        self._duplicate_notes: dict[str, tuple[set[str], str]] = {}
+        # A note stays reworded once its result is back: a prompt only grows at its end.
+        self._reworded: dict[int, tuple[Any, Any]] = {}
         # `_workspace_novel_at[key]` is the distinct-call count when `key` last ran.
         self._workspace_ran: set[str] = set()
         self._workspace_novel = 0
         self._workspace_novel_at: dict[str, int] = {}
+        self._same_output: dict[str, tuple[int, int]] = {}
+        self._new_outputs = 0
         self._duplicate_noop_counts: dict[str, int] = {}
         self._duplicate_noop_limit = max(1, duplicate_noop_limit)
         self._history: list[_ToolCallRecord] = []
+        self._batch_start: int | None = None
+        # Replies in a row that only asked for tools that do not exist, and the last one counted.
+        self._wrong_name_replies = 0
+        self._wrong_name_batch: int | None = -1
+        self._refused_batch = self._ended_by_refusal = False
+        self._batch_names_a_tool = False
         self._force_final_answer = False
+        # What each call has brought so far, and how many calls in a row only failed as before.
+        # Hashed: a result can hold images.
+        self._outcomes: set[tuple[str, int]] = set()
+        self._failed_again = 0
+        self._nothing_new = 0
+        self._errors: set[tuple[str, int]] = set()
+        self._same_errors = 0
         self._awaiting_user = False
+        self._asked_user = False
+
+    @property
+    def asked_user(self) -> bool:
+        return self._asked_user
 
     @property
     def awaiting_user(self) -> bool:
         """A result in the latest batch said only the user can unblock this turn."""
         return self._awaiting_user
 
-    def begin_batch(self) -> None:
-        self._awaiting_user = False
+    @property
+    def retrying_wrong_name(self) -> bool:
+        """The latest batch asked for a missing tool and the model may still call the right one."""
+        return self._wrong_name_batch == self._batch_start and not self._force_final_answer
+
+    @property
+    def refused_unasked(self) -> bool:
+        """The latest batch asked for what nobody could allow while it still had tools."""
+        return self._refused_batch
+
+    def begin_batch(self, tool_calls: Sequence[Mapping[str, Any]] | None = None) -> None:
+        self._awaiting_user = self._refused_batch = self._ended_by_refusal = False
+        self._batch_start = len(self._history)
+        self._batch_names_a_tool = any(
+            self.resolved_tool_name((call.get("function") or {}).get("name"))
+            in self._allowed_tool_names
+            for call in tool_calls or ()
+        )
+
+    def _may_have_changed(self, tool_name: str, key: str) -> bool:
+        return (
+            tool_name in _SANDBOX_TOOLS
+            and self._same_output.get(key, (0, 0))[1] < _SETTLED_RESULTS
+            and not any(call.key == key for call in self._history[self._batch_start or 0 :])
+        )
+
+    def _progress(self) -> int:
+        return len(self._results) + self._new_outputs
+
+    def _drive_continuation(self, name: str, arguments: dict) -> str | None:
+        # Only a placeholder for the preceding successful first page in this batch.
+        token = arguments.get("pageToken")
+        if (
+            not isinstance(token, str)
+            or not re.fullmatch(
+                r"\$?next_?page_?token(?:_?from_?(?:first|previous)_?(?:call|result))?\$?",
+                token,
+                re.IGNORECASE,
+            )
+            or self._batch_start is None
+            or len(self._history) <= self._batch_start
+            or name in self._client_tool_names
+            or not name.endswith(("__list_recent_files", "__search_files"))
+        ):
+            return None
+        previous = self._history[-1]
+        first = {k: v for k, v in arguments.items() if k != "pageToken"}
+        if (
+            not previous.executed
+            or previous.is_error
+            or previous.key != canonical_tool_call_key(name, first)
+        ):
+            return None
+        content = self._results.get(previous.key, {}).get("content")
+        if not isinstance(content, str) or not content.startswith("Google Drive returned "):
+            return None
+        from storage import mcp_servers_db
+
+        row = mcp_servers_db.get_server_for_tool(name.split("__", 2)[1])
+        if not row or row.get("connector_id") != "google-drive":
+            return None
+        # A clipped page must be retried with a smaller size, not skipped.
+        try:
+            page = json.loads(content.partition("\n")[2])
+        except (ValueError, RecursionError):
+            return None
+        ref = page.get("nextPageToken") if isinstance(page, dict) else None
+        return ref if isinstance(ref, str) and ref else None
+
+    def messages_to_send(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Call on each fitted prompt before it is sent."""
+        missing = {key for key in self._results if not self._result_in(key, messages)}
+        self._unsent = {key for key in missing if self._reran.get(key, 0) < self._progress()}
+        self._rerun_grant.clear()
+        self._whole_pages = {
+            address: key
+            for address, key in self._whole_pages.items()
+            if not self._clipped_in(key, messages)
+        }
+        stale = {
+            note: removed
+            for note, (keys, removed) in self._duplicate_notes.items()
+            if keys & missing
+        }
+        if not stale and not self._reworded:
+            return messages
+        reworded = []
+        for source in messages:
+            _, message = self._reworded.get(id(source), (source, source))
+            content = message.get("content")
+            if message.get("role") == "assistant":
+                new = content
+            elif isinstance(content, str):
+                new = _reworded(content, stale)
+            elif isinstance(content, list):
+                new = [
+                    {**part, "text": _reworded(part["text"], stale)}
+                    if isinstance(part, Mapping) and isinstance(part.get("text"), str)
+                    else part
+                    for part in content
+                ]
+            else:
+                new = content
+            if new != content:
+                message = {**message, "content": new}
+                self._reworded[id(source)] = (source, message)
+            reworded.append(message)
+        return reworded
+
+    def _clipped_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
+        shown = self._results[key]
+        return any(
+            message.get("role") == "tool"
+            and message.get("tool_call_id") == shown.get("tool_call_id")
+            and message.get("content") != shown["content"]
+            and _CLIPPED_MARKER in str(message.get("content"))
+            for message in messages
+        )
+
+    def _result_in(self, key: str, messages: Sequence[Mapping[str, Any]]) -> bool:
+        shown = self._results[key]
+        for message in messages:
+            if message.get("role") != "tool":
+                continue
+            if message.get("tool_call_id") != shown.get("tool_call_id"):
+                continue
+            if message.get("name", shown["name"]) != shown["name"]:
+                continue
+            body = message.get("content")
+            if isinstance(body, list):
+                body = "".join(
+                    str(part.get("text") or "") for part in body if isinstance(part, Mapping)
+                )
+            if not isinstance(body, str):
+                continue
+            head = shown["content"]
+            if _CLIPPED_MARKER in body:
+                head = head[:_KEPT_HEAD_CHARS]
+            if body == shown["content"] or (head and body.startswith(head)):
+                return True
+        return False
 
     @property
     def history(self) -> tuple[_ToolCallRecord, ...]:
@@ -1308,17 +1722,44 @@ class ToolLoopController:
         tools = self._tools
         if include_deferred and self._mcp_search:
             declared = {_tool_name_from_schema(tool) for tool in tools}
-            tools = tools + [
-                spec
-                for name in sorted(self._allowed_tool_names - declared)
-                if (spec := _mcp_tool_spec(name)) is not None
-            ]
+            deferred = sorted(self._allowed_tool_names - declared)
+            specs = _mcp_tool_specs(deferred) if deferred else {}
+            tools = tools + [specs[name] for name in deferred if name in specs]
         for tool in tools:
             name = _tool_name_from_schema(tool)
             if name in self._completed_one_shot_tools:
                 continue
             active.append(_copy_schema(tool))
         return active
+
+    def resolved_tool_name(self, name: str) -> str:
+        """The enabled tool a sampled name means after Auto-Heal, as prepare_call heals it."""
+        name = str(name or "").strip()
+        if self._auto_heal_tool_calls and name not in self._allowed_tool_names:
+            return _canonical_tool_name(name, self._allowed_tool_names) or name
+        return name
+
+    def fill_empty_arguments(self, tool_calls: list) -> None:
+        """Blank arguments become `{}` when the tool accepts an empty object (#21976)."""
+        for call in tool_calls:
+            function = call.get("function") if isinstance(call, Mapping) else None
+            if not isinstance(function, dict):
+                continue
+            arguments = function.get("arguments")
+            if isinstance(arguments, str) and not arguments.strip():
+                name = self.resolved_tool_name(function.get("name"))
+                if _accepts_empty_object(name, self._call_schemas(name)[0]):
+                    function["arguments"] = "{}"
+
+    def _call_schemas(self, tool_name: str) -> tuple[list, Any]:
+        extra_schema = None
+        if (
+            self._mcp_search
+            and tool_name.startswith(MCP_TOOL_PREFIX)
+            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
+        ):
+            extra_schema = _mcp_tool_spec(tool_name)
+        return self._tools + ([extra_schema] if extra_schema is not None else []), extra_schema
 
     def prepare_call(
         self,
@@ -1337,30 +1778,42 @@ class ToolLoopController:
             canonical = _canonical_tool_name(tool_name, self._allowed_tool_names)
             if canonical is not None:
                 tool_name, name_healed = canonical, True
+            elif _web_fetch_alias(
+                tool_name,
+                function.get("arguments", {}),
+                self._allowed_tool_names - self._client_tool_names,
+            ):
+                tool_name, name_healed = "web_search", True
         # Deferred schemas must not shift the cached prompt prefix.
-        extra_schema = None
-        if (
-            self._mcp_search
-            and tool_name.startswith(MCP_TOOL_PREFIX)
-            and tool_name not in {_tool_name_from_schema(tool) for tool in self._tools}
-        ):
-            extra_schema = _mcp_tool_spec(tool_name)
-            if extra_schema is not None:
-                self._allowed_tool_names.add(tool_name)
+        tool_schemas, extra_schema = self._call_schemas(tool_name)
+        if extra_schema is not None:
+            self._allowed_tool_names.add(tool_name)
         coerced = coerce_tool_arguments(
             function.get("arguments", {}),
             heal = self._auto_heal_tool_calls,
             tool_name = tool_name,
-            tool_schemas = self._tools + ([extra_schema] if extra_schema is not None else []),
+            tool_schemas = tool_schemas,
         )
         arguments = coerced.arguments
-        if tool_name == "web_search" and UNPARSED_ARGUMENTS_KEY not in arguments:
+        exact = True
+        if extra_schema is not None and self.mcp_listing_held:
+            arguments, exact = _restore_string_arguments(arguments, extra_schema)
+        # A client's own tool of that name has its own parameters.
+        own = tool_name == "web_search" and tool_name not in self._client_tool_names
+        if own and UNPARSED_ARGUMENTS_KEY not in arguments:
             from core.inference.tools import canonicalize_web_search_arguments
             arguments = canonicalize_web_search_arguments(arguments)
+        page_healed = False
+        if self._auto_heal_tool_calls and tool_name.startswith(MCP_TOOL_PREFIX):
+            if ref := self._drive_continuation(tool_name, arguments):
+                arguments = {**arguments, "pageToken": ref}
+                page_healed = True
         key = canonical_tool_call_key(tool_name, arguments)
+        if own and "start" not in arguments:
+            key = self._whole_pages.get(arguments.get("url"), key)
         mcp = mcp_display_parts(tool_name)
         provenance = tool_event_provenance(
-            healed = coerced.healed or name_healed,
+            healed = coerced.healed or name_healed or page_healed,
             forced = forced,
             provisional = provisional,
             mcp_server = mcp[0] if mcp else None,
@@ -1368,6 +1821,12 @@ class ToolLoopController:
         )
         action: ToolAction = "execute"
         noop = ""
+        call_id = str(tool_call.get("id") or "")
+        rerun = (
+            key in self._unsent
+            and safe_to_rerun(tool_name)
+            and self._rerun_grant.setdefault(key, call_id) == call_id
+        )
         if tool_name in self._completed_one_shot_tools:
             action = "render_html_repeat"
             noop = _noop_result("render_html_repeat", tool_name)
@@ -1377,15 +1836,21 @@ class ToolLoopController:
         elif self._restrict_to_allowed and tool_name not in self._allowed_tool_names:
             action = "disabled"
             noop = _noop_result("disabled", tool_name)
+        elif self._asked_user:
+            action = "awaiting_answer"
+            noop = "Skipped while waiting for the user's answer."
+        elif not exact:
+            action = "schema_needed"
+            noop = _noop_result("schema_needed", tool_name)
         elif (
             self._deduplicate_tool_calls
             and key in self._successful_keys
+            and not rerun
             and not repeatable(tool_name)
+            and not self._may_have_changed(tool_name, key)
             and tool_name != MCP_TOOL_SEARCH_NAME
         ):
-            # Not the browser tools: each acts on or reads the page as it is now, so a second
-            # scroll down or a snapshot after a click is new work, and two such no-ops ended the turn.
-            # Nor the media tools: the same prompt again is another image with a fresh seed.
+            # Browser repeats hit the live page (new work; 2 no-ops end a turn); media reseeds.
             action = "duplicate"
             noop = _noop_result("duplicate", tool_name)
 
@@ -1393,7 +1858,7 @@ class ToolLoopController:
             action = action,
             tool_name = tool_name,
             arguments = arguments,
-            tool_call_id = str(tool_call.get("id") or ""),
+            tool_call_id = call_id,
             card_call_id = str(tool_call.get("card_id") or ""),
             key = key,
             provenance = provenance,
@@ -1429,9 +1894,47 @@ class ToolLoopController:
         """Record a real tool execution and return model/frontend payload helpers."""
         result_text = result if isinstance(result, str) else str(result)
         failed = is_tool_error(result_text)
+        self._wrong_name_replies = 0
         # Sticky for the batch: a parallel call that succeeds does not unblock the user.
         self._awaiting_user = self._awaiting_user or awaits_user(result_text)
         result_text = self._cap_result(result_text, decision.tool_name)
+        address = decision.arguments.get("url") if decision.tool_name == "web_search" else None
+        # The end of a page read on from "start" is not all of it.
+        if address and not failed and "start" not in decision.arguments:
+            if _CUT_RESULT.search(result_text):
+                # What a cut page shows depends on the words, so it answers only for its own.
+                if self._whole_pages.pop(address, None):
+                    own_key = canonical_tool_call_key(decision.tool_name, decision.arguments)
+                    decision = replace(decision, key = own_key)
+            else:
+                self._whole_pages[address] = decision.key
+        output = hash(result_text) if decision.output is None else decision.output
+        outcome = (decision.key, output)
+        # A reworded search is another call each time, so only the note on its result tells.
+        stale_search = decision.tool_name in RAG_SEARCH_TOOLS and strip_result_for_model(
+            result_text, decision.tool_name
+        ).endswith(RAG_STALE_SEARCH_NUDGE)
+        if not stale_search and outcome not in self._outcomes:
+            self._outcomes.add(outcome)
+            self._failed_again = self._nothing_new = 0
+            if self._ended_by_refusal:
+                # New in the same reply as the last refusal.
+                self._force_final_answer = self._ended_by_refusal = False
+        else:
+            self._nothing_new += 1
+            self._failed_again += stale_search or (failed and not decision.waited)
+            self._force_final_answer = (
+                self._force_final_answer
+                or self._failed_again >= _SAME_FAILURES
+                or self._nothing_new >= _SAME_RESULTS
+            )
+        if failed:
+            error = (decision.tool_name, output)
+            self._same_errors += error in self._errors and not decision.waited
+            self._errors.add(error)
+            self._force_final_answer = self._force_final_answer or self._same_errors >= _SAME_ERRORS
+        elif not self._nothing_new:
+            self._same_errors = 0
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -1453,31 +1956,78 @@ class ToolLoopController:
             stale = {
                 key
                 for key in self._successful_keys
-                if _reruns_after_new_work(key.partition(":")[0])
-                and self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                if _reruns_after_new_work(name := key.partition(":")[0])
+                and (
+                    self._workspace_novel_at.get(key, 0) < self._workspace_novel
+                    # A repeated command ran for real: what it wrote can be read again, never written.
+                    or (decision.tool_name in _SANDBOX_TOOLS and reads_only(name))
+                )
             }
             self._successful_keys -= stale
             for key in stale:
                 self._duplicate_noop_counts.pop(key, None)
+                self._same_output.pop(key, None)
+            if decision.tool_name in _SANDBOX_TOOLS:
+                self._duplicate_noop_counts.pop(decision.key, None)
+                last, times = self._same_output.get(decision.key, (None, 0))
+                if decision.waited:
+                    self._same_output.clear()
+                new = output != last
+                self._new_outputs += new
+                self._same_output[decision.key] = (
+                    output,
+                    1 if new else times + (not decision.waited),
+                )
             self._workspace_novel_at[decision.key] = self._workspace_novel
-        if not failed:
-            self._successful_keys.add(decision.key)
-            if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
-                for spec in _mcp_tool_search_specs(result_text):
-                    name = _tool_name_from_schema(spec) if isinstance(spec, Mapping) else None
-                    if name:
-                        self._allowed_tool_names.add(name)
-            elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
-                # Also while the catalog is listed in full, for a later turn that defers it.
-                self._remember_mcp_tools([decision.tool_name])
-            if decision.tool_name in self._one_shot_tools:
-                self._completed_one_shot_tools.add(decision.tool_name)
-        return ToolCallCompletion(
+        completion = ToolCallCompletion(
             decision = decision,
             result = result_text,
             is_error = failed,
             executed = True,
         )
+        self._unsent.discard(decision.key)
+        if self._rerun_grant.get(decision.key) == decision.tool_call_id:
+            self._reran[decision.key] = self._progress()
+        if not failed:
+            self._successful_keys.add(decision.key)
+            self._results[decision.key] = completion.model_message()
+            if self._mcp_search and decision.tool_name == MCP_TOOL_SEARCH_NAME:
+                names = {
+                    _tool_name_from_schema(spec)
+                    for spec in _mcp_tool_search_specs(result_text)
+                    if isinstance(spec, Mapping)
+                } - {None, ""}
+                self._allowed_tool_names |= names
+                if self._mcp_found is not None and names <= self._mcp_found:
+                    self.release_mcp_listing = True
+                self._mcp_found = names | (self._mcp_found or set())
+            elif decision.tool_name.startswith(MCP_TOOL_PREFIX):
+                # Also while the catalog is listed in full, for a later turn that defers it.
+                self._remember_mcp_tools([decision.tool_name])
+            if decision.tool_name in self._one_shot_tools:
+                self._completed_one_shot_tools.add(decision.tool_name)
+            if decision.tool_name == ASK_USER_TOOL_NAME:
+                self._asked_user = True
+        return completion
+
+    def record_refusal(self, reason: str | None) -> None:
+        """With nobody to approve, each unattended refusal counts as a failure; enough end the run."""
+        from state.tool_approvals import DECISION_UNATTENDED
+
+        if reason != DECISION_UNATTENDED or self._refused_batch or self._force_final_answer:
+            return
+        self._refused_batch = True
+        self._failed_again += 1
+        self._ended_by_refusal = self._failed_again >= _SAME_FAILURES
+        self._force_final_answer = self._ended_by_refusal
+
+    def picture_not_shown(self, decision: ToolCallDecision, shown_tool: str) -> None:
+        """Lets the call run again; only once if another tool's picture, which can repeat, took its place."""
+        if shown_tool != "view_image":
+            if decision.key in self._shown_later:
+                return
+            self._shown_later.add(decision.key)
+        self._successful_keys.discard(decision.key)
 
     def _remember_mcp_tools(self, names) -> None:
         if not names:
@@ -1507,8 +2057,26 @@ class ToolLoopController:
         )
         return text if capped is body else capped + suffix
 
+    def _wrong_name_result(self, tool_name: str) -> str:
+        """One wrong name is a slip: name the tools and go on. Only a model that keeps at it has to answer."""
+        if self._wrong_name_batch != self._batch_start:
+            self._wrong_name_batch = self._batch_start
+            self._wrong_name_replies += not self._batch_names_a_tool
+        names = [
+            name
+            for tool in self._tools
+            if (name := _tool_name_from_schema(tool)) and name not in self._completed_one_shot_tools
+        ]
+        if not names or self._wrong_name_replies >= _MAX_WRONG_NAME_REPLIES:
+            self._force_final_answer = True
+            names = []
+        return _noop_result("disabled", tool_name, tool_names = names)
+
     def record_noop(self, decision: ToolCallDecision) -> ToolCallCompletion:
         """Record a controller no-op without creating visible tool output."""
+        together = self._batch_start is not None and any(
+            call.key == decision.key for call in self._history[self._batch_start :]
+        )
         self._history.append(
             _ToolCallRecord(
                 key = decision.key,
@@ -1519,15 +2087,34 @@ class ToolLoopController:
         )
         result = decision.noop_result
         if decision.action == "duplicate":
-            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + 1
+            # Twice in one reply: the model has not seen the first one's result, so it ignored nothing.
+            duplicate_count = self._duplicate_noop_counts.get(decision.key, 0) + (not together)
             self._duplicate_noop_counts[decision.key] = duplicate_count
             if duplicate_count >= self._duplicate_noop_limit:
                 self._force_final_answer = True
-        elif decision.action in ("disabled", "render_html_repeat"):
+        elif decision.action == "render_html_repeat":
             self._force_final_answer = True
+        elif decision.action == "disabled":
+            result = self._wrong_name_result(decision.tool_name)
+        elif decision.action == "schema_needed":
+            self.release_mcp_listing = True
         # Any repeat once the rounds have ended, so a later call in the same batch cannot offer a tool again.
         if decision.action == "duplicate" and self._force_final_answer:
             result = _noop_result("duplicate", decision.tool_name, final = True)
+        if decision.action == "duplicate":
+            keys, _ = self._duplicate_notes.setdefault(
+                result,
+                (
+                    set(),
+                    _noop_result(
+                        "duplicate",
+                        decision.tool_name,
+                        final = self._force_final_answer,
+                        result_shown = False,
+                    ),
+                ),
+            )
+            keys.add(decision.key)
         return ToolCallCompletion(
             decision = decision,
             result = result,

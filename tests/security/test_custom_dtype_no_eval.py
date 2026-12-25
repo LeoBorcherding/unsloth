@@ -91,7 +91,10 @@ def test_table_covers_only_dtypes():
 
 
 def test_a_value_we_set_is_trusted(monkeypatch):
-    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE", raising = False)
+    monkeypatch.setenv(
+        "UNSLOTH_FORCE_CUSTOM_DTYPE", ""
+    )  # delenv alone would not undo the write below
+    monkeypatch.delenv("UNSLOTH_FORCE_CUSTOM_DTYPE")
     value = _shipped_values()[0]
     register_custom_dtype(value)
     got, trusted = trusted_custom_dtype()
@@ -114,9 +117,6 @@ def test_an_inherited_value_that_mimics_ours_is_still_not_trusted(monkeypatch):
     monkeypatch.setenv("UNSLOTH_FORCE_CUSTOM_DTYPE", value)
     _, trusted = trusted_custom_dtype()
     assert not trusted
-
-
-# --- vision.py no longer evaluates the fields --------------------------------
 
 
 def test_vision_does_not_eval_the_dtype_fields():

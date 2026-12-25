@@ -20,9 +20,11 @@ from hub.utils.hf_tokens import apply_token_to_child_env
 # Fresh spawned interpreter: re-apply the process-wide network injections.
 from utils.native_tls import activate_native_tls
 from utils.happy_eyeballs import activate_happy_eyeballs
+from utils.subprocess_compat import survive_refused_windows_libraries
 
 activate_native_tls()
 activate_happy_eyeballs()
+survive_refused_windows_libraries(("_windows_hub_refs",))
 
 
 # How long a cancelled worker gets to exit on SIGTERM before it is killed.
@@ -90,8 +92,7 @@ def terminate_download(process: subprocess.Popen) -> None:
 
 
 def reap_download(process: subprocess.Popen) -> bytes:
-    """Every spawn must be reaped: a PID kept after exit can be reused and then signalled by
-    terminate_all."""
+    """Reap every spawn: a PID kept after exit can be reused and signalled by terminate_all."""
     from utils.process_lifetime import forget_pid
 
     try:

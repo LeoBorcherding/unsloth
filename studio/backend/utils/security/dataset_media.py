@@ -107,8 +107,15 @@ def _require_readable(path: str, depth: int = 0) -> None:
     from fastapi import HTTPException
 
     from core.training.account_jobs import visible_cached_path
+    from utils.paths.path_utils import is_network_or_device_path
 
-    path = os.path.abspath(os.path.expanduser(path))
+    # As the decoders open it: `~` is a plain name, and `..` steps up from where a link leads.
+    if os.pardir in re.split(r"[\\/]", path):
+        if is_network_or_device_path(path):
+            _refuse(path)
+        parent, name = os.path.split(path)
+        path = os.path.join(os.path.realpath(parent), name)
+    path = os.path.abspath(path)
     try:
         visible_cached_path(path, "dataset")
         return
@@ -234,9 +241,23 @@ def _permitted_tokens(value, token_per_repo_id):
     return tokens
 
 
+def _refuse_network_share(value) -> None:
+    """A bytes-less cell naming a Windows share: opening it signs in to that host (NTLM), owner or not."""
+    path = (
+        value if isinstance(value, str) else value.get("path") if isinstance(value, dict) else None
+    )
+    if not isinstance(path, str) or (isinstance(value, dict) and value.get("bytes") is not None):
+        return
+    from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+    if any(is_network_share(hop) for hop in path.split("::")) and not private_sources_allowed():
+        raise MediaPathRefused(f"Refusing a dataset media path on a network share: {path}")
+
+
 def _decode_guard(decode_example):
     @functools.wraps(decode_example)
     def guarded(self, value, *args, **kwargs):
+        _refuse_network_share(value)
         if _is_owner():
             return decode_example(self, value, *args, **kwargs)
         tokens = kwargs.pop("token_per_repo_id", args[0] if args else None)

@@ -72,8 +72,7 @@ def load(
         options["context_length"] = context_length
     others = [name for name in STT_ENGINES if name != engine]
     with _load_lock:
-        # Release other engines before allocating only once the checkpoint is on disk, so a switch
-        # does not OOM but a 409 never costs the current engine.
+        # Unload others once the checkpoint is on disk: no OOM; a 409 keeps the current engine.
         if _model_is_downloaded(engine, model):
             unload(others, wait = False)
             sidecar_for(engine).load(
@@ -94,7 +93,7 @@ def _model_is_downloaded(engine: str, model: str) -> bool:
             return bool(stt_mtmd_sidecar.is_model_downloaded(model))
         if engine == "gguf":
             from core.inference import stt_ggml_sidecar
-            return stt_ggml_sidecar._cached_model_path(model) is not None
+            return stt_ggml_sidecar.is_model_downloaded(model)
         if engine == "audiocpp":
             from core.inference import stt_audiocpp_sidecar
 

@@ -74,6 +74,8 @@ _LIVENESS_POLL_PATHS = frozenset(
         "/api/inference/audio/stt/status",
     }
 )
+# Loaded-models card's speech poll: names no model, so it is plain too.
+_LIVENESS_POLL_QUERIES = frozenset({b"", b"check_transformers=false"})
 # Watchdog probe is out of _QUIET_POLL_PATHS: that window is narrower than the poll interval.
 _WATCHDOG_POLL_PATHS = {"/api/liveness"}
 # Bucket key for the group above; not a real (method, path, query, status), so it can never collide with one.
@@ -102,6 +104,7 @@ _EXCLUDED_SUFFIXES = (
 )
 # 2xx GET polls carry no signal and are dropped; media and /api/hub progress log structured events.
 _QUIET_SUCCESS_PATHS = {
+    "/api/settings/cors-origins",
     "/api/inference/load-progress",
     # Their route handlers publish structured phase and 10 percent milestones.
     "/api/inference/images/load-progress",
@@ -113,8 +116,7 @@ _QUIET_SUCCESS_PATHS = {
     # Polled by the Images page while the FLUX.3 prompt upsampler downloads.
     "/api/inference/images/prompt-upsampler/status",
     "/api/llama/update-status",
-    # Engine status, re-read every 5s by the Hub while the vLLM GPU probe runs and by the open Settings engine list.
-    # The UI shows each answer, install jobs log their own progress, and a failed read (non-2xx) still logs.
+    # UI shows answers; install jobs log their own progress; failed (non-2xx) reads still log.
     "/api/engines",
     "/api/export/logs",
     "/api/export/status",
@@ -137,6 +139,7 @@ _QUIET_SUCCESS_PATHS = {
     "/api/settings/personalization",
     # Cross-device chat sync reads one revision number every 4s; a changed thread is then fetched and logged.
     "/api/chat/revision",
+    "/api/chat/sidebar-sections",
 }
 # After its first 2xx, chat list 401s are real failures, not the bootstrap race.
 _AUTH_REFRESH_PATH = "/api/auth/refresh"
@@ -246,7 +249,7 @@ class LoggingMiddleware:
         if method != "GET" or not (200 <= status_code < 300):
             return False
         # A query makes the request more than the background poll, so it keeps its own bucket key.
-        is_liveness = path in _LIVENESS_POLL_PATHS and not query
+        is_liveness = path in _LIVENESS_POLL_PATHS and query in _LIVENESS_POLL_QUERIES
         # Bucketed by template, so four tabs polling four threads share one heartbeat.
         norm = normalize_poll_path(path) if not query else path
         if path in _WATCHDOG_POLL_PATHS:
@@ -327,8 +330,6 @@ class LoggingMiddleware:
 
 
 def filter_sensitive_data(logger, method_name, event_dict):
-    """Structlog processor to redact native path leases from logs."""
-
     def filter_value(value):
         if isinstance(value, str):
             try:

@@ -38,6 +38,8 @@ NO_TORCH_TRUTHY: Tuple[str, ...] = ("1", "true", "yes", "on")
 
 # Outlives the manifest (dropped before every pass), so an interrupted GGUF-only install is not stale.
 NO_TORCH_MARKER = ".unsloth-no-torch"
+# UNSLOTH_FORCE_ROCM_TORCH=1 remembered until =0; outside the manifest, which every pass drops.
+ROCM_TORCH_MARKER = ".unsloth-rocm-torch-requested"
 
 # Fingerprinted into the manifest, relative to studio/backend/requirements/.
 TRACKED_REQUIREMENT_FILES: Tuple[str, ...] = (
@@ -60,10 +62,29 @@ PASS_INPUT_FILES: Tuple[str, ...] = TRACKED_REQUIREMENT_FILES + (
     "overrides.txt",
     "single-env/constraints.txt",
     "single-env/overrides-darwin-arm64.txt",
+    "single-env/overrides-win32.txt",
 )
 
 # Absent means not ours to delete, so not current either.
 SIDECAR_OWNED_MARKER = ".unsloth-studio-owned"
+
+NPP_PACKAGES = ("nvidia-npp", "nvidia-npp-cu11", "nvidia-npp-cu12")
+# Unused by Studio, with the packages only they need; kept while a requirement file here names one (scipy off Windows).
+DROPPED_PACKAGES: Tuple[str, ...] = (
+    *("jiwer", "rapidfuzz", "torch-c-dlpack-ext", "tyro", "shtab", "typeguard"),
+    *("flatbuffers", "pytorch-tokenizers", "mammoth", "cobble", "jsonpath-rust-bindings"),
+    *("scikit-learn", "scipy", "joblib", "threadpoolctl", "cloudpickle", "numba", "llvmlite"),
+    *("librosa", "audioread", "audioop-lts", "decorator", "lazy-loader", "msgpack", "pooch"),
+    *NPP_PACKAGES,
+    *("standard-aifc", "standard-chunk", "standard-sunau"),
+    *("inflect", "markdown2", "pystoi", "torch-stoi"),
+    *("prompt-toolkit", "contourpy", "msgspec", "hf-transfer", "pywin32"),
+)
+# Installed with --no-deps, so what these declare does not keep a dropped package.
+NO_DEPS_REQUIREMENT_FILES: Tuple[str, ...] = ("extras-no-deps.txt", "single-env/data-designer.txt")
+NO_DEPS_PACKAGES = frozenset({"mflux"})
+# Settled dropped names; one that comes back later is the user's.
+DROPPED_PACKAGES_RECORD = ".unsloth-dropped-packages"
 
 
 def venv_root() -> Path:
@@ -129,8 +150,7 @@ def requirement_digests(req_root: Optional[Path] = None) -> Dict[str, str]:
 
 
 def digest_file(path) -> Optional[str]:
-    """sha256 of one file, or None when absent or unreadable; None never equals a recorded digest,
-    so an unreadable input forces the consuming step to run."""
+    """sha256 of a file, or None if absent or unreadable; None never matches, forcing a rerun."""
     try:
         return _sha256(Path(path))
     except (TypeError, ValueError):
@@ -155,8 +175,7 @@ def _canonical(name: str) -> str:
 
 def _metadata_scan_paths() -> List[str]:
     """Site-packages roots minus inherited sys.path entries, deduplicated by real path: purelib
-    hardcodes lib while platlib follows sys.platlibdir, so lib64 builds would list one directory
-    twice."""
+    hardcodes lib while platlib follows sys.platlibdir, so lib64 builds would list a dir twice."""
     import sysconfig
 
     paths: List[str] = []
@@ -354,8 +373,7 @@ def metadata_conflict(versions: Sequence[str]) -> bool:
 
 def _metadata_is_inconsistent(dist_name: str, versions: Optional[List[str]] = None) -> bool:
     """Flags duplicated, unreadable or pip-ignored metadata; a sole ~ backup is invisible to a
-    version count yet pip refuses it, and unflagged the fast path would skip the reinstall that
-    repairs it."""
+    version count yet pip refuses it, so the fast path must not skip the repairing reinstall."""
     if versions is None:
         versions = installed_versions(dist_name)
     return bool(metadata_conflict(versions) or pip_backup_metadata_paths(dist_name))
@@ -431,9 +449,7 @@ def _publish_json(
 
 @contextlib.contextmanager
 def _manifest_lock(root: Optional[Path] = None):
-    """Holds an exclusive lock on LOCK_NAME, best effort and never raising: a filesystem that cannot
-    lock (network mount, read-only prefix, no fcntl or msvcrt) runs unserialised rather than
-    failing; the deadline bounds retries, not one stalled syscall."""
+    """Non-raising lock on LOCK_NAME: no-lock mounts run unserialised; deadline bounds retries."""
     handle = None
     locked = False
     try:
@@ -684,8 +700,7 @@ def write_manifest(
     woa_torch_index: Optional[str] = None,
     extra: Optional[Dict[str, object]] = None,
 ) -> Optional[Path]:
-    """Record a completed install. Never raises: no manifest reads as incomplete,
-    which is the safe answer."""
+    """Record a completed install; never raises, and a missing manifest reads as incomplete."""
     payload = {
         "schema": MANIFEST_SCHEMA,
         "completed_at_ms": int(time.time() * 1000),
@@ -798,9 +813,8 @@ def no_torch_marker_path(root: Optional[Path] = None) -> Path:
 
 
 def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
-    """Records the no-torch mode outside the completion manifest before the dependency pass, so an
-    interrupted install still knows its mode; removed when torch is wanted so no stale marker
-    remains. Never raises."""
+    """Records no-torch mode outside the completion manifest before the dependency pass so an
+    interrupted install keeps it; removed when torch is wanted. Never raises."""
     path = no_torch_marker_path(root)
     try:
         if no_torch:
@@ -812,9 +826,7 @@ def set_no_torch_marker(no_torch: bool, root: Optional[Path] = None) -> None:
 
 
 def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
-    """Recorded no-torch mode, or None when no manifest key or marker exists; callers must detect
-    for themselves on None and never assume False, so older installs are not silently switched
-    out of no-torch mode."""
+    """Recorded no-torch mode, None if unknown; never read None as False (old installs flip)."""
     manifest = read_manifest(root)
     if manifest is not None:
         value = manifest.get("no_torch")
@@ -830,10 +842,28 @@ def recorded_no_torch(root: Optional[Path] = None) -> Optional[bool]:
     return None
 
 
+def set_rocm_torch_marker(requested: bool, root: Optional[Path] = None) -> None:
+    """Never raises."""
+    path = (root or venv_root()) / ROCM_TORCH_MARKER
+    try:
+        if requested:
+            path.write_text("", encoding = "utf-8")
+        else:
+            path.unlink(missing_ok = True)
+    except OSError:
+        pass
+
+
+def recorded_rocm_torch_requested(root: Optional[Path] = None) -> bool:
+    try:
+        return ((root or venv_root()) / ROCM_TORCH_MARKER).is_file()
+    except OSError:
+        return False
+
+
 def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
-    """Torch flavor recorded by the previous install, or None when unknown; never read None as cpu,
-    or a repair reinstalls over a deliberate build; no marker companion, as the manifest is
-    dropped each pass; a run whose setup script exported the flavor never reaches this."""
+    """Torch flavor, or None when unknown: never read None as cpu, or repairs clobber deliberate
+    builds; no marker, as the manifest drops each pass; setup-exported runs never reach this."""
     manifest = read_manifest(root)
     if manifest is None:
         return None
@@ -846,8 +876,7 @@ def recorded_torch_flavor(root: Optional[Path] = None) -> Optional[str]:
 
 def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
     """Whether the recorded flavor was named rather than auto-selected; False when unrecorded, since
-    an unproven CPU record read as deliberate would leave a host that later gained a GPU with no
-    repair offered."""
+    an unproven CPU record would look deliberate and block GPU repair."""
     manifest = read_manifest(root)
     if manifest is None:
         return False
@@ -856,8 +885,7 @@ def recorded_torch_flavor_was_pinned(root: Optional[Path] = None) -> bool:
 
 
 def _parse_requirement_line(line: str) -> Optional[Tuple[str, str, str]]:
-    """Returns (distribution name, marker, specifier) for a requirement line, or None for blanks and
-    pip flags; covers the names, specifiers, inline comments and markers that studio.txt uses."""
+    """Parses a requirement line to (name, marker, specifier); None for blanks and pip flags."""
     text = line.split("#", 1)[0].strip()
     if not text or text.startswith("-"):
         return None
@@ -908,12 +936,31 @@ def _version_satisfies(version: str, specifier: str) -> bool:
         return False
 
 
+# torchvision 0.26 dropped io.VideoReader, which datasets < 4.8.4 imports unguarded; the installer
+# swaps the datasets pin for this one under torchvision 0.26+, so boot checks must accept it.
+DATASETS_VIDEOREADER_SAFE_SPEC = "datasets==4.8.4"
+
+
+def torchvision_lacks_videoreader(version: Optional[str]) -> bool:
+    match = re.match(r"\s*(\d+)\.(\d+)", version or "")
+    return bool(match) and (int(match.group(1)), int(match.group(2))) >= (0, 26)
+
+
+def _torchvision_version(installed: Optional[Dict[str, str]]) -> Optional[str]:
+    if installed is not None:
+        return installed.get("torchvision")
+    try:
+        from importlib.metadata import version
+        return version("torchvision")
+    except Exception:
+        return None
+
+
 def missing_requirements(
     req_file: Optional[Path] = None, installed: Optional[Dict[str, str]] = None
 ) -> List[str]:
-    """Distribution names missing or outside their required versions, checked via importlib.metadata
-    since import names (jwt, docx, fitz) differ; the installed mapping checks another venv, which
-    importlib.metadata cannot see."""
+    """Lists missing or out-of-range distributions via importlib.metadata, since import names (jwt,
+    docx, fitz) differ; an installed mapping covers another venv it cannot see."""
     from importlib.metadata import PackageNotFoundError, distribution
 
     path = req_file or (requirements_root() / BOOT_REQUIREMENT_FILE)
@@ -930,6 +977,10 @@ def missing_requirements(
         name, marker, specifier = parsed
         if not _marker_applies(marker):
             continue
+        if _canonical(name) == "datasets" and torchvision_lacks_videoreader(
+            _torchvision_version(installed)
+        ):
+            specifier = DATASETS_VIDEOREADER_SAFE_SPEC[len("datasets") :]
         if installed is not None:
             version = installed.get(_canonical(name))
             if version is None or not _version_satisfies(version, specifier):
@@ -991,6 +1042,194 @@ def installed_dependency_index() -> Optional[Dict[str, Tuple[str, List[str]]]]:
         return index
     except Exception:
         return None
+
+
+def settled_dropped_packages(root: Optional[Path] = None) -> set:
+    try:
+        text = ((root or venv_root()) / DROPPED_PACKAGES_RECORD).read_text(encoding = "utf-8")
+    except (OSError, ValueError):
+        return set()
+    return set(text.split())
+
+
+def settle_dropped_packages(names, root: Optional[Path] = None) -> None:
+    known = settled_dropped_packages(root)
+    if known.issuperset(names):
+        return
+    try:
+        ((root or venv_root()) / DROPPED_PACKAGES_RECORD).write_text(
+            "\n".join(sorted(known.union(names))) + "\n", encoding = "utf-8"
+        )
+    except OSError:
+        pass
+
+
+# Studio's own installs come in a burst of many packages; the user's come after it, or a few at a time.
+_SAME_PASS_S = 60
+_SAME_PASS_NEIGHBOURS = 3
+
+
+def _installed_by_studio(last_pass_ms: float, wanted: set) -> set:
+    from bisect import bisect_left, bisect_right
+    from importlib.metadata import distributions
+
+    times: Dict[str, float] = {}
+    foreign: set = set()
+    for dist in distributions(path = _metadata_scan_paths()):
+        if _is_pip_backup(dist):
+            continue
+        try:
+            name = _canonical(dist.metadata["Name"])
+            folder = Path(dist._path)
+            if (
+                (dist.read_text("INSTALLER") or "").strip() != "uv"
+                or (folder / "direct_url.json").exists()
+                or name in times  # two records of one package: either may be the user's
+            ):
+                foreign.add(name)
+            times[name] = (folder / "RECORD").stat().st_mtime
+        except Exception:  # noqa: BLE001
+            continue
+    ours = sorted(when for name, when in times.items() if name in wanted and name not in foreign)
+
+    def among_ours(when: float) -> bool:
+        before = bisect_right(ours, when) - bisect_left(ours, when - _SAME_PASS_S)
+        after = bisect_right(ours, when + _SAME_PASS_S) - bisect_left(ours, when)
+        return min(before, after) >= _SAME_PASS_NEIGHBOURS
+
+    return {
+        name
+        for name, when in times.items()
+        if name not in foreign
+        and when * 1000 <= last_pass_ms
+        # mcp required pywin32, so every pass had it installed, often as the last of a burst.
+        and (name == "pywin32" or among_ours(when))
+    }
+
+
+def _unsafe_to_remove(name: str) -> bool:
+    """uv deletes metadata first, so a file in use (Windows) or an unwritable folder strands the package.
+    It also deletes through links: Dockerfile.studio links nvidia/*/lib to the notebooks' environment."""
+    from importlib.metadata import distributions
+
+    folders: set = set()
+    for dist in distributions(name = name, path = _metadata_scan_paths()):
+        for file in dist.files or ():
+            path = Path(dist.locate_file(file))
+            folders.add(path.parent)
+            if sys.platform == "win32" and path.suffix.lower() in (".pyd", ".dll", ".exe"):
+                try:
+                    # Windows refuses to open a loaded library for writing.
+                    with open(path, "r+b"):
+                        pass
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    return True
+    root = venv_root().resolve()
+    return any(
+        folder.is_dir()
+        and not (os.access(folder, os.W_OK) and folder.resolve().is_relative_to(root))
+        for folder in folders
+    )
+
+
+def _needed_by(index: Dict[str, Tuple[str, List[str]]], studio: set, alone: set) -> Dict[str, set]:
+    """Package -> packages requiring it, ignoring those in *alone*; *studio*: what Studio asks for or installed."""
+    from packaging.requirements import Requirement
+
+    def applies(requirement, extra: str = "") -> bool:
+        return requirement.marker is None or requirement.marker.evaluate({"extra": extra})
+
+    rows = {
+        key: [Requirement(line) for line in requires]
+        for key, (_, requires) in index.items()
+        if key not in alone
+    }
+    extras: Dict[str, set] = {key: {""} for key in rows}
+    # The user's extras are unrecorded (markitdown[docx]); one counts if every package it names is installed.
+    others = {_canonical(row.name) for each in rows.values() for row in each if applies(row)}
+    for key in rows.keys() - others - studio:
+        optional = [row for row in rows[key] if not applies(row) and _canonical(row.name) != key]
+        for extra in re.findall(r'"([^"]+)"', " ".join(str(row.marker) for row in optional)):
+            brings = [_canonical(row.name) for row in optional if applies(row, extra)]
+            if brings and index.keys() >= set(brings):
+                extras[key].add(extra)
+
+    needed_by: Dict[str, set] = {}
+    waiting = [(key, row) for key, each in rows.items() for row in each]
+    found = True
+    while found:
+        found, rest = False, []
+        for key, row in waiting:
+            if not any(applies(row, extra) for extra in extras[key]):
+                rest.append((key, row))
+                continue
+            found = True
+            name = _canonical(row.name)
+            needed_by.setdefault(name, set()).add(key)
+            extras.setdefault(name, {""}).update(row.extras)
+        waiting = rest
+    return needed_by
+
+
+def _torchcodec_needs_npp(version: str) -> bool:
+    """CUDA builds below 0.13 need nvidia-npp, which their metadata omits; untagged PyPI builds are CUDA on ARM64 and 0.11.0."""
+    release, _, build = version.partition("+")
+    cuda = build.startswith("cu") or (
+        not build and (release == "0.11.0" or platform.machine().lower() in ("aarch64", "arm64"))
+    )
+    return cuda and not _version_satisfies(release, ">=0.13")
+
+
+def dropped_packages(
+    last_pass_ms: Optional[float],
+    req_root: Path,
+    root: Optional[Path] = None,
+) -> Tuple[List[str], List[str]]:
+    """(to remove, dependents first; settled: gone or the user's). One still required or unremovable is in neither."""
+    if not ((root or venv_root()) / SIDECAR_OWNED_MARKER).is_file():
+        return [], []
+    index = installed_dependency_index()
+    if index is None:
+        return [], []
+
+    def named(file: str) -> set:
+        rows = map(_parse_requirement_line, (req_root / file).read_text("utf-8-sig").splitlines())
+        return {_canonical(row[0]) for row in rows if row and _marker_applies(row[1])}
+
+    wanted = set().union(*map(named, TRACKED_REQUIREMENT_FILES))
+    settled = settled_dropped_packages(root)
+    names = [name for name in DROPPED_PACKAGES if name not in settled.union(wanted, NPP_PACKAGES)]
+    gone = [name for name in names if name not in index]
+    left = [name for name in names if name in index and last_pass_ms is not None]
+    # Only torchcodec uses NPP, so whose it is, when it came and what an earlier update settled do not matter.
+    npp = [name for name in NPP_PACKAGES if name in index and name not in wanted]
+    if not left + npp:
+        return [], gone
+    studio = _installed_by_studio(last_pass_ms or 0, wanted)
+    theirs = [name for name in left if name not in studio]
+    alone = NO_DEPS_PACKAGES.union(*map(named, NO_DEPS_REQUIREMENT_FILES))
+    # Every pass renews or links unsloth, so its time never marks it as ours; Studio asks for none of its extras.
+    needed_by = _needed_by(index, wanted | studio | {"unsloth"}, alone)
+    if "torchcodec" in index and _torchcodec_needs_npp(index["torchcodec"][0]):
+        for name in NPP_PACKAGES:
+            needed_by.setdefault(name, set()).add("torchcodec")
+    remove: List[str] = []
+    stuck: set = set()
+    while True:
+        free = [
+            name
+            for name in left + npp
+            if name not in theirs
+            and name not in stuck
+            and name not in remove
+            and needed_by.get(name, set()).issubset(remove)
+        ]
+        if not free:
+            return remove, gone + theirs
+        stuck.update(filter(_unsafe_to_remove, free))
+        remove += [name for name in free if name not in stuck]
 
 
 def unsatisfied_closure_requirement(
@@ -1196,8 +1435,7 @@ def _staged_beside(target) -> bool:
 
 
 def _within(target: Path, anchor: Path) -> bool:
-    """Whether a parent-relative row lands inside the environment; one outside it belongs to
-    something else, which reinstalling ours cannot fix."""
+    """True if a parent-relative row lands inside the env; outside rows are not ours to fix."""
     try:
         resolved = target.resolve()
     except OSError:
@@ -1556,9 +1794,8 @@ def _sidecar_damaged_files(
     budget_seconds: float = SIDECAR_SCAN_BUDGET_SECONDS,
     required: Sequence[str] = (),
 ) -> List[str]:
-    """Finds RECORD rows under a sidecar that are gone, truncated or built for another CPython;
-    fails open since a finding triggers a large delete, and is bounded by budget_seconds since a
-    stalled mount would wedge setup."""
+    """Finds sidecar RECORD rows that are gone, truncated or built for another CPython; fails open
+    as findings trigger large deletes; time-bounded as stalled mounts wedge setup."""
     import csv
     import io
     import stat

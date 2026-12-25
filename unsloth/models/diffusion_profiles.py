@@ -16,6 +16,7 @@ __all__ = [
     "diffusion_model_types",
     "response_mask",
     "sample_noise_level",
+    "noise_generator",
     "restore_rotary_buffers",
     "unwrap_diffusion_model",
 ]
@@ -135,8 +136,7 @@ def _load_builtin_profiles():
 
 
 def unwrap_diffusion_model(model):
-    """The module holding config / heads / Unsloth attributes under DDP, FSDP and PEFT wrappers. Forwards
-    still go through the wrapper so gradients synchronise."""
+    """Config/heads module under DDP/FSDP/PEFT; forwards use the wrapper so gradients sync."""
     while hasattr(model, "module") and isinstance(model.module, torch.nn.Module):
         model = model.module
     if hasattr(model, "get_base_model"):
@@ -158,6 +158,17 @@ def response_mask(inputs):
     return torch.ones_like(inputs["input_ids"], dtype = torch.bool)
 
 
+def noise_generator(args, device):
+    """This data parallel rank's own noise stream; None (the global one) when there is only one such rank.
+
+    Trainer seeds every rank alike, so the global stream gives all GPUs the same noise levels and masks. The seed
+    still comes from it: samplers need the ranks in step, and a resumed run continues the noise."""
+    rank = getattr(args, "_unsloth_noise_rank", None)
+    if rank is None:
+        return None
+    return torch.Generator(device = device).manual_seed(int(torch.randint(2**62, ())) + rank)
+
+
 def sample_noise_level(
     batch_size,
     eps,
@@ -172,9 +183,8 @@ def sample_noise_level(
 
 
 def restore_rotary_buffers(model):
-    """4.x remote code keeps RoPE frequencies in a non-persistent buffer filled in __init__; transformers 5 builds
-    on the meta device and only re-fills it through `_init_weights`, which these classes override, so `inv_freq`
-    comes back zero (GPU) or uninitialised (CPU) and positions are silently ignored. Recompute it."""
+    """4.x remote code fills RoPE inv_freq in __init__; transformers 5 meta-device init refills it
+    only via overridden _init_weights, so positions are silently ignored; recompute it."""
     repaired = 0
     for module in model.modules():
         init_fn = getattr(module, "rope_init_fn", None)

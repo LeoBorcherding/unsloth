@@ -13,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import string
 import threading
 import time
 import uuid
@@ -24,23 +25,34 @@ from typing import Any, AsyncIterator, Callable, NamedTuple
 import httpx
 
 from auth import storage as auth_storage
+from core.characters.cards import assistant_config
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
-from core.inference.message_content import message_text_with_pastes
+from core.inference.marco_reasoning import is_marco_deepresearch
+from core.inference.message_content import (
+    content_to_text,
+    message_text_with_pastes,
+    pasted_text_body,
+)
+from core.inference.npu_backend import is_npu_model_path
 from core.inference.providers import validate_provider_base_url
 from core.inference.http_stream import aiter_sse_lines
-from core.inference.stream_errors import stream_error_from_chunk
+from core.inference.stream_errors import LlamaStreamError, stream_error_from_chunk
 from core.inference.tool_loop_controller import is_tool_error, strip_result_for_model
 from core.inference.tools import (
-    EMPTY_SEARCH_RESULTS,
+    _PAGE_READ_ON_RE,
     RAG_SOURCES_SENTINEL,
     execute_mcp_tool,
+    is_unreadable_page,
     execute_tool,
+    found_nothing,
     is_high_risk_tool_call,
     mcp_search_tools,
+    mcp_thread_scope,
 )
 from core.inference.web_access_policy import check_url_access, website_policy_prompt
 from core.research.parsing import (
+    _closing_fence,
     _MAX_PREVIEW_LABELS,
     _next_unused_seed_action,
     _normalize_research_state,
@@ -51,26 +63,39 @@ from core.research.parsing import (
     _recover_report_from_reasoning,
     _report_after_boundary,
     _streamed_titles,
+    _unused_seed_actions,
 )
 from core.research.citations import (
     _allowed_document_citations,
     _citation_title,
     _document_source_citation,
+    _escape_link_destination,
     _mcp_source_label,
+    _trim_url_tail,
     _validate_report,
 )
+from core.research.language import names_english, own_words
 from core.research.redaction import _sanitize_public_query, _shield_untrusted
 from core.research.prompts import (
     _AGENT_SYSTEM_PROMPT,
+    _ATTACHMENTS_PROMPT,
+    _LANGUAGE_PROMPT,
+    _MARCO_REPORT_GRAMMAR,
+    _MARCO_REPORT_INSTRUCTION,
+    _NO_REPLY_PROMPT,
+    _PAGE_PART_LABEL,
+    _READ_ON_MARK,
+    _READ_ON_PROMPT,
     _REPORT_BOUNDARY_MARKER,
     _REPORT_SYSTEM_PROMPT,
     _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
+    _planner_response_format,
     _planner_system_prompt,
     _system_prompt_with_instructions,
 )
 from loggers import get_logger
-from state.tool_policy import get_tool_policy
-from storage import credential_secrets, providers_db
+from state.tool_policy import get_tool_policy, tools_off_message
+from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
     get_chat_message,
@@ -91,23 +116,45 @@ _URL_BLOCK = re.compile(
     r"Title:\s*(?P<title>[^\n]*)\nURL:\s*(?P<url>https?://[^\s]+)\nSnippet:\s*(?P<snippet>.*?)(?=\n\n---|\Z)",
     re.DOTALL,
 )
+_ATTACHMENT_WRAPPER_LINE = re.compile(
+    r"^(?:\[(?:PDF|DOCX|HTML|ODS|ODT|XLSX|PPTX|RTF): [^\n]*\]"
+    r"|\[[^\n]*(?:: only the python tool can read this file| could not be uploaded, so it cannot be read)\]"
+    r"|PDF (?:has no readable text|file could not be read): [^\n]*"
+    r"|Slide \d+|Sheet: [^\t\n]*|\[Truncated: [^\n]*\]|\[Evidence truncated\]"
+    r"|<(?:attachment|pasted_text) name=[^\n]*>|</(?:attachment|pasted_text)>)$",
+    re.MULTILINE,
+)
 _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"^(?:gpt-6-astra(?:[-.]|$)|gpt-5(?:[-.]|$)|gpt-4\.5(?:[-.]|$)|"
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
 )
 _OPENAI_NON_REASONING_CHAT_ALIAS = re.compile(r"-chat(?:-latest)?$")
+# RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
+_QUESTION_URL = re.compile(
+    r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
+    re.IGNORECASE,
+)
+_QUESTION_URL_PAIRS = {('"', '"'), ("`", "`"), ("<", ">")}
 _WALL_CLOCK_TIMEOUT_CANCEL_MESSAGE = "research-wall-clock-timeout"
 _MAX_ERROR_CHARS = 500
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
+_MAX_ATTACHMENT_CHARS = 12_000
+_MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 # The synthesis prompt must fit context or it is silently truncated.
 _MIN_SYNTHESIS_EVIDENCE_CHARS = 1_500
 # Each section keeps a floor: overflow on a tiny context is recoverable, an empty prompt is not.
 _MIN_QUESTION_CHARS = 800
 _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN = 3.0
+# Digits, punctuation and non-ASCII letters can take a token each.
+_SPARSE_CHARS = string.ascii_letters + " "
+# So do the letters of embedded base64.
+_ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{64,}")
+_MAX_WHOLE_INSTRUCTIONS_CHARS = 32_000
 _SYNTHESIS_CONTEXT_RESERVE_TOKENS = 4_096
 _SYNTHESIS_MAX_TOKENS = 16_384
+_SYNTHESIS_AUDIT_MAX_TOKENS = 2_048
 # Nothing between here and the provider bounds what is sent, and published caps reach 384_000.
 _SYNTHESIS_MAX_TOKENS_CEILING = 65_536
 # Deliberately pessimistic: overshooting the wall clock loses the run, undershooting shortens it.
@@ -146,7 +193,10 @@ _MODEL_SWITCH_RETRY_SECONDS = 5.0
 _NAMED_MODEL_WAIT_SECONDS = 60.0
 # Transport keepalives prevent HTTP read timeouts without proving that a model is progressing.
 _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS = 120.0
+_FIRST_OUTPUT_PROMPT_TOKENS = 12_000
 _MODEL_OUTPUT_IDLE_TIMEOUT_SECONDS = 120.0
+# FastFlowLM serves one request at a time and Lemonade sends headers at once, so a queued call's wait counts.
+_NPU_FIRST_OUTPUT_TIMEOUT_SECONDS = 900.0
 # Cancellation is cooperative, so bound the unwind; a stuck iterator keeps a timed-out call open.
 _STREAM_CLEANUP_TIMEOUT_SECONDS = 5.0
 # The SSE comment routes/inference.py sends while queued, not while the backend is silent.
@@ -165,6 +215,22 @@ _MAX_RATE_LIMIT_WAIT_SECONDS = 3600.0
 _MODEL_CALL_KEY_LIFETIME_SECONDS = 2 * 60 * 60
 # Headroom so the named stall guards expire before HTTPX's own read timeout does.
 _STREAM_READ_TIMEOUT_MARGIN_SECONDS = 30.0
+
+
+def _first_output_budget(config: dict, prompt_tokens: int = 0) -> float:
+    """Seconds a call may wait for its first token; never past a finite run wall clock."""
+    budgets = config["budgets"]
+    budget = float(budgets.get("firstOutputTimeoutSeconds", _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS))
+    inference = config.get("inferenceRequest") or {}
+    if not _external_provider_run(inference) and is_npu_model_path(
+        inference.get("model") or config.get("model")
+    ):
+        budget = max(budget, _NPU_FIRST_OUTPUT_TIMEOUT_SECONDS)
+    budget *= max(1.0, prompt_tokens / _FIRST_OUTPUT_PROMPT_TOKENS)
+    model_timeout = float(budgets["modelTimeoutSeconds"])
+    if model_timeout > 0:
+        budget = min(budget, model_timeout)
+    return budget
 
 
 def _model_wait_budget(run: dict) -> float:
@@ -188,6 +254,21 @@ def _select_synthesis_report(content: str, reasoning: str) -> str:
 
 def _synthesis_needs_recovery(report: str, finish_reason: str | None) -> bool:
     return finish_reason == "length" or not report
+
+
+def _asks_back(content: str) -> bool:
+    return (
+        _REPORT_BOUNDARY_MARKER not in content
+        and re.search(r"[?？؟]", content) is not None
+        and re.search(r"\[(?:Source|Document|MCP)\b|\]\(https?://", content) is None
+        and len(re.findall(r"(?m)^#{1,6} ", content)) < 2
+    )
+
+
+def _is_assistant_chat(thread_id: str) -> bool:
+    cast = (characters_db.get_chat_scene(thread_id) or {}).get("cast") or ()
+    character = characters_db.get_character(cast[0]["characterId"]) if len(cast) == 1 else None
+    return assistant_config((character or {}).get("extensions")) is not None
 
 
 # Missing/unknown finish reasons may be a bare EOF, so only 'stop' counts as natural.
@@ -288,18 +369,24 @@ def _extract_text(message: dict) -> str:
     return message_text_with_pastes(message).strip()
 
 
+def _typed_text(message: dict) -> str:
+    return content_to_text(message.get("content")).strip()
+
+
 def _research_question_context(
     thread_id: str,
     user_message_id: str,
     override: str = "",
-) -> tuple[str, str]:
-    """The handoff override folds in the conversation and wins; the raw user message is the fallback."""
+    text_of: Callable[[dict], str] = _extract_text,
+) -> tuple[str, str, str]:
+    """Return the handoff question, conversation context, and original user text."""
     messages = list_chat_messages(thread_id)
     by_id = {str(message["id"]): message for message in messages}
     user = by_id.get(user_message_id)
-    question = override.strip() or _extract_text(user or {})
+    user_text = text_of(user or {})
+    question = override.strip() or user_text
     if not user:
-        return question, "[]"
+        return question, "[]", user_text
 
     ancestors: list[dict] = []
     seen = {user_message_id}
@@ -316,7 +403,7 @@ def _research_question_context(
     remaining = _MAX_CONTEXT_CHARS
     turns: list[dict[str, str]] = []
     for message in reversed(ancestors):
-        text = _extract_text(message).strip()
+        text = text_of(message).strip()
         role = str(message.get("role") or "").strip()
         if not text or role not in {"user", "assistant"}:
             continue
@@ -330,7 +417,65 @@ def _research_question_context(
         if remaining <= 0:
             break
     turns.reverse()
-    return question, json.dumps(turns, ensure_ascii = False)
+    return question, json.dumps(turns, ensure_ascii = False), user_text
+
+
+def _language_prompt(run: dict, question: str, output: str) -> str:
+    # A small model ignores "answer in English" when it plans a request in another language.
+    if names_english(str(run["config"].get("instructions") or "")):
+        return ""
+    _, earlier, typed = _research_question_context(
+        run["threadId"], run["userMessageId"], "", _typed_text
+    )
+    words = own_words(typed, question, json.loads(earlier)) if typed else ""
+    return _LANGUAGE_PROMPT.format(words = _shield_untrusted(words), output = output) if words else ""
+
+
+def _fit_conversation_context(context: str, limit: int) -> str:
+    if len(context) <= limit or limit < len("[]"):
+        return context[:limit]
+    remaining = limit - len("[]")
+    turns: list[dict[str, str]] = []
+    for turn in reversed(json.loads(context)):
+        cost = len(json.dumps(turn, ensure_ascii = False)) + (len(", ") if turns else 0)
+        if cost > remaining:
+            separator = len(", ") if turns else 0
+            low, high = 0, len(turn["content"])
+            while low < high:
+                mid = (low + high + 1) // 2
+                candidate = {**turn, "content": turn["content"][:mid]}
+                if len(json.dumps(candidate, ensure_ascii = False)) + separator <= remaining:
+                    low = mid
+                else:
+                    high = mid - 1
+            content = turn["content"][:low]
+            if content:
+                turns.append({**turn, "content": content})
+            break
+        turns.append(turn)
+        remaining -= cost
+    turns.reverse()
+    return json.dumps(turns, ensure_ascii = False)
+
+
+def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
+    by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
+    texts: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    message = by_id.get(user_message_id)
+    while message is not None and str(message["id"]) not in seen:
+        seen.add(str(message["id"]))
+        attachments = message.get("attachments")
+        if message.get("role") == "user" and isinstance(attachments, (list, tuple)):
+            for attachment in reversed(attachments):
+                if not isinstance(attachment, dict):
+                    continue
+                text = content_to_text(attachment.get("content")).strip()
+                if text and (pasted_text_body(text) or text) not in question:
+                    texts.append((text, str(attachment.get("name") or "attachment")))
+        parent_id = message.get("parentId")
+        message = by_id.get(parent_id) if isinstance(parent_id, str) else None
+    return dict(reversed(texts))
 
 
 def _positive_int_or_none(value: object) -> int | None:
@@ -358,6 +503,13 @@ def _external_provider_run(inference: dict[str, Any] | None) -> bool:
 
 def _run_inference_request(run: dict) -> dict[str, Any]:
     return (run.get("config") or {}).get("inferenceRequest") or {}
+
+
+def _uses_local_marco(run: dict) -> bool:
+    inference = _run_inference_request(run)
+    return not _external_provider_run(inference) and is_marco_deepresearch(
+        inference.get("model") or run["config"].get("model")
+    )
 
 
 def _served_window_key(inference: dict[str, Any]) -> tuple[Any, Any]:
@@ -865,13 +1017,53 @@ async def _wall_clock_timeout(seconds: float | None) -> AsyncIterator[None]:
         handle.cancel()
 
 
-def _prompt_char_budget(reserve_tokens: int, inference: dict[str, Any] | None = None) -> int | None:
+async def _published_context_length(run: dict) -> int | None:
+    inference = _run_inference_request(run)
+    provider_type = inference.get("providerType")
+    if not provider_type or provider_type in _SERVED_WINDOW_PROVIDERS:
+        return None
+    if provider_type == "openrouter":
+        # Its default route can be narrower than the catalog.
+        try:
+            client = await _guarded_connection_client(run)
+            if client is not None and (
+                listed := await client.catalog_context_window(inference["externalModel"])
+            ):
+                return listed
+        except Exception:
+            logger.debug("research.listed_window_probe_failed", exc_info = True)
+    from routes.providers import cached_catalog_model_context
+
+    return cached_catalog_model_context(provider_type, inference["externalModel"])
+
+
+def _prompt_char_budget(
+    reserve_tokens: int,
+    inference: dict[str, Any] | None = None,
+    published: int | None = None,
+) -> int | None:
     """Prompt char budget; the output reserve is capped at half the window so a reserve cannot empty it."""
-    ctx = _loaded_context_length(inference)
+    ctx = _loaded_context_length(inference) or published
     if not ctx:
         return None
     reserve = min(reserve_tokens, max(1, ctx // 2))
     return int(max(0, ctx - reserve) * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+
+
+def _phase_system_prompt(base: str, run: dict) -> str:
+    config = run["config"]
+    instructions = str(config.get("instructions") or "")
+    total = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run))
+    whole = _trimmable_budget(
+        total,
+        len(base) + _MIN_QUESTION_CHARS + _MIN_SYNTHESIS_EVIDENCE_CHARS,
+        _MAX_WHOLE_INSTRUCTIONS_CHARS,
+    )
+    room = whole if total is None else max(0, total - len(base)) // 2
+    if len(instructions) > max(whole, room):
+        start, end = instructions[: room // 2], instructions[len(instructions) - room // 2 :]
+        config = {**config, "instructions": f"{start}\n[Instructions truncated]\n{end}"}
+    return _system_prompt_with_instructions(base, config)
 
 
 def _trimmable_budget(total: int | None, fixed_chars: int, hard_cap: int) -> int:
@@ -909,6 +1101,13 @@ def _truncate_evidence(text: str, limit: int) -> str:
     return text[: limit - len(suffix)].rstrip() + suffix
 
 
+def _newest_evidence(text: str, limit: int) -> str:
+    prefix = "[Earlier evidence truncated]\n"
+    if len(text) <= limit:
+        return text
+    return prefix + text[len(prefix) - limit :] if limit > len(prefix) else ""
+
+
 def _bounded_synthesis_evidence(
     notes: list[str | tuple[str, ...]], max_chars: int = _MAX_SYNTHESIS_EVIDENCE_CHARS
 ) -> str:
@@ -942,6 +1141,21 @@ def _bounded_synthesis_evidence(
     return separator.join(bounded)[:max_chars]
 
 
+def _prompt_cost(text: str) -> int:
+    text = _ENCODED_RUN.sub(lambda run: "0" * len(run[0]), text)
+    return 3 * len(text) - 2 * sum(map(text.count, _SPARSE_CHARS))
+
+
+def _fit_attachments(attachments: list[str], room: int, floor: int) -> str:
+    limit = max(room, floor)
+    while True:
+        fitted = _bounded_synthesis_evidence(attachments, limit)
+        if limit <= floor or (cost := _prompt_cost(fitted)) <= room:
+            return fitted
+        # The extra 1% ends the loop in a few passes when only a little is left to cut.
+        limit = max(floor, len(fitted) * room * 99 // (cost * 100))
+
+
 def _fit_synthesis_context(
     notes: list[str | tuple[str, ...]],
     prioritized_payloads: list[dict[str, Any]],
@@ -969,6 +1183,41 @@ def _fit_synthesis_context(
     return _bounded_synthesis_evidence(notes, evidence_budget), serialized_payloads
 
 
+def _page_part(
+    result: str,
+    start: int = 0,
+    limit: int | None = None,
+) -> tuple[str, int, int]:
+    more = _PAGE_READ_ON_RE.search(result)
+    page = result[: more.start()] if more else result
+    total = int(more.group(1)) if more else start + len(page)
+    page = page[:limit]
+    return page, start + len(page), total
+
+
+def _mark_page_read(unread: dict[str, tuple[int, int]], url: str, read_to: int, total: int) -> None:
+    read = max(unread.get(url, (0, total))[0], read_to)
+    if read < total:
+        unread[url] = (read, total)
+    else:
+        unread.pop(url, None)
+
+
+def _add_page_note(
+    notes: list[str | tuple[str, ...]],
+    page_notes: dict[str, int],
+    url: str,
+    heading: str,
+    web_part: str,
+) -> None:
+    """Every part of a page goes in one note, so a long page takes one share of the evidence."""
+    if url in page_notes:
+        notes[page_notes[url]] += (f"{heading}\n{web_part}",)
+    else:
+        page_notes[url] = len(notes)
+        notes.append((heading, web_part))
+
+
 def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
     """Appends grounded excerpts after the snippets; replacing snippets lost answers to distractors."""
     raw = (raw_result or "").strip()
@@ -978,6 +1227,25 @@ def _merge_scraped_evidence(raw_result: str, scraped_section: str) -> str:
     if not raw:
         return scraped_section
     return f"{raw}\n\nAdditional detail retrieved from the pages above:\n{scraped}"
+
+
+def _cataloged_web_evidence(result: str, catalog_urls: set[str], website_policy: Any) -> str:
+    parts = result.split("\n\n---\n\n")
+    kept = [
+        part
+        for part in parts
+        if (block := _URL_BLOCK.search(part)) is None
+        or (url := block.group("url").strip()) in catalog_urls
+        or not check_url_access(url, website_policy)[0]
+    ]
+    left_out = len(parts) - len(kept)
+    note = (
+        f"\n\n{left_out} result{' was' if left_out == 1 else 's were'} left out "
+        "because the source list is full."
+        if left_out
+        else ""
+    )
+    return "\n\n---\n\n".join(kept) + note
 
 
 def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
@@ -1002,7 +1270,7 @@ def _split_rag_result(result: str) -> tuple[str, list[dict[str, Any]]]:
                 "filename": str(candidate.get("filename") or "Document")[:500],
                 "page": candidate.get("page"),
                 "score": candidate.get("score"),
-                "snippet": str(candidate.get("text") or "")[:2000],
+                "snippet": _truncate_evidence(str(candidate.get("text") or ""), 2000),
             }
         )
     return text.rstrip(), sources
@@ -1013,17 +1281,50 @@ def _mcp_evidence(sources: list[dict]) -> str:
         return ""
     share = 6000 // len(sources)
     text = "\n\n".join(
-        f"{_document_source_citation(source)}\n{(source.get('snippet') or '')[:share]}"
+        f"{_document_source_citation(source)}\n"
+        f"{_truncate_evidence(source.get('snippet') or '', share)}"
         for source in sources
     )
     return f"\n\nMCP tools:\n{text}"
 
 
-def _research_step_failed(web_result: str, rag_sources: list[dict]) -> bool:
+def _question_url(question: str, match: re.Match) -> str:
+    """GFM tail trim, plus the closing half of a *_~' run that opens the URL ('url', **url**)."""
+    opener = question[: match.start()]
+    scheme, rest = match.group(0).split(":", 1)
+    url = f"{scheme.lower()}:{rest}"
+    if opener.endswith("]("):
+        depth = 0
+        for index, char in enumerate(url):
+            depth += (char == "(") - (char == ")")
+            if depth < 0:
+                return url[:index]
+        return url
+    if (opener[-1:], question[match.end() : match.end() + 1]) in _QUESTION_URL_PAIRS:
+        return url
+    closer = opener[len(opener.rstrip("*_~'")) :][::-1]
+    while True:
+        trimmed = _trim_url_tail(url)
+        if closer and trimmed.endswith(closer):
+            trimmed, closer = trimmed[: -len(closer)], ""
+        if trimmed == url:
+            return url
+        url = trimmed
+
+
+def _research_step_failed(
+    web_result: str,
+    rag_sources: list[dict],
+    page_read: bool = False,
+) -> bool:
     """empty searches must report missing evidence even when the tool succeeds."""
     if rag_sources:
         return False
-    return is_tool_error(web_result) or web_result.strip() in EMPTY_SEARCH_RESULTS
+    return (
+        (is_tool_error(web_result) and not page_read)
+        or found_nothing(web_result)
+        or is_unreadable_page(web_result)
+    )
 
 
 def _preferred_step_error(current: str, candidate: str) -> str:
@@ -1060,6 +1361,21 @@ def _as_literal_markdown(text: str) -> str:
     # A span whose content touches a backtick needs padding, which the renderer then strips.
     pad = " " if text.startswith("`") or text.endswith("`") else ""
     return f"{fence}{pad}{text}{pad}{fence}"
+
+
+def _with_partly_read_note(report: str, sources: list[dict], unread: dict, *files: str) -> str:
+    links = [
+        f"[{_citation_title(source, source['url'])}]({_escape_link_destination(source['url'])})"
+        for source in sources
+        if source["url"] in unread
+    ]
+    partly_read = ", ".join([*map(_as_literal_markdown, files), *links])
+    if not (report and partly_read):
+        return report
+    # A report cut off inside a code block would swallow the note.
+    if fence := _closing_fence(report):
+        report += f"\n{fence}"
+    return f"{report}\n\n*Read only in part, because of length: {partly_read}*"
 
 
 def _report_under_notice(report: str, lead: str, notice: str) -> str:
@@ -1234,6 +1550,7 @@ class ResearchSupervisor:
         limit: int,
         tool_timeout: int,
         website_policy: dict | None,
+        unread: dict[str, tuple[int, int]] | None = None,
     ) -> tuple[str, list[str]]:
         """Reads up to limit URLs concurrently, dropping failures; the caller enforces cancellation."""
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
@@ -1249,6 +1566,7 @@ class ResearchSupervisor:
         if not targets:
             return "", []
         cancel_event = self._cancel_event(run["id"])
+        page_outs: list[dict] = [{} for _ in targets]
         results = await asyncio.gather(
             *(
                 asyncio.to_thread(
@@ -1258,23 +1576,28 @@ class ResearchSupervisor:
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    page_out = page_out,
                 )
-                for source in targets
+                for source, page_out in zip(targets, page_outs)
             ),
             return_exceptions = True,
         )
         pages = []
         fetched = []
-        for source, result in zip(targets, results):
+        partly_read = {}
+        for source, result, page_out in zip(targets, results, page_outs):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
             body = strip_result_for_model(result, "web_search")
-            if is_tool_error(body):
+            if is_tool_error(body) and not page_out.get("read"):
                 continue
+            body, read_to, total = _page_part(body)
             body = _clean_scraped_text(body)
             if not body:
                 continue
             fetched.append(source["url"])
+            if read_to < total:
+                partly_read[source["url"]] = (read_to, total)
             pages.append(
                 {
                     "text": body,
@@ -1297,8 +1620,14 @@ class ResearchSupervisor:
         )
         if not section:
             return "", []
+        if unread is not None:
+            unread.update(partly_read)
+        labels = "".join(
+            _PAGE_PART_LABEL.format(0, read_to, total, url) + "\n"
+            for url, (read_to, total) in partly_read.items()
+        )
         return (
-            "Relevant passages retrieved from the top results (already read):\n\n" + section,
+            f"Relevant passages retrieved from the top results (already read):\n{labels}\n{section}",
             fetched,
         )
 
@@ -1315,10 +1644,12 @@ class ResearchSupervisor:
             for name, label in labels.items()
         }
         cancel_event = self._cancel_event(run["id"])
+        session_id, allowed_servers = await asyncio.to_thread(mcp_thread_scope, run["threadId"])
         calls = [
             (tool, {tool["argument"]: query})
             for tool in tools
-            if not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
+            if (allowed_servers is None or tool["serverId"] in allowed_servers)
+            and not is_high_risk_tool_call(tool["name"], {tool["argument"]: query})
         ]
         results = await asyncio.gather(
             *(
@@ -1328,6 +1659,7 @@ class ResearchSupervisor:
                     arguments,
                     cancel_event = cancel_event,
                     timeout = tool_timeout,
+                    session_id = session_id,
                 )
                 for tool, arguments in calls
             ),
@@ -1356,7 +1688,7 @@ class ResearchSupervisor:
                     "filename": labels[tool["name"]],
                     "page": None,
                     "score": None,
-                    "snippet": text[:4000],
+                    "snippet": _truncate_evidence(text, 4000),
                 }
             )
         return found
@@ -1662,6 +1994,7 @@ class ResearchSupervisor:
         messages: list[dict],
         *,
         json_mode: bool = False,
+        plan_schema: bool = False,
         report_progress: bool = True,
         phase: str = "unknown",
         step_position: int | None = None,
@@ -1670,6 +2003,30 @@ class ResearchSupervisor:
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
     ) -> tuple[str, str, str | None, dict[str, int] | None]:
+        config = run["config"]
+        inference = config.get("inferenceRequest") or {}
+        model = inference.get("model") or config.get("model") or ""
+        local_marco = _uses_local_marco(run)
+        marco_report = False
+        if local_marco and phase in ("synthesis", "synthesis_recovery"):
+            from routes.inference import get_llama_cpp_backend
+
+            llama = get_llama_cpp_backend()
+            marco_report = llama.is_loaded and is_marco_deepresearch(llama.model_identifier)
+            if marco_report:
+                messages = [
+                    {
+                        **messages[0],
+                        "content": messages[0]["content"] + "\n" + _MARCO_REPORT_INSTRUCTION,
+                    },
+                    {
+                        **messages[1],
+                        "content": messages[1]["content"]
+                        + "\n\nWrite the final cited Markdown report now.",
+                    },
+                    *messages[2:],
+                ]
+                enable_thinking = False
         call_id = uuid.uuid4().hex
         expires = (
             datetime.now(timezone.utc) + timedelta(seconds = _MODEL_CALL_KEY_LIFETIME_SECONDS)
@@ -1686,13 +2043,11 @@ class ResearchSupervisor:
             # Pinned to the claiming account: the username could name a recreated namesake.
             account_id = None if account.is_owner else account.account_id,
         )
-        config = run["config"]
-        inference = config.get("inferenceRequest") or {}
         omit_sampling = inference.get("providerType") == "custom" and await asyncio.to_thread(
             _custom_responses_rejects_sampling, inference
         )
         payload: dict[str, Any] = {
-            "model": inference.get("model") or config.get("model") or "",
+            "model": model,
             "messages": messages,
             "stream": True,
             "stream_options": {"include_usage": True},
@@ -1704,6 +2059,8 @@ class ResearchSupervisor:
         }
         if not omit_sampling:
             payload["temperature"] = inference.get("temperature", 0.2)
+        if marco_report:
+            payload["grammar"] = _MARCO_REPORT_GRAMMAR
 
         # _sanitize_config already admits only enabled saved studio-tools-capable connections.
         if inference.get("providerType"):
@@ -1753,6 +2110,10 @@ class ResearchSupervisor:
             payload["reasoning_effort"] = inference["reasoningEffort"]
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
+            if plan_schema or (phase == "planning" and local_marco):
+                payload["response_format"] = _planner_response_format(
+                    int(config["budgets"]["maxSteps"])
+                )
         report = ""
         reasoning = ""
         pending_report = ""
@@ -1825,14 +2186,7 @@ class ResearchSupervisor:
         try:
             await self._note_phase(run["id"], "phase.started", phase, call_id, step_position)
             model_timeout = float(config["budgets"]["modelTimeoutSeconds"])
-            # Configurable, capped by a finite run wall clock; legacy runs use the default.
-            first_output_budget = float(
-                config["budgets"].get(
-                    "firstOutputTimeoutSeconds", _MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS
-                )
-            )
-            if model_timeout > 0:
-                first_output_budget = min(first_output_budget, model_timeout)
+            first_output_budget = _first_output_budget(config, _estimate_prompt_tokens(messages))
             # Unlimited drops only the wall clock; the gap bound must still clear the queue-notice heartbeat.
             admission_gap_budget = max(
                 first_output_budget,
@@ -1922,7 +2276,7 @@ class ResearchSupervisor:
                             # Only reachable before a body byte is touched, so a re-send cannot duplicate report text.
                             if (
                                 not _external_provider_run(inference)
-                                and payload.get("response_format") == {"type": "json_object"}
+                                and "response_format" in payload
                                 and isinstance(exc, httpx.HTTPStatusError)
                                 and await _response_format_unsupported(exc.response)
                             ):
@@ -2024,11 +2378,17 @@ class ResearchSupervisor:
                                 error = chunk.get("error")
                                 if (
                                     json_mode
-                                    and phase in ("decision", "synthesis_audit")
+                                    and phase in ("planning", "decision", "synthesis_audit")
                                     and isinstance(error, dict)
-                                    and error.get("code") == "structured_output_failed"
+                                    and (
+                                        error.get("code") == "structured_output_failed"
+                                        or (
+                                            local_marco
+                                            and _stream_error.server_message
+                                            == "input is nested more than 64 levels deep"
+                                        )
+                                    )
                                 ):
-                                    # Provider-rejected JSON takes the malformed-reply fallback.
                                     await self._check_active(run["id"])
                                     logger.warning(
                                         "research.structured_output_failed run_id=%s phase=%s",
@@ -2048,6 +2408,8 @@ class ResearchSupervisor:
                             if isinstance(choice.get("finish_reason"), str):
                                 finish_reason = choice["finish_reason"]
                             text = delta.get("content")
+                            if isinstance(delta.get("refusal"), str):
+                                text = (text if isinstance(text, str) else "") + delta["refusal"]
                         except (AttributeError, IndexError, json.JSONDecodeError, TypeError):
                             continue
                         thought = delta.get("reasoning_content")
@@ -2289,7 +2651,7 @@ class ResearchSupervisor:
                 return
 
     async def _plan(self, run: dict) -> None:
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, _user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
@@ -2297,12 +2659,14 @@ class ResearchSupervisor:
         )
         if not question:
             raise ValueError("User message has no text to research")
-        max_steps = int(run["config"]["budgets"]["maxSteps"])
-        planner_system = _system_prompt_with_instructions(
-            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")),
-            run["config"],
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the title, the step titles and the queries"
         )
+        max_steps = int(run["config"]["budgets"]["maxSteps"])
         await _refresh_served_context_length(run)
+        planner_system = _phase_system_prompt(
+            _planner_system_prompt(max_steps, run["config"].get("websitePolicy")), run
+        )
         # The question needs its own budget: a pasted document arrives verbatim and would overflow planning.
         planning_total = _prompt_char_budget(
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
@@ -2311,40 +2675,71 @@ class ResearchSupervisor:
             : max(
                 _MIN_QUESTION_CHARS,
                 _trimmable_budget(
-                    planning_total, len(planner_system), _MAX_SYNTHESIS_EVIDENCE_CHARS
+                    planning_total,
+                    len(planner_system) + len(language_prompt),
+                    _MAX_SYNTHESIS_EVIDENCE_CHARS,
                 ),
             )
         ]
-        planning_context = conversation_context[
-            : _trimmable_budget(
-                planning_total, len(planner_system) + len(planning_question), _MAX_CONTEXT_CHARS
-            )
-        ]
-        response, planning_reasoning, _finish_reason, _usage = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": planner_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        "Prior conversation context as JSON (oldest to newest; use it only to "
-                        "resolve references in the latest request):\n"
-                        f"{_shield_untrusted(planning_context)}\n\n"
-                        f"Latest research request:\n{_shield_untrusted(planning_question)}"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "planning",
-            max_tokens = 4096,
-            enable_thinking = False,
-            preview_labels = True,
+        planning_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
+                planning_total,
+                len(planner_system) + len(language_prompt) + len(planning_question),
+                _MAX_CONTEXT_CHARS,
+            ),
         )
-        plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+        messages = [
+            {"role": "system", "content": planner_system},
+            {
+                "role": "user",
+                "content": (
+                    "Prior conversation context as JSON (oldest to newest; use it only to "
+                    "resolve references in the latest request):\n"
+                    f"{_shield_untrusted(planning_context)}\n\n"
+                    f"Latest research request:\n{_shield_untrusted(planning_question)}"
+                    f"{language_prompt}"
+                ),
+            },
+        ]
+        local_marco = _uses_local_marco(run)
+        # `{}` satisfies JSON mode, but some servers refuse json_schema, so the schema is only a retry.
+        unusable: ValueError | None = None
+        for plan_schema in (False, True, False):
+            try:
+                response, planning_reasoning, _finish, _usage = await self._stream_completion(
+                    run,
+                    messages,
+                    json_mode = True,
+                    plan_schema = plan_schema,
+                    report_progress = False,
+                    phase = "planning",
+                    max_tokens = 4096,
+                    enable_thinking = False,
+                    preview_labels = True,
+                )
+            except (LlamaStreamError, httpx.HTTPError) as exc:
+                if unusable is None or local_marco:
+                    raise
+                logger.warning(
+                    "research.plan_retry_failed run_id=%s error=%s", run["id"], _safe_error(exc)
+                )
+                if plan_schema and isinstance(exc, LlamaStreamError):
+                    await self._check_active(run["id"])
+                    continue
+                raise unusable from exc
+            try:
+                plan = _parse_and_validate_plan(response, planning_reasoning, max_steps)
+                break
+            except ValueError as exc:
+                if unusable is not None:
+                    raise
+                unusable = exc
+                await self._check_active(run["id"])
+                messages[1]["content"] += (
+                    "\n\nFill in the plan now. Write a descriptive title for each step and "
+                    "a concrete public search query. Do not use punctuation placeholders."
+                )
         try:
             result = await asyncio.to_thread(
                 db.set_plan,
@@ -2365,7 +2760,7 @@ class ResearchSupervisor:
         # The routes refuse to start a run while tools are off; a durable run approved before a
         # restart under `--disable-tools` is still claimed here.
         if get_tool_policy() is False:
-            raise RuntimeError("Tools are disabled on this server")
+            raise RuntimeError(tools_off_message())
         # Completed steps on a queued run are ones a Retry kept (a fresh plan's steps are all pending).
         resuming = run.get("claimedFromStatus") == "running" or any(
             step.get("status") == "completed" for step in run.get("steps") or ()
@@ -2398,6 +2793,10 @@ class ResearchSupervisor:
         selected_mcp = {
             (item["serverId"], item["tool"]) for item in run["config"].get("mcpSources") or ()
         }
+        if selected_mcp:
+            allowed_servers = (await asyncio.to_thread(mcp_thread_scope, run["threadId"]))[1]
+            if allowed_servers is not None:
+                selected_mcp = {item for item in selected_mcp if item[0] in allowed_servers}
         mcp_tools = (
             [
                 tool
@@ -2415,15 +2814,30 @@ class ResearchSupervisor:
         sources: list[dict] = []
         document_sources: list[dict] = []
         used_queries: set[str] = set()
-        fetched_urls: set[str] = set()
+        fetched: set[tuple[str, int]] = set()
+        failed_fetches: set[tuple[str, int]] = set()
+        unread: dict[str, tuple[int, int]] = {}
+        page_notes: dict[str, int] = {}
         completed_steps = 0
         step_error = ""
-        question, conversation_context = await asyncio.to_thread(
+        question, conversation_context, user_text = await asyncio.to_thread(
             _research_question_context,
             run["threadId"],
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        attachments = await asyncio.to_thread(
+            _research_attachments, run["threadId"], run["userMessageId"], question
+        )
+        question_urls = [
+            url
+            for url in dict.fromkeys(
+                _question_url(text, match)
+                for text in dict.fromkeys((user_text, question))
+                for match in _QUESTION_URL.finditer(text)
+            )
+            if check_url_access(url, website_policy)[0]
+        ]
         reset = db.prepare_execution_resume if resuming else db.reset_execution_steps
         written = await asyncio.to_thread(reset, run["id"], self.worker_id)
         await self._check_worker_write(run["id"], written)
@@ -2439,9 +2853,15 @@ class ResearchSupervisor:
             action = str(result.get("action") or "search")
             argument = str(result.get("input") or step.get("query") or "")
             if action == "fetch":
-                fetched_urls.add(argument)
+                start = int(result.get("start") or 0)
+                fetched.add((argument, start))
+                if result.get("pageChars"):
+                    _mark_page_read(unread, argument, result["readTo"], result["pageChars"])
             elif argument:
                 used_queries.add(argument)
+            for url, (read_to, total) in (result.get("partlyRead") or {}).items():
+                fetched.add((url, 0))
+                _mark_page_read(unread, url, read_to, total)
             if step.get("status") != "completed":
                 step_error = _preferred_step_error(step_error, str(result.get("error") or ""))
                 continue
@@ -2452,6 +2872,10 @@ class ResearchSupervisor:
                 source for source in sources if source.get("stepPosition") == step.get("position")
             ]
             web_evidence = str(result.get("excerpt") or "")
+            if action == "search":
+                web_evidence = _cataloged_web_evidence(
+                    web_evidence, {source["url"] for source in sources}, website_policy
+                )
             if not web_evidence and step_sources:
                 web_evidence = "\n\n---\n\n".join(
                     f"Title: {source.get('title') or source['url']}\n"
@@ -2504,15 +2928,18 @@ class ResearchSupervisor:
                 completed_steps += 1
             title = str(step.get("title") or "Recovered research step")
             heading = f"### {title} ({action})\nInput: {argument}"
-            notes.append(
-                (
-                    heading,
-                    f"Result:\n{web_evidence}",
-                    f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
+            if action == "fetch":
+                _add_page_note(notes, page_notes, argument, heading, f"Result:\n{web_evidence}")
+            else:
+                notes.append(
+                    (
+                        heading,
+                        f"Result:\n{web_evidence}",
+                        f"Knowledge base:\n{rag_evidence}{mcp_evidence}",
+                    )
+                    if rag_evidence or mcp_evidence
+                    else f"{heading}\nResult:\n{web_evidence}"
                 )
-                if rag_evidence or mcp_evidence
-                else f"{heading}\nResult:\n{web_evidence}"
-            )
             decision_notes.append(f"{heading}\nResult:\n{web_evidence}")
 
         start_position = (
@@ -2524,106 +2951,129 @@ class ResearchSupervisor:
         )
         for position in range(start_position, max_steps):
             await self._check_active(run["id"])
-            source_catalog = "\n".join(
-                f"- {_citation_title(source, source['url'])} | {source['url']} | "
-                f"{source.get('snippet') or ''}"
-                for source in sources
+            linked_url = (
+                next(
+                    (url for url in question_urls if (url, 0) not in fetched),
+                    None,
+                )
+                if len(sources) < max_sources
+                else None
             )
-            evidence = "\n\n".join(decision_notes)
-            decision_system = _system_prompt_with_instructions(
-                _AGENT_SYSTEM_PROMPT + (f"\n\n{policy_prompt}" if policy_prompt else ""),
-                run["config"],
-            )
-            await _refresh_served_context_length(run)
-            # A fixed 60k tail dwarfs small contexts and runs every step; overflow kills the run pre-synthesis.
-            decision_total = _prompt_char_budget(
-                _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
-            )
-            decision_question, decision_plan_json = _fit_decision_inputs(
-                question,
-                run["plan"],
-                len(decision_system),
-                decision_total,
-            )
-            # Catalog is unbounded too (maxSources, 4000-char snippets); fit it before dependent sections.
-            decision_catalog = _fit_source_catalog(
-                source_catalog,
-                _trimmable_budget(
+            if linked_url is not None:
+                action = {"action": "fetch", "title": "Reading the linked page", "url": linked_url}
+            else:
+                read_on_marks = {
+                    url: _READ_ON_MARK.format(read_to = read_to, total = total) + " | "
+                    for url, (read_to, total) in unread.items()
+                }
+                source_catalog = "\n".join(
+                    f"- {_citation_title(source, source['url'])} | {source['url']} | "
+                    f"{read_on_marks.get(source['url'], '')}{source.get('snippet') or ''}"
+                    for source in sources
+                )
+                evidence = "\n\n".join(decision_notes)
+                await _refresh_served_context_length(run)
+                decision_system = _phase_system_prompt(
+                    _AGENT_SYSTEM_PROMPT
+                    + (_READ_ON_PROMPT if unread else "")
+                    + (f"\n\n{policy_prompt}" if policy_prompt else ""),
+                    run,
+                )
+                # A fixed 60k tail dwarfs small contexts and runs every step; overflow kills the run pre-synthesis.
+                decision_total = _prompt_char_budget(
+                    _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
+                )
+                decision_question, decision_plan_json = _fit_decision_inputs(
+                    question,
+                    run["plan"],
+                    len(decision_system),
                     decision_total,
+                )
+                # Catalog is unbounded too (maxSources, 4000-char snippets); fit it before dependent sections.
+                decision_catalog = _fit_source_catalog(
+                    source_catalog,
+                    _trimmable_budget(
+                        decision_total,
+                        len(decision_system)
+                        + len(decision_question)
+                        + len(decision_plan_json)
+                        + _MIN_SYNTHESIS_EVIDENCE_CHARS,
+                        len(source_catalog),
+                    ),
+                )
+                decision_query_history_json = json.dumps(
+                    sorted(used_queries),
+                    ensure_ascii = False,
+                )
+                decision_state_json = json.dumps(research_state, ensure_ascii = False)
+                decision_scaffold = (
                     len(decision_system)
                     + len(decision_question)
                     + len(decision_plan_json)
-                    + _MIN_SYNTHESIS_EVIDENCE_CHARS,
-                    len(source_catalog),
-                ),
-            )
-            decision_query_history_json = json.dumps(
-                sorted(used_queries),
-                ensure_ascii = False,
-            )
-            decision_state_json = json.dumps(research_state, ensure_ascii = False)
-            decision_scaffold = (
-                len(decision_system)
-                + len(decision_question)
-                + len(decision_plan_json)
-                + len(decision_catalog)
-                + len(decision_query_history_json)
-                + len(decision_state_json)
-            )
-            evidence_chars = _trimmable_budget(
-                decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
-            )
-            decision_context = conversation_context[
-                : _trimmable_budget(
-                    decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
+                    + len(decision_catalog)
+                    + len(decision_query_history_json)
+                    + len(decision_state_json)
                 )
-            ]
-            decision, decision_reasoning, _finish_reason, _usage = await self._stream_completion(
-                run,
-                [
-                    {
-                        "role": "system",
-                        "content": decision_system,
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Conversation context JSON:\n{_shield_untrusted(decision_context)}\n\n"
-                            f"Question:\n{_shield_untrusted(decision_question)}\n\n"
-                            f"Approved plan (guidance only):\n"
-                            f"{_shield_untrusted(decision_plan_json)}\n\n"
-                            f"Actions remaining after this one: {max_steps - position - 1}\n"
-                            f"<untrusted_query_history_json>\n"
-                            f"{_shield_untrusted(decision_query_history_json)}\n"
-                            f"</untrusted_query_history_json>\n\n"
-                            f"<untrusted_research_state_json>\n"
-                            f"{_shield_untrusted(decision_state_json) or '{}'}\n"
-                            f"</untrusted_research_state_json>\n\n"
-                            f"<untrusted_web_evidence>\n"
-                            f"Gathered sources:\n{_shield_untrusted(decision_catalog) or '(none)'}\n\n"
-                            f"{_shield_untrusted(evidence[-evidence_chars:] if evidence_chars else '') or '(none)'}\n"
-                            f"</untrusted_web_evidence>"
-                        ),
-                    },
-                ],
-                json_mode = True,
-                report_progress = False,
-                phase = "decision",
-                step_position = position,
-                max_tokens = 2048,
-                enable_thinking = False,
-            )
-            try:
-                action = _parse_and_validate_action(
+                evidence_chars = _trimmable_budget(
+                    decision_total, decision_scaffold, _MAX_SYNTHESIS_EVIDENCE_CHARS
+                )
+                decision_context = _fit_conversation_context(
+                    conversation_context,
+                    _trimmable_budget(
+                        decision_total, decision_scaffold + evidence_chars, _MAX_CONTEXT_CHARS
+                    ),
+                )
+                (
                     decision,
                     decision_reasoning,
-                    {source["url"] for source in sources},
-                    website_policy,
+                    _finish_reason,
+                    _usage,
+                ) = await self._stream_completion(
+                    run,
+                    [
+                        {
+                            "role": "system",
+                            "content": decision_system,
+                        },
+                        {
+                            "role": "user",
+                            "content": (
+                                f"Conversation context JSON:\n{_shield_untrusted(decision_context)}\n\n"
+                                f"Question:\n{_shield_untrusted(decision_question)}\n\n"
+                                f"Approved plan (guidance only):\n"
+                                f"{_shield_untrusted(decision_plan_json)}\n\n"
+                                f"Actions remaining after this one: {max_steps - position - 1}\n"
+                                f"<untrusted_query_history_json>\n"
+                                f"{_shield_untrusted(decision_query_history_json)}\n"
+                                f"</untrusted_query_history_json>\n\n"
+                                f"<untrusted_research_state_json>\n"
+                                f"{_shield_untrusted(decision_state_json) or '{}'}\n"
+                                f"</untrusted_research_state_json>\n\n"
+                                f"<untrusted_web_evidence>\n"
+                                f"Gathered sources:\n{_shield_untrusted(decision_catalog) or '(none)'}\n\n"
+                                f"{_shield_untrusted(_newest_evidence(evidence, evidence_chars)) or '(none)'}\n"
+                                f"</untrusted_web_evidence>"
+                            ),
+                        },
+                    ],
+                    json_mode = True,
+                    report_progress = False,
+                    phase = "decision",
+                    step_position = position,
+                    max_tokens = 2048,
+                    enable_thinking = False,
                 )
-            except (ValueError, json.JSONDecodeError):
-                action = _next_unused_seed_action(run["plan"], used_queries)
-                if action is None:
-                    break
+                try:
+                    action = _parse_and_validate_action(
+                        decision,
+                        decision_reasoning,
+                        {source["url"] for source in sources},
+                        website_policy,
+                    )
+                except (ValueError, json.JSONDecodeError):
+                    action = _next_unused_seed_action(run["plan"], used_queries)
+                    if action is None:
+                        break
             if action["action"] == "finish":
                 if notes:
                     next_state = _normalize_research_state(action.get("researchState"))
@@ -2644,10 +3094,17 @@ class ResearchSupervisor:
                         break
                     action = replacement
                     argument = action["query"]
-            duplicate = (action["action"] == "search" and argument in used_queries) or (
-                action["action"] == "fetch" and argument in fetched_urls
-            )
-            if duplicate:
+            read_to = unread.get(argument, (0, 0))[0]
+            start = action.get("start", 0)
+            # Never past the unread part: a skipped gap would lead back to a start already fetched.
+            start = min(start, read_to)
+            # A repeated fetch reads on only while every planned search still has a step.
+            planned = len(_unused_seed_actions(run["plan"], used_queries))
+            seen = action["action"] == "fetch" and (start < read_to or (argument, start) in fetched)
+            if seen and max_steps - position > planned:
+                start = read_to
+                seen = (argument, start) in fetched
+            if seen or (action["action"] == "search" and argument in used_queries):
                 action = _next_unused_seed_action(run["plan"], used_queries)
                 if action is None:
                     break
@@ -2682,15 +3139,20 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
             mcp_sources = []
+            page_part: dict[str, Any] = {}
+            page_out: dict[str, Any] = {}
             if action["action"] == "fetch":
-                fetched_urls.add(argument)
+                fetched.add((argument, start))
+                page_part = {"start": start} if start else {}
                 result = await asyncio.to_thread(
                     execute_tool,
                     "web_search",
-                    {"url": argument},
+                    {"url": argument, **({"start": start} if start else {})},
                     cancel_event = self._cancel_event(run["id"]),
                     timeout = tool_timeout,
                     website_policy = website_policy,
+                    page_chars = _MAX_STEP_RESULT_CHARS,
+                    page_out = page_out,
                 )
                 rag_result = ""
             else:
@@ -2789,10 +3251,20 @@ class ResearchSupervisor:
                 document_sources.append({**source, "stepPosition": position})
                 rag_sources.append(source)
             step_sources = []
-            for match in _URL_BLOCK.finditer(result if action["action"] == "search" else ""):
+            page_read = bool(page_out.get("read"))
+            found_sources = (
+                [
+                    {k: match.group(k).strip() for k in ("title", "url", "snippet")}
+                    for match in _URL_BLOCK.finditer(result)
+                ]
+                if action["action"] == "search"
+                else [{"title": argument, "url": argument, "snippet": ""}]
+                if not _research_step_failed(result, [], page_read)
+                else []
+            )
+            for source in found_sources:
                 if len(sources) >= max_sources:
                     break
-                source = {k: match.group(k).strip() for k in ("title", "url", "snippet")}
                 allowed, _reason, _hostname = check_url_access(
                     source["url"],
                     website_policy,
@@ -2814,8 +3286,23 @@ class ResearchSupervisor:
                     self.worker_id,
                 )
                 await self._check_worker_write(run["id"], written)
-            tool_failed = is_tool_error(result)
-            step_failed = _research_step_failed(result, rag_sources)
+            tool_failed = is_tool_error(result) and not page_read
+            step_failed = _research_step_failed(result, rag_sources, page_read)
+            if action["action"] == "fetch" and step_failed:
+                if (argument, start) not in failed_fetches:
+                    failed_fetches.add((argument, start))
+                    fetched.discard((argument, start))
+            elif action["action"] == "fetch":
+                result, read_to, page_chars = _page_part(result, start, _MAX_STEP_RESULT_CHARS)
+                if start or read_to < page_chars:
+                    label = _PAGE_PART_LABEL.format(start, read_to, page_chars, "this page")
+                    result = f"{label}\n{result}"
+                    page_part.update(readTo = read_to, pageChars = page_chars)
+                    _mark_page_read(unread, argument, read_to, page_chars)
+            if action["action"] == "search":
+                result = _cataloged_web_evidence(
+                    result, {source["url"] for source in sources}, website_policy
+                )
             scraped_section = ""
             if (
                 action["action"] == "search"
@@ -2827,31 +3314,40 @@ class ResearchSupervisor:
                     run,
                     question,
                     step_sources,
-                    fetched_urls,
+                    {url for url, _start in fetched},
                     limit = max_auto_scrape,
                     tool_timeout = tool_timeout,
                     website_policy = website_policy,
+                    unread = unread,
                 )
-                fetched_urls.update(scraped_urls)
+                fetched.update((url, 0) for url in scraped_urls)
+                partly_read = {url: unread[url] for url in scraped_urls if url in unread}
+                if partly_read:
+                    page_part["partlyRead"] = partly_read
                 await self._check_active(run["id"])
                 if scraped_section:
                     # replacing snippets with scraped chunks reduced accuracy.
                     result = _merge_scraped_evidence(result, scraped_section)
+            if action["action"] == "search":
+                result = _truncate_evidence(result, _MAX_STEP_RESULT_CHARS)
             mcp_evidence = _mcp_evidence(
                 [source for source in rag_sources if source.get("kind") == "mcp"]
             )
             heading = f"### {action['title']} ({action['action']})\nInput: {argument}"
-            web_part = f"Result:\n{result[:12000]}"
-            rag_part = f"Knowledge base:\n{rag_result[:6000]}{mcp_evidence}"
+            web_part = f"Result:\n{result}"
+            rag_part = f"Knowledge base:\n{_truncate_evidence(rag_result, 6000)}{mcp_evidence}"
             # Text-only replies such as "No matching chunks" stay behind the web results, cut first.
-            notes.append(
-                (heading, web_part, rag_part)
-                if rag_sources
-                else f"{heading}\n{web_part}\n\n{rag_part}"
-                if rag_result
-                else f"{heading}\n{web_part}"
-            )
-            decision_notes.append(f"{heading}\nResult:\n{result[:12000]}")
+            if action["action"] == "fetch" and not step_failed:
+                _add_page_note(notes, page_notes, argument, heading, web_part)
+            else:
+                notes.append(
+                    (heading, web_part, rag_part)
+                    if rag_sources
+                    else f"{heading}\n{web_part}\n\n{rag_part}"
+                    if rag_result
+                    else f"{heading}\n{web_part}"
+                )
+            decision_notes.append(f"{heading}\nResult:\n{result}")
             clean_result = strip_result_for_model(result, "web_search")
             if step_failed:
                 step_error = _preferred_step_error(step_error, clean_result[:500])
@@ -2864,10 +3360,11 @@ class ResearchSupervisor:
                 "sourceUrls": [source["url"] for source in step_sources],
                 "evidenceSources": rag_sources,
                 **(
-                    {"excerpt": clean_result[:12000]}
+                    {"excerpt": clean_result}
                     if action["action"] == "fetch" or scraped_section
                     else {}
                 ),
+                **page_part,
                 **({"researchState": research_state} if research_state else {}),
                 # tool_failed as well as step_failed: a tool error RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
@@ -2901,8 +3398,16 @@ class ResearchSupervisor:
             )
             await self._check_worker_write(run["id"], seq is not None)
         await self._check_active(run["id"])
+        attachments_are_only_evidence = False
         if not completed_steps and not sources and not document_sources:
-            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            # Undeduplicated: a paste already inlined in the question is still the user's material.
+            attached = await asyncio.to_thread(
+                _research_attachments, run["threadId"], run["userMessageId"], ""
+            )
+            readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable:
+                raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+            attachments_are_only_evidence = all(text in attachments for text in readable)
         web_entries = [
             f"{index}. Title: {_citation_title(source, source['url'])}\n   URL: {source['url']}"
             for index, source in enumerate(sources, 1)
@@ -2921,11 +3426,17 @@ class ResearchSupervisor:
             _SYNTHESIS_CONTEXT_RESERVE_TOKENS, _run_inference_request(run)
         )
         plan_json = json.dumps(run["plan"], ensure_ascii = False)
-        audit_system = _system_prompt_with_instructions(
-            _SYNTHESIS_AUDIT_SYSTEM_PROMPT,
-            run["config"],
+        attachments_prompt = _ATTACHMENTS_PROMPT if attachments else ""
+        audit_system = _phase_system_prompt(
+            _SYNTHESIS_AUDIT_SYSTEM_PROMPT + attachments_prompt, run
         )
-        report_system = _system_prompt_with_instructions(_REPORT_SYSTEM_PROMPT, run["config"])
+        follows_assistant = bool(run["config"].get("instructions")) and await asyncio.to_thread(
+            _is_assistant_chat, run["threadId"]
+        )
+        no_reply_prompt = _NO_REPLY_PROMPT if follows_assistant else ""
+        report_system = _phase_system_prompt(
+            _REPORT_SYSTEM_PROMPT + attachments_prompt + no_reply_prompt, run
+        )
         catalog_chars = len("\n".join(web_entries)) + len("\n".join(document_entries))
         source_catalog, document_source_catalog = _fit_synthesis_catalogs(
             web_entries,
@@ -2941,8 +3452,85 @@ class ResearchSupervisor:
             )
             // 2,
         )
+        synthesis_max_tokens = await asyncio.to_thread(
+            _synthesis_max_tokens,
+            run["config"].get("inferenceRequest") or {},
+            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
+        )
+        beside_attachments = [
+            max(audit_system, report_system, key = len),
+            question,
+            plan_json,
+            source_catalog,
+            document_source_catalog,
+            conversation_context,
+            json.dumps(research_state, ensure_ascii = False),
+            _bounded_synthesis_evidence(notes),
+        ]
+        window = _prompt_char_budget(
+            synthesis_max_tokens,
+            _run_inference_request(run),
+            published = await _published_context_length(run) if attachments else None,
+        )
+        # The audit is written after the attachments are fitted, then joins them in the report prompt.
+        audit_room = int(_SYNTHESIS_AUDIT_MAX_TOKENS * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
+        attachment_floor = min(
+            _MAX_ATTACHMENT_CHARS,
+            _trimmable_budget(
+                total_budget,
+                max(len(audit_system), len(report_system))
+                + len(question)
+                + len(plan_json)
+                + len(source_catalog)
+                + len(document_source_catalog),
+                _MAX_SYNTHESIS_EVIDENCE_CHARS,
+            )
+            // 2,
+        )
+        attachment_text = (
+            _fit_attachments(
+                list(attachments),
+                (window or 0) - audit_room - sum(map(_prompt_cost, beside_attachments)),
+                attachment_floor,
+            )
+            if attachments
+            else ""
+        )
+        if (
+            attachments_are_only_evidence
+            and not _ATTACHMENT_WRAPPER_LINE.sub("", attachment_text).strip()
+        ):
+            raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
+
+        def _attachments_block() -> str:
+            if not attachment_text:
+                return ""
+            return (
+                f"<user_attachments>\n{_shield_untrusted(attachment_text)}\n</user_attachments>\n\n"
+            )
+
+        attachments_block = _attachments_block()
+
+        def _shorten_attachments(messages: list[dict]) -> bool:
+            """Some scripts, rate limits and slow machines need less than the window."""
+            nonlocal attachment_text, attachments_block
+            if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
+                return False
+            logger.warning(
+                "research.attachments_shortened run_id=%s chars=%s",
+                run["id"],
+                len(attachment_text),
+                exc_info = True,
+            )
+            whole = attachments_block
+            attachment_text = _bounded_synthesis_evidence(list(attachments), attachment_floor)
+            attachments_block = _attachments_block()
+            messages[1]["content"] = messages[1]["content"].replace(whole, attachments_block, 1)
+            return True
+
         audit_scaffold_chars = (
             len(audit_system)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -2954,56 +3542,68 @@ class ResearchSupervisor:
             audit_scaffold_chars,
             _run_inference_request(run),
         )
-        audit_conversation_context = conversation_context[
-            : _trimmable_budget(
+        audit_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 audit_scaffold_chars + len(audit_evidence_text) + len(audit_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
-        (
-            audit_response,
-            audit_reasoning,
-            _audit_finish_reason,
-            _audit_usage,
-        ) = await self._stream_completion(
-            run,
-            [
-                {
-                    "role": "system",
-                    "content": audit_system,
-                },
-                {
-                    "role": "user",
-                    "content": (
-                        f"<conversation_context_json>\n"
-                        f"{_shield_untrusted(audit_conversation_context)}\n"
-                        f"</conversation_context_json>\n\n"
-                        f"<research_question>\n{_shield_untrusted(question)}\n"
-                        f"</research_question>\n\n"
-                        f"<approved_plan>\n"
-                        f"{_shield_untrusted(plan_json)}\n"
-                        f"</approved_plan>\n\n"
-                        f"<source_catalog>\n"
-                        f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
-                        f"</source_catalog>\n\n"
-                        f"<document_source_catalog>\n"
-                        f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
-                        f"</document_source_catalog>\n\n"
-                        f"<untrusted_research_state_json>\n"
-                        f"{_shield_untrusted(audit_state_json)}\n"
-                        f"</untrusted_research_state_json>\n\n"
-                        f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
-                        f"</untrusted_evidence>"
-                    ),
-                },
-            ],
-            json_mode = True,
-            report_progress = False,
-            phase = "synthesis_audit",
-            max_tokens = 2048,
-            enable_thinking = False,
+            ),
         )
+        audit_messages = [
+            {
+                "role": "system",
+                "content": audit_system,
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"<conversation_context_json>\n"
+                    f"{_shield_untrusted(audit_conversation_context)}\n"
+                    f"</conversation_context_json>\n\n"
+                    f"<research_question>\n{_shield_untrusted(question)}\n"
+                    f"</research_question>\n\n"
+                    f"{attachments_block}"
+                    f"<approved_plan>\n"
+                    f"{_shield_untrusted(plan_json)}\n"
+                    f"</approved_plan>\n\n"
+                    f"<source_catalog>\n"
+                    f"{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
+                    f"</source_catalog>\n\n"
+                    f"<document_source_catalog>\n"
+                    f"{_shield_untrusted(document_source_catalog) or '(no document sources gathered)'}\n"
+                    f"</document_source_catalog>\n\n"
+                    f"<untrusted_research_state_json>\n"
+                    f"{_shield_untrusted(audit_state_json)}\n"
+                    f"</untrusted_research_state_json>\n\n"
+                    f"<untrusted_evidence>\n{_shield_untrusted(audit_evidence_text)}\n"
+                    f"</untrusted_evidence>"
+                ),
+            },
+        ]
+        while True:
+            try:
+                (
+                    audit_response,
+                    audit_reasoning,
+                    _audit_finish_reason,
+                    _audit_usage,
+                ) = await self._stream_completion(
+                    run,
+                    audit_messages,
+                    json_mode = True,
+                    report_progress = False,
+                    phase = "synthesis_audit",
+                    max_tokens = _SYNTHESIS_AUDIT_MAX_TOKENS,
+                    enable_thinking = False,
+                )
+                break
+            except (RunCancelled, LeaseLost):
+                raise
+            except Exception:
+                if not _shorten_attachments(audit_messages):
+                    raise
+            await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
         for candidate in (audit_response, audit_reasoning):
             if not candidate.strip():
@@ -3018,8 +3618,13 @@ class ResearchSupervisor:
                     break
             except (ValueError, json.JSONDecodeError):
                 continue
+        language_prompt = await asyncio.to_thread(
+            _language_prompt, run, question, "the whole report"
+        )
         report_scaffold_chars = (
             len(report_system)
+            + len(language_prompt)
+            + len(attachments_block)
             + len(question)
             + len(plan_json)
             + len(source_catalog)
@@ -3031,16 +3636,17 @@ class ResearchSupervisor:
             report_scaffold_chars,
             _run_inference_request(run),
         )
-        synthesis_conversation_context = conversation_context[
-            : _trimmable_budget(
+        synthesis_conversation_context = _fit_conversation_context(
+            conversation_context,
+            _trimmable_budget(
                 total_budget,
                 report_scaffold_chars
                 + len(evidence_text)
                 + len(synthesis_audit_json)
                 + len(synthesis_state_json),
                 _MAX_CONTEXT_CHARS,
-            )
-        ]
+            ),
+        )
         synthesis_messages = [
             {
                 "role": "system",
@@ -3054,6 +3660,7 @@ class ResearchSupervisor:
                     f"</conversation_context_json>\n\n"
                     f"<research_question>\n{_shield_untrusted(question)}\n"
                     f"</research_question>\n\n"
+                    f"{attachments_block}"
                     f"<approved_plan>\n{_shield_untrusted(plan_json)}\n"
                     f"</approved_plan>\n\n"
                     f"<source_catalog>\n{_shield_untrusted(source_catalog) or '(no web sources gathered)'}\n"
@@ -3069,13 +3676,19 @@ class ResearchSupervisor:
                     f"</untrusted_synthesis_audit_json>\n\n"
                     f"<untrusted_evidence>\n{_shield_untrusted(evidence_text)}\n"
                     f"</untrusted_evidence>"
+                    f"{language_prompt}"
                 ),
             },
         ]
 
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
-            return _validate_report(draft, sources, document_sources)
+            return _with_partly_read_note(
+                _validate_report(draft, sources, document_sources),
+                sources,
+                unread,
+                *(name for text, name in attachments.items() if text not in attachment_text),
+            )
 
         def _keep_draft(
             report: str,
@@ -3106,56 +3719,48 @@ class ResearchSupervisor:
             )
             _keep_draft(draft, finish_reason)
 
-        synthesis_max_tokens = await asyncio.to_thread(
-            _synthesis_max_tokens,
-            run["config"].get("inferenceRequest") or {},
-            (run["config"].get("budgets") or {}).get("modelTimeoutSeconds"),
-        )
-        try:
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
-        except (RunCancelled, LeaseLost, httpx.ReadTimeout):
-            raise
-        except Exception:
-            if synthesis_max_tokens <= _SYNTHESIS_MAX_TOKENS:
+        while True:
+            try:
+                (
+                    report,
+                    synthesis_reasoning,
+                    synthesis_finish_reason,
+                    synthesis_usage,
+                ) = await self._stream_completion(
+                    run,
+                    synthesis_messages,
+                    phase = "synthesis",
+                    max_tokens = synthesis_max_tokens,
+                    on_partial = _keep_partial,
+                )
+                break
+            except (RunCancelled, LeaseLost):
                 raise
-            # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
-            logger.warning(
-                "research.synthesis_budget_refused run_id=%s budget=%s",
-                run["id"],
-                synthesis_max_tokens,
-                exc_info = True,
-            )
+            except Exception as exc:
+                timed_out = isinstance(exc, httpx.ReadTimeout)
+                if isinstance(exc, ModelOutputIdleTimeout):
+                    raise
+                if synthesis_max_tokens > _SYNTHESIS_MAX_TOKENS and not timed_out:
+                    # Connection refusals of a raised budget can't be enumerated; failing would discard a finished run.
+                    logger.warning(
+                        "research.synthesis_budget_refused run_id=%s budget=%s",
+                        run["id"],
+                        synthesis_max_tokens,
+                        exc_info = True,
+                    )
+                    synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
+                elif not _shorten_attachments(synthesis_messages):
+                    raise
             await self._check_active(run["id"])
-            synthesis_max_tokens = _SYNTHESIS_MAX_TOKENS
-            (
-                report,
-                synthesis_reasoning,
-                synthesis_finish_reason,
-                synthesis_usage,
-            ) = await self._stream_completion(
-                run,
-                synthesis_messages,
-                phase = "synthesis",
-                max_tokens = synthesis_max_tokens,
-                on_partial = _keep_partial,
-            )
+        asked_back = (
+            follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
+        )
         report = _select_synthesis_report(report, synthesis_reasoning)
         # Before the checks below, which can fail once the report already exists.
         _keep_draft(report, synthesis_finish_reason)
         await self._check_active(run["id"])
         truncation_notice = ""
-        if _synthesis_needs_recovery(report, synthesis_finish_reason):
+        if asked_back or _synthesis_needs_recovery(report, synthesis_finish_reason):
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"
@@ -3208,11 +3813,13 @@ class ResearchSupervisor:
                 recovery_finish_reason, recovery_usage = None, None
             synthesis_reasoning += recovery_reasoning
             recovered = _select_synthesis_report(recovered_report, recovery_reasoning)
-            # A recovery reaching a natural stop wins; else the longer draft, measured post-validation.
+            # An asked-back draft may be a whole report that ends in a question, so only a longer retry replaces it.
             comparable_recovered = _delivered(recovered)
             comparable_report = _delivered(report)
             recovered_whole = (
-                bool(comparable_recovered) and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                bool(comparable_recovered)
+                and recovery_finish_reason in _NATURAL_FINISH_REASONS
+                and not asked_back
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
@@ -3234,14 +3841,15 @@ class ResearchSupervisor:
                     requested_max_tokens = requested_max_tokens,
                     inference = _run_inference_request(run),
                 ).rstrip(".")
-        report = _validate_report(report, sources, document_sources)
-        if not report:
+        delivered = _delivered(report)
+        if not delivered:
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
             )
         # Notice goes above, after the validators, which must only ever see what the model wrote.
         _keep_draft(report, synthesis_finish_reason, truncation_notice)
+        report = delivered
         if truncation_notice:
             report = _report_under_notice(report, "Incomplete report.", f"{truncation_notice}.")
         reasoning = await asyncio.to_thread(db.get_reasoning_text, run["id"])

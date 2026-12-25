@@ -25,7 +25,7 @@ The contract now, for every workflow that runs on pushes to main:
   2. ``cancel-in-progress`` is false on main, so a run that has started always finishes
      (it is the one saving the main-branch caches, among other things).
   3. The event is in the group, so a nightly or a dispatch on main is never replaced by a
-     push, and the reverse.
+     push, and the reverse. ONE_SLOT_FOR_EVERY_EVENT names the exceptions.
   4. On a pull request two pushes share a group, so the newer push supersedes the older.
 
 Per-commit groups remain only where named below, with the reason.
@@ -42,12 +42,14 @@ WORKFLOWS = REPO / ".github" / "workflows"
 # Kaggle spends an external GPU quota rather than runner minutes.
 QUOTA_BOUND = frozenset({"kaggle-t4-notebook-ci.yml", "kaggle-t4-studio-gpu-ci.yml"})
 
-# Allowed to keep a group per commit on main, each with its reason. None today: codeql.yml was
-# the one entry, and it no longer runs on pushes to main.
+# Per-commit main groups need a reason here; empty since codeql.yml stopped running on main.
 PER_COMMIT_ALLOWED = frozenset()
 
-# Phrasings claiming main runs are never cancelled or are grouped per commit; both are false for a
-# shared-group workflow, whose PENDING run the next push replaces.
+# Its runs must finish in order (GitHub keeps the snapshot submitted last), and each one builds the
+# tips of main and pip whatever started it, so a push that replaces a pending nightly does its work.
+ONE_SLOT_FOR_EVERY_EVENT = frozenset({"dependency-snapshot.yml"})
+
+# Main-run claims are false for shared-group workflows: the next push replaces a PENDING run.
 CLAIMS_PROTECTION = re.compile(
     r"never on main|never cancelled on main|not cancelled on main|never cancels on main"
     r"|unique per commit on main|grouped per commit on main|one group per commit on main",
@@ -170,8 +172,7 @@ def _coalescing() -> dict[str, dict]:
 
 
 def test_every_workflow_that_runs_on_main_coalesces_a_merge_burst():
-    """Every main workflow must coalesce merge bursts: a shared group runs the executing commit plus
-    the tip, while a per-commit group queued the whole org for hours."""
+    """Main workflows must coalesce bursts: a per-commit group queued the whole org for hours."""
     offenders = sorted(
         name for name, document in _coalescing().items() if _is_per_commit_on_main(_group(document))
     )
@@ -200,6 +201,8 @@ def test_a_push_never_replaces_a_nightly_or_a_dispatch_on_main():
     """The event is in the group, so runs of different kinds on main keep their own slot."""
     offenders = {}
     for name, document in _coalescing().items():
+        if name in ONE_SLOT_FOR_EVERY_EVENT:
+            continue
         triggers = document.get(True) or document.get("on") or {}
         group = _group(document)
         push = _render(group, ref = MAIN, sha = "a" * 40, event_name = "push")
@@ -213,6 +216,37 @@ def test_a_push_never_replaces_a_nightly_or_a_dispatch_on_main():
         f"{offenders} share the push group on main with another trigger, so a merge burst "
         f"replaces a pending nightly or dispatch. Put ${{{{ github.event_name }}}} in the group."
     )
+
+
+# GitHub reads `a || b && c` as `a || (b && c)`, so in this repo such an `if` is true for every event.
+ALWAYS_HERE = "github.repository == 'unslothai/unsloth' || "
+
+
+def _reads_the_event(document: dict) -> list[str]:
+    """What makes a run's work depend on its trigger: the event's ref, commit, name or payload."""
+    found = []
+    parts = [{"env": document.get("env")}]
+    for job in document["jobs"].values():
+        always = str(job.get("if", "")).startswith(ALWAYS_HERE)
+        parts.append({key: value for key, value in job.items() if not (key == "if" and always)})
+        for step in job["steps"]:
+            if "actions/checkout@" in step.get("uses", "") and not step.get("with", {}).get("ref"):
+                found.append("a checkout without ref")
+    return found + re.findall(
+        r"\bgithub\.(?:event(?!\.repository\b)[\w.]*|(?:sha|ref|ref_name|head_ref)\b)"
+        r"|\binputs\.\w+|\bGITHUB_(?:EVENT|SHA|REF)\w*",
+        yaml.safe_dump(parts, width = 10_000),
+    )
+
+
+def test_a_workflow_with_one_slot_does_the_same_work_for_every_event():
+    """Otherwise the run that replaces a nightly or a dispatch would not do its work."""
+    documents = _documents()
+    for name in ONE_SLOT_FOR_EVERY_EVENT:
+        assert not _reads_the_event(documents[name]), (
+            f"{name} no longer does the same work for every trigger: {_reads_the_event(documents[name])}. "
+            f"Take it out of ONE_SLOT_FOR_EVERY_EVENT and put github.event_name in its group."
+        )
 
 
 def test_the_per_commit_allowance_still_names_workflows_that_exist():
@@ -287,8 +321,7 @@ def test_every_group_expression_is_understood():
 
 
 def test_the_evaluator_reads_which_branch_supplies_the_sha():
-    """The per-commit evaluator must read which branch supplies github.sha, since a substring grep
-    cannot tell a coalescing group from a per-commit one; rendering can."""
+    """Grep cannot tell which branch supplies github.sha, so the test renders the expression."""
     gated = "${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}"
     reversed_ = "${{ github.ref }}-${{ github.ref != 'refs/heads/main' && github.sha || '' }}"
     wrong_branch = "${{ github.ref }}-${{ github.ref == 'refs/heads/main' && '' || github.sha }}"
@@ -309,8 +342,7 @@ def test_the_evaluator_reads_which_branch_supplies_the_sha():
 
 
 def test_no_workflow_claims_a_main_protection_it_does_not_have():
-    """No workflow comment may claim a main protection its group lacks; the check reads raw text,
-    since YAML parsing discards comments and comments are what people act on."""
+    """Comments may not claim a main protection the group lacks; YAML parsing discards them."""
     offenders = []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         text = path.read_text(encoding = "utf-8")

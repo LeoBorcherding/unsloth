@@ -87,7 +87,8 @@ def test_a_value_this_process_registered_is_untouched(monkeypatch):
         trusted_custom_dtype,
     )
 
-    monkeypatch.delenv(_ENV_KEY, raising = False)
+    monkeypatch.setenv(_ENV_KEY, "")  # delenv alone would not undo the write below
+    monkeypatch.delenv(_ENV_KEY)
     ours = "all;torch.float16;torch.float16;pass  # only this test;pass  # only this test"
     register_custom_dtype(ours)
     assert neutralize_inherited_custom_dtype() == ours
@@ -181,8 +182,7 @@ def test_a_value_set_after_import_is_still_neutralized(monkeypatch):
 
 
 def test_a_shorthand_alias_is_written_back_canonically(monkeypatch):
-    """`eval("fp16")` is a NameError in the older zoo reader, so preserving the field
-    verbatim was only safe for the spellings that happen to be evaluable."""
+    """Older zoo reader: eval("fp16") is a NameError, so write shorthand back canonically."""
     import torch
     from unsloth.models._custom_dtype import (
         neutralize_inherited_custom_dtype,

@@ -46,8 +46,7 @@ build_func() {
     echo "$_f"
 }
 
-# make_fixture DXG CPU LIBROCDXG VER HAS2404
-#   DXG/LIBROCDXG/HAS2404 = 1|0 ; CPU = strix|other ; VER = e.g. 26.04|24.04
+# make_fixture DXG CPU LIBROCDXG VER HAS2404: 1|0 flags, CPU strix|other, VER e.g. 26.04|24.04.
 make_fixture() {
     _d=$(mktemp -d -p "$_TMP_ROOT")
     mkdir -p "$_d/bin" "$_d/rocm-lib" "$_d/rocm-lib64"
@@ -291,6 +290,10 @@ _d=$(make_fixture 1 strix 0 26.04 1)
 _out=$(run_func "$_d" _SKIP_AUTOSTART=true UNSLOTH_SKIP_AUTOSTART= \
         UNSLOTH_WSL_REROUTE_CMD='echo skip=[$UNSLOTH_SKIP_AUTOSTART]')
 assert_contains "UNSLOTH_SKIP_AUTOSTART forwarded to reroute"    "$_out" "skip=[1]"
+_out=$(run_func "$_d" _UNATTENDED=true UNSLOTH_WSL_REROUTE_CMD='echo unattended=[$_UNSLOTH_UNATTENDED]')
+assert_contains "input from /dev/null forwarded to reroute"      "$_out" "unattended=[true]"
+_out=$(run_func "$_d")
+assert_absent   "attended reroute forwards no marker"            "$_out" "_UNSLOTH_UNATTENDED"
 rm -rf "$_d"
 
 # 27b) The systemd opt-in and bind settings are forwarded: the target does not inherit this env.

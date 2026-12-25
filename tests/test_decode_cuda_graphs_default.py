@@ -16,8 +16,10 @@ import torch
 import unsloth.models._decode_graphs as G
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
-# The unset default only turns graphs on for NVIDIA CUDA; ROCm keeps them off unless the flag is 1.
-rl_default = pytest.mark.skipif(not G._DEFAULT_OK, reason = "RL default is NVIDIA CUDA only")
+# The unset default turns graphs on for NVIDIA CUDA and gfx1151 ROCm; other ROCm archs need the flag at 1.
+rl_default = pytest.mark.skipif(
+    not G._DEFAULT_OK, reason = "no visible card has decode graphs on by default for RL"
+)
 MODEL = "trl-internal-testing/tiny-Qwen3ForCausalLM"
 PROMPTS = ["Once upon a time there was", "def f(x):"]
 ENV = "UNSLOTH_DECODE_CUDA_GRAPHS"
@@ -56,7 +58,81 @@ def test_rl_default_is_nvidia_cuda_only(runtime):
         runtime.setenv(ENV, "1")
         assert G.enabled() is True
     runtime.setattr(torch.version, "hip", "6.4.0", raising = False)
+    runtime.setattr(G, "_rocm_default_ok", lambda: False)
     assert G._default_ok() is False
+
+
+def test_rl_default_rocm_only_gfx1151_with_skinny_linear(runtime):
+    """ROCm turns the RL default on only for gfx1151 with the skinny decode linear enabled (measured exact
+    and faster there); other HIP archs, or the kill switch, keep it off."""
+    import types
+
+    from unsloth.kernels import rocm_skinny_linear as S
+
+    runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "is_available", lambda: True)
+    runtime.setattr(torch.cuda, "current_device", lambda: 0)
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
+    for arch, want in (
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx942", False),
+        ("gfx1200", True),
+        ("gfx1201", True),
+        ("gfx1030", False),
+    ):
+        runtime.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda i, a = arch: types.SimpleNamespace(gcnArchName = a + ":xnack-"),
+        )
+        runtime.setattr(S, "_SUPPORTED", {})
+        assert G._default_ok() is want, arch
+        runtime.setenv("UNSLOTH_ROCM_SKINNY_LINEAR", "0")
+        assert G._default_ok() is False
+        runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR")
+    runtime.setattr(S, "triton", None)
+    runtime.setattr(S, "_SUPPORTED", {})
+    runtime.setattr(
+        torch.cuda, "get_device_properties", lambda i: types.SimpleNamespace(gcnArchName = "gfx1151")
+    )
+    assert G._default_ok() is False
+    runtime.setattr(torch.version, "hip", None, raising = False)
+    assert G._default_ok() is True
+
+
+def test_rl_default_rocm_needs_one_measured_gpu(runtime):
+    """One visible card with a measured arch turns the default on, in any order; default_covers() then looks at the cards
+    the model is on (test_the_default_asks_the_cards_the_model_is_on)."""
+    import types
+
+    from unsloth.kernels import rocm_skinny_linear as S
+
+    runtime.delenv("UNSLOTH_ROCM_SKINNY_LINEAR", raising = False)
+    runtime.setattr(G, "_rocm_nf4_ok", lambda index: False)  # 4-bit has its own rule
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "is_available", lambda: True)
+    runtime.setattr(torch.cuda, "current_device", lambda: 0)
+    runtime.setattr(torch.cuda, "device_count", lambda: 2)
+    runtime.setattr(S, "triton", types.SimpleNamespace())
+    runtime.setattr(S, "_HIP", True)
+    for archs, want in (
+        (("gfx1151", "gfx1151"), True),
+        (("gfx1151", "gfx1100"), True),
+        (("gfx1100", "gfx1151"), True),
+        (("gfx1100", "gfx1100"), False),
+    ):
+        runtime.setattr(
+            torch.cuda,
+            "get_device_properties",
+            lambda i, a = archs: types.SimpleNamespace(gcnArchName = a[i] + ":xnack-"),
+        )
+        runtime.setattr(S, "_SUPPORTED", {})
+        assert G._default_ok() is want, archs
 
 
 def test_rl_scope_is_per_thread(runtime):
@@ -225,10 +301,9 @@ def test_generate_scope_turns_graphs_on(runtime):
 @rl_default
 @pytest.mark.parametrize("keep", ["0", "1"])
 def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path, keep):
-    """A real GRPOTrainer step: its generate() runs graphed with the variable unset, completions
-    match the eager rollout, and the decode buffers are gone before the loss is computed (keep=0).
-    keep=1: the graphs and their store stay through training (only the attention attributes go), and
-    the second step replays without a capture."""
+    """Real GRPOTrainer step: generate() runs graphed with the variable unset and matches the eager
+    rollout; keep=0 frees decode buffers before the loss, keep=1 keeps graphs and their store
+    (only attention attributes go), so the second step replays without capture."""
     from datasets import Dataset
     from trl import GRPOConfig, GRPOTrainer
 
@@ -278,9 +353,8 @@ def test_grpo_generation_uses_graphs_and_releases(runtime, tmp_path, keep):
 
 @rl_default
 def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
-    """A real CUDA allocator OOM raised only while graphs are on (the first graph-mode buffer
-    allocation asks for 1 PiB): generate() frees the graphs, redoes the call eagerly once, counts it,
-    warns once, and returns the eager tokens and logits."""
+    """A real CUDA OOM only with graphs on (first graph buffer asks for 1 PiB): generate() frees
+    graphs, redoes it eagerly once, counts it, warns once, returns eager tokens and logits."""
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
     model, tok = _load()
@@ -313,9 +387,8 @@ def test_out_of_memory_in_the_graph_path_redoes_the_call_eagerly(runtime):
 @rl_default
 @pytest.mark.parametrize("vmm", ["0", "1"])
 def test_training_forward_without_for_training_frees_generate_memory(runtime, vmm):
-    """Sampling in a trainer callback: generate() on an inference-mode model, then training resumes
-    with model.train() only. The first training forward frees the decode caches (and, without VMM, the
-    graphs); with VMM the graphs replay on the next generate()."""
+    """Sampling in a trainer callback, then model.train() alone: the first training forward frees
+    decode caches (and graphs without VMM); with VMM graphs replay on the next generate()."""
     if not G._STUDIO_DEFAULT_OK:
         pytest.skip("the plain generate() default stays eager on native Windows")
     _vmm(runtime, vmm)
@@ -387,3 +460,145 @@ def test_short_calls_decode_eagerly_and_keep_the_kept_graph(runtime):
     )
     check("two", two, 24)
     assert _Stats(model)()["captures"] == before["captures"], (before, _Stats(model)())
+
+
+def test_rocm_default_follows_the_one_launch_kernels(runtime):
+    """Under the unset default a ROCm model decodes with graphs where its projections run as one launch each: 16-bit
+    weights with the skinny linear, NF4 weights with LoRA with their own kernel; =1 or ENABLED force graphs, NVIDIA is
+    unchanged."""
+
+    class Params4bit(torch.nn.Parameter):
+        pass
+
+    def model(quantized, lora = True):
+        m = torch.nn.Module()
+        base = torch.nn.Linear(8, 8, bias = False).to(torch.bfloat16)
+        if quantized:
+            w = Params4bit(torch.zeros(32, 1, dtype = torch.uint8), requires_grad = False)
+            w.quant_state = type("Q", (), {"quant_type": quantized})()
+            base.weight = w
+        if lora:
+            wrapper = torch.nn.Module()
+            wrapper.base_layer = base
+            base = wrapper
+        m.layers = torch.nn.ModuleList([torch.nn.Module()])
+        m.layers[0].q_proj = base
+        m.layers[0].o_proj = torch.nn.Linear(8, 8, bias = False).to(torch.float16)
+        return m
+
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(torch.cuda, "device_count", lambda: 1)
+    runtime.setattr(G, "_card", lambda proj: 0)
+    for skinny, nf4 in ((True, True), (True, False), (False, True), (False, False)):
+        runtime.setattr(G, "_rocm_16bit_ok", lambda index, on = skinny: on)
+        runtime.setattr(G, "_rocm_nf4_ok", lambda index, on = nf4: on)
+        assert G._rocm_default_ok() is (skinny or nf4)
+        assert G.default_covers(model(None)) is skinny
+        assert G.default_covers(model("nf4")) is nf4
+        assert G.default_covers(model("nf4", lora = False)) is False
+        assert G.default_covers(model("fp4")) is False
+    runtime.setenv(ENV, "1")
+    assert G.default_covers(model("fp4")) is True
+    runtime.delenv(ENV)
+    runtime.setattr(G, "ENABLED", True)
+    assert G.default_covers(model("fp4")) is True
+    runtime.setattr(G, "ENABLED", None)
+    runtime.setattr(torch.version, "hip", None, raising = False)
+    assert G.default_covers(model("fp4")) is True
+
+
+def test_rocm_default_takes_fp8_models(runtime):
+    from unsloth.kernels import hip_runtime
+
+    def model(*dtypes):
+        m = torch.nn.Module()
+        for name, dtype in zip(("q_proj", "o_proj"), dtypes):
+            layer = torch.nn.Linear(8, 8, bias = False)
+            layer.weight = torch.nn.Parameter(torch.zeros(8, 8, dtype = dtype), requires_grad = False)
+            setattr(m, name, layer)
+        return m
+
+    fp8 = torch.float8_e4m3fn
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_card", lambda proj: 0)
+    for arch, want in (
+        ("gfx1201", True),
+        ("gfx1151", True),
+        ("gfx1100", False),
+        ("gfx1036", False),
+    ):
+        runtime.setattr(hip_runtime, "arch", lambda index, name = arch: name)
+        assert G.default_covers(model(fp8, fp8)) is want
+    runtime.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    experts = model(fp8, fp8)
+    experts.experts = torch.nn.Parameter(torch.zeros(2, 8, 8, dtype = fp8), requires_grad = False)
+    assert G.default_covers(experts) is False
+    assert G.default_covers(model(fp8, torch.bfloat16)) is False  # not measured
+
+
+def test_the_default_asks_the_cards_the_model_is_on(runtime):
+    """A Ryzen's own graphics beside a Radeon card changes nothing for a model on the Radeon card."""
+    from unsloth.kernels import nf4_lora_rows_hip as L
+
+    archs = ("gfx1201", "gfx1036", "gfx1151")
+    runtime.setattr(L, "_ENV", "1")
+    runtime.setattr(L, "_FAILED", {})
+    runtime.setattr(L, "is_rocm_torch", lambda torch: True)
+    runtime.setattr(L.H, "arch", lambda index: archs[index])
+    runtime.setattr(torch.version, "hip", "7.1.0", raising = False)
+    runtime.setattr(G, "_rocm_16bit_ok", lambda index: False)
+    runtime.setattr(G, "_card", lambda proj: proj.card)
+    runtime.setattr(G, "_projection_kind", lambda model: "nf4")
+
+    def model(*cards):
+        m = torch.nn.Module()
+        m.layers = torch.nn.ModuleList(torch.nn.Module() for _ in cards)
+        for layer, card in zip(m.layers, cards):
+            layer.q_proj = torch.nn.Module()
+            layer.q_proj.base_layer, layer.q_proj.card = torch.nn.Module(), card
+        return m
+
+    for visible, want in ((0, False), (1, True), (2, True), (3, True)):
+        runtime.setattr(torch.cuda, "device_count", lambda n = visible: n)
+        assert G._rocm_default_ok() is want, visible
+    runtime.setattr(torch.cuda, "device_count", lambda: 2)
+    for cards, want in (
+        ((0, 0), True),
+        ((0, 2), True),
+        ((1, 1), False),
+        ((0, 1), False),
+        ((None, 0), True),  # one layer kept in RAM
+        ((None, None), False),
+    ):
+        assert G.default_covers(model(*cards)) is want, cards
+    moved = model(0)
+    assert G.default_covers(moved) is True
+    moved.layers[0].q_proj.card = 1
+    assert G.default_covers(moved) is False
+    runtime.setattr(L, "_FAILED", {0: "no compiler"})
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
+    assert G.default_covers(model(2)) is True
+    runtime.setattr(L, "_FAILED", {})
+    runtime.setattr(L, "_ENV", "0")
+    assert G._rocm_default_ok() is False and G.default_covers(model(0)) is False
+
+
+def test_generate_applies_the_rocm_default_coverage_before_planning():
+    import ast
+    import inspect
+
+    import unsloth.models.llama as L
+
+    body = ast.unparse(ast.parse(textwrap_dedent(inspect.getsource(L.unsloth_fast_generate))))
+    gate = body.index("if graphs and (not _decode_graphs.default_covers(self)):")
+    assert (
+        body.index("graphs = _decode_graphs.enabled()")
+        < gate
+        < body.index("_decode_graphs.plan_call(")
+    )
+    assert "graphs, plan = (False, 'eager')" in body
+
+
+def textwrap_dedent(src):
+    import textwrap
+    return textwrap.dedent(src)

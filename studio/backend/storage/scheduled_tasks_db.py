@@ -66,6 +66,30 @@ def chat_id_for_run(run_id: str) -> str:
     return str(uuid.uuid5(_RUN_CHAT_NAMESPACE, run_id))
 
 
+def message_ids_for_run(run_id: str) -> tuple[str, str]:
+    """Derived, so a failed run's two messages in a task's chat can be found."""
+    return (
+        str(uuid.uuid5(_RUN_CHAT_NAMESPACE, f"{run_id}:prompt")),
+        str(uuid.uuid5(_RUN_CHAT_NAMESPACE, f"{run_id}:answer")),
+    )
+
+
+def discard_run_output(conn: sqlite3.Connection, run_ids: list[str]) -> None:
+    if not run_ids:
+        return
+    delete_chat_threads_in(conn, [chat_id_for_run(run_id) for run_id in run_ids])
+    message_ids = [message_id for run_id in run_ids for message_id in message_ids_for_run(run_id)]
+    conn.execute(
+        f"DELETE FROM chat_messages WHERE id IN ({', '.join('?' * len(message_ids))})",
+        message_ids,
+    )
+
+
+def discard_run(run_id: str) -> None:
+    with _connect("BEGIN IMMEDIATE") as conn:
+        discard_run_output(conn, [run_id])
+
+
 def _task_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -74,6 +98,7 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "prompt": row["prompt"],
         "schedule": json.loads(row["schedule_json"]),
         "timezone": row["timezone"],
+        "language": row["language"],
         "enabled": bool(row["enabled"]),
         "notify": row["notify"],
         "named": bool(row["named"]),
@@ -82,7 +107,14 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "allowModelLoad": bool(row["allow_model_load"]),
         "archiveSuccessful": bool(row["archive_successful"]),
         "projectId": row["project_id"],
-        "webSearch": bool(row["web_search"]),
+        "tools": json.loads(row["tools_json"]),
+        "skills": None if row["skills_json"] is None else json.loads(row["skills_json"]),
+        "access": row["access"],
+        "sandboxLevel": row["sandbox_level"],
+        "maxToolCalls": row["max_tool_calls"],
+        "maxRunMinutes": row["max_run_minutes"],
+        "mcpServerIds": json.loads(row["mcp_server_ids_json"]),
+        "threadId": row["thread_id"],
         "nextRunAt": row["next_run_at"],
         "createdAt": row["created_at"],
         "updatedAt": row["updated_at"],
@@ -156,6 +188,7 @@ _TASK_COLUMNS = (
     "prompt",
     "schedule_json",
     "timezone",
+    "language",
     "enabled",
     "notify",
     "named",
@@ -164,7 +197,14 @@ _TASK_COLUMNS = (
     "allow_model_load",
     "archive_successful",
     "project_id",
-    "web_search",
+    "tools_json",
+    "skills_json",
+    "access",
+    "sandbox_level",
+    "max_tool_calls",
+    "max_run_minutes",
+    "mcp_server_ids_json",
+    "thread_id",
     "next_run_at",
 )
 
@@ -175,6 +215,7 @@ def _task_values(task: dict) -> tuple:
         task["prompt"],
         json.dumps(task["schedule"]),
         task["timezone"],
+        task.get("language"),
         1 if task["enabled"] else 0,
         task["notify"],
         1 if task["named"] else 0,
@@ -183,7 +224,14 @@ def _task_values(task: dict) -> tuple:
         1 if task.get("allowModelLoad") else 0,
         1 if task.get("archiveSuccessful") else 0,
         task.get("projectId"),
-        1 if task.get("webSearch") else 0,
+        json.dumps(task.get("tools", [])),
+        None if task.get("skills") is None else json.dumps(task["skills"]),
+        task.get("access", "sandboxed"),
+        task.get("sandboxLevel", "high"),
+        task.get("maxToolCalls", 200),
+        task.get("maxRunMinutes", 30),
+        json.dumps(task.get("mcpServerIds", [])),
+        task.get("threadId"),
         task["nextRunAt"],
     )
 
@@ -241,7 +289,7 @@ def delete_task(task_id: str) -> bool:
             (task_id,),
         ).fetchall()
         if running:
-            delete_chat_threads_in(conn, [chat_id_for_run(row["id"]) for row in running])
+            discard_run_output(conn, [row["id"] for row in running])
         cursor = conn.execute("DELETE FROM scheduled_tasks WHERE id = ?", (task_id,))
         return cursor.rowcount > 0
 
@@ -304,6 +352,9 @@ def poll(
             _stale, due = _state(conn, now, None)
         if due is None or due > now:
             return None, due
+        # On the disk before the run loads its model: a claim lost in a power cut would run again.
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA fullfsync=ON")
         conn.execute("BEGIN IMMEDIATE")
         return _claim(conn, now, worker_id, next_run_after), due
 
@@ -445,7 +496,7 @@ def finish_run(
         if row is None:
             return False
         if discard_chat:
-            delete_chat_threads_in(conn, [chat_id_for_run(run_id)])
+            discard_run_output(conn, [run_id])
         # The chat can already be gone; the foreign key would refuse the whole update.
         if (
             thread_id is not None
@@ -478,8 +529,7 @@ def _fail_stale(conn: sqlite3.Connection, stale_before: int) -> None:
         [(now_ms(), run_id) for run_id in run_ids],
     )
     # Delete its chat in this transaction, so a failed run never keeps one and a late save cannot restore it.
-    if run_ids:
-        delete_chat_threads_in(conn, [chat_id_for_run(run_id) for run_id in run_ids])
+    discard_run_output(conn, run_ids)
     for task_id in {row["task_id"] for row in rows}:
         _trim_history(conn, task_id)
 

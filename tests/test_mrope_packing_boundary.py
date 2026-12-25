@@ -79,8 +79,7 @@ class _RemoteCfg:
 
 
 class _RemoteForCausalLM(nn.Module):
-    """A trust_remote_code-style decoder: causal SDPA over the whole row unless `segments`, where it reads
-    the document boundaries from position_ids resets."""
+    """Causal SDPA over the whole row; with segments, document boundaries come from position_ids resets."""
 
     def __init__(self, segments):
         super().__init__()
@@ -140,8 +139,7 @@ def _trainer(
 
 
 def _doc_losses(trainer, docs):
-    """Summed next-token loss per document, on the batches the trainer would feed the model (TRL's compute_loss
-    adds use_cache = False)."""
+    """Summed next-token loss per document on the trainer's own batches; use_cache is off, as in TRL."""
     model = trainer.model
     if trainer.args.packing or trainer.args.padding_free:
         ids = torch.cat(docs)[None]
@@ -205,7 +203,7 @@ def test_text_row_dropping_mrope_keeps_packing_with_text_prepended_ids(name, pac
     "build,verdict",
     [
         (lambda: _qwen_vl("qwen3_vl"), "as_is"),
-        (_llama, None),
+        (_llama, "as_is"),
         (lambda: _RemoteForCausalLM(True), "as_is"),
     ],
     ids = ["qwen3_vl", "llama", "remote_segments"],
@@ -222,6 +220,16 @@ def test_models_that_honor_packed_rows_are_unchanged(build, verdict, packing):
 def test_remote_code_that_mixes_documents_falls_back_to_padded_rows(packing):
     trainer = _trainer(_RemoteForCausalLM(False), packing)
     _assert_documents_isolated(trainer)
+    assert not trainer.args.padding_free and not trainer.args.packing
+
+
+@pytest.mark.parametrize("asked", [(True, None), (False, True), (False, None)])
+@pytest.mark.parametrize("name", ["qwen2_vl", "qwen2_5_vl"])
+def test_mrope_weights_that_cannot_be_probed_train_on_padded_rows(name, asked):
+    model = _qwen_vl(name)
+    for index, param in enumerate(model.parameters()):
+        param.ds_id = index
+    trainer = _trainer(model, *asked)
     assert not trainer.args.padding_free and not trainer.args.packing
 
 

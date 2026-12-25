@@ -138,8 +138,7 @@ run_smart() {
                 case "$_sudo_mode" in
                     nopasswd) ;;
                     cached) [ "$_ignore_cache" = true ] && return 1 ;;
-                    # Authorized, but NOPASSWD only on trivial commands: list mode says yes,
-                    # execution still needs a password.
+                    # List mode says yes for trivial NOPASSWD, but execution needs a password.
                     aptneedspasswd)
                         case " $* " in
                             *" apt-get "*) return 1 ;;
@@ -230,8 +229,7 @@ esac
 assert_contains "failure message does not blame a password exclusively" \
     "$_out" "or apt-get itself"
 
-# Both `-n true` and `-n -l` answer authorization, not authentication; only running the
-# command with -n is truthful.
+# -n true and -n -l check authorization, not authentication; only running with -n is truthful.
 _out=$(run_smart notty aptneedspasswd)
 assert_contains "apt-get needs a password: says it cannot run unattended" \
     "$_out" "cannot be done unattended"
@@ -239,6 +237,41 @@ case "$_out" in
     *SUDO_RAN*) echo "  FAIL: apt-get needing a password must not run as root"; FAIL=$((FAIL + 1)) ;;
     *) echo "  PASS: apt-get needing a password runs nothing as root"; PASS=$((PASS + 1)) ;;
 esac
+
+# Input from /dev/null with a terminal attached: nobody answers, so ask nothing (both scripts).
+_out=$(_UNATTENDED=true run_smart tty needspasswd)
+assert_contains "unattended with a tty: says it cannot run unattended" \
+    "$_out" "cannot be done unattended"
+case "$_out" in
+    *"Accept? [Y/n]"*|*SUDO_RAN*) echo "  FAIL: unattended must neither ask nor escalate"; FAIL=$((FAIL + 1)) ;;
+    *) echo "  PASS: unattended neither asks nor escalates"; PASS=$((PASS + 1)) ;;
+esac
+
+_SETUP_SH="$(dirname "$INSTALL_SH")/studio/setup.sh"
+_d=$(mktemp -d -p "$_TMP_ROOT")
+printf 'y\n' > "$_d/tty"
+{
+    grep '^_UNATTENDED="\${_UNSLOTH_UNATTENDED:-false}"$' "$INSTALL_SH"
+    grep '^if \[ /dev/stdin -ef /dev/null \]' "$INSTALL_SH"
+    echo 'echo "install:$_UNATTENDED"'
+} > "$_d/install"
+{
+    sed -n '/^_UNATTENDED="\${_UNSLOTH_UNATTENDED:-false}"$/,/^}/p' "$_SETUP_SH" | sed "s#/dev/tty#$_d/tty#g"
+    echo 'if _can_read_tty; then echo asks; else echo quiet; fi; echo "left:${_UNSLOTH_UNATTENDED-none}"'
+} > "$_d/setup"
+for _sh in sh bash; do
+    assert_contains "$_sh install.sh </dev/null: unattended" "$($_sh "$_d/install" </dev/null)" "install:true"
+    assert_contains "curl | $_sh: still asks" "$(echo | $_sh "$_d/install")" "install:false"
+    assert_contains "curl | $_sh rerouted from an unattended install" \
+        "$(echo | _UNSLOTH_UNATTENDED=true $_sh "$_d/install")" "install:true"
+done
+assert_contains "setup.sh from an attended install.sh asks" \
+    "$(_UNSLOTH_UNATTENDED=false bash "$_d/setup" </dev/null)" "asks"
+assert_contains "setup.sh from an unattended install.sh does not" \
+    "$(_UNSLOTH_UNATTENDED=true bash "$_d/setup" </dev/null)" "quiet"
+assert_contains "setup.sh from an older install.sh still asks" "$(bash "$_d/setup" </dev/null)" "asks"
+assert_contains "the marker does not reach later programs" \
+    "$(_UNSLOTH_UNATTENDED=true bash "$_d/setup" </dev/null)" "left:none"
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"

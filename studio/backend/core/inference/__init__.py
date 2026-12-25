@@ -29,6 +29,17 @@ try:
 except Exception:  # noqa: BLE001
     pass
 
+# Same ROCm runtime defaults as main.py, for entries that skip it; must precede HIP init.
+try:
+    from utils.rocm_pal_env import (
+        apply_linux_shared_ram_copy_default as _apply_linux_shared_ram_copy_default,
+        apply_windows_rocm_runtime_defaults as _apply_windows_rocm_runtime_defaults,
+    )
+    _apply_windows_rocm_runtime_defaults()
+    _apply_linux_shared_ram_copy_default()
+except Exception:  # noqa: BLE001
+    pass
+
 __all__ = [
     "InferenceBackend",
     "InferenceOrchestrator",
@@ -36,7 +47,6 @@ __all__ = [
     "LlamaCppBackend",
 ]
 
-# name -> (submodule, attribute); InferenceBackend aliases InferenceOrchestrator.
 _LAZY_ATTRS = {
     "InferenceOrchestrator": ("orchestrator", "InferenceOrchestrator"),
     "InferenceBackend": ("orchestrator", "InferenceOrchestrator"),

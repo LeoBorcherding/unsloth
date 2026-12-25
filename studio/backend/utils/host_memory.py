@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import functools
+import glob
 import os
+import re
 from typing import Optional
 
 CGROUP_ROOT = "/sys/fs/cgroup"
 PROC_SELF_CGROUP = "/proc/self/cgroup"
+PROC_SELF_MOUNTINFO = "/proc/self/mountinfo"
 _MIB = 1024 * 1024
 # cgroup v1 spells "unlimited" as a near-2^63 sentinel.
 _UNLIMITED_FLOOR = 1 << 60
@@ -53,9 +57,8 @@ def _reclaimable_file_bytes(
     v1: bool,
     credit_mapped: bool = False,
 ) -> int:
-    """Droppable page cache bytes: inactive_file + active_file minus mapped, dirty and writeback
-    (conservative); shmem/tmpfs is never counted; credit_mapped also counts clean mapped pages as
-    MemAvailable does, else MGLRU flips the reading."""
+    """Droppable cache: inactive_file + active_file minus mapped/dirty/writeback (conservative);
+    shmem excluded; credit_mapped adds clean mapped pages like MemAvailable, else MGLRU flips."""
     values: dict[str, int] = {}
     try:
         with open(path, "r", encoding = "utf-8") as f:
@@ -79,10 +82,40 @@ def _reclaimable_file_bytes(
     return inactive + max(active - mapped - dirty - writeback, 0)
 
 
+@functools.lru_cache(maxsize = 64)
+def cgroup_path_in_mount(root: str, relative: str) -> str:
+    """``relative`` (from /proc/self/cgroup) as the mount at ``root`` shows it. Cached: a moved process gets another one."""
+    base = "/"
+    try:
+        point = os.path.realpath(root)
+        with open(PROC_SELF_MOUNTINFO, encoding = "utf-8", errors = "surrogateescape") as f:
+            for line in f:
+                fields = line.split(" ")
+                if fields[4] == point:  # the last mount at a path hides the ones before it
+                    base = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[3])
+    except (OSError, IndexError):
+        return relative
+    if relative == base or relative.startswith(base.rstrip("/") + "/"):
+        return relative[len(base.rstrip("/")) :] or "/"
+    if base.strip("/.") == "":
+        # "/../..": our group sits under names the namespace hides; find the cgroup.procs listing our pid.
+        pid = str(os.getpid())
+        ours = "/*" * base.count("..") + glob.escape(relative)
+        for procs in glob.iglob(f"{glob.escape(root)}{ours}/cgroup.procs"):
+            try:
+                with open(procs, encoding = "utf-8") as f:
+                    if pid in f.read().split():
+                        return os.path.normpath(os.path.dirname(procs))[len(root) :]
+            except OSError:
+                continue
+    return relative
+
+
 def _directories(root: str, relative: Optional[str]) -> list[str]:
     """The process's cgroup directory under ``root`` and every ancestor up to ``root``."""
     root = os.path.abspath(root)
-    current = os.path.normpath(os.path.join(root, (relative or "/").lstrip("/")))
+    relative = cgroup_path_in_mount(root, relative or "/")
+    current = os.path.normpath(os.path.join(root, relative.lstrip("/")))
     try:
         if os.path.commonpath((root, current)) != root:
             return [root]
@@ -153,11 +186,18 @@ def cgroup_memory_budgets(
     return budgets
 
 
-def _v1_reclaimable_usage(directory: str, raw: Optional[int]) -> Optional[int]:
+def _v1_reclaimable_usage(
+    directory: str,
+    raw: Optional[int],
+    *,
+    credit_mapped: bool = False,
+) -> Optional[int]:
     """A v1 ``*.usage_in_bytes`` reading less reclaimable file cache, as ``cgroup_memory_budgets`` reads it."""
     if raw is None:
         return None
-    reclaimable = _reclaimable_file_bytes(os.path.join(directory, "memory.stat"), v1 = True)
+    reclaimable = _reclaimable_file_bytes(
+        os.path.join(directory, "memory.stat"), v1 = True, credit_mapped = credit_mapped
+    )
     return max(raw - reclaimable, 0)
 
 
@@ -261,7 +301,10 @@ def cgroup_swap_allowance_bytes(
 
 
 def cgroup_v1_memsw_headroom_bytes(
-    cgroup_root: Optional[str] = None, proc_self_cgroup: Optional[str] = None
+    cgroup_root: Optional[str] = None,
+    proc_self_cgroup: Optional[str] = None,
+    *,
+    credit_mapped: bool = False,
 ) -> Optional[int]:
     """Tightest cgroup v1 memsw headroom (RAM plus swap) up the cgroup chain; None without a finite
     limit, 0 if its usage is unreadable; unreadable membership uses the root."""
@@ -288,7 +331,9 @@ def cgroup_v1_memsw_headroom_bytes(
         if limit is None:
             continue
         used = _v1_reclaimable_usage(
-            directory, _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes")))
+            directory,
+            _integer(_first_line(os.path.join(directory, "memory.memsw.usage_in_bytes"))),
+            credit_mapped = credit_mapped,
         )
         room = 0 if used is None else max(limit - used, 0)
         best = room if best is None else min(best, room)
@@ -364,3 +409,41 @@ def credited_cgroup_headroom_mib() -> Optional[int]:
 def host_ram_capacity_mib() -> Optional[int]:
     """Host RAM this process may ever charge, in MiB: min(system total, cgroup limit)."""
     return usable_mib(system_total_mib(), cgroup_limit_mib())
+
+
+def windows_commit_mib() -> Optional[tuple[int, int]]:
+    """(commit available, commit limit) MiB; ullAvailPageFile / ullTotalPageFile are system commit, not the page file."""
+    import sys
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _MemoryStatusEx(ctypes.Structure):
+            _fields_ = [("dwLength", wintypes.DWORD), ("dwMemoryLoad", wintypes.DWORD)] + [
+                (name, ctypes.c_ulonglong)
+                for name in (
+                    "ullTotalPhys",
+                    "ullAvailPhys",
+                    "ullTotalPageFile",
+                    "ullAvailPageFile",
+                    "ullTotalVirtual",
+                    "ullAvailVirtual",
+                    "ullAvailExtendedVirtual",
+                )
+            ]
+
+        status = _MemoryStatusEx()
+        status.dwLength = ctypes.sizeof(status)
+        if not ctypes.WinDLL("kernel32", use_last_error = True).GlobalMemoryStatusEx(
+            ctypes.byref(status)
+        ):
+            return None
+        avail, limit = int(status.ullAvailPageFile) // _MIB, int(status.ullTotalPageFile) // _MIB
+    except Exception:  # noqa: BLE001
+        return None
+    if limit <= 0 or avail < 0:
+        return None
+    return avail, limit

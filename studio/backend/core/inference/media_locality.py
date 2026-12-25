@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Proves a media model is downloaded via the download planner (tri-state); refuses unless complete;
-auto-switch never downloads; a planner failure is not proof."""
+"""Proves a media model is complete; auto-switch never downloads; planner failure is not proof."""
 
 from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # The auto-switch pin lives in diffusion_device, so every resolve_auto_cuda_ordinal caller sees it.
 from core.inference.diffusion_device import _PLANNED_ORDINAL, _UNPLANNED
@@ -183,13 +182,22 @@ def planners_for(owner: str, pick: MediaModelPick) -> list:
         native_binary_installed,
         predict_engine,
     )
+    from core.inference.mac_native_route import gguf_outgrows_mac
     from core.inference.sd_cpp_engine import ENGINE_DIFFUSERS, ENGINE_SD_CPP
 
     fam = detected_image_family(pick)
     if fam is None:
         return [backend_for(owner)]
     kind = resolve_model_kind(pick.gguf_filename, pick.model_kind)
-    predicted = predict_engine(fam, model_kind = kind, gguf_filename = pick.gguf_filename)
+    outgrows_mac = gguf_outgrows_mac(
+        fam, pick.model_path, pick.gguf_filename, model_kind = kind, allow_network = False
+    )
+    predicted = predict_engine(
+        fam,
+        model_kind = kind,
+        gguf_filename = pick.gguf_filename,
+        **({"outgrows_mac": True} if outgrows_mac else {}),
+    )
     names = [predicted]
     if predicted == ENGINE_SD_CPP and not native_binary_installed():
         names.append(ENGINE_DIFFUSERS)
@@ -207,7 +215,28 @@ def planned_gpu_ordinal() -> tuple[bool, Optional[int]]:
     return (False, None) if ordinal is _UNPLANNED else (True, ordinal)
 
 
-def plan_gpu_ordinal() -> Optional[int]:
+def _pick_card_rule(owner: Optional[str], pick: Optional[MediaModelPick]) -> dict[str, Any]:
+    if pick is None:
+        return {}
+    from core.inference.diffusion_device import auto_cuda_ranking_possible, card_rule
+
+    try:
+        pick = normalized_pick(pick)
+        if not auto_cuda_ranking_possible():
+            return {}
+        if owner == VIDEO:
+            from core.inference.video import _detect_load_family
+            fam = _detect_load_family(pick.model_path, pick.gguf_filename, None, pick.model_id)
+        else:
+            fam = detected_image_family(pick)
+    except Exception:  # noqa: BLE001 -- the load itself refuses an unreadable pick
+        return {}
+    return card_rule(pick, fam) if fam is not None else {}
+
+
+def plan_gpu_ordinal(
+    owner: Optional[str] = None, pick: Optional[MediaModelPick] = None
+) -> Optional[int]:
     """The card the load route ranks for itself, since automatic precision can differ per card."""
     pinned, ordinal = planned_gpu_ordinal()
     if pinned:
@@ -216,35 +245,43 @@ def plan_gpu_ordinal() -> Optional[int]:
     from core.inference.diffusion_memory import upcoming_load_budget
 
     with upcoming_load_budget():
-        return auto_cuda_ordinal_for_load()
+        return auto_cuda_ordinal_for_load(**_pick_card_rule(owner, pick))
 
 
-def catalog_gpu_ordinal() -> Optional[int]:
-    """The one ordinal a catalog refresh plans every pick against, ranked once unless the cards are identical.
-
-    Identical visible cards pick the same precision and so the same artifacts on any of them, so the
-    refresh plans against the current device as it always did instead of re-ranking per pick.
-    """
+def catalog_gpu_ranker() -> Callable[[str, MediaModelPick], Optional[int]]:
+    """``(owner, pick)`` -> the card its load plans on; identical visible cards all get None (the current device)."""
     pinned, ordinal = planned_gpu_ordinal()
-    if pinned:
-        return ordinal
-    from core.inference.diffusion_device import auto_cuda_ranking_possible
+    from core.inference.diffusion_device import (
+        auto_cuda_ordinal_for_load,
+        auto_cuda_ranking_possible,
+    )
+    from core.inference.diffusion_memory import upcoming_load_budget
 
-    if not auto_cuda_ranking_possible():
-        return None
+    if pinned or not auto_cuda_ranking_possible():
+        return lambda _owner, _pick: ordinal
     try:
         from utils.hardware import hardware as hw
 
         # Under a CUDA order nvidia-smi does not share, mask ids are not its rows: compare every card.
         ids = hw.get_parent_visible_gpu_ids() if hw._cuda_order_matches_smi() else None
         if hw._cuda_cards_identical(ids) is True:
-            return None
-    except Exception:  # noqa: BLE001 -- unknown identity ranks once, like mixed cards
+            return lambda _owner, _pick: None
+    except Exception:  # noqa: BLE001
         pass
-    return plan_gpu_ordinal()
+    ranked: dict[tuple, Optional[int]] = {}
+
+    def rank(owner: str, pick: MediaModelPick) -> Optional[int]:
+        rule = _pick_card_rule(owner, pick)
+        key = tuple(sorted(rule.items()))
+        if key not in ranked:
+            with upcoming_load_budget():
+                ranked[key] = auto_cuda_ordinal_for_load(**rule)
+        return ranked[key]
+
+    return rank
 
 
-def _pipeline_components_present(root: Path) -> bool:
+def _pipeline_components_present(root: Path, *, display_repo_id: Optional[str] = None) -> bool:
     """The components a pipeline index names must exist, or the loader drops the resident model first."""
     import json
 
@@ -260,9 +297,19 @@ def _pipeline_components_present(root: Path) -> bool:
             return False
         if not isinstance(index, dict):
             return False
+        if name == "model_index.json" and index.get("_class_name") == "LTX2Pipeline":
+            from .diffusion_families import local_pipeline_components_are_complete
+            from .video_families import ltx25_is_dev
+            from .video_ltx25 import ltx25_local_pipeline_folders
+
+            dev = ltx25_is_dev(display_repo_id, str(root))
+            folders = ltx25_local_pipeline_folders(root, dev = dev)
+            if folders is not None:
+                return local_pipeline_components_are_complete(
+                    root, name, fixed_component_folders = folders
+                )
         if name == "modular_model_index.json" and _is_flux3_manifest(index):
-            # FLUX.3 loads only fixed folders, so judge those; its optional upsampler sits in
-            # another repo.
+            # FLUX.3 loads only fixed folders, so judge those; upsampler is in another repo.
             from core.inference.diffusion_families import local_pipeline_components_are_complete
             from core.inference.diffusion_flux3 import FLUX3_COMPONENT_FOLDERS
 
@@ -290,16 +337,14 @@ def _pipeline_components_present(root: Path) -> bool:
 
 def flux3_seeded_cache_repo(path: Any) -> Optional[str]:
     """Hub repo id of a FLUX.3 snapshot whose only gaps are dense transformer and text-encoder
-    weights, or None; everything else the loader opens, configs and tokenizer included, must be
-    there"""
+    weights, or None; all else the loader opens, configs and tokenizer included, must be there."""
     import json
     try:
         snapshot = Path(path)
         repo_dir = snapshot.parent.parent
         if snapshot.parent.name != "snapshots" or not repo_dir.name.startswith("models--"):
             return None
-        # A load by repo id resolves refs/main, so only the snapshot main names may be rewritten: another (or a
-        # commit-pinned) snapshot would be swapped for a different one.
+        # Only refs/main's snapshot may be rewritten; a pinned or other one would be swapped.
         if (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip() != snapshot.name:
             return None
         index = json.loads((snapshot / "modular_model_index.json").read_text(encoding = "utf-8-sig"))
@@ -359,15 +404,14 @@ def _cached_snapshot_root(repo_id: str, revision: str = "") -> Optional[Path]:
 
     repo_dir = Path(hub_cache_dir()) / f"models--{repo_id.replace('/', '--')}"
     snapshots = repo_dir / "snapshots"
-    # a pinned revision is a commit sha, or a branch or tag the cache records under refs/, and it is the only
-    # candidate: falling back to main is how the default snapshot approves a pin
+    # A pinned revision is the only candidate; a fallback to main is how a pin gets approved.
     for candidate in [revision] if revision else ["main"]:
         pinned = snapshots / candidate
         if pinned.is_dir():
             return pinned
         try:
             ref = (repo_dir / "refs" / candidate).read_text(encoding = "utf-8").strip()
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             continue
         resolved = snapshots / ref if ref else None
         if resolved is not None and resolved.is_dir():
@@ -383,6 +427,11 @@ def _cached_snapshot_root(repo_id: str, revision: str = "") -> Optional[Path]:
 
 def _hosted_component_cached(source: str, subfolder: str, revision: str, variant: str) -> bool:
     """The loader pulls each repo a local modular index names, so those must be cached too."""
+    from utils.datasets.remote_images import is_network_share, private_sources_allowed
+
+    # The index came with a downloaded repo; touching a share it names signs in to that host (NTLM).
+    if is_network_share(source) and not private_sources_allowed():
+        return False
     local = Path(source).expanduser()
     try:
         if local.is_dir():
@@ -421,8 +470,7 @@ def _component_present(component: Path, variant: str = "") -> bool:
     # A tokenizer needs its vocabulary file, which name varies by class, so any known spelling answers.
     if (component / "tokenizer_config.json").is_file():
         return any((component / name).is_file() for name in _TOKENIZER_ASSETS)
-    # a metadata-only component is its config: a scheduler or processor directory holding anything else at all (a stray
-    # README) builds nothing and is fetched at load time
+    # A metadata-only component is its config; a stray file builds nothing, fetched at load.
     return any(entry.name.endswith("config.json") for entry in files)
 
 
@@ -464,13 +512,13 @@ def missing_download_bytes(
     target = normalized_pick(pick)
     family_override = None
     local_pipeline = not target.gguf_filename and Path(target.model_path).is_dir()
-    if local_pipeline and not _pipeline_components_present(Path(target.model_path)):
+    if local_pipeline and not _pipeline_components_present(
+        Path(target.model_path), display_repo_id = target.model_id
+    ):
         repo = flux3_seeded_cache_repo(target.model_path) if owner == DIFFUSION else None
         if repo is None:
             return UNSIZED_MISSING
-        # A FLUX.3 snapshot Studio staged for a pre-quantized seed holds no dense transformer shards: whether the seed
-        # is cached and is what the load picks is the planner's question, so ask it of the repo, which is also what
-        # the switch loads (cache only), instead of requiring dense weights the load never opens.
+        # FLUX.3 seed snapshots have no dense shards: plan the cached repo, not dense weights.
         family_override = seeded_family_override(target.model_path, repo)
         target = replace(target, model_path = repo)
         local_pipeline = False
@@ -482,7 +530,7 @@ def missing_download_bytes(
         if local_pipeline:
             return 0
     try:
-        ordinal = plan_gpu_ordinal()
+        ordinal = plan_gpu_ordinal(owner, pick)
         plans = [
             planner.download_plan(
                 target.model_path,
@@ -527,5 +575,5 @@ __all__ = [
     "plan_gpu_ordinal",
     "planned_gpu_ordinal",
     "planners_for",
-    "catalog_gpu_ordinal",
+    "catalog_gpu_ranker",
 ]

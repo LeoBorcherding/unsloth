@@ -9,9 +9,11 @@ from __future__ import annotations
 import asyncio
 import json
 from typing import Any, Optional
+from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from core.inference.temporary_media import temporary_chat
 from studio_mcp.caller import Caller
 
 # RFC 5737 TEST-NET-1 and an RFC 6761 .invalid name: neither can be loopback, private or resolvable.
@@ -36,10 +38,15 @@ ALLOWED_PREFIXES = (
 )
 
 
-def checked_path(url: httpx.URL) -> str:
+def _has_dot_segment(path: str) -> bool:
+    return any(s in (".", "..") for s in path.replace("\\", "/").split("/"))
+
+
+def checked_path(url: httpx.URL, raw_path: Optional[str] = None) -> str:
+    if raw_path is not None and _has_dot_segment(unquote(urlsplit(raw_path).path)):
+        raise RuntimeError(f"Unsloth Studio MCP does not forward to {raw_path!r}")
     path = url.path
-    segments = path.split("/")
-    if not path.startswith(ALLOWED_PREFIXES) or any(s in (".", "..") for s in segments):
+    if not path.startswith(ALLOWED_PREFIXES) or _has_dot_segment(path):
         raise RuntimeError(f"Unsloth Studio MCP does not forward to {path!r}")
     return path
 
@@ -84,12 +91,13 @@ async def forward(
 async def _send(
     caller: Caller, method: str, path: str, body: dict[str, Any], headers: dict[str, str]
 ) -> httpx.Response:
+    temporary_chat.set(caller.temporary_chat)
     transport = httpx.ASGITransport(app = caller.studio_app, client = FORWARD_CLIENT)
     async with httpx.AsyncClient(
         transport = transport, base_url = FORWARD_BASE_URL, timeout = None
     ) as client:
         request = client.build_request(method, path, headers = headers, **body)
-        checked_path(request.url)
+        checked_path(request.url, path)
         return await client.send(request)
 
 

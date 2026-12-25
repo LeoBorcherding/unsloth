@@ -64,6 +64,7 @@ import {
   attachmentFileKind,
   isPastedTextFile,
   isThreadIncognito,
+  setChatUploads,
   subscribeChatHistoryUpdated,
 } from "@/features/chat";
 import {
@@ -82,6 +83,7 @@ import {
 import {
   announceProjectSourcesUpdated,
   invalidateProjectSources,
+  listKnowledgeBaseDocuments,
   listKnowledgeBases,
   subscribeKnowledgeBasesChanged,
   listProjectDocuments,
@@ -105,9 +107,9 @@ import {
   KnowledgeBaseDialog,
 } from "./knowledge-base-dialog";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import { RagDocumentTrigger } from "./rag-document-trigger";
 import { fetchSourceFile } from "./source-file";
@@ -121,6 +123,7 @@ import {
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
 import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
+import { linkedFolderDocumentsSummary } from "./source-folder-copy";
 
 function useKnowledgeBaseName(kbId: string | null): string | null {
   // Keyed by id: a drop during a switch must not name one KB and add to another.
@@ -249,7 +252,7 @@ function useThreadProjectId(
 function isRagIndexable(file: File): boolean {
   // Pasted text and annotations are not documents.
   if (isPastedTextFile(file) || annotationsOfFile(file)) return false;
-  return isSupportedSourceName(file.name);
+  return isSupportedLibrarySourceName(file.name);
 }
 
 function isProcessing(doc: TrackedDocument): boolean {
@@ -300,8 +303,8 @@ function LinkedFolderCard({
   const compact = useContext(CompactCardsContext);
   const indexing = docs.filter(isProcessing).length;
   const label = name ?? "Linked folder";
-  const count = `${docs.length} ${docs.length === 1 ? "file" : "files"}`;
-  const title = `${label}: ${count}, kept in sync and shared with every chat in this project. Manage it in the project's Sources tab.`;
+  const summary = linkedFolderDocumentsSummary(label, docs.length, indexing);
+  const title = summary.title;
   if (compact) {
     return (
       <div
@@ -315,7 +318,7 @@ function LinkedFolderCard({
         )}
         <span className="truncate">{label}</span>
         <span className="shrink-0 text-muted-foreground tabular-nums">
-          {indexing > 0 ? `${indexing}/${docs.length}` : docs.length}
+          {indexing > 0 ? `${docs.length - indexing}/${docs.length}` : docs.length}
         </span>
         <span className="sr-only">linked folder, shared with the project</span>
       </div>
@@ -345,7 +348,7 @@ function LinkedFolderCard({
               ) : (
                 <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.5} className="size-6" />
               )}
-              <span>{indexing > 0 ? `Indexing ${indexing} of ${docs.length}` : count}</span>
+              <span>{summary.label}</span>
               <span className="sr-only">linked folder, shared with the project</span>
             </span>
           }
@@ -748,6 +751,7 @@ function ChatFilesPanel({
   const { dragging, dropProps, nativeDropTarget } = useSourceDrop({
     onItems: onDropItems ?? ignoreDrop,
     disabledReason: dropDisabledReason,
+    allowMedia: true,
   });
   const acceptsDrop = Boolean(onDropItems);
   const heading = (
@@ -972,9 +976,11 @@ function AttachmentTargetMenu({
 
 export function ThreadDocumentsBar({
   threadId,
+  besideProjectId,
   onIndexingChange,
 }: {
   threadId: string | null;
+  besideProjectId?: string | null;
   onIndexingChange?: (active: boolean) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -1023,7 +1029,8 @@ export function ThreadDocumentsBar({
     [],
   );
 
-  const threadProjectId = useThreadProjectId(effectiveThreadId);
+  const ownProjectId = useThreadProjectId(effectiveThreadId);
+  const threadProjectId = besideProjectId === undefined ? ownProjectId : besideProjectId;
   const projectUnresolved = threadProjectId === undefined;
   const ragUnavailable = useRagAvailabilityStore((s) => s.isUnavailable());
   // Retrieval keeps the project beside a KB (#9485), so it is always watched for indexing.
@@ -1057,7 +1064,12 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
@@ -1084,15 +1096,36 @@ export function ThreadDocumentsBar({
     projectLister,
   );
 
+  const watchedKbId =
+    !ragUnavailable && ragEnabled && ragSource.type === "kb"
+      ? ragSource.kbId
+      : null;
+  const kbLister = useCallback(
+    () =>
+      watchedKbId
+        ? listKnowledgeBaseDocuments(watchedKbId)
+        : Promise.resolve([]),
+    [watchedKbId],
+  );
+  const { hasIndexing: kbIndexing, loading: kbListLoading } = useRagDocuments(
+    watchedKbId ? { type: "kb", kbId: watchedKbId } : null,
+    kbLister,
+  );
+
   // Tell the composer whether any doc is still indexing, so it can hold a queued send until
-  // retrieval covers them (Composer.enqueueSend). A KB or RAG off leaves only the project watched,
+  // retrieval covers them (Composer.enqueueSend). With RAG off only the project is watched,
   // which reads false without one. From the hooks, not the rows: work started in the Sources panel is
   // in flight before either instance has a row for it, and a job already running on a reopened
-  // project arrives with the first list, so hold until that lands. Both scopes hold on their first
+  // project arrives with the first list, so hold until that lands. Every scope holds on its first
   // list, for the same reason: reopening a chat whose own attachment was still indexing lists
   // nothing until it lands either.
   const hasIndexing =
-    threadIndexing || threadListLoading || projectIndexing || projectListLoading;
+    threadIndexing ||
+    threadListLoading ||
+    projectIndexing ||
+    projectListLoading ||
+    kbIndexing ||
+    kbListLoading;
   useEffect(() => {
     onIndexingChange?.(hasIndexing);
   }, [hasIndexing, onIndexingChange]);
@@ -1158,10 +1191,14 @@ export function ThreadDocumentsBar({
         );
         return;
       }
-      void upload(items, async () => ({
-        type: "thread",
-        threadId: await ensureThreadId(),
-      }));
+      void upload(items, async () => {
+        const threadId = await ensureThreadId();
+        return {
+          type: "thread",
+          threadId,
+          ...(isThreadIncognito(threadId) ? { temporary: true } : {}),
+        };
+      });
     },
     [ensureThreadId, projectId, sharesWithProject, upload, uploadToProject],
   );
@@ -1181,6 +1218,9 @@ export function ThreadDocumentsBar({
     uploading || projectUploading,
     `${threadItemId}:${projectId ?? ""}`,
   );
+  const uploads = queued > 0 ? "queued" : uploading || projectUploading ? "uploading" : null;
+  useEffect(() => setChatUploads(threadItemId, uploads), [threadItemId, uploads]);
+  useEffect(() => () => setChatUploads(threadItemId, null), [threadItemId]);
 
   // Only files added or dropped here are indexed; composer attachments stay with the message.
   const attachIndexable = useCallback(
@@ -1192,7 +1232,7 @@ export function ThreadDocumentsBar({
           skipped === 1
             ? `"${files.find((file) => !isRagIndexable(file))?.name}" can't be searched`
             : `${skipped} files can't be searched`,
-          { description: SUPPORTED_SOURCES_HINT },
+          { description: SUPPORTED_LIBRARY_SOURCES_HINT },
         );
       }
       if (indexable.length > 0) {
@@ -1202,7 +1242,7 @@ export function ThreadDocumentsBar({
     [queueAttach],
   );
   const pickFiles = useCallback(() => {
-    openFilePicker(RAG_SOURCE_UPLOAD_ACCEPT, attachIndexable);
+    openFilePicker(RAG_LIBRARY_UPLOAD_ACCEPT, attachIndexable);
   }, [attachIndexable]);
 
   // Desktop drops land in the native-intent store because the drop listener lives on
@@ -1424,7 +1464,7 @@ export function ThreadDocumentsBar({
         title="Chat with files"
         titleSuffix="(RAG)"
         count={countSuffix}
-        info="Add or drop documents, spreadsheets, slides, e-books, email or code. The model searches them as you chat and cites what it uses."
+        info="Add or drop documents, spreadsheets, slides, e-books, email, code, images or videos. The model searches them as you chat and cites what it uses."
         onDropItems={queueAttach}
         dropDisabledReason={busyReason}
         onClose={() => setRagPanelHidden(true)}

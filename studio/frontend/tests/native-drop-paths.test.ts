@@ -7,7 +7,6 @@ import test from "node:test";
 import {
   RTF_ATTACHMENT_EXTENSIONS,
   TOOL_ONLY_ATTACHMENT_EXTENSIONS,
-  OPEN_DOCUMENT_ATTACHMENT_ACCEPT,
   OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,
 } from "../src/features/chat/open-document-accept.ts";
 import {
@@ -103,16 +102,13 @@ const MIME_ARM_EXTENSION_RE =
   /^\s*((?:"[^"]+"\s*\|?\s*)+)=>\s*Some\("image\//gm;
 const COMPOSER_IMAGE_ACCEPT_RE = /accept=\{CHAT_IMAGE_ACCEPT\}/;
 const IMAGE_DRAIN_CONVERTS_PER_FILE_RE =
-  /const drainPendingImages[\s\S]*?try \{[^}]*?file = await normalizeChatImage\(\s*await nativeAttachmentIntentToFile\(intent\),?\s*\);\s*\} catch \(error\) \{\s*\/\/[^\n]*\n[^\n]*\n\s*readFailures \+= 1;\s*lastReadError = error;\s*continue;/;
+  /useNativeAttachmentDrain\(\s*"Image",\s*nativeDrop,\s*normalizeChatImage,?\s*\)/;
 const VISION_ADAPTER_ACCEPT_RE =
   /class VisionImageAdapter[^{]*\{\s*accept = CHAT_IMAGE_ACCEPT;/;
-const OPEN_DOCUMENT_EXTENSION_RE = /\.ods/;
-const RTF_ADAPTER_RE =
-  /class RtfAttachmentAdapter[^{]*\{\s*accept = RTF_ATTACHMENT_ACCEPT;[\s\S]*?readRtfAttachmentContent\(file, file\.name\)[\s\S]*?new CompositeAttachmentAdapter\(\[[\s\S]*?new RtfAttachmentAdapter\(\),/;
+const SERVER_DOCUMENT_ADAPTER_RE =
+  /class ServerDocumentAttachmentAdapter[^{]*\{\s*accept = \[\s*SERVER_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS,\s*RTF_ATTACHMENT_EXTENSIONS,\s*\]\.join\(","\);/;
 const TOOL_ONLY_ADAPTER_RE =
-  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?new RtfAttachmentAdapter\(\),\s*new ToolOnlyAttachmentAdapter\(\),\s*\]\)/;
-const OPEN_DOCUMENT_ADAPTER_ACCEPT_RE =
-  /class OpenDocumentAttachmentAdapter[^{]*\{[\s\S]*?accept = OPEN_DOCUMENT_ATTACHMENT_ACCEPT;/;
+  /function pythonToolRunsInStudio\([\s\S]*?\): boolean \{[\s\S]*?const codeToolsEnabled = codeToolsOn\(state\);[\s\S]*?if \(!external\) return state\.supportsTools && codeToolsEnabled;[\s\S]*?\}\)\.local\.includes\("python"\);[\s\S]*?class ToolOnlyAttachmentAdapter[^{]*\{\s*accept = TOOL_ONLY_ATTACHMENT_EXTENSIONS;[\s\S]*?!pythonToolRunsInStudio\(\)[\s\S]*?\?\?\s*\(await this\.upload\(attachment\.file\)\);[\s\S]*?return original \? \(\{ \.\.\.complete, original \}[\s\S]*?largeFallback\(new OfficeAttachmentAdapter\(\)\),\s*new ToolOnlyAttachmentAdapter\(detached\),\s*\]\)/;
 const OPEN_DOCUMENT_DROP_TO_COMPOSER_RE =
   /const composerAttachments = \[[\s\S]*?\.\.\.registered\.docs,[\s\S]*?\.\.\.registered\.images,[\s\S]*?await attachOptions\.onAttachDocuments\?\.\([\s\S]*?composerAttachments/;
 const OPEN_DOCUMENT_REGISTRATION_CLASS_RE =
@@ -124,7 +120,7 @@ const OPEN_DOCUMENT_BACKEND_GATE_RE =
 const OPEN_DOCUMENT_CHAT_QUEUE_RE =
   /const handleNativeDocumentDrop = useCallback\([\s\S]*?addOpenDocumentAttachments\(nativeAttachmentTargetKey, intents\)[\s\S]*?onAttachDocuments: handleNativeDocumentDrop/;
 const OPEN_DOCUMENT_DRAIN_RE =
-  /takeOpenDocumentAttachments\(targetKey\)[\s\S]*?nativeAttachmentIntentToFile\(intent\)[\s\S]*?await aui\.composer\(\)\.addAttachment\(file\)/;
+  /useNativeAttachmentDrain\(\s*"OpenDocument",\s*nativeDrop,?\s*\)/;
 
 function attachmentIntent(id: string): NativeIntent {
   return {
@@ -162,14 +158,13 @@ test("documents are an attachment drop, one or many", () => {
 });
 
 test("OpenDocument picker types are accepted by native drops", () => {
-  assert.match(OPEN_DOCUMENT_ATTACHMENT_ACCEPT, OPEN_DOCUMENT_EXTENSION_RE);
   for (const extension of OPEN_DOCUMENT_ATTACHMENT_EXTENSIONS.split(",")) {
     const path = `/docs/file${extension.toUpperCase()}`;
     assert.equal(classifyDropPaths([path]).kind, "docs", path);
     assert.ok(SUPPORTED_DROP_HINT.includes(extension));
   }
 
-  assert.match(RUNTIME_PROVIDER, OPEN_DOCUMENT_ADAPTER_ACCEPT_RE);
+  assert.match(RUNTIME_PROVIDER, SERVER_DOCUMENT_ADAPTER_RE);
 
   const nativeDropSource = readSrc("features/native-intents/use-native-drop.ts");
   assert.match(nativeDropSource, OPEN_DOCUMENT_DROP_TO_COMPOSER_RE);
@@ -195,7 +190,7 @@ test("OpenDocument picker types are accepted by native drops", () => {
 });
 
 for (const [format, extensions, adapter, rustList] of [
-  ["RTF", RTF_ATTACHMENT_EXTENSIONS, RTF_ADAPTER_RE, "RTF_ATTACHMENT_EXTS"],
+  ["RTF", RTF_ATTACHMENT_EXTENSIONS, SERVER_DOCUMENT_ADAPTER_RE, "RTF_ATTACHMENT_EXTS"],
   [
     "Tool-only",
     TOOL_ONLY_ATTACHMENT_EXTENSIONS,
@@ -262,7 +257,14 @@ test("documents and images can be dropped together", () => {
   }
 });
 
-test("a mixed or unsupported drop is rejected", () => {
+test("a document can still attach alongside unsupported files", () => {
+  const dropped = classifyDropPaths(["/docs/a.pdf", "/docs/b.dmg"]);
+  assert.equal(dropped.kind, "attach");
+  assert.deepEqual(dropped.docs, ["/docs/a.pdf"]);
+  assert.deepEqual(dropped.skipped, ["b.dmg"]);
+});
+
+test("model batches and entirely unsupported drops are rejected", () => {
   assert.equal(
     classifyDropPaths(["/docs/a.pdf", "/models/q.gguf"]).kind,
     "unsupported",
@@ -272,9 +274,10 @@ test("a mixed or unsupported drop is rejected", () => {
     "unsupported",
   );
   assert.equal(
-    classifyDropPaths(["/docs/a.pdf", "/docs/b.dmg"]).kind,
+    classifyDropPaths(["/models/q.gguf", "/docs/b.dmg"]).kind,
     "unsupported",
   );
+  assert.equal(classifyDropPaths(["a.dmg", "b.unknown"]).kind, "unsupported");
   assert.equal(classifyDropPaths(["/docs/notes.dmg"]).kind, "unsupported");
 });
 
@@ -411,20 +414,12 @@ test("every accepted image extension has a Rust MIME arm", () => {
   assert.deepEqual(mapped, accepted);
 });
 
-test("no composer sends while an image is being converted", () => {
+test("compare waits for image conversion and reading before sending", () => {
   assert.match(
     SHARED_COMPOSER,
-    /setConvertingImages\(\(count\) => count \+ 1\);\s*try \{\s*image = await normalizeChatImage\(file\);[\s\S]*?\} finally \{\s*setConvertingImages\(\(count\) => count - 1\);/,
+    /setConvertingImages\(\(count\) => count \+ 1\);\s*try \{\s*const normalized = await normalizeChatImage\(file\);[\s\S]*?await readChatImageDataURL\(normalized\)[\s\S]*?\} finally \{\s*setConvertingImages\(\(count\) => count - 1\);/,
   );
   assert.match(SHARED_COMPOSER, /const canSend =[^;]*convertingImages === 0/);
-  assert.match(
-    RUNTIME_PROVIDER,
-    /class VisionImageAdapter[\s\S]*?if \(!this\.converted\.has\(attachment\.id\)\) \{\s*return;\s*\}\s*toast\.error[\s\S]*?if \(!this\.converted\.has\(attachment\.id\)\) \{\s*return;\s*\}\s*yield \{ \.\.\.attachment, name: file\.name/,
-  );
-  assert.match(
-    RUNTIME_PROVIDER,
-    /class VisionImageAdapter[\s\S]*?this\.converted\.set\(\s*attachment\.id,\s*conversion\.catch\(\(\) => null\),?\s*\);[\s\S]*?const file = conversion \? await conversion : attachment\.file;[\s\S]*?content: file\s*\?[\s\S]*?: \[\],[\s\S]*?async remove\(attachment: \{ id: string \}\): Promise<void> \{\s*this\.converted\.delete\(attachment\.id\);/,
-  );
 });
 
 test("dropped images are converted as part of their per-file read", () => {
@@ -524,7 +519,6 @@ test("image failures cannot consume queued OpenDocuments", () => {
 });
 
 test("document, image and audio drop extensions stay disjoint", () => {
-  // classifyDropPaths sums the filters, so an overlap double-counts.
   const exts = [
     RAG_UPLOAD_ACCEPT,
     CHAT_IMAGE_DROP_ACCEPT,
@@ -606,6 +600,10 @@ test("a video routes to chat video attachments", () => {
 test("more than one video is not a drop target", () => {
   assert.equal(
     classifyDropPaths(["/clips/a.mp4", "/clips/b.mov"]).kind,
+    "unsupported",
+  );
+  assert.equal(
+    classifyDropPaths(["a.mp4", "b.mov", "notes.pdf", "c.dmg"]).kind,
     "unsupported",
   );
 });
