@@ -119,6 +119,83 @@ def test_frames_from_images_sorted_and_filtered():
     assert [f.getpixel((0, 0)) for f in frames] == [(255, 0, 0), (0, 0, 255)]
 
 
+@pytest.mark.parametrize("ink", [0, 255])
+def test_folder_canny_uses_visible_silhouette(monkeypatch, ink):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items, visible = [], []
+    for i in range(vr.MIN_FRAMES):
+        box = (20 + i * 8, 20, 80 + i * 8, 90)
+        image = Image.new("RGBA", (208, 120), (ink, ink, ink, 0))
+        image.paste((ink, ink, ink, 255), box)
+        if i == 2:
+            image.paste((255 - ink,) * 3 + (0,), (150, 25, 180, 95))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+        expected = Image.new("L", image.size, 255 - ink)
+        expected.paste(ink, box)
+        visible.append(vr.fit_frame(expected))
+    frames = vr.frames_from_images(items)
+    assert vr.preview(frames) == vr.preview(visible)
+    assert vr.control_frames_b64(frames) == vr.control_frames_b64(visible)
+    monkeypatch.setenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", "0")
+    assert not vr.control_frames(vr.frames_from_images(items[:1]))[0].any()
+
+
+def test_folder_keeps_one_backdrop_while_tone_drifts(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        g = 124 + i * 2
+        image = Image.new("RGBA", (208, 120), (0, 0, 0, 0))
+        image.paste((g, g, g, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    assert {f.getpixel((0, 0)) for f in vr.frames_from_images(items)} == {(255, 255, 255)}
+
+
+def test_folder_fade_in_does_not_pick_the_backdrop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    items = []
+    for i in range(vr.MIN_FRAMES):
+        image = Image.new("RGBA", (208, 120), (255, 255, 255, 0))
+        if i:  # Frame 0 is fully transparent; the white subject appears from frame 1.
+            image.paste((255, 255, 255, 255), (20 + i * 8, 20, 80 + i * 8, 90))
+        buf = io.BytesIO()
+        image.save(buf, "PNG")
+        items.append((f"{i}.png", buf.getvalue()))
+    frames = vr.frames_from_images(items)
+    assert {f.getpixel((0, 0)) for f in frames} == {(0, 0, 0)}
+    assert [bool(c.any()) for c in vr.control_frames(frames)] == [False] + [True] * (
+        vr.MIN_FRAMES - 1
+    )
+
+
+def test_folder_scales_16bit_before_fit(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    gray = np.full((120, 208), 32, dtype = np.uint8)
+    gray[20:90, 30:80] = 220
+    buf = io.BytesIO()
+    Image.fromarray(gray.astype(np.uint16) * 257).save(buf, "PNG")
+    (frame,) = vr.frames_from_images([("frame.png", buf.getvalue())])
+    np.testing.assert_array_equal(frame, vr.fit_frame(Image.fromarray(gray)))
+
+
+def test_folder_orients_before_crop(monkeypatch):
+    monkeypatch.delenv("UNSLOTH_RESTYLE_NORMALIZE_FRAMES", raising = False)
+    image = Image.new("RGB", (120, 208), "white")
+    image.paste("black", (20, 10, 90, 55))
+    exif = Image.Exif()
+    exif[274] = 6
+    buf = io.BytesIO()
+    image.save(buf, "JPEG", exif = exif)
+    (frame,) = vr.frames_from_images([("frame.jpg", buf.getvalue())])
+    with Image.open(buf) as decoded:
+        expected = vr.fit_frame(decoded.transpose(Image.Transpose.ROTATE_270))
+    np.testing.assert_array_equal(frame, expected)
+
+
 def _clip(fps, count):
     import av
 
@@ -888,6 +965,31 @@ def test_start_refuses_while_a_create_model_loads(weights, monkeypatch):
     with pytest.raises(HTTPException) as exc:
         route._take_the_gpu()
     assert exc.value.status_code == 409 and acquired == []
+
+
+def test_start_answers_409_while_another_operation_holds_the_gpu_lease(weights, monkeypatch):
+    import time
+
+    import core.inference.gpu_arbiter as arb
+    import core.inference.video as video_module
+    import utils.multi_model_settings as mms
+    from fastapi import HTTPException
+
+    from routes import video_restyle as route
+
+    monkeypatch.setattr(mms, "get_multi_model_mode", lambda: "off")
+    monkeypatch.setattr(video_module, "get_video_backend", lambda: _Video(loaded = False))
+    monkeypatch.setattr(video_module, "generation_account_in_flight", lambda: None)
+    lease = {
+        "kind": "benchmark",
+        "holder": "a-flow-run",
+        "label": "A benchmark",
+        "expires": time.monotonic() + 60,
+    }
+    monkeypatch.setattr(arb, "_lease", lease)
+    with pytest.raises(HTTPException) as exc:
+        route._take_the_gpu()
+    assert exc.value.status_code == 409 and exc.value.detail["error"] == "gpu_leased"
 
 
 def test_gpu_acquire_is_refused_while_a_restyle_runs(weights, monkeypatch):

@@ -8,7 +8,7 @@ import {
 } from "@/lib/account-transition";
 import { useTimeFormat } from "@/lib/time-format";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { toastError, toastSuccess } from "@/shared/toast";
 import { normalizeNonEmptyName } from "@/utils";
 import { removeUnstructuredBlock } from "../api";
@@ -57,7 +57,7 @@ type UseRecipePersistenceResult = {
   importOpen: boolean;
   setImportOpen: (open: boolean) => void;
   currentSignature: string;
-  persistRecipe: () => Promise<void>;
+  persistRecipe: () => Promise<boolean>;
   copyRecipe: () => Promise<void>;
   importRecipe: (value: string) => string | null;
 };
@@ -243,7 +243,7 @@ export function useRecipePersistence({
   // Do not retry the exact content that just failed (e.g. a 409 from another window).
   const [failedSignature, setFailedSignature] = useState<string | null>(null);
   const [saveLoading, setSaveLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { copied, copy } = useCopyFeedback();
   const [importOpen, setImportOpen] = useState(false);
 
   const normalizedWorkflowName = useMemo(
@@ -268,7 +268,6 @@ export function useRecipePersistence({
     resetRecipe();
     setWorkflowName(nextName);
     setLastSavedAt(initialSavedAt);
-    setCopied(false);
 
     const parsed = importRecipePayload(JSON.stringify(initialPayload), {
       preserveUnstructuredUploads: true,
@@ -387,20 +386,17 @@ export function useRecipePersistence({
     [],
   );
 
-  const persistRecipe = useCallback(async (): Promise<void> => {
+  const persistRecipe = useCallback(async (): Promise<boolean> => {
     if (inFlight.current) {
-      return;
+      return false;
     }
     const nextName = normalizeNonEmptyName(workflowName, "Unnamed");
     if (nextName !== workflowName) {
       setWorkflowName(nextName);
     }
-    await runSave(
-      nextName,
-      currentPayload,
-      buildSignature(nextName, currentPayload),
-      false,
-    );
+    const signature = buildSignature(nextName, currentPayload);
+    await runSave(nextName, currentPayload, signature, false);
+    return savedRef.current.failed !== signature;
   }, [currentPayload, runSave, workflowName]);
 
   useEffect(() => {
@@ -463,23 +459,20 @@ export function useRecipePersistence({
   }, [currentPayload, initialRecipeReady, isDirty, saveLoading]);
 
   const copyRecipe = useCallback(async (): Promise<void> => {
-    setCopied(false);
     try {
       const safePayload = sanitizeSeedForShare(
         stripApiKeys(payloadResult.payload),
       );
-      const ok = await copyToClipboard(JSON.stringify(safePayload, null, 2));
+      const ok = await copy(JSON.stringify(safePayload, null, 2));
       if (!ok) {
         throw new Error("Clipboard not available.");
       }
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1500);
       toastSuccess("👨‍🍳 Recipe copied");
     } catch (error) {
       console.error("Copy failed:", error);
       toastError("Copy failed", "Could not copy payload.");
     }
-  }, [payloadResult.payload]);
+  }, [copy, payloadResult.payload]);
 
   const importRecipe = useCallback(
     (value: string): string | null => {

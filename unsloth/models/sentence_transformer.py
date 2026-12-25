@@ -9,6 +9,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._lora_init_seed import seed_default_lora_init
 import logging
 import copy
 
@@ -27,6 +28,7 @@ from .loader_utils import (
     unmarked_device_map,
 )
 from ..device_type import DEVICE_TYPE, xpu_keeps_explicit_bf16
+from ..tokenizers_compat import has_rust_backend
 from ._utils import (
     config_return_dict,
     is_bfloat16_supported,
@@ -35,6 +37,9 @@ from ._utils import (
     maybe_prefetch_hf_snapshot,
     _mark_full_finetuning,
     check_mixed_gpu_placement,
+    _trainer_amp_bf16,
+    _trainer_replicas,
+    _gpu_lacks_bf16,
 )
 import inspect
 import json
@@ -292,7 +297,7 @@ def _checkpoint_padding_side(text_tokenizer, model_name, subfolder, **hub_kwargs
         try:
             config = get_tokenizer_config(name, subfolder = folder, **kwargs)
             side = config.get("padding_side")
-            if side is None and getattr(text_tokenizer, "is_fast", False):
+            if side is None and has_rust_backend(text_tokenizer):
                 side = _tokenizer_json_padding_side(name, folder, **kwargs)
         except Exception as exception:
             logging.debug("Unsloth: Could not read the saved tokenizer padding side: %s", exception)
@@ -380,7 +385,9 @@ def _maybe_upcast_force_float32_inference(st_model):
     if inner is None or not _is_force_float32_config(getattr(inner, "config", None)):
         return False
     params = list(st_model.parameters())
-    SUPPORTS_BFLOAT16 = is_bfloat16_supported()
+    SUPPORTS_BFLOAT16 = is_bfloat16_supported() and not any(
+        _gpu_lacks_bf16(p.device) for p in params
+    )
     if SUPPORTS_BFLOAT16:
         if any(p.dtype == torch.float16 for p in params):
             print(f"Unsloth: {inner.config.model_type} does not support float16. Using bfloat16.")
@@ -709,7 +716,7 @@ def _save_pretrained_gguf(
         except Exception as e:
             print(f"Unsloth: Upload failed: {e}")
             return result
-        from ..save import _refuse_private_push_to_public_repo
+        from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
         # Outside the try below: a refusal must stop the upload, not print as a failed one.
         _refuse_private_push_to_public_repo(repo_id, kwargs.get("private", False), api = api)
@@ -719,6 +726,7 @@ def _save_pretrained_gguf(
                 repo_id = repo_id,
                 commit_message = "Upload GGUF and SentenceTransformer model",
                 allow_patterns = _files_written_since(save_directory, before_export),
+                ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
             )
             print(f"Unsloth: Uploaded to https://huggingface.co/{repo_id}")
         except Exception as e:
@@ -819,7 +827,11 @@ def _push_to_hub_gguf(
         )
     except Exception as e:
         print(f"Unsloth Warning: Could not create repo: {e}")
-    from ..save import _refuse_private_push_to_public_repo
+    from ..save import (
+        _hub_model_card_with,
+        _keep_hub_model_card,
+        _refuse_private_push_to_public_repo,
+    )
 
     _refuse_private_push_to_public_repo(full_repo_id, private, api = api)
 
@@ -924,19 +936,18 @@ This sentence-transformers model was finetuned and converted to GGUF format usin
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        readme_path = os.path.join(temp_dir, "README.md")
-        with open(readme_path, "w", encoding = "utf-8") as f:
-            f.write(readme_content)
-
-        api.upload_file(
-            path_or_fileobj = readme_path,
-            path_in_repo = "README.md",
-            repo_id = full_repo_id,
-            repo_type = "model",
-            commit_message = "Add README",
-            create_pr = create_pr,
-            revision = revision,
-        )
+        if _keep_hub_model_card(api, full_repo_id, revision):
+            readme_content = _hub_model_card_with(api, full_repo_id, revision, tags, None)
+        if readme_content is not None:
+            api.upload_file(
+                path_or_fileobj = readme_content.encode("utf-8"),
+                path_in_repo = "README.md",
+                repo_id = full_repo_id,
+                repo_type = "model",
+                commit_message = "Add README",
+                create_pr = create_pr,
+                revision = revision,
+            )
 
     print(f"Unsloth: Successfully uploaded GGUF to https://huggingface.co/{full_repo_id}")
     return full_repo_id
@@ -2798,7 +2809,14 @@ class FastSentenceTransformer(FastModel):
             st_model = SentenceTransformer(model_name, **st_kwargs)
             check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
             # unsupported GPUs emulate bfloat16 slowly; float16 can yield non-finite activations.
-            if (dtype is None and not SUPPORTS_BFLOAT16) or dtype == torch.float16:
+            # A model on a gfx10 card has no bf16 even when the current card does.
+            if (
+                dtype is None
+                and (
+                    not SUPPORTS_BFLOAT16
+                    or any(_gpu_lacks_bf16(p.device) for p in st_model.parameters())
+                )
+            ) or dtype == torch.float16:
                 _maybe_upcast_force_float32_inference(st_model)
             if _ensure_sentence_attention_masks(
                 getattr(st_model[0], "auto_model", None)
@@ -3018,7 +3036,7 @@ class FastSentenceTransformer(FastModel):
                     )
                 except:
                     pass
-                from ..save import _refuse_private_push_to_public_repo
+                from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
                 _refuse_private_push_to_public_repo(repo_id, push_kwargs.get("private"), api = api)
                 with tempfile.TemporaryDirectory() as temp_dir:
@@ -3027,6 +3045,9 @@ class FastSentenceTransformer(FastModel):
                         folder_path = temp_dir,
                         repo_id = repo_id,
                         commit_message = push_kwargs.get("commit_message", "Upload model"),
+                        ignore_patterns = (
+                            ["README.md"] if _keep_hub_model_card(api, repo_id) else None
+                        ),
                     )
                 print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
@@ -3293,7 +3314,7 @@ class FastSentenceTransformer(FastModel):
                 )
             except:
                 pass
-            from ..save import _refuse_private_push_to_public_repo
+            from ..save import _keep_hub_model_card, _refuse_private_push_to_public_repo
 
             _refuse_private_push_to_public_repo(repo_id, private, api = api)
 
@@ -3303,6 +3324,7 @@ class FastSentenceTransformer(FastModel):
                     folder_path = temp_dir,
                     repo_id = repo_id,
                     commit_message = commit_message,
+                    ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
                 )
             print(f"Unsloth: Successfully pushed merged model to https://huggingface.co/{repo_id}")
 
@@ -3315,6 +3337,7 @@ class FastSentenceTransformer(FastModel):
         return st_model
 
     @staticmethod
+    @seed_default_lora_init
     def get_peft_model(
         model,
         r = 16,
@@ -3330,7 +3353,8 @@ class FastSentenceTransformer(FastModel):
         layers_to_transform = None,
         layers_pattern = None,
         use_gradient_checkpointing = False,  # Changed default: conflicts with torch.compile
-        random_state = 3407,
+        # None keeps the caller's RNG (#14327); pass an int for a fixed LoRA init.
+        random_state = None,
         max_seq_length = 2048,
         use_rslora = False,
         use_dora = False,
@@ -3427,12 +3451,10 @@ class FastSentenceTransformer(FastModel):
                                     f"Unsloth Warning: {inner_model.__class__.__name__} does not support gradient checkpointing. Skipping."
                                 )
 
-                # Seed the adapter init like FastModel.get_peft_model: random_state was ignored on this
-                # path, so the LoRA matrices depended on whatever ran before, and every torchrun rank
-                # drew its own.
-                from transformers import set_seed as transformers_set_seed
-
-                transformers_set_seed(random_state)
+                # Seed like FastModel.get_peft_model; an omitted seed arrives here as 3407 + call count.
+                if random_state is not None:
+                    from transformers import set_seed as transformers_set_seed
+                    transformers_set_seed(random_state)
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,
@@ -3580,9 +3602,15 @@ def _patch_sentence_transformer_trainer():
     def _check_live_placement(trainer):
         # A CPU-loaded model reaches its card only here: check before the deferred compile's first forward.
         try:
-            check_mixed_gpu_placement(getattr(trainer, "model", None), live = True)
-        except Exception:
-            pass
+            check_mixed_gpu_placement(
+                getattr(trainer, "model", None),
+                live = True,
+                amp_bf16 = _trainer_amp_bf16(trainer),
+                replicas = _trainer_replicas(trainer),
+            )
+        except Exception as e:
+            if type(e).__name__ == "UnsupportedBf16PlacementError":
+                raise
 
     @wraps(_original_init)
     def _patched_init(self, *args, **kwargs):

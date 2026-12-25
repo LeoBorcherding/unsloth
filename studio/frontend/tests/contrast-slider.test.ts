@@ -391,9 +391,16 @@ test("a light wash follows the slider as its dark twin does", () => {
     "features/images/images-page.tsx",
     "features/video/video-page.tsx",
   ]);
+  // The Flows players draw a fixed dark stage in every theme, so their washes sit over that
+  // stage, not over the themed chrome the slider tunes.
+  const FIXED_DARK_STAGE = new Set([
+    "features/flows/player/chat/chat-player.tsx",
+    "features/flows/player/flow-player-page.tsx",
+    "features/flows/player/story/story-player.tsx",
+  ]);
   const SCRIM = /(overlayClassName|bg-(black|white)\/(\[0?\.[3-9]\d*\]|[3-9]\d|100))/;
   const hits = SOURCES.filter((file) => {
-    if (NOT_CHROME.has(file) || OVER_CONTENT.has(file)) return false;
+    if (NOT_CHROME.has(file) || OVER_CONTENT.has(file) || FIXED_DARK_STAGE.has(file)) return false;
     const source = readSrc(file);
     return source
       .split("\n")

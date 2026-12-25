@@ -501,6 +501,7 @@ from datetime import datetime
 
 from routes import (
     auth_router,
+    benchmark_router,
     chat_export_router,
     chat_history_router,
     data_recipe_router,
@@ -510,10 +511,12 @@ from routes import (
     inference_router,
     inference_studio_router,
     mcp_servers_router,
+    mcp_servers_public_router,
     openai_fine_tuning_router,
     skills_router,
     computer_use_router,
     models_router,
+    notebooks_router,
     providers_router,
     openai_codex_auth_router,
     rag_router,
@@ -554,10 +557,13 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.settings import router as settings_router
+from routes.claude_desktop import router as claude_desktop_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
 from routes.prompts import router as prompts_router
+from routes.flows import hooks_router as flows_hooks_router
+from routes.flows import router as flows_router
 from routes.scheduled_tasks import router as scheduled_tasks_router
 from routes.characters import chats_router as character_chats_router
 from routes.characters import personas_router
@@ -717,7 +723,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )
@@ -1085,6 +1091,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("chat generation orphan reconciliation failed: %s", exc)
 
+        try:
+            from storage.flows_db import reconcile_orphaned_runs as reconcile_flow_runs
+            interrupted_flows = _run_as(_account, reconcile_flow_runs)
+            if interrupted_flows:
+                _lifespan_log.warning(
+                    "Marked %s flow run(s) interrupted after restart.", interrupted_flows
+                )
+        except Exception as exc:
+            _lifespan_log.warning("flow run reconciliation failed: %s", exc)
+
         # Each account has its own rag.db, so its stuck ingestion jobs are only visible from inside it.
         try:
             from storage.rag_db import reconcile_orphaned_ingestion_jobs
@@ -1160,6 +1176,10 @@ async def lifespan(app: FastAPI):
     sweep_slot_save_dir()
     app.state.idle_unload_task = asyncio.create_task(idle_unload_loop())
 
+    from core.flows.triggers import SCHEDULER as _flow_trigger_scheduler
+
+    _flow_trigger_scheduler.start(app)
+
     from core.external_import.sync import sync_loop as external_import_sync_loop
 
     app.state.external_import_sync_task = asyncio.create_task(external_import_sync_loop())
@@ -1209,6 +1229,20 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str, *args) -> None:
+        try:
+            from routes import claude_desktop
+            getattr(claude_desktop, step)(*args)
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    threading.Thread(
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1248,16 +1282,29 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await asyncio.to_thread(_claude_desktop, "shutdown")
+
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    from core.inference.mcp_connectors import shutdown_flows as shutdown_mcp_sign_ins
+
+    await shutdown_mcp_sign_ins()
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
     except Exception as exc:
         _lifespan_log.warning("linked-folder auto-sync failed at shutdown: %s", exc)
+
+    from core.flows.triggers import SCHEDULER as _flow_trigger_scheduler
+
+    await _flow_trigger_scheduler.stop()
+
+    from core.flows.engine import get_engine as _flow_engine
+
+    await _flow_engine().release_spare_keys()
 
     for _task_name in ("idle_unload_task", "external_import_sync_task"):
         _idle_task = getattr(app.state, _task_name, None)
@@ -1867,6 +1914,10 @@ def _get_upload_passthrough_request_max_bytes(path: str) -> int:
 
 
 def _get_request_body_max_bytes(path: str) -> int:
+    # Flow webhooks take unauthenticated calls: cap what is buffered before the secret is even checked.
+    if path.startswith("/api/flows/hooks/"):
+        from routes.flows import WEBHOOK_MAX_BYTES
+        return WEBHOOK_MAX_BYTES
     if FRAME_UPLOAD_PATH.fullmatch(path):
         return EDITOR_PREVIEW_MAX_FRAME
     if path.startswith("/api/inference/audio/transcribe/raw"):
@@ -2243,6 +2294,10 @@ app.add_middleware(
     large_body_caller_check = _large_body_caller_allowed,
 )
 
+from core.benchmark.hold import ScoringLoadGuardMiddleware  # noqa: E402
+
+app.add_middleware(ScoringLoadGuardMiddleware)
+
 
 from starlette.responses import RedirectResponse as _RedirectResponse  # noqa: E402
 
@@ -2408,8 +2463,10 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
@@ -2423,12 +2480,17 @@ app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
 app.include_router(data_recipe_router, prefix = "/api/data-recipe", tags = ["data-recipe"])
+# Before the flows router: webhook triggers authenticate by their secret, not a Studio session.
+app.include_router(flows_hooks_router, prefix = "/api/flows/hooks", tags = ["flows"])
+app.include_router(flows_router, prefix = "/api/flows", tags = ["flows"])
 app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(benchmark_router, prefix = "/api/benchmarks/evals", tags = ["benchmarks"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
+app.include_router(notebooks_router, prefix = "/api/notebooks", tags = ["notebooks"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(rag_router, prefix = "/api/rag", tags = ["rag"])
 app.include_router(training_history_router, prefix = "/api/train", tags = ["training-history"])
@@ -3100,8 +3162,12 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                # SMI row numbers are pin ids only without torch (#22649).
+                inference_gpu_info = {
+                    **cross_vendor_info,
+                    "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
+                    is True,
+                }
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
@@ -3250,12 +3316,22 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
 def _diffusers_offload_tiers() -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
+        tiers = h3_diffusers_fit_tiers(nvidia = _nvidia_backend())
     except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
         return {}
     return {"minimaxai/minimax-h3": tiers} if tiers else {}
@@ -3403,6 +3479,9 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
             if window_open:

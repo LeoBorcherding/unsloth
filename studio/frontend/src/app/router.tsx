@@ -11,6 +11,10 @@ import { Route as apiMonitorRoute } from "./routes/api";
 import { Route as monitorRoute } from "./routes/monitor";
 import { Route as dataRecipesRoute } from "./routes/data-recipes";
 import { Route as dataRecipeRoute } from "./routes/data-recipes.$recipeId";
+import { Route as flowsRoute } from "./routes/flows";
+import { Route as flowEditorRoute } from "./routes/flows.$flowId";
+import { Route as flowAppRoute } from "./routes/flows.$flowId.app";
+import { Route as flowPlayRoute } from "./routes/flows.$flowId.play";
 import { Route as chatRoute } from "./routes/chat";
 import { Route as exportRoute } from "./routes/export";
 import { Route as imagesRoute } from "./routes/images";
@@ -27,6 +31,7 @@ import { Route as assistantsRoute } from "./routes/assistants";
 import { Route as charactersRoute } from "./routes/characters";
 import { Route as characterRoute } from "./routes/characters.$characterId";
 import { Route as characterEditRoute } from "./routes/characters.$characterId.edit";
+import { Route as assistantSettingsRoute } from "./routes/characters.$characterId.settings";
 import { Route as changePasswordRoute } from "./routes/change-password";
 import { Route as settingsRoute } from "./routes/settings";
 import { Route as studioRoute } from "./routes/studio";
@@ -47,12 +52,17 @@ const routeTree = rootRoute.addChildren([
   assistantsRoute,
   characterRoute,
   characterEditRoute,
+  assistantSettingsRoute,
   exportRoute,
   imagesRoute,
   videoRoute,
   audioRoute,
   dataRecipesRoute,
   dataRecipeRoute,
+  flowsRoute,
+  flowEditorRoute,
+  flowPlayRoute,
+  flowAppRoute,
   apiMonitorRoute,
   monitorRoute,
 ]);

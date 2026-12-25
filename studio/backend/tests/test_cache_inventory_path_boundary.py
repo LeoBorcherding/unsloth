@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.routes import inventory as inventory_routes
 from hub.schemas.inventory import (
-    OrphanCompanionInfo,
+    CachedCopyInfo,
     LocalModelListResponse,
     ModelsFolderResponse,
     OrphanCompanionsResponse,
@@ -444,7 +444,7 @@ def test_orphan_companions_keep_their_repo_ids(monkeypatch):
     async def _response():
         return OrphanCompanionsResponse(
             companions = [
-                OrphanCompanionInfo(
+                CachedCopyInfo(
                     repo_id = "org/vae",
                     size_bytes = 12,
                     cache_path = f"{HOST_ROOT}/models--org--vae",
@@ -509,6 +509,7 @@ _ROUTES_WITHOUT_HOST_PATHS = {
     "get_active_downloads": "repo ids and byte counts",
     "delete_impact": "repo ids, byte counts and blockers",
     "delete_cached_model": "status, repo id and variant",
+    "delete_engram_table": "status, repo id, precision and a byte count",
     "reveal_local_model": "status only",
     "delete_local_model": "status only",
 }
@@ -862,6 +863,7 @@ def test_a_cache_reference_can_delete_the_copy_it_names(monkeypatch, client, rou
         hf_token,
         cache_path,
         only_if_orphan = None,
+        delete_with = (),
     ):
         seen.update(repo_id = repo_id, variant = variant, cache_path = cache_path)
         return {"status": "deleted", "repo_id": repo_id, "variant": variant}
@@ -1289,6 +1291,40 @@ def test_a_second_load_does_not_hand_back_the_resident_path(monkeypatch):
 
     # BOUNDARY.
     assert resident in _loaded("browser", False)
+
+
+def test_the_image_status_names_supplied_component_files_by_handle():
+    # A reload rebuilds the resident model from these, so an API caller gets handles a load request takes back.
+    from models.inference import DiffusionLoadRequest, DiffusionStatusResponse
+
+    encoder = f"{HOST_ROOT}/text_encoders/t5xxl.safetensors"
+    vae = f"{HOST_ROOT}/vae/ae.safetensors"
+    status = DiffusionStatusResponse(
+        loaded = True,
+        repo_id = "org/flux-gguf",
+        component_specs = {
+            "text_encoder_2": encoder,
+            "vae": vae,
+            "text_encoder": "org/te/clip_l.safetensors",
+        },
+    )
+    shown = host_paths.redact_host_paths(status, via_api_key = True)
+    assert HOST_ROOT not in json.dumps(shown), shown
+    assert host_paths.response_leaks_host_path(shown) is None
+    assert (
+        host_paths.response_leaks_host_path(status.model_dump())
+        == f"component_specs.text_encoder_2={encoder}"
+    )
+    specs = shown["component_specs"]
+    assert specs["text_encoder"] == "org/te/clip_l.safetensors"
+    request = DiffusionLoadRequest(
+        model_path = "org/flux-gguf",
+        text_encoder_file = [specs["text_encoder_2"], specs["text_encoder"]],
+        vae_file = specs["vae"],
+    )
+    assert request.text_encoder_file == [encoder, "org/te/clip_l.safetensors"]
+    assert request.vae_file == vae
+    assert host_paths.redact_host_paths(status, via_api_key = False) is status
 
 
 def test_every_route_that_answers_with_a_persisted_record_redacts():

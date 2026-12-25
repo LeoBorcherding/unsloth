@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import ts from "@typescript/typescript6";
+import ts from "./typescript.mjs";
 
 export type StubElement = {
   type: unknown;
@@ -22,16 +22,12 @@ function resolveSibling(fromPath: string, specifier: string): URL {
   throw new Error(`cannot resolve import "${specifier}" from ${fromPath}`);
 }
 
-/** Run a shipped src module with every import replaced by a stub. */
-export function loadWithStubs<T>(
-  moduleUrl: URL,
-  stubs: Record<string, unknown>,
-  options: { relativePassthrough?: boolean } = {},
-): T {
-  const path = fileURLToPath(moduleUrl);
-  const source = readFileSync(path, "utf8")
-    .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
-    .replaceAll("import.meta.env", "({})");
+const transpiled = new Map<string, { source: string; outputText: string }>();
+
+/** Tests reload the same module for fresh state; only its evaluation has to repeat. */
+function transpileCommonJs(path: string, source: string): string {
+  const known = transpiled.get(path);
+  if (known?.source === source) return known.outputText;
   const { outputText } = ts.transpileModule(source, {
     fileName: path,
     compilerOptions: {
@@ -42,6 +38,20 @@ export function loadWithStubs<T>(
       esModuleInterop: false,
     },
   });
+  transpiled.set(path, { source, outputText });
+  return outputText;
+}
+
+export function loadWithStubs<T>(
+  moduleUrl: URL,
+  stubs: Record<string, unknown>,
+  options: { relativePassthrough?: boolean } = {},
+): T {
+  const path = fileURLToPath(moduleUrl);
+  const source = readFileSync(path, "utf8")
+    .replaceAll("import.meta.url", JSON.stringify(pathToFileURL(path).href))
+    .replaceAll("import.meta.env", "({})");
+  const outputText = transpileCommonJs(path, source);
   const loaded = { exports: {} as T };
   const requireStub = (specifier: string): unknown => {
     if (specifier in stubs) return stubs[specifier];
@@ -67,4 +77,51 @@ export function stubJsxRuntime(): Record<string, unknown> {
     props,
   });
   return { jsx, jsxs: jsx, Fragment: Symbol.for("Fragment") };
+}
+
+/** Stub table for `loadWithStubs` where any import not in `overrides` is an inert module of named no-op functions. */
+export function stubEveryImport(
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  const inert = (specifier: string) => {
+    const named = new Map<PropertyKey, unknown>();
+    return new Proxy({} as Record<PropertyKey, unknown>, {
+      get(_target, key) {
+        if (key === "__esModule") return true;
+        if (!named.has(key)) {
+          const name = String(key);
+          const fn = { [name]: (..._args: unknown[]) => null }[name];
+          named.set(key, Object.assign(fn, { stubOf: specifier }));
+        }
+        return named.get(key);
+      },
+    });
+  };
+  const made = new Map<string, unknown>();
+  return new Proxy(overrides, {
+    has: () => true,
+    get(target, key) {
+      if (typeof key !== "string") return undefined;
+      if (key in target) return target[key];
+      if (!made.has(key)) made.set(key, inert(key));
+      return made.get(key);
+    },
+  });
+}
+
+/** Every stub element in a rendered tree, depth first (does not call nested components). */
+export function elementsOf(tree: unknown): StubElement[] {
+  const out: StubElement[] = [];
+  const walk = (value: unknown) => {
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item);
+      return;
+    }
+    if (!value || typeof value !== "object" || !("props" in value)) return;
+    const element = value as StubElement;
+    out.push(element);
+    walk(element.props?.children);
+  };
+  walk(tree);
+  return out;
 }

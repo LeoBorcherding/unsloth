@@ -145,6 +145,8 @@ interface ModelSelectorProps {
   /** Trigger text when nothing is loaded. Defaults to "Select model"; task pages name what they
    *  pick so it reads as separate from the chat model. */
   placeholder?: string;
+  /** Resident mark when there is no eject: Chat's check, or the default dot. */
+  loadedMark?: "dot" | "check";
 }
 
 // Drawn inside the text box so the gap truncates away with the text.
@@ -159,6 +161,7 @@ function ModelSelectorTrigger({
   onEject,
   // Task pages name what they pick ("Select image model"), so the choice reads as separate from the chat model.
   placeholder = "Select model",
+  loadedMark = "dot",
   onPointerDown,
 }: {
   currentModel?: ModelOption;
@@ -168,6 +171,7 @@ function ModelSelectorTrigger({
   dataTour?: string;
   onEject?: () => void;
   placeholder?: string;
+  loadedMark?: "dot" | "check";
   onPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
   const triggerTitle = currentModel?.name ?? placeholder;
@@ -217,6 +221,13 @@ function ModelSelectorTrigger({
                 className="hidden size-3.5 text-red-500 group-hover/trigger:block"
               />
             </span>
+          ) : loadedMark === "check" ? (
+            <HugeiconsIcon
+              icon={CheckmarkCircle02Icon}
+              strokeWidth={1.75}
+              aria-hidden={true}
+              className="size-3.5 shrink-0 text-emerald-500"
+            />
           ) : (
             <span className="size-2 shrink-0 rounded-full bg-emerald-500" />
           ))}
@@ -660,6 +671,7 @@ export function ModelSelector({
   cpuLoad,
   moreModels,
   hubCapability,
+  loadedMark,
   hubRepo,
   placeholder,
   loaded,
@@ -691,6 +703,7 @@ export function ModelSelector({
         icon: (
           <ApiProviderLogo
             providerType={externalModel.providerType}
+            providerId={externalModel.providerId}
             className="size-4"
             title={externalModel.providerName}
           />
@@ -818,6 +831,7 @@ export function ModelSelector({
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
+        loadedMark={loadedMark}
         placeholder={placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =

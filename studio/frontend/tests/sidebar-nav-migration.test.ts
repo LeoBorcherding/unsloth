@@ -9,6 +9,7 @@ import {
   migrateAppearanceMenuDefault,
   migrateShippedSidebarNavDefault,
   sanitizeCustomization,
+  useAppearanceCustomStore,
 } from "../src/features/settings/stores/appearance-custom-store.ts";
 
 import { readSrcAsync } from "./helpers/kit.ts";
@@ -114,9 +115,11 @@ test("a customized version-5 sidebar keeps its order and only gains the rows add
   );
   assert.deepEqual(
     customization.sidebarNav.map((item) => item.id),
-    [...customizedV5.map((item) => item.id), "library", "audio", "tasks", "translate", "characters", "monitor", "assistants"],
+    [...customizedV5.map((item) => item.id), "library", "audio", "flows", "tasks", "translate", "characters", "monitor", "assistants"],
   );
-  assert.equal(customization.sidebarNav.at(-1)?.pinned, false);
+  assert.equal(customization.sidebarNav.find((item) => item.id === "audio")?.pinned, false);
+  assert.equal(customization.sidebarNav.find((item) => item.id === "flows")?.pinned, true, "Flows arrives pinned");
+  assert.equal(customization.sidebarNav.find((item) => item.id === "tasks")?.pinned, false);
 });
 
 test("a user-arranged sidebar survives the migration", () => {
@@ -136,7 +139,7 @@ test("an install sitting on the version-6 default adopts the current layout", ()
   const migrated = migrateShippedSidebarNavDefault(customization, 6, 8);
   assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
   const ids = migrated.sidebarNav.filter((item) => item.pinned).map((i) => i.id);
-  assert.deepEqual(ids, ["hub", "projects", "library", "images", "train"]);
+  assert.deepEqual(ids, ["hub", "projects", "library", "images", "train", "flows"]);
 });
 
 test("an install sitting on the version-7 default gains Library and moves Video to More", () => {
@@ -148,6 +151,28 @@ test("an install sitting on the version-7 default gains Library and moves Video 
     ["hub", "projects", "library"],
   );
   assert.equal(migrated.sidebarNav.find((item) => item.id === "video")?.pinned, false);
+});
+
+test("an install persisted on the pre-Flows default gets Flows pinned right after Recipes", () => {
+  const options = useAppearanceCustomStore.persist.getOptions();
+  const preFlows = DEFAULT_CUSTOMIZATION.sidebarNav.filter((item) => item.id !== "flows");
+  for (const version of [8, (options.version ?? 0) - 1]) {
+    const migrated = options.migrate!({ customization: { sidebarNav: preFlows } }, version) as {
+      customization: { sidebarNav: SidebarNavItemPref[] };
+    };
+    const ids = migrated.customization.sidebarNav.map((item) => item.id);
+    assert.equal(ids.indexOf("flows"), ids.indexOf("recipes") + 1, `stored at version ${version}`);
+    assert.equal(migrated.customization.sidebarNav.find((item) => item.id === "flows")?.pinned, true);
+  }
+  // An arranged layout still only gains Flows at the end.
+  const arranged = [...preFlows].reverse();
+  const kept = options.migrate!({ customization: { sidebarNav: arranged } }, 9) as {
+    customization: { sidebarNav: SidebarNavItemPref[] };
+  };
+  assert.deepEqual(
+    kept.customization.sidebarNav.map((item) => item.id),
+    [...arranged.map((item) => item.id), "flows"],
+  );
 });
 
 test("a shipped-looking layout chosen after migration is preserved", () => {
@@ -177,6 +202,18 @@ test("a synced profile picks the layout change up too", async () => {
     await personalizationVersion(),
   );
   assert.deepEqual(migrated.sidebarNav, DEFAULT_CUSTOMIZATION.sidebarNav);
+});
+
+test("a synced profile adopts the newest shipped layout at the sync version", async () => {
+  // Remote hydration bypasses the store's own migrate, so the sync must re-run the layout move.
+  const source = await readSrcAsync("features/profile/hooks/use-personalization-sync.ts");
+  const at = /migrateShippedSidebarNavDefault\(\s*storedRemoteCustomization,\s*remote\.version,\s*(\d+)/.exec(source);
+  assert.ok(at, "no sidebar migration in the sync module");
+  assert.equal(Number(at[1]), await personalizationVersion());
+  const mainDefault = sanitizeCustomization({ sidebarNav: shippedLayouts.at(-1) });
+  const migrated = migrateShippedSidebarNavDefault(mainDefault, 6, Number(at[1]));
+  const ids = migrated.sidebarNav.map((item) => item.id);
+  assert.equal(ids.indexOf("flows"), ids.indexOf("recipes") + 1);
 });
 
 test("Appearance joins the account menu once, then a hidden one stays hidden", async () => {

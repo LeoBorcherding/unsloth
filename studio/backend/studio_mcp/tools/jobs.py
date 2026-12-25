@@ -23,7 +23,7 @@ from studio_mcp.tools import READ_ONLY, WRITES, as_dict, opt_text, route_json
 
 async def get_job(
     kind: Literal[
-        "video", "recipe", "export", "training", "diffusion_training", "load", "download"
+        "video", "recipe", "export", "training", "diffusion_training", "load", "download", "flow"
     ],
     id: Optional[str] = None,
     wait_s: Annotated[
@@ -60,7 +60,8 @@ async def get_job(
     kind "export": an <<export_model: export_model | export>> job by its id (without ``id``, this key's export jobs), with its output named relative to Unsloth Studio's exports folder.
     kind "training" or "diffusion_training": the current run<<start_training:  started by start_training>> (``id`` is its job id), and once completed its run folder and checkpoint names; ``loss_history`` names the list_training_runs call with the full loss curve.
     kind "load": a <<load_model: load_model call | load>> that returned ``status`` "loading", by its ``job_id``; once completed, ``load`` is the load's result with what it unloaded.
-    kind "download": a download_model download by the id it returned."""
+    kind "download": a download_model download by the id it returned.
+    kind "flow": a <<run_flow: run_flow | flow>> run by its run id: how many of its nodes are done and, once completed, the outputs of its Flow Output nodes."""
     return await jobs.follow(
         current_caller(),
         kind,

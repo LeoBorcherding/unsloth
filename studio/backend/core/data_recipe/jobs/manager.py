@@ -377,6 +377,7 @@ class JobManager:
                 "has_analysis": job.analysis is not None,
                 "dataset_rows": None if job.dataset is None else len(job.dataset),
                 "artifact_path": job.artifact_path,
+                "processor_artifacts": job.processor_artifacts,
                 "execution_type": job.execution_type,
                 "started_at": job.started_at,
                 "finished_at": job.finished_at,
@@ -722,10 +723,11 @@ class JobManager:
                 if upd:
                     apply_update(self._job, upd)
 
+            self._emit(event)
+
         if terminal:
             self._retire_workflow_key(job)
 
-        self._emit(event)
         if et == EVENT_JOB_ERROR:
             log_job_error("data recipe", job.error, job.job_id, stack = event.get("stack"))
 

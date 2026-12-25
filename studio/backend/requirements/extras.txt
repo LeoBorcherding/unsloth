@@ -11,6 +11,7 @@ scikit-learn==1.8.0; sys_platform == "win32" and platform_machine == "ARM64"
 
 # Additional extras
 jiwer==4.0.0                     # WER/CER metrics for vision OCR save-merge benchmarks
+gguf>=0.10.0                     # Required by transformers to load GGUF checkpoints in PyTorch
 omegaconf==2.3.1
 # Imported only by Hub remote code (DeepSeek-OCR and DeepSeek-OCR-2 modeling files), so a
 # grep of this repo finds no user; without them those models fail to load (#8732).
@@ -79,3 +80,6 @@ tabulate==0.9.0; python_version < "3.10"
 openai==3.2.0; python_version >= "3.10"
 openai==2.48.0; python_version < "3.10"
 websockets>=15.0.1
+# Claude Agent connection. Always built from its 0.4 MB sdist (SDIST_ONLY_PACKAGES): every wheel
+# bundles a ~150 MB copy of the Claude Code CLI, and Studio only ever runs the user's own `claude`.
+claude-agent-sdk==0.2.178; python_version >= "3.10"

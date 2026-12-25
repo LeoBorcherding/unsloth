@@ -172,7 +172,7 @@ def test_the_reserved_url_is_port_agnostic_and_matches_the_frontend():
 
 def test_the_chat_instance_drops_exactly_the_withheld_tools():
     everything = [tool.name for tool in asyncio.run(create_studio_mcp().list_tools())]
-    jobs = {"start_training", "export_model", "run_recipe"}
+    jobs = {"start_training", "export_model", "run_recipe", "run_flow"}
     assert CHAT_WITHHELD == {"chat", "cancel", "plan_load"} | jobs
     assert chat_tool_names() == [name for name in everything if name not in CHAT_WITHHELD]
     assert studio_tools_mcp.chat_tools_mcp() is studio_tools_mcp.chat_tools_mcp()
@@ -611,7 +611,7 @@ def test_dropping_nulls_keeps_empty_lists_false_zero_and_recipe_rows():
 
     def strip(texts, structured):
         blocks = [TextContent(type = "text", text = text) for text in texts]
-        return studio_tools_mcp._without_nulls(
+        return studio_tools_mcp.without_nulls(
             SimpleNamespace(content = blocks, structured_content = structured)
         )
 
@@ -766,9 +766,7 @@ def test_the_chat_schemas_offer_only_the_kinds_it_may_load():
         tool.name: tool for tool in asyncio.run(studio_tools_mcp.chat_tools_mcp().list_tools())
     }
     load = tools["load_model"].parameters["properties"]
-    assert [option["enum"] for option in load["kind"]["anyOf"] if "enum" in option] == [
-        ["image", "video", "stt"]
-    ]
+    assert load["kind"]["enum"] == ["image", "video", "stt"]
     assert not {"checkpoint", "export", "hf_token", "gpu_layers"} & set(load)
     unload = tools["unload_model"].parameters
     assert (

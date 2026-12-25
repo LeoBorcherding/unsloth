@@ -92,6 +92,7 @@ export const SIDEBAR_NAV_ITEM_IDS = [
   "audio",
   "train",
   "recipes",
+  "flows",
   "export",
   "api",
   // Last and under "More", so they join every saved layout without moving anything.
@@ -144,6 +145,7 @@ export const SIDEBAR_NAV_DEFAULT_PINNED: Record<SidebarNavItemId, boolean> = {
   audio: false,
   train: true,
   recipes: false,
+  flows: true,
   export: false,
   api: false,
   tasks: false,
@@ -214,6 +216,23 @@ const SHIPPED_SIDEBAR_NAV_DEFAULTS: SidebarNavItemPref[][] = [
     { id: "recipes", pinned: false },
     { id: "export", pinned: false },
     { id: "api", pinned: false },
+  ],
+  [
+    { id: "hub", pinned: true },
+    { id: "projects", pinned: true },
+    { id: "library", pinned: true },
+    { id: "images", pinned: true },
+    { id: "video", pinned: false },
+    { id: "audio", pinned: false },
+    { id: "train", pinned: true },
+    { id: "recipes", pinned: false },
+    { id: "export", pinned: false },
+    { id: "api", pinned: false },
+    { id: "tasks", pinned: false },
+    { id: "translate", pinned: false },
+    { id: "characters", pinned: false },
+    { id: "monitor", pinned: false },
+    { id: "assistants", pinned: false },
   ],
 ];
 
@@ -556,7 +575,6 @@ interface AppearanceCustomState {
   addImportedFont: (font: ImportedFont) => void;
   removeImportedFont: (name: string) => void;
   replaceAll: (next: AppearanceCustomization) => void;
-  resetAll: () => void;
 }
 
 export const useAppearanceCustomStore = create<AppearanceCustomState>()(
@@ -615,11 +633,10 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           customization: sanitizeCustomization(next),
           replacedRevision: state.replacedRevision + 1,
         })),
-      resetAll: () => set({ customization: DEFAULT_CUSTOMIZATION }),
     }),
     {
       name: "unsloth_appearance_customization",
-      version: 9,
+      version: 10,
       storage: createJSONStorage(() => guardedLocalStorage),
       partialize: (state) => ({ customization: state.customization }),
       migrate: (persisted, version) => {
@@ -628,7 +645,8 @@ export const useAppearanceCustomStore = create<AppearanceCustomState>()(
           migrateShippedSidebarNavDefault(
             sanitizeCustomization(state.customization),
             version,
-            8,
+            // 10: a version-9 default gets Flows after Recipes, not appended after Assistants.
+            10,
           ),
           version,
           9,
