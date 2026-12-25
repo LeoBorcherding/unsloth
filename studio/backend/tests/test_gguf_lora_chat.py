@@ -488,3 +488,44 @@ def test_the_lora_scan_names_the_adapter_gguf_of_a_lora_only_export(tmp_path, mo
     assert row.gguf_base is None
     # A full-model GGUF beside an adapter is not an adapter.
     assert rows[str(plain)].gguf_adapter is None
+
+
+def test_an_export_row_names_the_training_run_it_came_from(tmp_path, monkeypatch):
+    # Run settings hides a run's "Needs GGUF" row once an export of it carries the adapter GGUF.
+    outputs = tmp_path / "outputs"
+    exports = tmp_path / "exports"
+    run = outputs / "unsloth_Qwen3-0.6B__project-lora-run-a_1798147840"
+    run.mkdir(parents = True)
+    (run / "adapter_config.json").write_text(
+        json.dumps({"base_model_name_or_path": "unsloth/Qwen3-0.6B"})
+    )
+    (run / "adapter_model.safetensors").write_bytes(b"\0" * 16)
+    exported = _write(exports / "lora-run-a" / "Qwen3-0.6B-lora-f16.gguf", "adapter")
+    (exports / "lora-run-a" / "export_metadata.json").write_text(
+        json.dumps({"base_model": "unsloth/Qwen3-0.6B", "source_checkpoint": str(run.resolve())})
+    )
+    # An export of a numbered checkpoint records the nested path; it still belongs to the run.
+    (run / "checkpoint-100").mkdir()
+    nested = _write(exports / "lora-run-a-100" / "Qwen3-0.6B-lora-f16.gguf", "adapter")
+    (exports / "lora-run-a-100" / "export_metadata.json").write_text(
+        json.dumps({"source_checkpoint": str((run / "checkpoint-100").resolve())})
+    )
+    plain = _write(exports / "no-meta" / "no-meta-lora-f16.gguf", "adapter")
+    monkeypatch.setattr(model_config, "resolve_output_dir", lambda p: Path(p))
+    monkeypatch.setattr(model_config, "resolve_export_dir", lambda p: Path(p))
+    monkeypatch.setattr(model_config, "within_account", lambda _p: True)
+    monkeypatch.setattr(models_routes, "_audio_type_of_checkpoint", lambda *a, **k: None)
+    # The scan lists outputs through a symlink; the metadata holds the resolved path.
+    linked = tmp_path / "linked-outputs"
+    linked.symlink_to(outputs)
+
+    rows = {
+        row.adapter_path: row
+        for row in models_routes._scan_loras_sync(str(linked), str(exports), None)
+    }
+    run_row = str(linked / run.name)
+    assert rows[str(exported)].source_checkpoint == run_row
+    assert rows[str(nested)].source_checkpoint == run_row
+    assert rows[str(exported)].gguf_adapter is not None
+    assert rows[str(plain)].source_checkpoint is None
+    assert rows[run_row].source_checkpoint is None
