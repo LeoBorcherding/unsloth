@@ -254,6 +254,7 @@ def _run_frontend_mount(*, tunnel_only, resolves):
     )
     code = compile(ast.Module(body = [block], type_ignores = []), str(_RUN_PY), "exec")
     mounted = []
+    helpers = _load_helpers_only()
     ns = {
         "frontend_path": Path("/nonexistent/studio/frontend/dist"),
         "_serve_frontend": True,
@@ -262,7 +263,8 @@ def _run_frontend_mount(*, tunnel_only, resolves):
         "setup_frontend": lambda app, chosen, *, tunnel_only: (
             mounted.append((chosen, tunnel_only)) or True
         ),
-        "_missing_frontend_is_fatal": _load_helpers_only()["_missing_frontend_is_fatal"],
+        "_missing_frontend_is_fatal": helpers["_missing_frontend_is_fatal"],
+        "_studio_root": helpers["_studio_root"],
         "app": object(),
         "silent": True,
         "logger": logging.getLogger("test_frontend_resolution"),
@@ -288,6 +290,17 @@ def test_desktop_api_only_backend_starts_without_a_packaged_dist():
 
 def test_a_missing_dist_still_aborts_a_web_ui_launch():
     with pytest.raises(SystemExit, match = "frontend build not found"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+
+
+def test_the_windows_message_names_the_launcher_that_is_there(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "win32")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.cmd studio"):
+        _run_frontend_mount(tunnel_only = False, resolves = False)
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin" / "unsloth.exe").write_bytes(b"MZ")
+    with pytest.raises(SystemExit, match = r"directly: .*unsloth\.exe studio"):
         _run_frontend_mount(tunnel_only = False, resolves = False)
 
 

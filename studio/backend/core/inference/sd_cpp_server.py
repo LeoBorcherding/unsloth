@@ -31,6 +31,7 @@ from core.inference.sd_cpp_engine import (
     _sd_cpp_command_summary,
     _verbose_native_logs,
     binary_accelerator,
+    iter_sd_cpp_records,
     runtime_env,
 )
 from utils.native_path_leases import child_env_without_native_path_secret
@@ -69,6 +70,12 @@ _TOTAL_PARAMS_VRAM_RE = re.compile(
 _AUTO_FIT_DEVICE_FREE_RE = re.compile(
     r"^\[I\]\s+(\S+)\s.*\bfree\s+([0-9]+)\s*MiB,\s*budget\s+[0-9]+\s*MiB\b"
 )
+
+# Its line per module: "[I]  DiT  params N MiB, compute reserve M MiB -> compute MTL0, params MTL0" (or cpu, disk).
+_AUTO_FIT_MODULE_RE = re.compile(r"-> compute (\S+), params (\S+)")
+
+# Short of RAM, a CPU decode drops the model first; the next request reads it from disk again.
+_MODEL_DROPPED_RE = re.compile(r"\breleased \S+ MB of idle weights from RAM before VAE decoding\b")
 
 _TERMINAL_OK = "completed"
 _TERMINAL_FAIL = "failed"
@@ -149,6 +156,10 @@ class SdCppServerUnsupported(RuntimeError):
     """The sd-server has no route / mode for this job kind; nothing ran, so the caller can fall back to sd-cli."""
 
 
+class SdCppLatentFormatError(RuntimeError):
+    """A completed ``output_latent`` job whose latents this client cannot use; the render can be redone as PNG."""
+
+
 def _route_unsupported(status_code: int, text: str, kind: str) -> bool:
     # 404: no route in this build; 400 "does not support": the loaded model lacks the mode (runtime.cpp).
     if status_code == 404:
@@ -171,6 +182,8 @@ class SdCppServer:
         self._process: Optional[subprocess.Popen] = None
         self._resident_params_vram_gb: Optional[float] = None
         self._planned_free_vram_mib: dict[str, int] = {}
+        self._weights_on_device: Optional[bool] = None
+        self.model_dropped = False  # by the last request, for its decode
         # Bounded tail buffer shared by the drain thread (appends) and readers (diagnostics).
         self._tail: deque[str] = deque(maxlen = 200)
         self._lines_seen = 0
@@ -186,8 +199,11 @@ class SdCppServer:
         self._client = httpx.Client(timeout = 30.0, trust_env = False)
         self._scratch_dir: Optional[str] = None
         self._vid_gen_features: Optional[dict] = None
+        self._img_gen_features: dict = {}
         self._vid_gen_output_formats: tuple[str, ...] = ()
         self._stopped = False
+        # This client ended a healthy process to stop a job: the backend may start it again.
+        self.ended_for_job = False
         atexit.register(self.stop)
 
     @property
@@ -196,8 +212,7 @@ class SdCppServer:
 
     @property
     def lora_dir(self) -> Optional[str]:
-        """Server rescans this dir per request; reference staged files via the lora field, not
-        prompt tags."""
+        """Server rescans this dir per request; refer staged files via lora, not prompt tags."""
         return self._scratch_dir
 
     def vid_gen_accepts(self, features: tuple[str, ...]) -> bool:
@@ -208,6 +223,14 @@ class SdCppServer:
         if caps is None:
             return False
         return all(caps[0].get(key) is True for key in features)
+
+    def img_gen_accepts(self, features: tuple[str, ...]) -> bool:
+        """``vid_gen_accepts`` for img_gen features (same once-per-server read); older builds get False."""
+        if not features:
+            return True
+        if self._vid_gen_capabilities() is None:
+            return False
+        return all(self._img_gen_features.get(key) is True for key in features)
 
     def vid_gen_output_formats(self) -> tuple[str, ...]:
         """The vid_gen ``output_format`` values this server writes (same once-per-server read); () when unknown."""
@@ -225,6 +248,8 @@ class SdCppServer:
             data = data if isinstance(data, dict) else {}
             modes = data.get("features_by_mode")
             caps = modes.get("vid_gen") if isinstance(modes, dict) else None
+            img_caps = modes.get("img_gen") if isinstance(modes, dict) else None
+            self._img_gen_features = img_caps if isinstance(img_caps, dict) else {}
             formats = data.get("output_formats_by_mode")
             formats = formats.get("vid_gen") if isinstance(formats, dict) else None
             self._vid_gen_features = caps if isinstance(caps, dict) else {}
@@ -254,6 +279,7 @@ class SdCppServer:
         startup_timeout: float = 600.0,
         extra_args: Optional[list[str]] = None,
         rng: Optional[str] = None,
+        metal_vae_conv_direct: bool = False,
     ) -> None:
         """Spawns the server and blocks until ready under the lifecycle lock; extra_args go last so they win, which pins the CPU-backend restart off the GPU."""
         with self._lifecycle_lock:
@@ -278,6 +304,7 @@ class SdCppServer:
                 extra_args = list(extra_args or []),
                 accelerator = binary_accelerator(self.binary),
                 rng = rng,
+                metal_vae_conv_direct = metal_vae_conv_direct,
             )
             run_env = runtime_env(self.binary, child_env_without_native_path_secret())
             if files.clip_l:
@@ -296,6 +323,8 @@ class SdCppServer:
             self._tail.clear()
             self._resident_params_vram_gb = None
             self._planned_free_vram_mib = {}
+            self._weights_on_device = None
+            self.model_dropped = False
             self._spawn_error: Optional[Exception] = None
             spawned = threading.Event()
 
@@ -486,7 +515,8 @@ class SdCppServer:
         """Drains stdout (no deadlock); keeps a tail, feeds each line to the step callback."""
         try:
             assert proc.stdout is not None
-            for raw in proc.stdout:
+            # By record: the engine ends a progress text without a line break, so a line read gets it one step late.
+            for raw in iter_sd_cpp_records(proc.stdout):
                 line = raw.rstrip()
                 if not line:
                     continue
@@ -500,6 +530,12 @@ class SdCppServer:
                 match = _AUTO_FIT_DEVICE_FREE_RE.search(line)
                 if match is not None:
                     self._planned_free_vram_mib[match.group(1)] = int(match.group(2))
+                match = _AUTO_FIT_MODULE_RE.search(line)
+                if match is not None:
+                    same = match.group(1) == match.group(2)
+                    self._weights_on_device = same and self._weights_on_device is not False
+                if _MODEL_DROPPED_RE.search(line) is not None:
+                    self.model_dropped = True
                 logger.debug("[sd-server] %s", line)
                 cb = self._step_listener
                 if cb is not None:
@@ -522,6 +558,11 @@ class SdCppServer:
     def planned_free_vram_mib(self) -> dict[str, int]:
         """Free VRAM per device (``{"CUDA0": 6666}``) from sd.cpp's startup auto-fit plan; empty without one."""
         return dict(self._planned_free_vram_mib)
+
+    @property
+    def weights_on_device(self) -> Optional[bool]:
+        """Whether that plan keeps every module's weights on the device that computes it; None without a plan."""
+        return self._weights_on_device
 
     def reclaimable_params_vram_gb(
         self, physical_gpu_id: Optional[int]
@@ -547,8 +588,7 @@ class SdCppServer:
             self._dispose()
 
     def _dispose(self) -> None:
-        """Closes the httpx client and drops the atexit handler, which would pin each reloaded
-        instance; the backend never reuses a disposed server."""
+        """Closes httpx client; drops atexit hook (would pin reloaded instances); never reused."""
         try:
             atexit.unregister(self.stop)
         except Exception:  # noqa: BLE001
@@ -610,6 +650,30 @@ class SdCppServer:
             total_timeout = total_timeout,
         )
 
+    def img_gen_latents(
+        self,
+        payload: dict[str, Any],
+        *,
+        on_step: Optional[Callable[[str], None]] = None,
+        cancel_event: Optional[threading.Event] = None,
+        poll_interval: float = 0.4,
+        submit_timeout: float = 60.0,
+        total_timeout: float = NATIVE_GENERATION_TIMEOUT_S,
+    ) -> list[tuple[tuple[int, ...], bytes]]:
+        """``img_gen`` with ``output_latent``: the server skips its VAE decode and returns each final latent as
+        ``(shape, float32 bytes)``; only for a server whose capabilities list ``output_latent``."""
+        return self._run_job(
+            "img_gen",
+            _IMG_GEN_PATH,
+            {**payload, "output_latent": True},
+            self._decode_latents,
+            on_step = on_step,
+            cancel_event = cancel_event,
+            poll_interval = poll_interval,
+            submit_timeout = submit_timeout,
+            total_timeout = total_timeout,
+        )
+
     def vid_gen(
         self,
         payload: dict[str, Any],
@@ -654,6 +718,7 @@ class SdCppServer:
             raise RuntimeError("sd-server is not running.")
 
         self._step_listener = on_step
+        self.model_dropped = False
         job_mark = self._lines_seen
         job_id: Optional[str] = None
         # Before submit, so a line logged while the POST is in flight already counts.
@@ -698,7 +763,8 @@ class SdCppServer:
                         self.cancel(job_id)
                         cancel_sent_at = time.monotonic()
                     elif time.monotonic() - cancel_sent_at > _CANCEL_GRACE_S:
-                        # sd-server will not interrupt the job; stop it so the GPU is freed with the generate lock.
+                        # sd-server only looks for a cancel between steps: stop it, so the device is free with the generate lock.
+                        self.ended_for_job = self.is_alive()
                         self.stop()
                         raise SdCppCancelled("sd-server generation was cancelled.")
                 if not self.is_alive():
@@ -709,6 +775,7 @@ class SdCppServer:
                 if time.monotonic() > deadline:
                     # sd-server will not interrupt an in-flight job; the backend reloads on the next generate.
                     self.cancel(job_id)
+                    self.ended_for_job = self.is_alive()
                     self.stop()
                     raise RuntimeError(f"sd-server generation timed out after {total_timeout}s")
                 try:
@@ -809,6 +876,41 @@ class SdCppServer:
                 raise RuntimeError(f"sd-server returned an undecodable image: {exc}") from exc
         if not out:
             raise RuntimeError("sd-server completed the job but returned no images.")
+        return out
+
+    @staticmethod
+    def _decode_latents(job: dict[str, Any]) -> list[tuple[tuple[int, ...], bytes]]:
+        result = job.get("result") if isinstance(job, dict) else None
+        images = result.get("images") if isinstance(result, dict) else None
+        items = [it for it in images if isinstance(it, dict)] if isinstance(images, list) else []
+        out: list[tuple[tuple[int, ...], bytes]] = []
+        for item in sorted(items, key = lambda d: d.get("index", 0)):
+            latent = item.get("latent")
+            if not isinstance(latent, dict) or latent.get("dtype") != "float32":
+                raise SdCppLatentFormatError(
+                    "sd-server returned an image item without a float32 latent."
+                )
+            shape = latent.get("shape")
+            if not isinstance(shape, list) or not all(isinstance(n, int) and n > 0 for n in shape):
+                raise SdCppLatentFormatError(
+                    f"sd-server returned a latent with an invalid shape: {shape!r}"
+                )
+            try:
+                data = base64.b64decode(latent.get("b64") or "")
+            except Exception as exc:  # noqa: BLE001
+                raise SdCppLatentFormatError(
+                    f"sd-server returned an undecodable latent: {exc}"
+                ) from exc
+            count = 1
+            for n in shape:
+                count *= n
+            if len(data) != count * 4:
+                raise SdCppLatentFormatError(
+                    f"sd-server returned {len(data)} latent bytes for shape {shape}, expected {count * 4}."
+                )
+            out.append((tuple(shape), data))
+        if not out:
+            raise SdCppLatentFormatError("sd-server completed the job but returned no latents.")
         return out
 
     def _died_message(self, where: str, exc: Optional[Exception]) -> str:

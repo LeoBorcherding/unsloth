@@ -36,9 +36,36 @@ def wait_state(predicate):
     raise AssertionError(f"Server condition was not reached: {state}")
 
 
-def _snapshot(page):
+def _watch_requests(page):
+    """What the page asked for and did not get: one lost module leaves an empty page and no error."""
+    failed, waiting = [], []
+
+    # Plain functions: Playwright cannot register a builtin method such as list.append.
+    def asked(req):
+        waiting.append(req)
+
+    def answered(res):
+        if res.status >= 400:
+            failed.append(f"{res.url}: HTTP {res.status}")
+
+    def finished(req):
+        if req in waiting:
+            waiting.remove(req)
+
+    def lost(req):
+        finished(req)
+        failed.append(f"{req.url}: {req.failure}")
+
+    page.on("request", asked)
+    page.on("response", answered)
+    page.on("requestfinished", finished)
+    page.on("requestfailed", lost)
+    return lambda: {"failed": failed[:20], "unanswered": [req.url for req in waiting[:20]]}
+
+
+def _snapshot(page, requests):
     """Capture page and fixture state on failure; a timed-out wait does not show which side stalled."""
-    snapshot = {}
+    snapshot = {"requests": requests()}
     try:
         snapshot["page"] = page.evaluate(
             "({documents: window.sim.documents, uploading: window.sim.uploading, "
@@ -60,6 +87,7 @@ def run_case(browser, mode, action):
     page = context.new_page()
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
+    requests = _watch_requests(page)
     try:
         page.goto(BASE)
         page.wait_for_selector("#state")
@@ -67,7 +95,7 @@ def run_case(browser, mode, action):
         assert not errors, errors
         assert not page.evaluate("window.pageErrors"), "Unexpected browser error"
     except Exception as exc:
-        exc.rag_snapshot = _snapshot(page)
+        exc.rag_snapshot = _snapshot(page, requests)
         raise
     finally:
         request("/__release", {})
@@ -303,7 +331,15 @@ def main():
     (ROOT / ("browser-results-" + "-".join(engines) + ".json")).write_text(
         json.dumps(records, indent = 2), encoding = "utf-8"
     )
-    raise SystemExit(any(r["status"] == "failed" for r in records))
+    failed = [r for r in records if r["status"] == "failed"]
+    # rag_upload_ci.py echoes only the tail of this log, which a long passing run pushes an
+    # early failure out of, so the failures are repeated last where the tail keeps them. The
+    # snapshot stays in the results file: it is large enough to push the summary out too.
+    for record in failed:
+        brief = {k: v for k, v in record.items() if k != "snapshot"}
+        print("FAILED " + json.dumps(brief), flush = True)
+    print(f"{len(records) - len(failed)} passed, {len(failed)} failed", flush = True)
+    raise SystemExit(bool(failed))
 
 
 if __name__ == "__main__":

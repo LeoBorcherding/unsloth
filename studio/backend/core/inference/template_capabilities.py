@@ -4,8 +4,9 @@
 """Does a chat template ever put tools in the prompt; errs toward yes, never by substring matching."""
 
 from functools import lru_cache
+from typing import Optional
 
-from jinja2 import nodes
+from jinja2 import meta, nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
@@ -53,7 +54,6 @@ def _field(node):
 
 
 def _reads_catalog(node, aliases):
-    """Whether this expression reads the tool catalog or a message's tool calls."""
     if _names(node) & aliases:
         return True
     members = list(node.find_all((nodes.Getattr, nodes.Getitem, nodes.Call)))
@@ -82,7 +82,6 @@ def _checks_tool_role(node):
 
 
 def _is_payload(node):
-    """Whether rendering this would put something meaningful in the prompt."""
     if isinstance(node, (nodes.Not, nodes.Compare, nodes.Test)):
         return False
     if isinstance(node, nodes.Filter) and node.name in _REDUCING:
@@ -93,7 +92,6 @@ def _is_payload(node):
 
 
 def _bound_names(node):
-    """The names a `{% set %}` or `{% for %}` target binds, tuple targets included."""
     if isinstance(node, nodes.Tuple):
         return {name for item in node.items for name in _bound_names(item)}
     # `{% set ns.catalog = ... %}` is an NSRef, already naming the container.
@@ -149,8 +147,7 @@ def _join(aliases, arms, exhaustive):
 
 
 def _scan(body, aliases, guarded):
-    """Walk statements, tracking which names hold the catalog; True on first emission.
-    `guarded` means the branch runs only when tools exist, so its prose advertises them."""
+    """Track catalog names; True on first emission; guarded: branch runs only when tools exist."""
     for node in body:
         if isinstance(node, nodes.Output):
             for value in node.nodes:
@@ -250,3 +247,50 @@ def _analyse_template(template: str) -> bool:
 
 template_supports_tools.cache_clear = _analyse_template.cache_clear
 template_supports_tools.cache_info = _analyse_template.cache_info
+
+
+_PROBE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "tool_shown_probe",
+        "description": "",
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+def show_tools(template) -> Optional[str]:
+    """The template with `tools` handed to the name it lists its tools under, else None: one that never reads `tools` drops them without a word."""
+    return _show_tools(str.__str__(template)) if isinstance(template, str) else None
+
+
+@lru_cache(maxsize = 128)
+def _show_tools(template: str) -> Optional[str]:
+    if "tools" not in template:
+        return None
+    try:
+        from core.inference.chat_template_helpers import compile_runtime_chat_template
+
+        tree = _ENVIRONMENT.parse(template)
+        names = [node.name for node in tree.find_all(nodes.Name)]
+        if "tools" in names:
+            return None
+        unset = meta.find_undeclared_variables(tree)
+        for name in dict.fromkeys(names):
+            if name not in unset or "tools" not in name:
+                continue
+            # The empty print keeps a newline the template opens with.
+            shown = (
+                f"{{% if tools and {name} is not defined %}}{{% set {name} = tools %}}"
+                f'{{% endif %}}{{{{ "" }}}}{template}'
+            )
+            prompt = compile_runtime_chat_template(shown).render(
+                messages = [{"role": "user", "content": "x"}],
+                tools = [_PROBE_TOOL],
+                add_generation_prompt = True,
+            )
+            if _PROBE_TOOL["function"]["name"] in prompt:
+                return shown
+    except Exception:
+        pass
+    return None

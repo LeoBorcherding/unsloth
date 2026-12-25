@@ -13,6 +13,7 @@ import {
   CHAT_HISTORY_UPDATED_EVENT,
   batchListChatMessages,
 } from "../api/chat-api";
+import { foldSearchText } from "../../../lib/search-match.ts";
 import { splitMcpImages } from "../api/mcp-images";
 import { isMcpUiToolResult } from "../mcp-apps/mcp-ui";
 import type { MessageRecord } from "../types";
@@ -142,9 +143,12 @@ interface ChatSearchIndexBuild {
   complete: boolean;
 }
 
-// Exported so the harness can tell a failed read from a completed empty history.
-export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
-  const active = await listStoredChatThreads({ includeArchived: false });
+export async function buildChatSearchIndex(
+  obsolete = () => false,
+): Promise<ChatSearchIndexBuild> {
+  // Archived ones too: the dialog asks for this list at the same moment, so one request serves both.
+  const listed = await listStoredChatThreads({ includeArchived: true });
+  const active = listed.filter((thread) => !thread.archived);
 
   const itemThreadIds = new Map<
     string,
@@ -202,7 +206,8 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
   for (let i = 0; i < loadedThreadIds.length; i += THREADS_PER_BATCH) {
     chunks.push(loadedThreadIds.slice(i, i + THREADS_PER_BATCH));
   }
-  let messagesByThread = new Map<string, MessageRecord[]>();
+  if (obsolete()) return { items: [], complete: false };
+  const messagesByThread = new Map<string, MessageRecord[]>();
   for (const batch of await Promise.all(
     chunks.map((ids) =>
       batchListChatMessages(ids, { view: "search" }).catch(
@@ -216,31 +221,30 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
   }
   let complete = true;
 
-  // Legacy-only chats may predate server import; fill only missing ids via the legacy path.
   const missingThreadIds = loadedThreadIds.filter(
     (threadId) => !messagesByThread.has(threadId),
   );
-  if (missingThreadIds.length > 0) {
-    const legacyEntries = await Promise.all(
-      missingThreadIds.map(
-        async (threadId) =>
-          [
-            threadId,
-            await listStoredChatMessages(threadId).catch(() => {
-              complete = false;
-              return [];
-            }),
-          ] as const,
-      ),
+  for (let i = 0; i < missingThreadIds.length; i += THREADS_PER_BATCH) {
+    if (obsolete()) return { items: [], complete: false };
+    await Promise.all(
+      missingThreadIds.slice(i, i + THREADS_PER_BATCH).map(async (id) => {
+        const messages = await listStoredChatMessages(id).catch(() => {
+          complete = false;
+          return [];
+        });
+        messagesByThread.set(id, messages);
+      }),
     );
-    messagesByThread = new Map(messagesByThread);
-    for (const [threadId, messages] of legacyEntries) {
-      messagesByThread.set(threadId, messages);
-    }
   }
 
   const results: ChatSearchItem[] = [];
+  let sliceStart = performance.now();
   for (const { item, threadIds } of itemThreadIds.values()) {
+    if (performance.now() - sliceStart > 8) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      sliceStart = performance.now();
+    }
+    if (obsolete()) return { items: [], complete: false };
     const merged: MessageRecord[] = [];
     for (const tid of threadIds) {
       const arr = messagesByThread.get(tid);
@@ -252,18 +256,22 @@ export async function buildChatSearchIndex(): Promise<ChatSearchIndexBuild> {
     ) {
       continue;
     }
+    for (const tid of threadIds) messagesByThread.delete(tid);
     merged.sort((a, b) => b.createdAt - a.createdAt);
 
-    const userParts: string[] = [item.title];
-    const allParts: string[] = [item.title];
+    const title = foldSearchText(item.title);
+    const userParts: string[] = [title];
+    const allParts: string[] = [title];
     for (const m of merged) {
-      const text = extractText(m);
-      if (!text) continue;
+      const raw = extractText(m);
+      if (!raw) continue;
+      const text = foldSearchText(raw);
       allParts.push(text);
       if (m.role === "user") userParts.push(text);
     }
-    const userSearchText = userParts.join(" ").toLowerCase();
-    const searchText = allParts.join(" ").toLowerCase();
+    const searchText = allParts.join(" ");
+    const userSearchText =
+      userParts.length === allParts.length ? searchText : userParts.join(" ");
     results.push({ ...item, userSearchText, searchText });
   }
 
@@ -416,7 +424,12 @@ export function useChatSearchIndex(enabled: boolean): {
       const seq = ++requestSeqRef.current;
       const epoch = getAuthSessionEpoch();
       if (readCachedIndex() === null) setLoading(true);
-      buildChatSearchIndex()
+      buildChatSearchIndex(
+        () =>
+          cancelled ||
+          seq !== requestSeqRef.current ||
+          epoch !== getAuthSessionEpoch(),
+      )
         .then((build) => {
           if (cancelled || seq !== requestSeqRef.current) return;
           if (epoch !== getAuthSessionEpoch()) return;

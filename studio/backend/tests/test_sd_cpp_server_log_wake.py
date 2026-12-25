@@ -16,6 +16,8 @@ import json
 import os
 import socket
 import statistics
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -178,7 +180,6 @@ def test_job_completion_is_seen_soon_after_the_last_log_line():
         assert all(p == "/sdcpp/v1/jobs/job1" for m, p, _ in requests if m == "GET")
         # Log-driven polling stays bounded: at most one GET per floor over the job.
         assert len(requests) < 60
-    # Every server line reached the progress callback, in order, before the result.
     assert steps == [
         line
         for _ in range(5)
@@ -225,8 +226,7 @@ def test_ready_is_seen_soon_after_listening_line(monkeypatch):
     print(
         f"bind -> ready lag: median {median * 1000:.1f} ms, all {[round(x * 1000) for x in lags]}"
     )
-    # The line comes just before the bind, so the first probe can hit a closed port; Windows takes
-    # a few hundred ms to refuse a loopback connect, so there it only has to beat the old 0.5 s poll.
+    # Probes can beat the bind; Windows refuses loopback slowly, so it keeps the 0.5 s bound.
     assert median < (0.5 if os.name == "nt" else 0.1), lags
 
 
@@ -249,3 +249,42 @@ def test_follow_up_backs_off_to_the_timer():
         wait.wait()
     assert follows[:4] == [0.02, 0.04, 0.08, 0.16]
     assert follows[5] is None  # back on the plain interval timer
+
+
+# As sd-server writes them: a progress text ends without a line break, and the next log line can follow at once.
+_REDRAWS = r"""
+import sys
+sys.stdout.write("[I] sampling\n\r  |==>   | 1/2 -  64.26s/it\x1b[K[I] plan done\n[I] half a ")
+sys.stdout.flush()
+sys.stdin.readline()
+sys.stdout.write("line\n\r  |=====>| 2/2 -  64.26s/it\x1b[K\n")
+"""
+
+
+def test_a_step_is_reported_when_it_ends_not_with_the_next_one():
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _REDRAWS],
+        stdin = subprocess.PIPE,
+        stdout = subprocess.PIPE,
+        text = True,
+        encoding = "utf-8",
+        errors = "replace",
+    )
+    seen: list[str] = []
+    s = SdCppServer("sd-server")
+    s._step_listener = seen.append
+    drain = threading.Thread(target = s._drain_stdout, args = (proc,), daemon = True)
+    drain.start()
+    first = ["[I] sampling", "  |==>   | 1/2 -  64.26s/it", "[I] plan done"]
+    end = time.monotonic() + 20
+    while len(seen) < 3 and time.monotonic() < end:
+        time.sleep(0.01)
+    try:
+        assert seen == first  # while the engine still computes step 2
+    finally:
+        proc.stdin.write("\n")
+        proc.stdin.close()
+        drain.join(20)
+        proc.wait(20)
+        proc.stdout.close()
+    assert seen == [*first, "[I] half a line", "  |=====>| 2/2 -  64.26s/it"]

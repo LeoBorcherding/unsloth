@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in idle unload for image/video backends, off by default; the tick returns before resolving a
-backend so torch stays out; calls the arbiter's unload()."""
+"""Opt-in idle unload for image/video backends, off by default; torch stays out while off."""
 
 from __future__ import annotations
 
@@ -16,6 +15,7 @@ import time
 from typing import Any, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, VIDEO, release_if
+from core.inference.swap_hold import SwapLock
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -28,7 +28,7 @@ class _Tracker:
         self.owner = owner
         self._lock = threading.Lock()
         # Held across the idle check AND the unload, so a request cannot start in between.
-        self.gate = threading.Lock()
+        self.gate = SwapLock()
         self._inflight = 0
         # Requests blocked on the gate but not yet counted in _inflight (see llama_keepwarm).
         self._pending = 0
@@ -140,9 +140,8 @@ def other_request_count(
     return max(0, total - 1) if current_request_counted else total
 
 
-# Exact mounted paths only (unauthenticated 404s must not count); progress/cancel polls excluded.
-# Load routes count since a load registers with the backend only part way through its POST.
-# test_media_keepwarm asserts each is a real mounted route.
+# Exact mounted paths only (unauthenticated 404s must not count); progress/cancel polls excluded;
+# loads count since they register mid-POST; test_media_keepwarm checks each is mounted.
 _TRACKED_PATHS = {
     # studio_router, mounted at /api/inference only.
     "/api/inference/images/generate": DIFFUSION,
@@ -158,7 +157,6 @@ _TRACKED_PATHS = {
 
 
 def owner_for_path(path: str) -> Optional[str]:
-    """Which media backend a tracked inference path generates or loads on, if any."""
     return _TRACKED_PATHS.get(path)
 
 
@@ -283,8 +281,7 @@ async def _tick(tracker: _Tracker, ttl: float) -> None:
             tracker.note_activity()
             return
         if identity != tracker.seen:
-            # A (re)loaded model counts as activity so it survives at least one TTL before its first generation: loads
-            # never pass through the request middleware.
+            # Loads count as activity (one TTL of grace); they bypass the request middleware.
             tracker.seen = identity
             if identity is not None:
                 tracker.note_activity()
@@ -332,7 +329,13 @@ def _user_pinned(
 
 
 async def idle_unload_step() -> None:
-    """The media half of one idle_unload_loop tick. Inert when the TTL is off."""
+    """The media half of one idle_unload_loop tick. The unload is inert when the TTL is off."""
+    dense = sys.modules.get("core.inference.diffusion_gguf_dense_cache")
+    if dense is not None:
+        try:
+            await asyncio.to_thread(dense.release_if_tight, "free memory is low")
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("video dense weight release failed: %s", exc)
     ttl = await asyncio.to_thread(_effective_ttl)
     if ttl <= 0:
         return

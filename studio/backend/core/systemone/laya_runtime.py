@@ -13,6 +13,7 @@ import logging
 import sys
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +47,9 @@ _import_lock = threading.Lock()
 _generation = 0
 # Bumped by every unload from outside a load, so a load that finishes after one never publishes.
 _unloads = 0
+# Numbers each load started; a caller that set ``started_loads`` gets the numbers of its own.
+_load_id = 0
+started_loads: ContextVar[list[int] | None] = ContextVar("systemone_started_loads", default = None)
 _last_used = 0.0
 _idle_timer: threading.Timer | None = None
 _fallback_reason: str | None = None
@@ -523,6 +527,7 @@ def select(
     )
     if mlx is not None:
         return mlx, None
+    images = images or state_images
     if checkpoint.layout == GGUF:
         return _select_gguf(checkpoint, questions, preference or get_backend()), None
     preference = preference or get_backend()
@@ -701,6 +706,11 @@ def native_ready(checkpoint) -> bool:
 
 def input_modalities(checkpoint) -> list[str]:
     """What this entry reads here: images too when llama.cpp serves it with a vision projector, or MLX a Clef that has its tower; audio when MLX serves a Clef that hears."""
+    from core.systemone.catalog import Connection
+
+    if isinstance(checkpoint, Connection):
+        from utils.systemone_settings import connection_input_modalities
+        return connection_input_modalities(checkpoint.name)
     if mlx_ready(checkpoint):
         media = [
             kind
@@ -1242,6 +1252,9 @@ def _export_counter(checkpoint: Checkpoint):
     folder = _local_folder(checkpoint) / "tokenizer"
     mask = json.loads((folder / "tokenizer_config.json").read_text(encoding = "utf-8"))["mask_token"]
     tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    if not hasattr(tokenizer, "encode"):
+        # tokenizers 1.x encodes only through the compiled tokenizer.
+        tokenizer = tokenizer.compile()
 
     def count(text: str) -> int:
         return len(tokenizer.encode(text.replace(mask, " "), add_special_tokens = False).ids)
@@ -1422,7 +1435,9 @@ def _build_model(
 
     import torch
     from transformers import AutoConfig, AutoModel
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
     if not encoder_dir or not os.path.exists(encoder_dir):
         return original(cfg, encoder_dir = encoder_dir)
     config = AutoConfig.from_pretrained(encoder_dir)
@@ -1770,7 +1785,7 @@ def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
 
 
 def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threading.Thread | None:
-    global _loader, _loading
+    global _loader, _loading, _load_id
     # Asked before _state_lock: the training backend takes its own lock.
     _clef_blocked_by_training(checkpoint)
     misplaced = _misplaced()
@@ -1822,6 +1837,10 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
             target = _load, args = (checkpoint, unloads), name = "systemone-load", daemon = True
         )
         _loader.start()
+        _load_id += 1
+        started = started_loads.get()
+        if started is not None:
+            started.append(_load_id)
         return _loader
 
 
@@ -2466,6 +2485,7 @@ def _route(
             get_backend() != "auto"
             or checkpoint.layout == GGUF
             or images
+            or state_images
             or exc.limit >= MAX_LENGTH
             or clef_unsupported_reason() is not None
             or not is_cached(checkpoint)
@@ -2475,7 +2495,7 @@ def _route(
         return _decide(checkpoint, state, questions, None)
     except Unavailable:
         # A llama-server that turned out not to serve decisions: Auto answers this request on PyTorch.
-        if not _is_native(target) or get_backend() != "auto" or images:
+        if not _is_native(target) or get_backend() != "auto" or images or state_images:
             raise
         retry, reason = select(checkpoint, images, questions, state_images = state_images)
         if retry == target:
@@ -2570,7 +2590,7 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
 def _decide_native(checkpoint: Checkpoint, agent, state, questions, images) -> dict[str, Any]:
     from .native_worker import NativeContextOverflow, NativeError
     try:
-        result = agent.decide(state, questions, images)
+        result = agent.decide(state, questions, images, _state_has_images(state))
     except NativeContextOverflow:
         raise
     except NativeError as exc:
@@ -2618,10 +2638,13 @@ def status() -> dict[str, Any]:
         }
 
 
-def unload(reload_after_training: bool = False) -> bool:
+def unload(reload_after_training: bool = False, load_id: int | None = None) -> bool:
+    """With ``load_id``, a no-op once another load has started since that one."""
     global _agent, _loaded, _device_name, _failure, _generation, _unloads
     # _state_lock too: a load publishes under it, so it can never land just after this unload.
     with _run_lock, _state_lock:
+        if load_id is not None and load_id != _load_id:
+            return False
         agent, was_loaded, checkpoint = _agent, _agent is not None, _loaded
         _agent = _loaded = _device_name = None
         _failure = None
