@@ -510,6 +510,7 @@ from routes import (
     inference_router,
     inference_studio_router,
     mcp_servers_router,
+    mcp_servers_public_router,
     openai_fine_tuning_router,
     skills_router,
     computer_use_router,
@@ -554,6 +555,7 @@ from hub.utils.download_registry import (
     terminate_active_downloads as terminate_hub_downloads,
 )
 from routes.settings import router as settings_router
+from routes.claude_desktop import router as claude_desktop_router
 from routes.sandbox_capability import router as sandbox_capability_router
 from routes.systemone import MCP_PATH as DECISIONS_MCP_PATH, RequireStudioAuth
 from routes.systemone import router as systemone_router
@@ -717,7 +719,7 @@ def _run_llama_cpp_startup_probes(app: FastAPI) -> None:
             and not _caps.get("mtp_probe_inconclusive")
         ):
             _msg = (
-                "llama.cpp prebuilt lacks MTP support "
+                "Unsloth optimized llama.cpp prebuilt lacks MTP support "
                 "(--spec-type mtp/draft-mtp). Run `unsloth studio update`. "
                 "MTP GGUFs will load without speculative decoding."
             )
@@ -1209,6 +1211,20 @@ async def lifespan(app: FastAPI):
             + "\n"
         )
 
+    def _claude_desktop(step: str, *args) -> None:
+        try:
+            from routes import claude_desktop
+            getattr(claude_desktop, step)(*args)
+        except Exception as exc:
+            _lifespan_log.warning("Claude Desktop %s failed: %s", step, exc)
+
+    threading.Thread(
+        target = _claude_desktop,
+        args = ("recover", getattr(app.state, "server_port", None)),
+        name = "claude-desktop-recover",
+        daemon = True,
+    ).start()
+
     # Last, so it never contends for the GIL before the socket binds; its stages wait for the first response.
     _first_response_sent.clear()
     if _ml_warmup_enabled():
@@ -1248,11 +1264,16 @@ async def lifespan(app: FastAPI):
         _invalidate_detection()
     _first_response_sent.set()
 
+    await asyncio.to_thread(_claude_desktop, "shutdown")
+
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
     await shutdown_flows()
+    from core.inference.mcp_connectors import shutdown_flows as shutdown_mcp_sign_ins
+
+    await shutdown_mcp_sign_ins()
     try:
         from core.rag.folder_sync import stop_auto_sync
         stop_auto_sync()
@@ -2408,8 +2429,10 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(claude_desktop_router, prefix = "/api/settings/claude-desktop", tags = ["settings"])
 app.include_router(sandbox_capability_router, prefix = "/api/sandbox", tags = ["sandbox"])
 app.include_router(mcp_servers_router, prefix = "/api/mcp/servers", tags = ["mcp"])
+app.include_router(mcp_servers_public_router, prefix = "/api/mcp/servers", tags = ["mcp"])
 app.include_router(editor_preview_router, prefix = "/api/editor-preview", tags = ["editor-preview"])
 app.include_router(skills_router, prefix = "/api/skills", tags = ["skills"])
 app.include_router(computer_use_router, prefix = "/api/computer-use", tags = ["computer-use"])
@@ -3100,8 +3123,12 @@ def _get_cached_system_gpu_info(
                 except Exception as e:
                     logger.debug(f"Could not match Vulkan devices to the displayed GPUs: {e}")
             elif cross_vendor_info is not None:
-                # SMI row numbers, not the ordinals a pin is applied in.
-                inference_gpu_info = {**cross_vendor_info, "gguf_gpu_ids_supported": False}
+                # SMI row numbers are pin ids only without torch (#22649).
+                inference_gpu_info = {
+                    **cross_vendor_info,
+                    "gguf_gpu_ids_supported": cross_vendor_info.get("gguf_gpu_ids_supported")
+                    is True,
+                }
             else:
                 inference_gpu_info = get_apple_metal_inference_gpu_info() or gpu_info
             if vulkan_info is None:
@@ -3119,6 +3146,48 @@ def _get_cached_system_gpu_info(
         _system_gpu_cache = (time.monotonic(), combined_info)
         _system_gpu_probe_s = _system_gpu_cache[0] - now
         return combined_info
+
+
+def _dedicated_inference_gpu_count(probe: bool = True) -> Optional[int]:
+    """Dedicated cards a chat or speech model can load on, for the Keep multiple models loaded default.
+    Without ``probe``, None until the inventory has been read. An uncertain card is not counted: too low keeps Off."""
+    import logging
+
+    # Any age: loads read this, and a stale count beats re-running nvidia-smi under the cache lock.
+    cached = _system_gpu_cache
+    if cached is None and not probe:
+        return None
+    torch_info, llama_info = (
+        cached[1] if cached else _get_cached_system_gpu_info(logging.getLogger(__name__))
+    )
+
+    def dedicated(info: dict, no_kernels: str) -> int:
+        # XPU rows do not say which device is integrated.
+        if info.get("backend") == "xpu":
+            return 0
+        return sum(
+            not (
+                dev.get("shared_memory")
+                or dev.get("unified_memory")
+                or dev.get("type_known") is False
+                or dev.get(no_kernels)
+            )
+            for dev in info.get("devices") or []
+        )
+
+    count = dedicated(llama_info, "no_llama_kernels")
+    # A CUDA and a ROCm list never share a card. Any other pair can, so llama.cpp's list stands alone.
+    if {torch_info.get("backend"), llama_info.get("backend")} == {"cuda", "rocm"}:
+        count += dedicated(torch_info, "no_torch_kernels")
+    return count
+
+
+def _register_multi_model_gpu_count() -> None:
+    from utils.multi_model_settings import set_gpu_count_provider
+    set_gpu_count_provider(_dedicated_inference_gpu_count)
+
+
+_register_multi_model_gpu_count()
 
 
 def _probe_dense_quant_supported() -> bool:
@@ -3250,15 +3319,39 @@ def _quantised_streaming() -> bool:
     return bool(_quantised_streaming_capability)
 
 
-def _diffusers_offload_tiers() -> dict:
+def _nvidia_backend() -> bool:
+    """CUDA, not ROCm. Torch-free once the hardware is detected."""
+    try:
+        from utils.hardware import get_device
+        from utils.hardware.hardware import _backend_label
+        return _backend_label(get_device()) == "cuda"
+    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
+        return False
+
+
+def _diffusers_offload_tiers(gpu_info = None) -> dict:
     """Extra picker fit tiers per curated Diffusers repo (lower-cased id), in the picker's GiB units.
     Torch-free; the picker unions them with the catalog's own tiers, so they can only widen."""
+    nvidia = _nvidia_backend()
+    found: dict = {}
+    # Each on its own: a picker hint must never break the polled route, nor take the other one along.
     try:
         from core.inference.video_minimax_h3 import h3_diffusers_fit_tiers
-        tiers = h3_diffusers_fit_tiers()
-    except Exception:  # noqa: BLE001 -- a picker hint must never break the polled route
-        return {}
-    return {"minimaxai/minimax-h3": tiers} if tiers else {}
+
+        names = [str(d.get("name") or "") for d in (gpu_info or {}).get("devices") or []]
+        tiers = h3_diffusers_fit_tiers(
+            nvidia = nvidia, laptop = any("laptop" in name.lower() for name in names)
+        )
+        if tiers:
+            found["minimaxai/minimax-h3"] = tiers
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from core.inference.media_fit_rows import measured_fit_tiers
+        found.update(measured_fit_tiers(nvidia = nvidia))
+    except Exception:  # noqa: BLE001
+        pass
+    return found
 
 
 def _nvfp4_diffusion_enabled() -> bool:
@@ -3403,6 +3496,9 @@ def get_system_info(
     # Media probes run only when the picker asks; polls must not import torchao or diffusers.
     if probe_media:
         # Like an image or video load: the probes import torchao and diffusers, which must not race Dynamo.
+        from utils.lean_media_imports import install_lean_media_imports
+
+        install_lean_media_imports()
         gate_torch_stack_import("media capability probe", logger)
         with background_media_import() as window_open:
             if window_open:
@@ -3445,6 +3541,13 @@ def get_system_info(
             )
     except Exception as e:
         logger.debug(f"Failed to read the cgroup memory limit: {e}")
+
+    # What Studio unloads before an image or video load: the media lists judge by free RAM plus this, as the load does.
+    from core.inference.gpu_residency import media_load_frees_host_mib
+
+    media_load_frees = min(
+        media_load_frees_host_mib() * 1024**2, max(0, memory_total - memory_available)
+    )
 
     swap_gb = _swap_usage_gb()
 
@@ -3503,6 +3606,7 @@ def get_system_info(
         "memory": {
             "total_gb": round(memory_total / 1024**3, 2),
             "available_gb": round(memory_available / 1024**3, 2),
+            "media_load_frees_gb": round(media_load_frees / 1024**3, 2),
             "percent_used": memory_percent,
             "process_used_mb": process_used_mb,
             "process_tree_used_mb": process_tree_used_mb,
@@ -3528,7 +3632,7 @@ def get_system_info(
         # The streamed MiniMax-H3 tier needs group offload that swaps torchao weights.
         "quantised_streaming": _quantised_streaming(),
         # Backend-measured offload tiers the picker unions with the catalog's. Additive key.
-        "diffusers_offload_tiers": _diffusers_offload_tiers(),
+        "diffusers_offload_tiers": _diffusers_offload_tiers(gpu_info),
         # Torch-free env read, safe on this polled route.
         "nvfp4_diffusion": _nvfp4_diffusion_enabled(),
         # Prequantized FP8 / NVFP4 LLM checkpoints this host runs natively. Additive key.
