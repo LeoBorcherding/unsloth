@@ -4,7 +4,7 @@
 "use client";
 
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
-import { useToolArgsStatus } from "@assistant-ui/react";
+import { useAuiState, useToolArgsStatus } from "@assistant-ui/react";
 import { TerminalIcon } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { memo, useMemo } from "react";
@@ -18,10 +18,17 @@ import { CopyBtn, ToolCodeCell } from "./tool-code-cell";
 import { ToolLiveOutput } from "./tool-live-output";
 import { ToolResultOutput } from "./tool-result-output";
 import { SandboxFiles } from "./sandbox-files-view";
-import { isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { folderSession, isSandboxToolResult, type SandboxFile } from "./sandbox-files";
+import { MAX_PICTURES_BELOW_CARD } from "./tool-pictures";
+import { PicturesBelowCard, ToolPictures } from "./tool-ui-python";
+import { BackgroundTaskPanel } from "./background-task-panel";
 
 import {
+  BACKGROUND_TAIL_LINES,
+  backgroundLookupSummary,
+  backgroundTaskLabel,
   preferSanitizedFullToolOutput,
+  useBackgroundTask,
   toolResultText,
   useToolAwaitingApproval,
   useToolOutput,
@@ -40,10 +47,16 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   const isWritingCommand = isRunning && propStatus.command === "streaming";
   // Same test the adapter applies; a foreign result with only text would otherwise render alone.
   const structured = isSandboxToolResult(result)
-    ? (result as unknown as { text: string; sessionId?: string; files?: SandboxFile[] })
+    ? (result as unknown as {
+        text: string;
+        sessionId: string;
+        images: string[];
+        files?: SandboxFile[];
+      })
     : null;
   const files = structured?.files ?? [];
-  const sessionId = structured?.sessionId ?? "";
+  const images = structured?.images ?? [];
+  const sessionId = structured ? folderSession(structured) : "";
   const output =
     structured !== null
       ? toolResultText(structured.text)
@@ -61,10 +74,14 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
   // The gate opens only once the call parsed, so pending approval means the command is written.
   const awaitingApproval = useToolAwaitingApproval(toolCallId);
   const isWriting = isWritingCommand && !awaitingApproval;
+  const taskLabel = isRunning ? null : backgroundTaskLabel(output);
+  const threadId = useAuiState(({ threadListItem }) => threadListItem.remoteId);
+  const background = useBackgroundTask(threadId, taskLabel, BACKGROUND_TAIL_LINES);
 
   return (
     // awaitingApproval overrides the preference: the trigger shows only 60 characters.
     <ToolFallbackRoot
+      data-chat-tool-call={toolCallId}
       defaultOpen={isRunning}
       awaitingApproval={awaitingApproval}
     >
@@ -72,6 +89,7 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
         toolName={command ? `$ ${command.slice(0, 60)}` : "Terminal"}
         status={status}
         icon={TerminalIcon}
+        suffix={taskLabel ? backgroundLookupSummary(background.lookup) : undefined}
       />
       <ToolFallbackContent>
         {command && (
@@ -98,6 +116,12 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
               </div>
               <ToolLiveOutput toolCallId={toolCallId} />
             </>
+          ) : taskLabel ? (
+            <BackgroundTaskPanel
+              lookup={background.lookup}
+              refresh={background.refresh}
+              resultText={output}
+            />
           ) : displayOutput ? (
             <div>
               <div className="flex items-center justify-between">
@@ -107,8 +131,17 @@ const TerminalToolUIImpl: ToolCallMessagePartComponent = ({
               <ToolResultOutput text={displayOutput} />
             </div>
           ) : null}
+          {images.length > MAX_PICTURES_BELOW_CARD && (
+            <ToolPictures sessionId={sessionId} images={images} />
+          )}
         </div>
       </ToolFallbackContent>
+      <PicturesBelowCard
+        toolCallId={toolCallId}
+        sessionId={sessionId}
+        images={images}
+        files={files}
+      />
       {/* Files stay outside even when the card is collapsed (#10425) */}
       <SandboxFiles className="ml-5" sessionId={sessionId} files={files} />
     </ToolFallbackRoot>

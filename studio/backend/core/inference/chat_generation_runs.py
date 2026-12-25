@@ -13,6 +13,7 @@ import math
 import os
 import threading
 import time
+from functools import partial
 from typing import Any, AsyncIterator, Iterator
 
 from starlette.exceptions import HTTPException
@@ -25,7 +26,7 @@ from utils.account_context import current_account_id, run_as
 from utils.first_token_timeout import FirstTokenWait, track_first_token_wait
 from loggers import get_logger
 from models.inference import ChatCompletionRequest
-from state import active_generations
+from state import active_generations, run_subscribers
 from storage import chat_generation_runs_db as db
 
 logger = get_logger(__name__)
@@ -45,6 +46,7 @@ _MAX_ADMISSION_INTERVAL_SECONDS = 24.0 * 60.0 * 60.0
 _LEASE_TIMEOUT_SECONDS = 1200.0
 _LEASE_SWEEP_INTERVAL_SECONDS = 60.0
 _LEASE_ERROR = "Generation stopped making progress"
+_PRUNE_BUDGET_SECONDS = 10.0
 
 
 def _background_request(
@@ -55,10 +57,12 @@ def _background_request(
     *,
     via_api_key: bool | None = None,
     external: bool = False,
+    use_chat_model: bool = False,
 ) -> Request:
     state: dict[str, Any] = {
         "generation_cancel_event": cancel_event,
         "api_monitor_via_api_key": via_api_key,
+        "use_chat_model": use_chat_model and not external and not via_api_key,
     }
     if external:
         # Admission refused keyless creators of connection runs; this request carries no credential to re-check.
@@ -262,6 +266,12 @@ class ChatGenerationLeaseSweeper:
             except Exception as exc:
                 # A failed sweep (locked DB, torn-down home in tests) must not retire the watchdog for process life
                 logger.warning("chat_generation_lease_sweep_failed", error = repr(exc))
+            try:
+                await self.prune_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning("chat_generation_prune_failed", error = repr(exc))
 
     async def sweep_once(self) -> list[str]:
         if not self.enabled:
@@ -311,6 +321,21 @@ class ChatGenerationLeaseSweeper:
                 name = f"chat-generation-lease-force-cancel:{run_id}",
             )
         return [run_id for _account, run_id in settled]
+
+    async def prune_once(self) -> None:
+        deadline = time.monotonic() + _PRUNE_BUDGET_SECONDS
+
+        def should_stop() -> bool:
+            return self._stop_event.is_set() or time.monotonic() >= deadline
+
+        for account in sweepable_job_accounts():
+            await _sweep_in_daemon_thread(
+                run_as,
+                account,
+                db.prune_saved_runs,
+                partial(run_subscribers.is_attended, account_id = account.account_id),
+                should_stop,
+            )
 
     async def _force_cancel_after_grace(
         self,
@@ -427,26 +452,35 @@ def _renew_interval_seconds() -> float:
     return min(30.0, max(0.25, lease / 4.0))
 
 
-def _embedded_media_slots(request_payload: dict[str, Any]) -> Iterator[tuple[dict[str, Any], str]]:
+def _embedded_media_slots(
+    request_payload: dict[str, Any],
+) -> Iterator[tuple[dict[str, Any], str, bool]]:
+    """Yields (slot, key, inline); for video, inline means anything but an http(s) URL."""
     for message in request_payload.get("messages", []):
         content = message.get("content")
         if not isinstance(content, list):
             continue
         for part in content:
-            if part.get("type") == "image_url" and isinstance(part.get("image_url"), dict):
-                url = part["image_url"]
-                if isinstance(url.get("url"), str):
-                    yield url, "url"
+            kind = part.get("type")
+            if kind in ("image_url", "video_url") and isinstance(part.get(kind), dict):
+                url = part[kind].get("url")
+                if isinstance(url, str):
+                    inline = (
+                        not url[:8].lower().startswith(("http://", "https://"))
+                        if kind == "video_url"
+                        else url.startswith("data:")
+                    )
+                    yield part[kind], "url", inline
             elif part.get("type") == "input_audio" and part.get("studio_replay") is True:
-                yield part["input_audio"], "data"
+                yield part["input_audio"], "data", True
 
 
 def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
     media: dict[str, str] = {}
-    for slot, key in _embedded_media_slots(request_payload):
-        value = slot[key]
-        if key == "url" and not value.startswith("data:"):
+    for slot, key, inline in _embedded_media_slots(request_payload):
+        if not inline:
             continue
+        value = slot[key]
         digest = hashlib.sha256(value.encode("utf-8")).hexdigest()
         media[digest] = value
         slot[key] = digest
@@ -454,7 +488,7 @@ def detach_embedded_media(request_payload: dict[str, Any]) -> dict[str, str]:
 
 
 def _attach_embedded_media(request_payload: dict[str, Any], media: dict[str, str]) -> None:
-    for slot, key in _embedded_media_slots(request_payload):
+    for slot, key, _inline in _embedded_media_slots(request_payload):
         slot[key] = media.get(slot[key], slot[key])
 
 
@@ -753,8 +787,11 @@ class ChatGenerationSupervisor:
                 from routes.inference import produce_openai_chat_completions
 
                 request_payload = dict(run["requestPayload"])
+                # Recovery-only settings must never enter a model request.
+                request_payload.pop("research_handoff", None)
                 timezone_headers = request_payload.pop(db.TIMEZONE_HEADERS_FIELD, None)
                 via_api_key = request_payload.pop(db.API_MONITOR_ORIGIN_FIELD, None)
+                use_chat_model = request_payload.pop(db.CHAT_MODEL_FIELD, False)
                 _attach_embedded_media(request_payload, self._detached_media.pop(run_id, {}))
                 payload = ChatCompletionRequest.model_validate(request_payload)
                 background = _background_request(
@@ -764,6 +801,7 @@ class ChatGenerationSupervisor:
                     timezone_headers,
                     via_api_key = via_api_key,
                     external = bool(payload.provider_id),
+                    use_chat_model = use_chat_model,
                 )
                 background_scope = background.scope
                 # Prep runs before the first-token budget; one later touch cannot cover prep longer than the lease

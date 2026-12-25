@@ -65,8 +65,18 @@ def test_lora_split_refuses_a_hooked_wrapper():
     assert gemm.lora_split(root.a) is None
 
 
+@pytest.mark.parametrize("epilogue", [False, True])
 @pytest.mark.parametrize("adapters", [("one",), ("one", "two")])
-def test_lora_output_is_the_wrapper_forward_bit_for_bit(adapters):
+def test_lora_output_is_the_wrapper_forward_bit_for_bit(monkeypatch, adapters, epilogue):
+    from core.inference import diffusion_lora_addmm as addmm
+    from peft.tuners.lora.layer import Linear
+
+    # an earlier test may have left Studio's epilogue installed: start from PEFT's own forward, undone afterwards
+    monkeypatch.setattr(
+        Linear, "forward", getattr(Linear.forward, "_unsloth_original", Linear.forward)
+    )
+    if epilogue:
+        assert addmm.install()
     root = _wrapped(adapters = adapters)
     x = torch.randn(3, 5, 16)
     for m in (root.a, root.b):
@@ -74,8 +84,9 @@ def test_lora_output_is_the_wrapper_forward_bit_for_bit(adapters):
         assert names == adapters
         with torch.no_grad():
             want = m(x)
+            before = addmm.CALLS[0]
             got = gemm.lora_output(m, names, x, base(x))
-        assert torch.equal(want, got)
+        assert torch.equal(want, got) and addmm.CALLS[0] - before == epilogue
 
 
 def _stub_shared(monkeypatch, root):

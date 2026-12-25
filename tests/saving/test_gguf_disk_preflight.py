@@ -737,13 +737,18 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        main_source = inspect.getsource(Q.main)
-        assert "compressed_ignore_patterns(config)" in main_source
-        assert "re:.*mtp.*" not in main_source, "main() must not rebuild the list"
+        export_source = inspect.getsource(Q._export)
+        assert "compressed_ignore_patterns(config)" in export_source
+        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:
     """Torchao staging and the redirect target share /tmp; one too small for both is refused."""
+
+    @pytest.fixture(autouse = True)
+    def kaggle(self, monkeypatch):
+        """Only there the temporary merge is made in the temp folder."""
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
 
     @pytest.fixture
     def redirected(self, monkeypatch, tmp_path):
@@ -933,6 +938,8 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         staging.mkdir()
         # `tempfile.gettempdir()` caches its answer, so setting the env var alone is not enough.
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
+        # Elsewhere the merge is made beside the output.
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         free = {"staging": 0, "other": 1000 * GB}
         monkeypatch.setattr(S, "model_16bit_bytes", lambda model: self._STAGING)
         monkeypatch.setattr(S, "kaggle_tmp_redirect", lambda *a, **k: (a[0], None))
@@ -998,7 +1005,7 @@ class TestASeparateStagingFilesystemIsStillMeasured:
         import inspect
 
         source = inspect.getsource(S._unsloth_save_torchao)
-        assert 'tempfile.mkdtemp(prefix = "unsloth-torchao-")' in source
+        assert 'tempfile.mkdtemp(prefix = ".unsloth-torchao-", dir = parent)' in source
         assert "save_pretrained_merged" in source or "merge" in source.lower()
 
 
@@ -1027,6 +1034,7 @@ class TestTheStagingWarningSurvivesAFreshDestination:
         staging = tmp_path / "tmp"
         staging.mkdir()
         monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr(S, "IS_KAGGLE_ENVIRONMENT", True)
         monkeypatch.setattr(tempfile, "tempdir", str(staging))
         monkeypatch.setenv("TMPDIR", str(staging))
 
@@ -1146,6 +1154,19 @@ class TestSixteenBitCheckpointDetection:
 
     def test_no_config_at_all_is_counted(self):
         assert S._gguf_writes_16bit_checkpoint(_FakeModel()) is True
+
+    def test_a_packed_gguf_model_from_a_local_folder_writes_its_dense_base(self, tmp_path):
+        import torch
+        from unsloth.kernels import gguf_reference as ref
+        from unsloth.models import gguf_packed as gp
+
+        q8_0 = ref.GGML_TYPE_IDS["Q8_0"]
+        model = torch.nn.Module()
+        model.q_proj = gp.UnslothGGUFLinear.from_packed(
+            torch.zeros(32, ref.row_bytes(q8_0, 32), dtype = torch.uint8), q8_0, 32, 32
+        )
+        model.config = type("cfg", (), {"_name_or_path": str(tmp_path)})()
+        assert S._gguf_writes_16bit_checkpoint(model) is True
 
 
 class TestFallbackCheckpointDtype:
@@ -1382,7 +1403,7 @@ class TestASuppliedDictIsWhatASixteenBitSaveWrites:
     @staticmethod
     def _dict(numel = 4096):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_floats_are_charged_at_two_bytes_whatever_they_arrived_as(self):
         """The writer casts every floating entry to bf16/fp16 before saving."""
@@ -2702,7 +2723,7 @@ class TestTheGenericFallbackCopiesWhatItHolds:
     @staticmethod
     def _fp32_dict(numel = 4 * 1024**3 // 4):
         import torch
-        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32)}
+        return {"model.embed_tokens.weight": torch.zeros(numel, dtype = torch.float32, device = "meta")}
 
     def test_the_dispositions_split_on_the_layout(self):
         import torch
@@ -2801,7 +2822,9 @@ class TestASpecialExportStagesFromTheSuppliedDict:
     def _dict(gigabytes = 8):
         import torch
         return {
-            "model.embed_tokens.weight": torch.zeros(gigabytes * 1024**3 // 2, dtype = torch.float16)
+            "model.embed_tokens.weight": torch.zeros(
+                gigabytes * 1024**3 // 2, dtype = torch.float16, device = "meta"
+            )
         }
 
     def test_a_compressed_export_measures_the_dict(self, sized):
@@ -2964,8 +2987,17 @@ class TestTheGgufPreflightIsToldTheModelDtype:
         import torch
         assert S._gguf_source_dtype(self._Model(self._Config(torch.float16))) == "f16"
 
-    def test_hardware_without_bf16_falls_back_like_the_exporter(self, monkeypatch):
+    def test_hardware_without_bf16_keeps_bf16_like_the_exporter(self, monkeypatch):
         import torch
+
+        monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
+        monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
+        assert S._gguf_source_dtype(self._Model(self._Config(torch.bfloat16))) == "bf16"
+
+    def test_hardware_without_bf16_falls_back_like_the_exporter_when_asked(self, monkeypatch):
+        import torch
+
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         assert S._gguf_source_dtype(self._Model(self._Config(torch.bfloat16))) == "f16"
 
@@ -3160,8 +3192,17 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         )
 
     @pytest.mark.parametrize("first_conversion", ["bf16", None])
-    def test_hardware_without_bf16_is_priced_at_f16(self, sized, monkeypatch, first_conversion):
-        """None goes through `_choose_first_conversion`, which returns "bf16" too."""
+    def test_hardware_without_bf16_is_priced_at_bf16(self, sized, monkeypatch, first_conversion):
+        monkeypatch.delenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", raising = False)
+        monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
+        self._run(first_conversion)
+        assert sized == ["bf16"]
+
+    @pytest.mark.parametrize("first_conversion", ["bf16", None])
+    def test_hardware_without_bf16_is_priced_at_f16_under_the_fallback(
+        self, sized, monkeypatch, first_conversion
+    ):
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", lambda: False)
         self._run(first_conversion)
         assert sized == ["f16"]
@@ -3176,6 +3217,7 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         def boom():
             raise RuntimeError("no CUDA here")
 
+        monkeypatch.setenv("UNSLOTH_GGUF_BF16_HARDWARE_FALLBACK", "1")
         monkeypatch.setattr(S.torch.cuda, "is_bf16_supported", boom)
         self._run("bf16")
         assert sized == ["f16"]
@@ -3193,7 +3235,7 @@ class TestAnUnsupportedBF16IsNormalizedBeforeEstimating:
         import inspect
 
         source = inspect.getsource(S.save_to_gguf)
-        assert 'first_conversion == "bf16" and not torch.cuda.is_bf16_supported()' in source
+        assert 'first_conversion == "bf16" and _gguf_drops_bf16()' in source
         assert 'first_conversion = "f16"' in source
 
 

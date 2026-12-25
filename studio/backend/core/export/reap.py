@@ -8,6 +8,8 @@ from __future__ import annotations
 import functools
 import json
 import os
+import platform
+import time
 import weakref
 from pathlib import Path
 from typing import Any, List, Optional, Tuple
@@ -19,6 +21,8 @@ logger = get_logger(__name__)
 # Core's top-k keys plus the raw config.json aliases transformers maps through attribute_map.
 _NUM_EXPERTS_KEYS = ("num_experts", "num_local_experts", "n_routed_experts", "moe_num_experts")
 _TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts", "moe_topk", "moe_k")
+# The keys Core itself reads; any other _TOP_K_KEYS name reaches Core only through attribute_map.
+_CORE_TOP_K_KEYS = ("num_experts_per_tok", "top_k", "moe_top_k", "top_k_experts")
 # Layers passing state on (prev_* args) are refused: Core calibrates one layer at a time.
 _STATEFUL_MODEL_TYPES = frozenset({"glm_moe_dsa", "glm5_next", "glm5_next_text", "hy_v4", "zaya"})
 # Hash-routed MoE (tid2eid): Core refuses it since dropped experts cannot be remapped.
@@ -46,6 +50,39 @@ def _first_int(
             and all(isinstance(v, int) for v in value)
         ):
             return max(value)
+    return None
+
+
+@functools.lru_cache(maxsize = None)
+def _core_reads_alias(model_type: str, raw: str) -> bool:
+    """Whether Core's getattr finds this raw top-k name: the installed config class must map a Core key onto
+    it (HunYuan's moe_topk only from transformers 5.0). A model_type this transformers lacks loads under a
+    newer sidecar or remote code, so the alias is kept as before."""
+    if not model_type:
+        return False
+    try:
+        from transformers.models.auto.configuration_auto import CONFIG_MAPPING
+    except Exception:
+        return False
+    try:
+        config_class = CONFIG_MAPPING[model_type]
+    except Exception:
+        return True
+    attribute_map = getattr(config_class, "attribute_map", None) or {}
+    return any(attribute_map.get(key) == raw for key in _CORE_TOP_K_KEYS)
+
+
+def _top_k_core_reads(holders) -> Optional[int]:
+    """Top-k as Core's _first_attr finds it: a raw alias counts only where transformers maps it."""
+    for holder in holders:
+        for key in _TOP_K_KEYS:
+            value = _first_int(holder, (key,), per_layer = True)
+            if value is None:
+                continue
+            if key in _CORE_TOP_K_KEYS or _core_reads_alias(
+                str(holder.get("model_type") or ""), key
+            ):
+                return value
     return None
 
 
@@ -208,7 +245,8 @@ def moe_info_from_config(
     ):
         return None
     experts = first(_NUM_EXPERTS_KEYS)
-    top_k = first(_TOP_K_KEYS, per_layer = True)
+    # Core refuses up front when it cannot read the top-k, so the probe must not offer REAP then.
+    top_k = _top_k_core_reads(holders)
     if not (experts and top_k and experts > top_k):
         return None
     info = {"num_experts": experts, "top_k": top_k}
@@ -385,9 +423,7 @@ def apply_reap(
             backend.is_peft = False
             # Kept until the next load: the base export must still refuse this LoRA checkpoint.
             backend._reap_merged_peft = True
-        sweep_reap_staging()
         staging = _staging_dir(staging_parent)
-        _register_staging(staging.name)
         backend._reap_staging = staging
         sparsity, samples, dataset = key
         # save_directory repoints every later save / merge / GGUF at the pruned copy, named after the model.
@@ -527,7 +563,7 @@ def _write_registry(entries: list) -> None:
     try:
         path = _registry()
         path.parent.mkdir(parents = True, exist_ok = True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_suffix(f".{os.getpid()}.tmp")
         tmp.write_text(json.dumps(entries), encoding = "utf-8")
         tmp.replace(path)
     except Exception as exc:
@@ -535,20 +571,31 @@ def _write_registry(entries: list) -> None:
 
 
 def _register_staging(path: str) -> None:
-    import os
-
+    """Own any export's temporary folder, not only REAP's: a killed worker leaves it to the sweep."""
+    sweep_reap_staging()
     pid = os.getpid()
     try:
         (Path(path) / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
     except OSError as exc:
-        logger.debug("Could not mark the REAP staging copy: %s", exc)
-    _write_registry(_read_registry() + [{"path": str(path), "pid": pid}])
+        logger.debug("Could not mark the export staging folder: %s", exc)
+    entry = {"path": str(path), "pid": pid, "host": platform.node()}
+    _write_registry(_read_registry() + [entry])
+
+
+def _unregister_staging(path: str) -> None:
+    """For a folder kept on purpose: the sweep after its worker exits must not remove it."""
+    try:
+        (Path(path) / _OWNER_FILE).unlink(missing_ok = True)
+    except OSError as exc:
+        logger.debug("Could not unmark the export staging folder: %s", exc)
+    _write_registry([e for e in _read_registry() if e["path"] != str(path)])
 
 
 def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     """Remove staging copies whose worker is gone: a cancel kills the worker, so neither
     ``cleanup_memory`` nor the TemporaryDirectory finalizer runs. ``dead_pid`` is a worker the
-    caller just killed; otherwise an owner counts as gone when its process no longer exists.
+    caller just killed; otherwise an owner counts as gone when its process no longer exists. A pid
+    from another machine or container sharing this home says nothing here, so that entry stays.
     Only folders carrying their owner marker are touched. Never raises."""
     import shutil
 
@@ -560,21 +607,36 @@ def sweep_reap_staging(dead_pid: Optional[int] = None) -> None:
     entries = _read_registry()
     if not entries:
         return
-    keep = []
+    host, done = platform.node(), []
     for entry in entries:
         path, pid = Path(entry["path"]), entry["pid"]
-        if not path.exists():
+        if entry.get("host", host) != host:
+            continue
+        # os.path: Path.exists can raise on an unreachable network drive and fail the export.
+        if not os.path.exists(path):
+            if os.path.exists(path.parent):
+                done.append(entry)
             continue
         gone = pid == dead_pid or (dead_pid is None and alive is not None and not alive(pid))
         try:
             owned = (path / _OWNER_FILE).read_text(encoding = "utf-8").strip() == str(pid)
-        except OSError:
+        except (OSError, ValueError):
             owned = False
         if gone and owned:
-            shutil.rmtree(path, ignore_errors = True)
-            if not path.exists():
-                logger.info("Removed a REAP staging copy left by a stopped export: %s", path)
-                continue
-        keep.append(entry)
-    if keep != entries:
-        _write_registry(keep)
+            # Windows can hold a just killed worker's files open for a moment.
+            for _ in range(10 if pid == dead_pid else 1):
+                shutil.rmtree(path, ignore_errors = True)
+                if not os.path.exists(path):
+                    break
+                # A partial delete can take the marker first; without it no later sweep may finish.
+                try:
+                    (path / _OWNER_FILE).write_text(str(pid), encoding = "utf-8")
+                except OSError:
+                    pass
+                time.sleep(0.2)
+            if not os.path.exists(path):
+                logger.info("Removed a temporary folder left by a stopped export: %s", path)
+                done.append(entry)
+    if done:
+        # Read again: another Studio's worker may have registered a folder during a long delete.
+        _write_registry([e for e in _read_registry() if e not in done])

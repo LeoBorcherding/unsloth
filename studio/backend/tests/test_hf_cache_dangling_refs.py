@@ -240,6 +240,26 @@ def test_a_non_repo_directory_is_ignored(tmp_path, monkeypatch):
     assert _scanned_repo_ids(tmp_path, monkeypatch) == ["Org/Model"]
 
 
+def test_an_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
+    repo_dir = _build_repo(tmp_path)
+    (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07" + b"\xb0\xff junk")
+
+    repo = _only_repo(tmp_path, monkeypatch)
+
+    assert repo.repo_id == "Org/Model"
+    assert _ref_names(repo_dir) == ["._main", "main"]
+
+
+def test_a_decodable_appledouble_refs_companion_does_not_hide_the_repo(tmp_path, monkeypatch):
+    """A FinderInfo-only ``._main`` decodes, so upstream drops the repo as a dangling ref."""
+    repo_dir = _build_repo(tmp_path, ref = SNAPSHOT)
+    (repo_dir / "refs" / "._main").write_bytes(b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X")
+
+    repo = _only_repo(tmp_path, monkeypatch)
+
+    assert repo.repo_id == "Org/Model"
+
+
 def test_a_scan_object_without_warnings_still_reaches_the_caller(tmp_path, monkeypatch):
     """The gate must read .warnings defensively: an AttributeError here lands in the per-root
     ``except Exception`` and silently blanks the whole cache."""
@@ -1457,15 +1477,9 @@ _MTIME_READERS = {
     "hub/utils/gguf.py": frozenset(),
     "hub/services/models/cache_inventory.py": frozenset({"_blob_mtime"}),
     "hub/utils/inventory_scan.py": frozenset({"_recover_repo_dropped_by_scan"}),
-    # Listed so the snapshot selectors cannot reintroduce their own mtime reads.
-    "routes/models.py": frozenset(
-        {
-            "_blob_mtime",
-            "_scan_hf_cache",
-            "_scan_lmstudio_dir",
-            "_scan_models_dir",
-        }
-    ),
+    # Listed so the snapshot selectors cannot reintroduce their own mtime reads. _adapter_gguf_beside picks
+    # among adapter GGUFs in a local export folder, not HF snapshots, and breaks mtime ties by file name.
+    "routes/models.py": frozenset({"_blob_mtime", "_adapter_gguf_beside"}),
     "hub/services/models/ollama.py": frozenset({"_ollama_model_info_from_manifest"}),
 }
 
@@ -4550,3 +4564,15 @@ def test_oserror_in_one_repo_does_not_hide_healthy_models(tmp_path, monkeypatch,
     assert all(
         f.file_path != bad_file for r in repos.values() for rev in r.revisions for f in rev.files
     )
+
+
+def test_a_leftover_ref_temp_file_is_not_a_branch(tmp_path, monkeypatch):
+    from hub.services.snapshot_progress import _referenced_commits
+
+    repo_dir = _build_repo(tmp_path, ref = SNAPSHOT, extra_refs = {"main.aa2a87de.tmp": UPSTREAM_HEAD})
+    # Upstream drops the whole repo over the commit it cannot find; the model must stay listed.
+    assert _scanned_repo_ids(tmp_path, monkeypatch) == ["Org/Model"]
+    assert not inventory_scan._repo_has_a_dangling_ref(repo_dir)
+    assert inventory_scan._read_refs_by_commit(repo_dir / "refs") == {SNAPSHOT: {"main"}}
+    assert _referenced_commits(repo_dir) == {SNAPSHOT}
+    assert "main.aa2a87de.tmp" in _ref_names(repo_dir)

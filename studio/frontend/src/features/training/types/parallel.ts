@@ -37,6 +37,8 @@ export interface ParallelCapabilities {
   multiProcessReason: string | null;
   gpus: ParallelGpu[];
   modes: ParallelModeAvailability[];
+  /** The layout axes this install can train with Offload layers; DDP alone when the backend does not say. */
+  offloadAxes: string[];
 }
 
 export interface ParallelPlanError {
@@ -74,10 +76,12 @@ export interface ParallelOverride {
   gpuIds: number[] | null;
   /** Only sent with "custom", e.g. "dp=2,tp=2". */
   spec: string;
+  rowShardedEmbedding?: boolean;
 }
 
 export interface ParallelRequestFields {
   parallel_mode?: ParallelModeChoice;
   parallel_spec?: string;
   gpu_ids?: number[];
+  fsdp2_row_sharded_embedding?: boolean;
 }

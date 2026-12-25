@@ -37,6 +37,7 @@ import { Button } from "@/components/ui/button";
 import { InfoHint } from "@/components/ui/info-hint";
 import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import {
@@ -1567,8 +1568,7 @@ export function DiffusionTrainPanel({
   ) => (
     <div className={fieldClass}>
       <FieldLabel hint={extra?.hint}>{label}</FieldLabel>
-      <Input
-        type="number"
+      <NumberInput
         min={extra?.min ?? 1}
         step={extra?.step}
         value={value}
@@ -1605,8 +1605,7 @@ export function DiffusionTrainPanel({
         {durationUnit === "epochs" ? "Epochs" : "Steps"}
       </FieldLabel>
       <div className="flex gap-1.5">
-        <Input
-          type="number"
+        <NumberInput
           min={1}
           value={durationUnit === "epochs" ? epochs : steps}
           onChange={(e) => {
@@ -1696,7 +1695,7 @@ export function DiffusionTrainPanel({
           numberField("Keep checkpoints", saveTotalLimit, setSaveTotalLimit, 2, {
             min: 0,
             markDirty: keepFamilyDefaults,
-            hint: "How many of those checkpoints stay on disk; older ones are deleted as new ones are saved. Raise it to compare earlier steps. 0 keeps every one.",
+            hint: "How many checkpoints to keep while training; older ones are deleted as new ones are saved. 0 keeps every checkpoint and moves them into a completed-checkpoints folder in the output directory when training finishes.",
           })}
       </div>
 

@@ -9,6 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
+from dsv41_native import native_experts_forward  # noqa: E402
 from real_accelerator import has_real_cuda  # noqa: E402
 from unsloth.models.deepseek_v41 import register_deepseek_v41, transformers_has_deepseek_v41  # noqa: E402
 from unsloth.models.deepseek_v41 import modeling as dsv41  # noqa: E402
@@ -1032,6 +1033,29 @@ def _alone(model, ids, width):
         return model(input_ids = row, attention_mask = mask).logits[0, : len(ids)]
 
 
+def test_engram_tables_name_the_rows_of_a_later_batch(monkeypatch):
+    model, lengths = _tiny_model(), [3, 9, 1, 7]
+    ids = torch.randint(3, 500, (1, 20), generator = torch.Generator().manual_seed(0))
+    seen, forward = [], type(model.model.ngram_hash).forward
+    monkeypatch.setattr(
+        type(model.model.ngram_hash),
+        "forward",
+        lambda self, *a, **k: seen.append(forward(self, *a, **k)) or seen[-1],
+    )
+    with torch.no_grad():
+        model(input_ids = ids)
+    whole = seen[0]
+    with torch.no_grad():
+        model(input_ids = ids, position_ids = torch.cat([torch.arange(n) for n in lengths])[None])
+    relaid = torch.cat(seen[1:]) if len({h.shape for h in seen[1:]}) == 1 else None
+    for i, table in enumerate(model.model.engram_tables.values()):
+        assert torch.equal(table._unsloth_ids_of_tokens(ids), whole[:, :, i])
+        packed = table._unsloth_ids_of_tokens(ids, lengths)
+        assert packed.shape == whole[:, :, i].shape and not torch.equal(packed, whole[:, :, i])
+        if relaid is not None:
+            assert torch.isin(packed, relaid[:, :, i]).all()
+
+
 def test_packed_sequences_match_each_sequence_run_alone():
     """Padding-free packed sequences give the same logits as each sequence run alone."""
     model = _tiny_model().eval()
@@ -1058,6 +1082,13 @@ def test_packed_documents_at_every_boundary_match_unpacked_runs_and_never_leak()
     """Padding-free packing at the window / compressor / indexer boundaries matches per-document runs.
     16 indexer heads: with 2, relu often zeroes a whole score and top-k ties break by tensor width."""
     model = _tiny_model(index_n_heads = 16)
+    # The engram gate sigmoid(sign(dot) sqrt|dot|) amplifies fp32 rounding near dot = 0 (up to 500x at the
+    # default 1e-6 clamp), so the packed and per-document sums of the same terms differ past rtol 1e-4 for
+    # some weights (another seed, or the Parameter table drawing other init values). Clamp it as the
+    # parallel parity tests do, so the tolerance measures packing only.
+    for layer in model.model.layers:
+        if layer.engram is not None:
+            layer.engram.clamp_value = 1e-2
     text = model.config.text_config
     lengths = [1, text.sliding_window, text.sliding_window + 1, 2, 17, 5]
     assert 17 > text.index_topk * 2  # past the indexer budget at ratio 1 and 2
@@ -1577,7 +1608,9 @@ def test_plain_and_right_padded_batches_take_no_relayout(monkeypatch):
     assert calls == []
 
 
-def test_experts_fallback_matches_a_per_token_fp64_oracle():
+def test_experts_fallback_matches_a_per_token_fp64_oracle(monkeypatch):
+    # The subject is Unsloth's sorted loop; zoo's MoE backend may have replaced forward earlier in this process.
+    monkeypatch.setattr(dsv41._DeepseekV41Experts, "forward", native_experts_forward(dsv41))
     config = _tiny_config(swiglu_limit = 0.5).text_config  # small limit: the clamps really fire
     torch.manual_seed(0)
     experts = dsv41._DeepseekV41Experts(config, 4)
@@ -1888,7 +1921,7 @@ def test_router_sqrtsoftplus_backward_stays_finite_when_softplus_underflows():
     assert float(raw[0, 0].detach()) == 0.0
     (g,) = torch.autograd.grad(raw.sqrt().sum(), x)
     assert not torch.isfinite(g).all()  # the trap is real for a plain sqrt
-    weights, _ = router(x)
+    _, weights, _ = router(x)
     weights.sum().backward()
     assert torch.isfinite(x.grad).all() and torch.isfinite(router.weight.grad).all()
 
@@ -1930,7 +1963,7 @@ def test_eps_1e20_is_added_in_fp32_so_half_precision_zero_rows_stay_finite():
     pre, post, comb = hc(torch.zeros(1, 3, config.hc_mult, config.hidden_size, dtype = torch.float16))
     assert all(torch.isfinite(t).all() for t in (pre, post, comb))
     router = dsv41.DeepseekV41TopKRouter(config, 4, 2).half()
-    weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
+    _, weights, _ = router(torch.zeros(3, config.hidden_size, dtype = torch.float16))
     assert torch.isfinite(weights).all()
 
 
@@ -2205,7 +2238,10 @@ def test_building_the_model_installs_grouped_lora_for_plain_peft(monkeypatch, in
 
     create = LoraModel.__dict__["_create_new_module"]
     func = getattr(create, "__func__", create)
-    while getattr(func, "_unsloth_dsv41_grouped", False):
+    # gguf_packed_head wraps it at first import, so it can sit above or below the grouped wrapper.
+    while getattr(func, "_unsloth_dsv41_grouped", False) or getattr(
+        func, "_unsloth_packed_head", False
+    ):
         func = func.__wrapped__  # back to PEFT's own dispatcher
     monkeypatch.setattr(LoraModel, "_create_new_module", staticmethod(func))
     monkeypatch.setattr(dsv41, "_GROUPED_LORA_READY", [False])

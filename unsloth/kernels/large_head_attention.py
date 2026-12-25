@@ -8,6 +8,7 @@
 # non-decreasing down the rows (causal, packed, right padding, sliding window).
 # UNSLOTH_HD512_ATTENTION=0 leaves SDPA untouched; ROCm (gfx906 only) needs UNSLOTH_HD512_ATTENTION=1.
 
+import inspect
 import os
 import sys
 
@@ -104,7 +105,30 @@ def _bwd_configs():
     return configs
 
 
-@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"])
+def _autotune_cache_kwargs():
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0":
+        return {}
+    try:
+        if "cache_results" in inspect.signature(triton.autotune).parameters:
+            return {"cache_results": True}
+    except (TypeError, ValueError):
+        pass
+    return {}
+
+
+_AUTOTUNE_CACHE_KWARGS = _autotune_cache_kwargs()
+
+
+def _autotune_cache_switch(tuner):
+    # Triton >= 3.4 ORs cache_results with its global switch (TRITON_CACHE_AUTOTUNING, which vLLM
+    # sets); UNSLOTH_LH_AUTOTUNE_CACHE=0 must still keep these kernels off the disk cache.
+    if os.environ.get("UNSLOTH_LH_AUTOTUNE_CACHE", "1") == "0" and hasattr(tuner, "cache_results"):
+        tuner.cache_results = False
+    return tuner
+
+
+@_autotune_cache_switch
+@triton.autotune(configs = _fwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_fwd(
     Q,
@@ -223,7 +247,8 @@ def _lh_bwd_pre(
     tl.store(DELTA + off_bh.to(tl.int64) * S + offs_m, delta, mask = row_ok)
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@_autotune_cache_switch
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dq(
     Q,
@@ -305,7 +330,8 @@ def _lh_bwd_dq(
     )
 
 
-@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"])
+@_autotune_cache_switch
+@triton.autotune(configs = _bwd_configs(), key = ["HEAD_DIM", "G"], **_AUTOTUNE_CACHE_KWARGS)
 @triton.jit(do_not_specialize = ["S"])
 def _lh_bwd_dkdv(
     Q,
@@ -718,6 +744,10 @@ _TILES = {
         "sm80": {"fwd": (64, 32, 4, 2), "dq": (64, 64, 4, 2), "dkdv": (64, 64, 8, 1)},
         "sm12x": {"fwd": (32, 32, 4, 3), "dq": (32, 32, 4, 3), "dkdv": (16, 64, 8, 3)},
     },
+    # Radeon 8060S at Qwen3 / Llama shapes, 800 and 2048 tokens (rocm_attention.py). dense: the backward reads
+    # copies with each head's rows side by side, not the model's [B, S, H, D] views.
+    128: {"rdna": {"dense": True, "fwd": (64, 64, 4, 1), "dq": (32, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
+    64: {"rdna": {"dense": True, "fwd": (64, 32, 4, 2), "dq": (64, 32, 4, 1), "dkdv": (64, 32, 4, 1)}},
 }  # fmt: skip
 _TILE_CLASS = {}
 
@@ -731,12 +761,22 @@ def _tiles(device, head_dim = 512):
         props = torch.cuda.get_device_properties(index)
         smem = getattr(props, "shared_memory_per_block_optin", 0)
         name = None
-        if props.major == 8:
+        if _is_rocm_torch(torch):
+            # HIP reports the gfx major here: 12 is an RX 9000 card, not sm12x.
+            name = "rdna" if props.major in (10, 11, 12) else None
+        elif props.major == 8:
             name = "sm80" if smem >= 160 * 1024 else ("sm8x_101k" if smem >= 99 * 1024 else None)
         elif props.major == 12 and smem >= 99 * 1024:
             name = "sm12x"
         _TILE_CLASS[index] = name
     return _TILES[head_dim].get(_TILE_CLASS[index])
+
+
+def _dense_backward(q):
+    if not _is_rocm_torch(torch) or q.device.type != "cuda":
+        return False
+    tiles = _tiles(q.device, int(q.shape[-1]))
+    return tiles is not None and tiles.get("dense", False)
 
 
 def _launch(kernel, grid, tile, *args, **kwargs):
@@ -892,10 +932,12 @@ def _bwd_impl(do, q, k, v, o, lse, lo, hi, scale):
     G = H // HKV
     if do.stride(-1) != 1 or _row_span(do) > _INT32_MAX:
         do = do.contiguous()
+    tiles = _tiles(q.device, D)
+    if tiles is not None and tiles.get("dense"):
+        q, k, v, do = q.contiguous(), k.contiguous(), v.contiguous(), do.contiguous()
     dq = torch.empty_like(q)
     dk = torch.empty_like(k)
     dv = torch.empty_like(v)
-    tiles = _tiles(q.device, D)
     if tiles is None or os.environ.get("UNSLOTH_LH_SPLIT_DKDV", "1") == "0":
         passes = [(None, True, True)]
     elif "dkdv" in tiles:
@@ -1160,6 +1202,10 @@ if _HAS_CUSTOM_OP:
 
     @_bwd_op.register_fake
     def _bwd_op_fake(do, q, k, v, o, lse, lo, hi, scale):
+        if _dense_backward(q):  # the layout _bwd_impl returns
+            return tuple(
+                torch.empty_like(x, memory_format = torch.contiguous_format) for x in (q, k, v)
+            )
         return torch.empty_like(q), torch.empty_like(k), torch.empty_like(v)
 
     def _setup_context(ctx, inputs, output):
@@ -1514,6 +1560,12 @@ def _make_router(original):
                 # Block compile scanned this mask eagerly (no padding, plain causal), so the
                 # graph needs no host sync; the masked SDPA it replaces repeats the kv heads.
                 intervals = _dense_intervals(B, S, True, query.device)
+            elif (
+                compiling and getattr(attention_mask, "_unsloth_block_intervals", None) is not None
+            ):
+                lo, hi = attention_mask._unsloth_block_intervals
+                if lo.shape == (B, S) and hi.shape == (B, S):
+                    intervals = lo, hi
             elif (
                 not compiling
                 and not capturing

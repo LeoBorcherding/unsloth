@@ -23,6 +23,16 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._windows_refused_libraries import install as _survive_refused_libraries
+
+_survive_refused_libraries()
+del _survive_refused_libraries
+
+from ._windows_without_scipy import install as _install_scipy_stand_ins
+
+_install_scipy_stand_ins()
+del _install_scipy_stand_ins
+
 os.environ["UNSLOTH_IS_PRESENT"] = "1"
 
 # Windows: before torch loads, since its CPU allocator (mimalloc) reads its options once, at load. Freed step buffers
@@ -31,6 +41,33 @@ from ._cpu_allocator_env import keep_freed_cpu_memory_committed as _keep_freed_c
 
 _keep_freed_cpu_memory_committed()
 del _keep_freed_cpu_memory_committed
+
+from ._onednn_amx_env import install as _keep_onednn_off_broken_amx
+
+_keep_onednn_off_broken_amx()
+del _keep_onednn_off_broken_amx
+
+# Before torch loads: HIP reads it at its first call. Ryzen AI under Linux: copies between RAM and GPU memory stay right
+# when the PC is short of memory. UNSLOTH_ROCM_PIN_COPIES=1 opts out.
+from ._rocm_shared_ram_copies import install as _do_not_pin_copies_on_shared_ram
+
+_do_not_pin_copies_on_shared_ram()
+del _do_not_pin_copies_on_shared_ram
+
+from ._windows_clean_exit import install as _close_python_cleanly
+
+_close_python_cleanly()
+del _close_python_cleanly
+
+from ._fsspec_reference_guard import install as _guard_fsspec_references
+
+_guard_fsspec_references()
+del _guard_fsspec_references
+
+from ._windows_hub_refs import install as _let_hub_refs_be_replaced
+
+_let_hub_refs_be_replaced()
+del _let_hub_refs_be_replaced
 
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
@@ -47,12 +84,34 @@ from .nccl_env import apply_nccl_default_env as _apply_nccl_default_env
 _apply_nccl_default_env()
 del _apply_nccl_default_env
 
+# Before CUDA starts, when NVIDIA's driver reads it.
+from ._cuda_build_threads import (
+    build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
+)
+
+_build_gpu_code_on_several_threads()
+del _build_gpu_code_on_several_threads
+
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
 from .parallel_env import apply_parallel_env as _apply_parallel_env, parallelize
 
 _apply_parallel_env()
 del _apply_parallel_env
+
+# Before the first `import torch` (the NCCL version read below, the device binding): ROCm's libdrm reads
+# AMDGPU_ASIC_ID_TABLE_PATH when torch loads. _gpu_init calls it again; it keeps a value already set.
+from .import_fixes import configure_amdgpu_asic_id_table_path as _configure_amdgpu_ids
+
+_configure_amdgpu_ids()
+del _configure_amdgpu_ids
+
+# After the layout variables exist: Ulysses context parallelism on NCCL < 2.32.3 turns off graph buffer
+# registration before any process group starts (see unsloth/nccl_env.py).
+from .nccl_env import apply_ulysses_graph_register_env as _apply_ulysses_graph_register_env
+
+_apply_ulysses_graph_register_env()
+del _apply_ulysses_graph_register_env
 
 # UNSLOTH_FSDP2=1 under plain torchrun: export accelerate's FSDP2 launch env before transformers or
 # accelerate read it. A conflicting launch (DeepSpeed, FSDP_VERSION=1) raises here, on every rank.
@@ -87,6 +146,12 @@ try:
     del _no_sentencepiece
 except Exception:
     pass
+
+# Must run before any gloo process group exists.
+from ._gloo_worker_threads import limit_gloo_worker_threads as _limit_gloo_worker_threads
+
+_limit_gloo_worker_threads()
+del _limit_gloo_worker_threads
 
 # Transformers 4.x imports TF/Flax if installed and reads these vars once at import, so set them first; explicit opt-ins still win.
 if "transformers" not in sys.modules:
@@ -245,6 +310,12 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_torch_jit_script_removed as _fix_jit_script
+        _fix_jit_script()
+        del _fix_jit_script
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_transformers_is_torch_fx_available as _fix_torch_fx
         _fix_torch_fx()
         del _fix_torch_fx
@@ -313,9 +384,26 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
+
         _fix_unquantized_converters()
-        del _fix_unquantized_converters
+        _fix_awq_import()
+        del _fix_unquantized_converters, _fix_awq_import
+    except Exception:
+        pass
+    try:
+        # A torchcodec without FFmpeg breaks every datasets Audio column; few Macs have FFmpeg, so hide that warning.
+        # Not patch_torchcodec_audio_decoder, as elsewhere: it loads trl and peft, 0.8 s.
+        import warnings as _warnings
+        from .import_fixes import disable_torchcodec_if_broken as _disable_torchcodec
+
+        with _warnings.catch_warnings():
+            _warnings.filterwarnings(
+                "ignore", message = ".*cannot load its FFmpeg libraries.*decode through soundfile"
+            )
+            _disable_torchcodec()
+        del _warnings, _disable_torchcodec
     except Exception:
         pass
     try:
@@ -433,6 +521,12 @@ if _IS_MLX:
     _ebook_spec.loader.exec_module(_ebook)
     load_ebook_dataset = _ebook.load_ebook_dataset
     del _ebook, _ebook_spec, _ebook_path
+    _pretok_path = _Path(__file__).resolve().parent / "dataprep" / "pretokenized.py"
+    _pretok_spec = importlib.util.spec_from_file_location("unsloth._mlx_pretokenized", _pretok_path)
+    _pretok = importlib.util.module_from_spec(_pretok_spec)
+    _pretok_spec.loader.exec_module(_pretok)
+    load_pretokenized_dataset = _pretok.load_pretokenized_dataset
+    del _pretok, _pretok_spec, _pretok_path
     del _raw_text, _raw_text_spec, _raw_text_path, _Path
 
     def _mlx_from_pretrained(*args, **kwargs):
@@ -824,6 +918,8 @@ if _IS_MLX:
     def _normalize_mlx_training_value(key, value):
         if key == "eval_steps" and value is None:
             return 0
+        if key == "max_steps" and value is None:
+            return -1
         if key == "lora_plus_ratio" and value is None:
             return 0.0
         if key == "num_train_epochs" and value is not None and not isinstance(value, bool):
@@ -1081,6 +1177,9 @@ if _IS_MLX:
                 and _positive_mlx_context_length(kwargs.get("max_seq_length", None)) is not None
             ):
                 max_length_value = kwargs["max_seq_length"]
+            if "max_steps" in kwargs and kwargs["max_steps"] is None:
+                kwargs["max_steps"] = -1
+                kwargs.setdefault("num_train_epochs", 3)
             if "num_train_epochs" in kwargs and "max_steps" not in kwargs:
                 kwargs["max_steps"] = -1
 
@@ -2375,11 +2474,72 @@ else:
         del _sys_mod
         from ._cpu_init import *  # __all__ carries __version__
 
+    # UNSLOTH_OOM_SNAPSHOT=1 / <dir>: dump CUDA allocator history on out of memory.
+    if not _IS_CPU_BACKEND and __import__("os").environ.get("UNSLOTH_OOM_SNAPSHOT"):
+        try:
+            from .oom_snapshot import (
+                enable_oom_snapshot as _enable_oom_snapshot,
+                oom_snapshot_dir as _oom_dir,
+            )
+            if _oom_dir() is not None:
+                _enable_oom_snapshot()
+            del _enable_oom_snapshot, _oom_dir
+        except Exception:
+            pass
+
     # Both backends: the CPU path never runs _gpu_init.
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()
         del _fix_dsv41
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_nemochonk_native as _fix_nemochonk
+        _fix_nemochonk()
+        del _fix_nemochonk
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            fix_transformers_mistral_tokenizer_choice as _fix_mistral_tokenizer,
+        )
+        _fix_mistral_tokenizer()
+        del _fix_mistral_tokenizer
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
+        _patch_max_steps_none()
+        del _patch_max_steps_none
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_align_special_tokens_baked_eos as _patch_baked_eos
+        _patch_baked_eos()
+        del _patch_baked_eos
+    except Exception:
+        pass
+    try:
+        from .import_fixes import patch_trainer_torchao_block_size as _patch_torchao_block_size
+        _patch_torchao_block_size()
+        del _patch_torchao_block_size
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_converted_weights as _patch_resume_converted,
+        )
+        _patch_resume_converted()
+        del _patch_resume_converted
+    except Exception:
+        pass
+    try:
+        from .import_fixes import (
+            patch_trainer_resume_without_grad_scaler as _patch_resume_scaler,
+        )
+        _patch_resume_scaler()
+        del _patch_resume_scaler
     except Exception:
         pass
     try:
@@ -2483,6 +2643,13 @@ try:
     from .import_fixes import fix_dill_module_by_value_pickling as _fix_dill
     _fix_dill()
     del _fix_dill
+except Exception:
+    pass
+
+try:
+    from .import_fixes import fix_slow_tokenizer_pickling as _fix_tokenizer_pickling
+    _fix_tokenizer_pickling()
+    del _fix_tokenizer_pickling
 except Exception:
     pass
 

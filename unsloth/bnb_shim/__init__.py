@@ -16,6 +16,7 @@ UNSLOTH_BNB_SHIM_CACHE=0: probe an installed bitsandbytes every run instead of r
 Stdlib only at import: unsloth/__init__.py installs this before transformers is imported.
 """
 
+import contextlib
 import importlib.abc
 import importlib.machinery
 import importlib.metadata
@@ -129,8 +130,14 @@ _TRANSIENT_ERRORS = (
     "resource temporarily",
     "timed out",
     "interrupted",
+    # Windows policy refusals (winerror.h); Smart App Control may allow the file on the next load.
+    "winerror 577]",
+    "winerror 1260]",
+    "winerror 4551]",
+    "winerror 4559]",
+    "winerror 4581]",
 )
-_PROBE_CACHE_FORMAT = 1
+_PROBE_CACHE_FORMAT = 2
 # Environment that picks which native library bitsandbytes loads.
 _PROBE_ENV = ("BNB_CUDA_VERSION", "BNB_ROCM_VERSION", "LD_LIBRARY_PATH", "CUDA_HOME", "ROCM_PATH")
 
@@ -151,6 +158,64 @@ def _probe_cache_dir():
         return root
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     return os.path.join(base, "unsloth", "bnb_shim")
+
+
+def _mapped_libraries(prefix):
+    try:
+        with open("/proc/self/maps", encoding = "utf-8", errors = "replace") as handle:
+            paths = {line.split()[-1] for line in handle if prefix in line and "/" in line}
+    except OSError:
+        return []
+    return sorted(p for p in paths if os.path.basename(p).startswith(prefix))
+
+
+def _driver_identity(rocm):
+    """API version plus driver build, or None: an API version alone misses upgrades that keep it, so a stale
+    verdict would outlive the fix. torch has no driver API."""
+    import ctypes
+
+    mode = ctypes.DEFAULT_MODE
+    if rocm:
+        if os.name == "nt":
+            names = ("amdhip64.dll", "amdhip64_6.dll", "amdhip64_7.dll")
+        else:
+            # Only the runtime torch mapped (RTLD_NOLOAD): a soname lookup can load a second copy and abort (#21763).
+            names = _mapped_libraries("libamdhip64.so")
+            mode = getattr(os, "RTLD_NOLOAD", 4) | getattr(os, "RTLD_LAZY", 1)
+        symbol, modules = (
+            "hipDriverGetVersion",
+            ("/sys/module/amdgpu/version", "/sys/module/amdgpu/srcversion"),
+        )
+    else:
+        names = ("nvcuda.dll",) if os.name == "nt" else ("libcuda.so.1", "libcuda.so")
+        symbol, modules = "cuDriverGetVersion", ("/proc/driver/nvidia/version",)
+    api = build = None
+    for name in names:
+        try:
+            library = ctypes.CDLL(name, mode = mode)
+            version = ctypes.c_int(0)
+            if getattr(library, symbol)(ctypes.byref(version)) != 0 or version.value <= 0:
+                continue
+            api = f"api{version.value}"
+            if os.name == "nt":
+                path = ctypes.create_unicode_buffer(32768)
+                if ctypes.windll.kernel32.GetModuleFileNameW(
+                    ctypes.c_void_p(library._handle), path, 32768
+                ):
+                    stat = os.stat(path.value)
+                    build = f"{path.value}:{stat.st_size}:{stat.st_mtime_ns}"
+            break
+        except Exception:
+            continue
+    for module in modules if os.name != "nt" else ():
+        try:
+            with open(module, encoding = "utf-8", errors = "replace") as handle:
+                build = handle.readline().strip() or None
+        except OSError:
+            continue
+        if build:
+            break
+    return f"{api}|{build}" if api and build else None
 
 
 def _probe_key(torch):
@@ -176,9 +241,8 @@ def _probe_key(torch):
             version = importlib.metadata.version(_NAME)
         except Exception:
             version = None
-        driver = getattr(torch._C, "_cuda_getDriverVersion", None)
         # Without a driver identity a driver upgrade that fixes the native library would keep the old verdict.
-        driver = driver() if driver is not None else None
+        driver = _driver_identity(_is_rocm_torch(torch))
         if not driver:
             return None
         return {
@@ -252,17 +316,42 @@ def _probe_cache_write(key):
         pass
 
 
+@contextlib.contextmanager
+def _no_loader_box():
+    if os.name != "nt":
+        yield
+        return
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")
+    before = kernel32.GetThreadErrorMode()
+    # SEM_FAILCRITICALERRORS: a refused library opens no box that waits for a click.
+    kernel32.SetThreadErrorMode(before | 1, None)
+    try:
+        yield
+    finally:
+        kernel32.SetThreadErrorMode(before, None)
+
+
 def _probe_real(device_type):
     """(unusable, deterministic) for the installed bitsandbytes on this GPU."""
     try:
-        import bitsandbytes
+        with _no_loader_box():
+            import bitsandbytes
     except Exception as error:
         return True, not _transient(error)
     try:
         from unsloth.bnb_availability import native_kernels_ready
     except Exception:
         return False, False
-    return not native_kernels_ready(bitsandbytes, device_type), True
+    if native_kernels_ready(bitsandbytes, device_type):
+        return False, True
+    # The import does not raise on 0.46+: the load error sits in the stub left as `lib`.
+    lib = getattr(sys.modules.get(f"{_NAME}.cextension"), "lib", None)
+    if lib is None:
+        # 0.45 only logs it, so on Windows it may have been a refusal.
+        return True, os.name != "nt"
+    return True, not _transient(getattr(lib, "error_msg", ""))
 
 
 def _real_unusable():
@@ -381,8 +470,8 @@ def install():
     if os.environ.get("UNSLOTH_BNB_SHIM_QUIET", "0") != "1":
         print(
             f"Unsloth: bitsandbytes is unavailable ({reason}) - 4bit QLoRA uses Unsloth's own NF4 "
-            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). 8-bit Adam / AdamW keep blockwise "
-            "8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
+            "kernels instead (UNSLOTH_BNB_SHIM=0 turns this off). The 8-bit optimizers keep "
+            "blockwise 8-bit state on Unsloth's Triton kernels, LLM.int8 is unsupported."
         )
     return True
 

@@ -33,7 +33,7 @@ def _load(hip = "7.0", env = None):
         "UNSLOTH_CUDA_SKINNY_LINEAR": "1",
         **(env or {}),
     }
-    old_hip, old_cuda = torch.version.hip, torch.version.cuda
+    old_hip, old_cuda, old_tag = torch.version.hip, torch.version.cuda, torch.version.__version__
     old_env = {k: os.environ.get(k) for k in env}
     # None: the variable is unset, so the module's own default applies.
     for k, v in env.items():
@@ -43,13 +43,19 @@ def _load(hip = "7.0", env = None):
             os.environ[k] = v
     torch.version.hip = hip
     torch.version.cuda = (old_cuda or "12.8") if hip is None else None
+    if hip is None:  # is_rocm_torch also reads the +rocm tag, so strip it too
+        torch.version.__version__ = old_tag.split("+")[0]
     try:
         spec = importlib.util.spec_from_file_location("_rsl_under_test", KERNEL)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod
     finally:
-        torch.version.hip, torch.version.cuda = old_hip, old_cuda
+        torch.version.hip, torch.version.cuda, torch.version.__version__ = (
+            old_hip,
+            old_cuda,
+            old_tag,
+        )
         for k, v in old_env.items():
             if v is None:
                 os.environ.pop(k, None)
@@ -90,6 +96,8 @@ def test_cuda_build_loads_triton_kernel_unless_disabled():
 )
 def test_cuda_arch_gate(monkeypatch, env, cc, want):
     mod = _load(hip = None, env = {"UNSLOTH_CUDA_SKINNY_LINEAR": env})
+    if want and cc[0] >= 10:
+        want = mod._triton_version() >= mod._blackwell_triton_floor(cc)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index: cc)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     assert mod.skinny_linear_supported(torch.device("cuda", 0)) is want
@@ -148,8 +156,13 @@ def test_kill_switch():
         ("1", "gfx1100", False),
         ("1", "gfx1150", False),
         ("1", "gfx942", False),
-        ("1", "gfx1201", False),
+        ("1", "gfx1201", True),
+        ("1", "gfx1200", True),
+        ("1", "gfx1030", False),
+        ("0", "gfx1201", False),
         ("all", "gfx1100", True),
+        ("all", "gfx1200", True),
+        ("all", "gfx1030", True),
         ("all", "gfx942", False),
     ],
 )
@@ -190,7 +203,7 @@ def test_pick_config_measured_rule():
 
 def test_routing_rule_matches_measurements():
     mod = _load()
-    # (N, K) -> routed, from the gfx1151 sweep (Linux and Windows agree)
+    # (N, K) -> routed, from the gfx1151 sweep
     measured = {
         (2048, 1024): True,
         (1024, 1024): True,
@@ -201,12 +214,47 @@ def test_routing_rule_matches_measurements():
         (1024, 2560): True,
         (9728, 2560): True,
         (1024, 4096): True,
-        (2560, 4096): False,
-        (4096, 4096): False,
-        (14336, 4096): False,
+        (2560, 4096): True,
+        (4096, 4096): True,
+        (2560, 9728): True,
+        (15360, 3840): True,
+        (4096, 14336): True,
+        (14336, 4096): True,
     }
     for (N, K), want in measured.items():
         assert mod.routed(N, K) is want, (N, K)
+        assert mod.routed(N, K, rdna4 = True) is True
+
+
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+def test_rdna4_settings_and_who_gets_them(monkeypatch):
+    mod = _load()
+    for (N, K), split in {
+        (1024, 1024): 4,
+        (1024, 3072): 8,
+        (2048, 2048): 8,
+        (2560, 2560): 4,
+        (4096, 4096): 4,
+        (2560, 9728): 4,
+        (8192, 2048): 1,
+        (14336, 4096): 1,
+    }.items():
+        assert mod.pick_config(N, K, rdna4 = True) == (64, 64, 2, split, 2), (N, K)
+    for (N, K), split in {
+        (2048, 2048): 1,
+        (2560, 9728): 2,
+        (9728, 2560): 1,
+        (4096, 4096): 1,
+        (2560, 4096): 2,
+    }.items():
+        assert mod.pick_config(N, K) == (16, 256, 2, split, 2), (N, K)
+    assert mod.pick_config(1024, 3072) == (64, 64, 2, 8, 2)
+    for arch, want in (("gfx1200", True), ("gfx1201:xnack-", True), ("gfx1151", False)):
+        monkeypatch.setattr(mod, "_RDNA4", {})
+        props = type("P", (), {"gcnArchName": arch})()
+        monkeypatch.setattr(torch.cuda, "get_device_properties", lambda index, p = props: p)
+        assert mod._rdna4(torch.device("cuda", 0)) is want
+    assert mod._rdna4(torch.device("cpu")) is False
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -269,7 +317,13 @@ def test_fast_linear_forward_hook_is_rocm_gated():
     )
     body = ast.unparse(fn)
     hook = body.index("_rocm_skinny_decode_linear(X, W, A, B, lora_S, out)")
-    assert body.index("if q_len != 1:") < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
+    # The prefill early return may carry more conditions (#21601 added forward AD), so find it by its q_len test.
+    prefill = [
+        n for n in ast.walk(fn) if isinstance(n, ast.If) and "q_len != 1" in ast.unparse(n.test)
+    ]
+    assert prefill, "fast_linear_forward lost its q_len != 1 prefill return"
+    early = body.index(f"if {ast.unparse(prefill[0].test)}:")
+    assert early < hook < body.index("out = torch_matmul(X, W.t(), out=out)")
     assert (
         "if W_quant is None and temp_lora is None and _ROCM_SKINNY_LINEAR and (not _is_compiling()):"
         in body
@@ -288,7 +342,9 @@ _INTERP = textwrap.dedent(
     torch.manual_seed(0)
     for M, N, K, R, cfg, strided in [(4, 96, 160, 32, (32, 64, 4, 1), False), (1, 50, 100, 8, (16, 32, 2, 1), True),
                                      (16, 64, 300, 16, (32, 64, 4, 3), False), (7, 33, 129, 0, (16, 64, 4, 2), True),
-                                     (3, 70, 200, 16, None, True)]:
+                                     (3, 70, 200, 16, None, True), (4, 50, 600, 32, (16, 256, 2, 1, 2), True),
+                                     (2, 50, 600, 32, (16, 256, 2, 2, 2), False),
+                                     (2, 50, 600, 64, (16, 256, 2, 2, 2), False)]:
         dt = torch.float16
         X = torch.randn(M, 2 * K).to(dt)[:, ::2] if strided else torch.randn(M, K).to(dt)
         W = (torch.randn(N, K) * 0.05).to(dt)
@@ -347,23 +403,21 @@ _INTERP = textwrap.dedent(
 )
 
 
-def _gfx1151():
-    if torch.version.hip is None or not torch.cuda.is_available():
-        return False
-    return torch.cuda.get_device_properties(0).gcnArchName.split(":")[0] == "gfx1151"
+def _radeon():
+    return torch.version.hip is not None and torch.cuda.is_available()
 
 
 def _interpreter_ok():
     # Triton 3.6's interpreter cannot run the split-K loop bound (InterpreterError on a 1-element array);
     # 3.8 can. GPU hosts run the compiled kernel tests below instead.
-    if not _have_triton() or _gfx1151():
+    if not _have_triton() or _radeon():
         return False
     import triton
     return tuple(int(x) for x in triton.__version__.split("+")[0].split(".")[:2]) >= (3, 8)
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_kernel_under_triton_interpreter(tmp_path):
     script = tmp_path / "interp.py"
@@ -386,6 +440,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
     os.environ["TRITON_INTERPRET"] = "1"
     import torch
     torch.version.hip, torch.version.cuda = None, torch.version.cuda or "12.8"
+    torch.version.__version__ = torch.version.__version__.split("+")[0]
     spec = importlib.util.spec_from_file_location("rsl", sys.argv[1])
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
     # N = 100: two projection column tiles (the second does not store X @ A^T) and a partial last reduce tile.
@@ -419,7 +474,7 @@ _INTERP_SPLIT_K = textwrap.dedent(
 
 
 @pytest.mark.skipif(
-    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without gfx1151"
+    not _interpreter_ok(), reason = "needs the Triton >= 3.8 interpreter on a host without a Radeon"
 )
 def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
     script = tmp_path / "interp_split_k.py"
@@ -437,10 +492,13 @@ def test_split_k_adds_the_scaled_lora_term_after_the_reduction(tmp_path):
 
 
 def _rocm_skinny_gpu():
-    # The GPU tests import the real module: UNSLOTH_ROCM_SKINNY_LINEAR=0 leaves it without Triton.
-    return (
-        os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1") != "0" and _gfx1151() and _have_triton()
+    # The production gate on the current card, under the ambient UNSLOTH_ROCM_SKINNY_LINEAR (=0: none, =all: more).
+    if not _radeon() or not _have_triton():
+        return False
+    mod = _load(
+        env = {"UNSLOTH_ROCM_SKINNY_LINEAR": os.environ.get("UNSLOTH_ROCM_SKINNY_LINEAR", "1")}
     )
+    return mod.skinny_linear_supported(torch.device("cuda", 0))
 
 
 def _cuda_skinny_gpu():
@@ -454,7 +512,7 @@ def _cuda_skinny_gpu():
     return mod.skinny_linear_supported(torch.device("cuda"))
 
 
-gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled gfx1151 ROCm GPU")
+gpu = pytest.mark.skipif(not _rocm_skinny_gpu(), reason = "needs an enabled ROCm GPU")
 
 
 @pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
@@ -477,7 +535,7 @@ def test_gpu_selectors_honour_the_kill_switches(monkeypatch, hip, mode, want):
 
 @pytest.mark.skipif(
     not (_rocm_skinny_gpu() or _cuda_skinny_gpu()),
-    reason = "needs an enabled gfx1151 ROCm GPU or an NVIDIA card the CUDA gate takes",
+    reason = "needs an enabled ROCm GPU or an NVIDIA card the CUDA gate takes",
 )
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 @pytest.mark.parametrize("M", [1, 2, 4, 8, 16])
@@ -590,7 +648,7 @@ def test_wrapper_subclass_weights_keep_their_own_matmul(monkeypatch):
     mod = _load()
     ran = []
     monkeypatch.setattr(mod, "skinny_linear_supported", lambda device: True)
-    monkeypatch.setattr(mod, "routed", lambda n, k: True)
+    monkeypatch.setattr(mod, "routed", lambda n, k, rdna4 = False: True)
     for name in ("skinny_linear", "_launch"):
         monkeypatch.setattr(mod, name, lambda *a, **k: ran.append(1), raising = False)
     if mod.triton is None:
@@ -928,6 +986,40 @@ def test_sum_only_reduce_gets_fixed_lora_arguments(hip):
     assert keys == {(0, 0, 0, 0.0, 16)}, keys
 
 
+@pytest.mark.skipif(not _have_triton(), reason = "triton not installed")
+@pytest.mark.parametrize("hip", ["7.0", None])
+def test_split_k_lora_after_reduce_by_rank(hip):
+    mod = _load(hip = hip)
+    calls = []
+
+    class Rec:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, grid):
+            return lambda *a, **k: calls.append((self.name, k))
+
+    mod._skinny_linear_kernel = Rec("main")
+    mod._splitk_reduce_kernel = Rec("reduce")
+    X, W = torch.randn(4, 512).half(), torch.randn(64, 512).half()
+    got = {}
+    for R in (16, 32, 48, 64, 128):
+        calls.clear()
+        mod._launch(
+            X,
+            W,
+            torch.randn(R, 512).half(),
+            torch.randn(64, R).half(),
+            2.0,
+            None,
+            (64, 64, 2, 2, 2),
+        )
+        ((_, k),) = [c for c in calls if c[0] == "reduce"]
+        got[R] = k["LORA_IN_REDUCE"]
+    want = {R: (hip is None or R > 32) for R in got}
+    assert got == want, got
+
+
 def test_launch_oom_and_device_errors_raise_and_do_not_latch(monkeypatch):
     """OOM goes to the caller's recovery (generate()'s graph-OOM eager redo), and a HIP launch error is not
     hidden: neither returns None nor turns the kernel off. Only a compile failure falls back and latches."""
@@ -1066,12 +1158,13 @@ def test_function_dispatch_modes_and_tracing_keep_the_dispatched_ops(monkeypatch
         got = []
         make_fx(lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1)(X)
         assert got == [None]
-        torch.jit.trace(
-            lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
-            (X,),
-            check_trace = False,
-        )
-        assert got == [None, None]
+        if hasattr(torch.jit, "trace"):
+            torch.jit.trace(
+                lambda x: got.append(mod.skinny_decode_linear(x, W, A, B, 2.0, None)) or x + 1,
+                (X,),
+                check_trace = False,
+            )
+            assert got == [None, None]
         assert mod.skinny_decode_linear(X, W, A, B, 2.0, None) is not None
     assert len(ran) == 1
 

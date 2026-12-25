@@ -174,6 +174,29 @@ def tensor_parallel_env_load(fn):
 
     @functools.wraps(fn)
     def from_pretrained(*args, **kwargs):
+        if not _DEPTH["load"] and os.environ.get("UNSLOTH_PARALLEL", "").strip().lower() == "auto":
+            # Before UNSLOTH_EP_SIZE is read below: auto may pick expert parallel.
+            from ..parallel_auto import resolve_for_load
+            resolve_for_load(fn, args, kwargs)
+        if not _DEPTH["load"]:
+            from . import layout_offload
+
+            values = _bound(fn, args, kwargs)
+            # Under vLLM the loader itself refuses a count and turns "auto" off, as on one GPU.
+            request = None if values.get("fast_inference") else layout_offload.take(kwargs)
+            if values.get("full_finetuning"):
+                request = layout_offload.refuse_trained_layers(request)
+            if request is not None:
+                # The layout cuts the model first; the layers it leaves on this rank are swapped after that. A stage
+                # read on its own (larger than the GPU) puts them in host RAM as they come.
+                seq_len = values.get("max_seq_length")
+                with layout_offload.stage_loading(request, seq_len) as entry:
+                    out = from_pretrained(*args, **kwargs)
+                if entry[2] is not None:
+                    entry[2].install(_model_of(out))
+                else:
+                    layout_offload.note(_model_of(out), request)
+                return out
         layout = env_layout()
         if layout is None and not _DEPTH["load"]:
             from .ep_native import ep_env_size
@@ -181,15 +204,13 @@ def tensor_parallel_env_load(fn):
                 from .ep_native import (
                     ep_env_load,
                     ep_refuse_fast_inference,
-                    ep_refuse_offload_layers,
                     ep_refuse_per_expert_lists,
                 )
 
                 from .tp_native import refuse_hf_distributed_kwargs
 
                 values = _bound(fn, args, kwargs)
-                ep_refuse_fast_inference(values)
-                ep_refuse_offload_layers(values)
+                ep_refuse_fast_inference(values, _four_bit(values, fn))
                 refused = [what_ for key, what_ in _REFUSED_EP_LOAD_FLAGS if values.get(key)]
                 if refused:
                     raise NotImplementedError(
@@ -198,9 +219,10 @@ def tensor_parallel_env_load(fn):
                         + ". Unset UNSLOTH_EP_SIZE (or ep in UNSLOTH_PARALLEL) to run this script with DDP "
                         "or UNSLOTH_FSDP2=1."
                     )
-                # Every branch, the whole adapter / QAT load included: apply_expert_parallel shards it later.
+                # Every branch, the whole QAT load included: apply_expert_parallel shards it later. An adapter
+                # reload loads its base per rank too (PEFT sizes the expert LoRA for every expert).
                 refuse_hf_distributed_kwargs(values, "expert parallel", "apply_expert_parallel")
-                sharded = not _is_adapter(values) and values.get("qat_scheme") is None
+                sharded = values.get("qat_scheme") is None and not values.get("fast_inference")
                 _DEPTH["load"] += 1
                 try:
                     loaded = ep_env_load(fn, args, kwargs, sharded)
@@ -208,6 +230,12 @@ def tensor_parallel_env_load(fn):
                     _DEPTH["load"] -= 1
                 # Refuse now, not at get_peft_model: a load_in_4bit gpt-oss has per-expert Linear4bit lists.
                 ep_refuse_per_expert_lists(loaded[0] if isinstance(loaded, tuple) else loaded)
+                model = _model_of(loaded)
+                if model is not None and _is_adapter(values) and _holds_unapplied_shards(model):
+                    # No get_peft_model follows a reload: shard now, or its first forward is refused. A whole
+                    # load (experts not shardable) runs as is; the Trainer refuses it as before.
+                    from .ep_native import ep_env_apply
+                    ep_env_apply(model)
                 return loaded
         if layout is None or _DEPTH["load"]:
             return fn(*args, **kwargs)
@@ -218,7 +246,21 @@ def tensor_parallel_env_load(fn):
             else ("pipeline parallel" + (" x tensor parallel" if layout.tp > 1 else ""))
         )
         unset = " / ".join(var.split("=")[0] for var in layout.env_vars.split())
-        refused = [what_ for key, what_ in _REFUSED_LOAD_FLAGS if values.get(key)]
+        vllm_tp = bool(values.get("fast_inference")) and layout.tp > 1
+        if vllm_tp:
+            from .tp_vllm import vllm_tp_fast_inference_problem
+            vllm_problem = vllm_tp_fast_inference_problem(layout, values, _four_bit(values, fn))
+            vllm_tp = vllm_problem is None
+        refused = [
+            what_
+            for key, what_ in _REFUSED_LOAD_FLAGS
+            if values.get(key) and not (key == "fast_inference" and vllm_tp)
+        ]
+        if values.get("fast_inference") and not vllm_tp and layout.tp > 1:
+            refused = [
+                vllm_problem if what_ == "vLLM (fast_inference = True)" else what_
+                for what_ in refused
+            ]
         if (
             layout.pp > 1
         ):  # tensor parallel alone trains these; pipeline parallel v1 trains LoRA adapters
@@ -284,7 +326,8 @@ def tensor_parallel_env_load(fn):
         try:
             # QAT swaps the loaded Linears for torchao FakeQuantizedLinear copies: load in full, shard later.
             qat = values.get("qat_scheme") is not None
-            if not layout.sharded_loading or _is_adapter(values) or qat:
+            # vLLM's shards back the training model, so it loads in full.
+            if not layout.sharded_loading or _is_adapter(values) or qat or vllm_tp:
                 out = fn(
                     *args, **kwargs
                 )  # full load; get_peft_model shards it (Params4bit included)
@@ -389,6 +432,11 @@ def _is_adapter(values):
         return False
 
 
+def _holds_unapplied_shards(model):
+    from .tp_native import _holds_unapplied_shards as holds
+    return holds(model)
+
+
 def _model_of(out):
     if isinstance(out, (tuple, list)) and out and isinstance(out[0], torch.nn.Module):
         return out[0]
@@ -410,11 +458,23 @@ def tensor_parallel_env_peft(fn):
 
     @functools.wraps(fn)
     def get_peft_model(*args, **kwargs):
+        if not _DEPTH["peft"]:
+            from . import layout_offload
+
+            base = _bound(fn, args, kwargs).get("model")
+            request = layout_offload.take(kwargs) or layout_offload.asked(base)
+            if request is not None:
+                layout_offload.forget(base)
+                out = get_peft_model(*args, **kwargs)
+                model = _model_of(out)
+                layout_offload.note(model, request)
+                if layout_offload.layout_cuts() in ("tp", "ep"):
+                    layout_offload.install(model)
+                return out
         layout = env_layout()
         if layout is None and not _DEPTH["peft"]:
-            from .ep_native import ep_env_apply, ep_env_size, ep_refuse_offload_layers
+            from .ep_native import ep_env_apply, ep_env_size
             if ep_env_size() > 1:  # expert parallel: shard the experts once LoRA is attached
-                ep_refuse_offload_layers(_bound(fn, args, kwargs))
                 _DEPTH["peft"] += 1
                 try:
                     out = fn(*args, **kwargs)

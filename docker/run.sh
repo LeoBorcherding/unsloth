@@ -173,6 +173,7 @@ host_path() {
         \~ | \~/*) path="$HOME${path:1}" ;;
         [A-Za-z]:\\* | [A-Za-z]:/*) path="$(wslpath -u "$path" 2>/dev/null)" || path="" ;;
     esac
+    [[ -z "$path" || "$path" == /* ]] || path="$PWD/$path"
     printf '%s' "$path"
 }
 
@@ -196,8 +197,8 @@ if [ "$HF_HUB" != "$HF_CACHE/hub" ]; then
         HF_HUB_MOUNT+=(-e UNSLOTH_HF_HUB_CREATED=1)
     fi
 fi
-TRITON_CACHE="${TRITON_CACHE_DIR:-$HOME/.cache/unsloth-triton}"
-WORK_DIR="${UNSLOTH_WORKDIR:-$PWD}"
+TRITON_CACHE="$(hf_path "${TRITON_CACHE_DIR:-$HOME/.cache/unsloth-triton}")"
+WORK_DIR="$(hf_path "${UNSLOTH_WORKDIR:-$PWD}")"
 # Image relinks code into the volume each start; use - not :-, so an empty value disables it.
 STUDIO_VOLUME="${UNSLOTH_STUDIO_VOLUME-unsloth-studio}"
 STUDIO_MOUNT=()
@@ -368,7 +369,7 @@ elif [[ $ROCM -eq 0 && ${#GPU_FLAG[@]} -gt 0 ]] && host_has_nvidia \
 fi
 
 # Forward only if set (empty would shadow the image's); bare -e VAR keeps secrets out of argv.
-declare -a ENV_FORWARD=(-e HF_HUB_ENABLE_HF_TRANSFER=1)
+declare -a ENV_FORWARD=()
 [[ -n "${HF_TOKEN:-}"          ]] && ENV_FORWARD+=(-e HF_TOKEN)
 [[ -n "${WANDB_API_KEY:-}"     ]] && ENV_FORWARD+=(-e WANDB_API_KEY)
 [[ -n "${UNSLOTH_LICENSE:-}"   ]] && ENV_FORWARD+=(-e UNSLOTH_LICENSE)
@@ -547,9 +548,15 @@ if [[ $# -gt 0 ]]; then
     esac
 fi
 if [[ $# -gt 0 && "$1" == "unsloth-run" ]]; then
+    _prev=""
     for _arg in "${@:2}"; do
+        case "$_prev" in
+            --*=*) ;;
+            --o* | --ti* | --f* | --tr*) _prev=""; continue ;;
+        esac
+        _prev="$_arg"
         case "$_arg" in
-            http://* | https://*)
+            http://* | https://* | /workspace/host/*)
                 WORKDIR_FLAG=(-w /workspace/host)
                 RUN_USER_ENV=(-e "UNSLOTH_RUN_UID=$(id -u)" -e "UNSLOTH_RUN_GID=$(id -g)")
                 break
@@ -574,6 +581,6 @@ exec docker run --rm ${TTY_FLAG[@]+"${TTY_FLAG[@]}"} \
     ${RUN_USER_ENV[@]+"${RUN_USER_ENV[@]}"} \
     ${STUDIO_MOUNT[@]+"${STUDIO_MOUNT[@]}"} \
     ${MODEL_MOUNTS[@]+"${MODEL_MOUNTS[@]}"} \
-    "${ENV_FORWARD[@]}" \
+    ${ENV_FORWARD[@]+"${ENV_FORWARD[@]}"} \
     ${PORT_FLAGS[@]+"${PORT_FLAGS[@]}"} \
     "$IMAGE" "$@"

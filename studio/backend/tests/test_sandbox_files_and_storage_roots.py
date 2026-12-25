@@ -3208,6 +3208,48 @@ def test_attachments_are_copied_only_for_the_python_tool(monkeypatch):
     )
 
 
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+def test_offline_project_attachment_copy_reports_recovery_without_recreating_storage(
+    tmp_path, monkeypatch, missing
+):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from core import chat_originals
+    from routes import inference
+
+    studio_db, tools = _shared_setup_4(monkeypatch, tmp_path)
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-attachment", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    sha, _ = chat_originals.save([b"a,b\n1,2\n"])
+    payload = SimpleNamespace(
+        enable_tools = True,
+        enabled_tools = ["python"],
+        sandbox_attachments = [SimpleNamespace(sha256 = sha, name = "data.csv")],
+        session_id = "project-offline-attachment",
+    )
+
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(inference._materialize_sandbox_attachments(payload))
+
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / payload.session_id).exists()
+    assert (chat_originals.originals_dir() / sha).read_bytes() == b"a,b\n1,2\n"
+
+    offline.rename(absent)
+    asyncio.run(inference._materialize_sandbox_attachments(payload))
+    copied = root / "sandbox" / tools.sandbox_attachment_path(sha, "data.csv")
+    assert copied.read_bytes() == b"a,b\n1,2\n"
+
+
 def test_a_delete_without_the_switch_says_what_it_kept(tmp_path, monkeypatch):
     """Other surfaces never offer the choice, so the route must report the folder it kept."""
     tools = _shared_setup_1(monkeypatch, tmp_path)
@@ -4578,6 +4620,9 @@ def test_only_a_pending_record_is_ever_collected(tmp_path, monkeypatch):
 
     assert keep.is_dir(), "deleted a workspace the user kept"
     assert not go.exists(), "left one the user asked to delete"
+    assert [record[0] for record in tools.list_orphaned_projects(include_missing = True)] == [
+        "projkeep1"
+    ], "successful deletion must remove the record, not merely hide it"
 
 
 def test_a_workspace_delete_finishes_once_the_tool_call_ends(tmp_path, monkeypatch):
@@ -5181,12 +5226,17 @@ def test_the_cached_model_reveal_still_goes_through_the_moved_helper(tmp_path, m
     link.symlink_to(real)
 
     opened = []
-    monkeypatch.setattr(models, "_resolve_cached_model_path", lambda repo_id, variant: link)
+    monkeypatch.setattr(
+        models, "_resolve_cached_model_path", lambda repo_id, variant, cache_root = None: link
+    )
     _shared_setup_20(monkeypatch, opened, path_utils)
 
     result = asyncio.new_event_loop().run_until_complete(
         models.reveal_cached_model(
-            repo_id = "unsloth/Llama-3.2-1B", variant = None, current_subject = "unsloth"
+            repo_id = "unsloth/Llama-3.2-1B",
+            variant = None,
+            cache_path = None,
+            current_subject = "unsloth",
         )
     )
     assert result == {"status": "ok", "path": str(link)}
@@ -5387,6 +5437,54 @@ def test_a_listing_follows_a_tree_moved_out_from_under_it(tmp_path, monkeypatch)
         inference.list_sandbox_files("thread-1", request = None, token = None, session = None)
     )
     assert [f["name"] for f in result["files"]] == ["report.csv"], result
+
+
+@pytest.mark.parametrize("missing", ["workspace", "sandbox"])
+@pytest.mark.parametrize("operation", ["list", "file", "reveal"])
+def test_offline_project_file_routes_report_unavailability(
+    tmp_path, monkeypatch, missing, operation
+):
+    from fastapi import HTTPException
+    from core.inference import tools
+    from routes import inference
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(tmp_path / "Projects"))
+    monkeypatch.setattr(tools, "_workdirs", {})
+    project = studio_db.upsert_chat_project(
+        {"id": "offline-files", "name": "Files", "createdAt": 1, "updatedAt": 1}
+    )
+    root = Path(project["rootPath"])
+    (root / "sandbox" / "notes.txt").write_text("original content")
+    absent = root if missing == "workspace" else root / "sandbox"
+    offline = tmp_path / "disconnected"
+    absent.rename(offline)
+    authenticated = []
+
+    async def authenticate(request, token):
+        authenticated.append(True)
+
+    monkeypatch.setattr(inference, "_authenticate_header_or_query", authenticate)
+    session_id = "project-offline-files"
+    if operation == "list":
+        call = inference.list_sandbox_files(session_id, request = None)
+    elif operation == "file":
+        call = inference.serve_sandbox_file(session_id, "notes.txt", request = None)
+    else:
+        call = inference.reveal_sandbox_dir(session_id, request = None)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(call)
+    assert authenticated == [True]
+    assert caught.value.status_code == 503
+    assert str(absent) in caught.value.detail
+    assert "Reconnect" in caught.value.detail and "restore" in caught.value.detail
+    assert not absent.exists()
+    assert not (Path(tools.sandbox_root()) / session_id).exists()
+
+    offline.rename(absent)
+    listed = asyncio.run(inference.list_sandbox_files(session_id, request = None))
+    assert [entry["name"] for entry in listed["files"]] == ["notes.txt"]
+    assert (root / "sandbox" / "notes.txt").read_text() == "original content"
 
 
 def test_a_record_never_deletes_what_the_helper_refused(tmp_path, monkeypatch):
@@ -5881,6 +5979,50 @@ def test_a_sandbox_lookup_lists_the_root_once(tmp_path, monkeypatch):
     monkeypatch.setattr(tools.os, "listdir", counting_listdir)
     assert tools._marked_sandbox_in(str(root), "chat-scan-1") is None
     assert len([s for s in scans if s == str(root)]) == 1, scans
+
+
+@pytest.mark.parametrize("has_root", [True, False])
+def test_a_chat_without_a_folder_is_not_looked_for_under_33_names(tmp_path, monkeypatch, has_root):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    if has_root:
+        tools.get_sandbox_workdir("chat-other-1")
+    else:
+        root = tmp_path / "no-tool-has-run"
+    tried = []
+    real_isdir = os.path.isdir
+    monkeypatch.setattr(tools.os.path, "isdir", lambda p: tried.append(p) or real_isdir(p))
+    assert tools._marked_sandbox_in(str(root), "chat-none-1") is None
+    assert tried == []
+
+
+def test_a_folder_the_volume_lists_in_another_case_is_found(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("Chat-Case-1"))
+    monkeypatch.setattr(tools.os, "listdir", lambda path: ["chat-case-1"])
+    assert Path(tools._marked_sandbox_in(str(root), "Chat-Case-1")) == folder
+
+
+@pytest.mark.parametrize(
+    "ending", ["", "-suffix", "-suffix-7", ".arriving-abc", "-suffix-7.arriving-abc"]
+)
+def test_every_name_a_chat_can_take_is_still_found(tmp_path, monkeypatch, ending):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    session = "chat-Found-1"
+    folder = Path(root) / (session + ending.replace("suffix", tools._name_suffix(session)))
+    folder.mkdir(parents = True)
+    (folder / tools._SANDBOX_MARKER).write_text(tools._sandbox_name(session), encoding = "utf-8")
+    assert Path(tools._marked_sandbox_in(str(root), session)) == folder
+
+
+def test_a_folder_is_found_when_the_root_cannot_be_listed(tmp_path, monkeypatch):
+    root, tools = _shared_setup_5(monkeypatch, tmp_path)
+    folder = Path(tools.get_sandbox_workdir("chat-blind-1"))
+
+    def refused(path):
+        raise PermissionError(path)
+
+    monkeypatch.setattr(tools.os, "listdir", refused)
+    assert Path(tools._marked_sandbox_in(str(root), "chat-blind-1")) == folder
 
 
 def test_a_deferred_delete_keeps_the_files_when_the_check_cannot_be_made(tmp_path, monkeypatch):

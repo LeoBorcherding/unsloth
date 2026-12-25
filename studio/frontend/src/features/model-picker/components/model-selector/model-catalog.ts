@@ -23,11 +23,13 @@ import {
   type HostClass,
   curatedArtifactIsOfferable,
   densePerfSuffix,
-  ggufPerfSuffix,
   h3PerfSuffix,
+  hostIsAccelerated,
   hostRunsDenseQuant,
   videoDensePerfSuffix,
+  slowRowSuffix,
 } from "./host-artifact-policy.ts";
+import type { SlowMediaRows } from "../../../../lib/slow-media-rows.ts";
 import type { ModelCapabilities } from "./model-capabilities";
 import type { ModelOption } from "./types";
 
@@ -568,6 +570,22 @@ export const IMAGE_CATALOG: CatalogGroup[] = [
       // Both Ideogram repos are gated, so neither can auto-route anonymously.
       fp8Pipeline("ideogram-ai/ideogram-4-fp8", 46, { gated: true, totalParams: 9281557760 }),
       bnb4bit("ideogram-ai/ideogram-4-nf4-diffusers", 11, { gated: true, totalParams: 4785317809 }),
+    ],
+  },
+  {
+    // No unsloth mirror yet. -fp8 widens to bf16 at load (or keeps fp8 codes on a small host); -nf4 is bitsandbytes 4-bit.
+    canonicalId: "ideogram-ai/Ideogram-4.6-dev",
+    displayName: "Ideogram 4.6",
+    description: "Text-to-image and image editing",
+    scope: "image",
+    artifacts: [
+      bf16Pipeline("ideogram-ai/Ideogram-4.6-dev", 35, {
+        gated: true,
+        totalParams: 9281661568,
+        denseQuantable: false,
+      }),
+      fp8Pipeline("ideogram-ai/Ideogram-4.6-dev-fp8", 35, { gated: true, totalParams: 9281661568 }),
+      bnb4bit("ideogram-ai/Ideogram-4.6-dev-nf4", 12, { gated: true, totalParams: 9281661568 }),
     ],
   },
   {
@@ -1137,13 +1155,17 @@ export function curatedDisplayNameFor(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): string | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   // Trigger and row must read the same, or the model renames itself as the popover opens.
-  if (curatedPerfSuffix(hit, host, denseQuantSchemes)) {
+  if (
+    curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows) ||
+    (hit.artifact.format === "gguf" && hit.group.scope !== "audio" && hostIsAccelerated(host))
+  ) {
     return (
-      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes)?.name ??
+      curatedRowLabelFor(repoId, catalog, host, denseQuantSchemes, slowRows)?.name ??
       hit.group.displayName
     );
   }
@@ -1199,13 +1221,14 @@ function curatedPerfSuffix(
   hit: { group: CatalogGroup; artifact: ModelArtifact },
   host: HostClass,
   denseQuantSchemes: readonly string[],
+  slowRows?: SlowMediaRows,
 ): string | null {
   // Audio GGUFs run the whisper.cpp sidecar, which has no dense sibling to be slow against.
   if (
-    hit.artifact.format === "gguf" &&
+    (hit.artifact.format === "gguf" || hit.artifact.format === "bnb-4bit") &&
     (hit.group.scope === "image" || hit.group.scope === "video")
   ) {
-    return ggufPerfSuffix(host);
+    return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
   if (artifactUsesDenseQuant(hit.group, hit.artifact, host)) {
     return densePerfSuffix(denseQuantSchemes);
@@ -1216,7 +1239,7 @@ function curatedPerfSuffix(
   );
 }
 
-/** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF (the "Slow" row there) trails.
+/** Video Recommended tiers on an accelerated host: the "Fast" rows lead, every GGUF trails, "Slow" or not.
  *  Video only, since its dense rows keep vendor ids and would otherwise sort under the unsloth/* GGUFs; undefined
  *  for Images, Audio and hosts without the Fast / Slow split, whose orders stay as they are. */
 export function videoRecommendedTierFor(
@@ -1225,7 +1248,7 @@ export function videoRecommendedTierFor(
   denseQuantSchemes: readonly string[] = [],
 ): ((row: { id: string; isGguf?: boolean }) => "lead" | "trail" | undefined) | undefined {
   if (!catalog?.length || !catalog.every((g) => g.scope === "video")) return undefined;
-  if (!ggufPerfSuffix(host)) return undefined;
+  if (!hostIsAccelerated(host)) return undefined;
   return (row) => {
     const hit = artifactForRepoId(row.id, catalog);
     if (row.isGguf || hit?.artifact.format === "gguf") return "trail";
@@ -1241,11 +1264,12 @@ export function curatedRowLabelFor(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): { name: string; tags: string[] } | null {
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   // Only where the host can run both rows.
-  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes);
+  const perf = curatedPerfSuffix(hit, host, denseQuantSchemes, slowRows);
   // Match the first word so an existing "Fast" in the name is not duplicated.
   const perfWord = perf?.split(" ")[0];
   const qualify = (name: string) =>
@@ -1293,6 +1317,7 @@ export function catalogToModelOptions(
   catalog: CatalogGroup[],
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
+  slowRows?: SlowMediaRows,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
@@ -1300,7 +1325,7 @@ export function catalogToModelOptions(
       // The `models` prop is built only here, so this covers trigger name and seed ids.
       if (!curatedArtifactIsOfferable(artifact.repoId, host, group)) continue;
       const name =
-        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes) ??
+        curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
         group.displayName;
       options.push({
         id: artifact.repoId,
@@ -1373,29 +1398,36 @@ export interface OffloadFitTier {
   requiresQuantisedStreaming?: boolean;
   /** Measured with a runtime dense quant (int8 / fp8) DiT: only offered where the host runs one. */
   requiresDenseQuant?: boolean;
+  /** Measured on a GPU that uses the PC's memory: ``gpuGb`` is what the driver gives it. Only offered there. */
+  sharedMemory?: boolean;
 }
+
+// Cards report slightly under their nominal size: 23.99 GiB on an RTX 4090, 47.99 on an RTX 6000 Ada.
+const CARD_SIZE_SLACK_GB = 0.1;
 
 function offloadTierMet(tier: OffloadFitTier, budget: DeviceBudget): boolean {
   if (tier.requiresQuantisedStreaming && budget.quantisedStreaming !== true) return false;
   if (tier.requiresDenseQuant && !budget.denseQuantSchemes?.length) return false;
-  return budget.gpuGb >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
+  if (tier.sharedMemory && !budget.hostPooledMemory) return false;
+  return budget.gpuGb + CARD_SIZE_SLACK_GB >= tier.gpuGb && budget.systemRamGb >= tier.systemRamGb;
 }
 
 export interface DeviceBudget {
   /** Total GPU memory in GB (0/undefined = unknown or none). */
   gpuGb: number;
   systemRamGb: number;
+  /** The GPU's memory is a window into the PC's. */
+  hostPooledMemory?: boolean;
   /** The user's saved VRAM Budget. Absent falls back to the loader's default. */
   budgetFraction?: number;
   /** GPUs gpuGb sums, for the loader's per-card VRAM reserve. Absent means one. */
   gpuCount?: number;
-  /** Apple MLX loader budget (`GpuInfo.unifiedLoadBudgetGb`); past it a GGUF reads `marginal`. */
   unifiedLoadBudgetGb?: number | null;
   /** Dense quant schemes this host runs, best first; empty keeps the bf16 sizing rule. */
   denseQuantSchemes?: readonly string[];
   /** Group offload can stream torchao weights; absent = unknown, so streamed tiers are not offered. */
   quantisedStreaming?: boolean;
-  /** Backend extra tiers by lower-cased repo id; only widen catalog tiers, ignored elsewhere. */
+  /** Backend extra tiers by lower-cased repo id; they only widen a row's own rule. */
   extraOffloadFitTiers?: Readonly<Record<string, readonly OffloadFitTier[]>>;
 }
 
@@ -1407,6 +1439,23 @@ function artifactOffloadTiers(
   if (!own.length) return own;
   const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()];
   return extra?.length ? [...own, ...extra] : own;
+}
+
+/** Whether the artifact was measured on a shared-memory GPU like this one. */
+export function metSharedMemoryTier(artifact: ModelArtifact, budget: DeviceBudget): boolean {
+  return artifactOffloadTiers(artifact, budget).some(
+    (tier) => tier.sharedMemory === true && offloadTierMet(tier, budget),
+  );
+}
+
+/** Least free RAM among the measured tiers this device meets; undefined when it meets none. */
+export function metOffloadTierRamGb(
+  artifact: ModelArtifact,
+  budget: DeviceBudget,
+): number | undefined {
+  const extra = budget.extraOffloadFitTiers?.[artifact.repoId.trim().toLowerCase()] ?? [];
+  const met = [...(artifact.offloadFitTiers ?? []), ...extra].filter((tier) => offloadTierMet(tier, budget));
+  return met.length ? Math.min(...met.map((tier) => tier.systemRamGb)) : undefined;
 }
 
 /** GGUF fit, delegated to the formula the Hub badge uses. */
@@ -1449,13 +1498,57 @@ export function ggufFitIsComfortable(fit: GgufFitClass): boolean {
   return fit === "fits" || fit === "ram";
 }
 
-/** With a repo default, keep it wherever it loads, else step down. Without one, the largest
- *  comfortable quant, else the largest that runs, else the smallest. Null when nothing is sized. */
+/** Image GGUFs on a CPU-only host or a Mac, best first: the fastest quant within ~0.05 LPIPS of the BF16 render on
+ *  x86 CPU (512 px, Studio's sd.cpp flags). Z-Image-Turbo Q6_K 0.022 at 41.3 s/step vs Q8_0 0.038 at 49.2; Qwen-Image-2.1
+ *  Q6_K 0.047 at 89.7 vs Q8_0 0.022 at 96.2; Q4_K_M (the repo default) 0.10-0.14. ARM64 runs Q6_K and Q8_0 at the
+ *  same speed. Below the ladder the repo default stays. */
+export const HOST_IMAGE_QUANT_LADDER: readonly string[] = ["Q6_K"];
+/** Repos where Q6_K misses that bar, so only Q8_0 keeps accuracy: FLUX.2 klein 4B Q6_K 0.082, Q8_0 0.015 at the same
+ *  x86 speed (32.4 vs 39.4 s/step for Q6_K). Keys are lowercase repo ids. */
+export const HOST_IMAGE_QUANT_LADDER_BY_REPO: Readonly<Record<string, readonly string[]>> = {
+  "unsloth/flux.2-klein-4b-gguf": ["Q8_0"],
+};
+/** The picker's quant listing carries the checkpoint size only (the encoder and VAE footprint resolves later), so a rung
+ *  without a listed footprint needs this many copies of its weights: klein Q8_0 is 4.0 GiB of weights and a 12.7 GB plan. */
+export const HOST_IMAGE_QUANT_HEADROOM = 3;
+
+/** Memory a ladder rung must fit comfortably: its download footprint when the listing includes the text encoder and VAE
+ *  (klein Q8_0: 12.7 GB vs 10.1 GiB peak RSS), else its weights x HOST_IMAGE_QUANT_HEADROOM. */
+export function hostImageQuantNeedBytes(variant: GgufVariantSizes): number {
+  const footprint = variant.download_size_bytes ?? 0;
+  return footprint > variant.size_bytes ? footprint : variant.size_bytes * HOST_IMAGE_QUANT_HEADROOM;
+}
+
+/** The first ladder rung (per repo, else the shared ladder) that fits with headroom (`hostImageQuantNeedBytes`), else
+ *  null (the caller keeps the repo default). */
+export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string }>(
+  variants: readonly T[],
+  fitOf: (sizeBytes: number) => GgufFitClass,
+  repoId?: string | null,
+): T | null {
+  const ladder =
+    (repoId ? HOST_IMAGE_QUANT_LADDER_BY_REPO[repoId.toLowerCase()] : undefined) ??
+    HOST_IMAGE_QUANT_LADDER;
+  for (const rung of ladder) {
+    const variant = variants.find(
+      (candidate) => candidate.quant.toUpperCase() === rung,
+    );
+    if (variant && variant.size_bytes > 0 && ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant)))) {
+      return variant;
+    }
+  }
+  return null;
+}
+
+/** With a repo default, keep it wherever it loads, else the largest smaller quant that runs.
+ *  Without one, the largest comfortable quant, else the largest that runs, else the smallest.
+ *  Null when nothing is sized. ``tablesStream``: on shared memory, lookup tables stay on disk, so `streamed` quants rank like the rest. */
 export function recommendedQuantForDevice<T extends GgufVariantSizes>(
   variants: readonly T[],
   fitOf: (sizeBytes: number) => GgufFitClass,
   preferred: T | null = null,
   gpuGb = 0,
+  tablesStream = false,
 ): T | null {
   // Judged on the download footprint, which includes companion GGUFs (mmproj, drafter).
   // A `streamed` quant (tables left on disk) runs but never outranks one that fits fully resident.
@@ -1473,9 +1566,10 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
       ? variant
       : best,
   );
+  const hasDefault = preferred !== null && variants.includes(preferred);
   // Step down from the default when it cannot load, never up past it.
   const candidates =
-    preferred && variants.includes(preferred)
+    hasDefault
       ? ggufVariantFitSizeBytes(preferred) <= 0 ||
         fitOfVariant(preferred) !== "oom"
         ? [preferred]
@@ -1484,7 +1578,12 @@ export function recommendedQuantForDevice<T extends GgufVariantSizes>(
           )
       : bySizeDesc;
   return (
-    candidates.find((variant) => ggufFitIsComfortable(fitOfVariant(variant))) ??
+    candidates.find((variant) => {
+      const fit = fitOfVariant(variant);
+      return hasDefault
+        ? fit !== "oom" && (tablesStream || fit !== "streamed")
+        : ggufFitIsComfortable(fit);
+    }) ??
     candidates.find((variant) => fitOfVariant(variant) !== "oom") ??
     smallestFootprint
   );

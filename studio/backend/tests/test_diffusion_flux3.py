@@ -470,7 +470,8 @@ def test_a_seeded_sized_call_gets_reference_noise_and_resized_references():
     )
     call = face.mp.calls[-1]
     assert call["latents"].shape == (1, 128, 4, 2)
-    assert [im.size for im in call["image"]] == [(1024, 1024), (1448, 724)]
+    # 1 MiP Lanczos (1448 x 724), then center-cropped to the 16 px token grid
+    assert [im.size for im in call["image"]] == [(1024, 1024), (1440, 720)]
     # No size (the blocks pick it) or several images per generator: diffusers draws the noise.
     face(prompt = "a", generator = gen, num_inference_steps = 1)
     assert "latents" not in face.mp.calls[-1]
@@ -501,6 +502,8 @@ def test_other_families_scheme_exclusions_unchanged():
     from core.inference.diffusion_transformer_quant import exclude_tokens_for_scheme
     for family in ("flux.1", "flux.2-klein", "qwen-image", "z-image", None):
         for scheme in ("fp8", "mxfp8", "nvfp4"):
+            if (family, scheme) == ("flux.2-klein", "fp8"):
+                continue  # its own fp8-only keep-list: test_diffusion_flux2_klein_fp8_keep.py
             assert exclude_tokens_for_scheme(scheme, family) == ()
 
 
@@ -1944,7 +1947,7 @@ def test_a_seeded_flux3_snapshot_is_planned_against_its_repo(tmp_path, monkeypat
             seen.append(model_path)
             return {"total_bytes": 0 if not self.entries else 5, "entries": self.entries}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
     # seed cached: nothing to fetch, and the planner was asked about the repo the switch loads, not the folder
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner([])])
@@ -1980,7 +1983,7 @@ def test_a_seeded_snapshot_is_planned_with_its_manifest_family(tmp_path, monkeyp
             seen.append((model_path, kwargs.get("family_override")))
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     assert locality.missing_download_bytes(arb.DIFFUSION, MediaModelPick(repo, str(snapshot))) == 0
     assert seen == [(repo, family)]
@@ -2028,7 +2031,7 @@ def test_a_snapshot_staged_for_the_int8_encoder_seed_is_still_a_seeded_snapshot(
             seen.append(model_path)
             return {"total_bytes": 0, "entries": []}
 
-    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda: None)
+    monkeypatch.setattr(locality, "plan_gpu_ordinal", lambda *_a: None)
     monkeypatch.setattr(locality, "planners_for", lambda owner, p: [_Planner()])
     pick = MediaModelPick("black-forest-labs/flux-3-image-klein", str(snapshot))
     assert locality.missing_download_bytes(arb.DIFFUSION, pick) == 0

@@ -185,9 +185,10 @@ def test_both_spellings_of_a_symlinked_workdir_get_a_mount_point(bwrap, tmp_path
 def test_the_private_tmpfs_replaces_the_shared_directories(prepared):
     argv = prepared.argv
     remount = argv.index("--remount-ro")
-    tmpfs = [argv[i + 1] for i, token in enumerate(argv) if token == "--tmpfs"]
-    assert tmpfs[:2] == ["/dev/shm", "/tmp"]
-    assert argv.index("--tmpfs") > remount
+    # A container that cannot mount /proc gets an empty tmpfs there before the remount; skip it.
+    tmpfs = [i for i, token in enumerate(argv) if token == "--tmpfs" and argv[i + 1] != "/proc"]
+    assert [argv[i + 1] for i in tmpfs[:2]] == ["/dev/shm", "/tmp"]
+    assert tmpfs[0] > remount
 
 
 def test_no_private_key_directory_enters_the_jail_at_all(prepared):
@@ -764,6 +765,26 @@ def test_a_tmpdir_outside_the_workdir_is_replaced_by_the_private_tmpfs(bwrap, tm
     launch = sandbox_linux.prepare(plan)
     try:
         assert launch.argv[launch.argv.index("TMPDIR") + 1] == "/tmp"
+    finally:
+        launch.cleanup()
+
+
+def test_project_temp_variables_point_to_the_private_tmpfs(bwrap, tmp_path):
+    workdir = tmp_path / "repo"
+    workdir.mkdir()
+    scratch = tmp_path / "private-scratch"
+    scratch.mkdir()
+    plan = ToolLaunchPlan(
+        argv = ("/bin/true",),
+        workdir = str(workdir),
+        env = {key: str(scratch) for key in ("TEMP", "TMP", "TMPDIR")},
+        private_temp_dir = str(scratch),
+    )
+    launch = sandbox_linux.prepare(plan)
+    try:
+        env = dict(_pairs(launch.argv, "--setenv"))
+        assert {env[key] for key in ("TEMP", "TMP", "TMPDIR")} == {"/tmp"}
+        assert str(scratch) not in launch.argv
     finally:
         launch.cleanup()
 
@@ -1465,6 +1486,54 @@ def test_the_interpreter_spelling_the_launch_execs_is_bound(tmp_path, monkeypatc
     assert str(user_bin) not in paths, paths
 
 
+def _uv_python(tmp_path, monkeypatch, base_executable):
+    patch = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    for name in ("bin", "lib"):
+        (patch / name).mkdir(parents = True)
+    (patch / "bin" / "python3.13").write_bytes(b"")
+    (tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu").symlink_to(patch)
+    base = tmp_path / base_executable
+    base.parent.mkdir(parents = True, exist_ok = True)
+    if not base.exists():
+        base.symlink_to(patch / "bin" / "python3.13")
+    venv = tmp_path / "venv"
+    (venv / "bin").mkdir(parents = True)
+    (venv / "bin" / "python").symlink_to(base)
+    for name in ("prefix", "exec_prefix"):
+        monkeypatch.setattr(sys, name, str(venv))
+    for name in ("base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "executable", str(venv / "bin" / "python"))
+    monkeypatch.setattr(sys, "_base_executable", str(base), raising = False)
+    return sandbox_linux._runtime_read_paths(str(tmp_path / "session"), ("/usr/lib",))
+
+
+def test_a_uv_minor_version_link_is_bound_when_no_prefix_names_it(tmp_path, monkeypatch):
+    linked = tmp_path / "python" / "cpython-3.13-linux-x86_64-gnu"
+    paths = _uv_python(tmp_path, monkeypatch, "python/cpython-3.13-linux-x86_64-gnu/bin/python3.13")
+    assert str(linked / "bin") in paths, paths
+    assert str(linked / "lib") in paths, paths
+
+
+def test_a_link_to_a_runtime_inside_the_workdir_is_not_bound(tmp_path, monkeypatch):
+    runtime = tmp_path / "python" / "cpython-3.13.18-linux-x86_64-gnu"
+    link, secret = tmp_path / "links" / "py", tmp_path / "secret"
+    link.parent.mkdir()
+    secret.mkdir()
+    link.symlink_to(runtime)
+    _uv_python(tmp_path, monkeypatch, "links/py/bin/python3.13")
+    # A tool can write here.
+    (runtime / "libexec").symlink_to(secret)
+    paths = sandbox_linux._runtime_read_paths(str(tmp_path / "python"), ("/usr/lib",))
+    assert not any(path.startswith((str(link), str(secret))) for path in paths), paths
+
+
+def test_a_base_executable_outside_the_runtime_does_not_bind_its_directory(tmp_path, monkeypatch):
+    (tmp_path / "home" / "lib").mkdir(parents = True)
+    paths = _uv_python(tmp_path, monkeypatch, "home/bin/python3.13")
+    assert not any(_within_for_test(path, str(tmp_path / "home")) for path in paths), paths
+
+
 def test_a_wedged_cache_mount_drops_the_cache_instead_of_hanging_the_launch(tmp_path, monkeypatch):
     cache = tmp_path / "hostcache"
     (cache / "hub").mkdir(parents = True)
@@ -2108,8 +2177,9 @@ def test_a_changed_cache_is_re_inspected_rather_than_trusted(tmp_path, monkeypat
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
     before = len(calls)
 
-    os.utime(component, (0, 0))
+    # mkdir first: on a coarse-timestamp kernel (5.15) it can land in the first call's mtime tick.
     (component / "models--org--new").mkdir()
+    os.utime(component, (0, 0))
     sandbox_linux._cache_hazard_within_deadline("hub", str(component))
 
     assert len(calls) > before, "a changed cache reused its old verdict"

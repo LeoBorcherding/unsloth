@@ -29,10 +29,14 @@ const TERMINAL = new Set<StoredGenerationStatus>([
 
 export function generationChunkHasSubstantiveDelta(payload: unknown): boolean {
   const delta = (
-    payload as { choices?: Array<{ delta?: { content?: unknown } }> }
+    payload as {
+      choices?: Array<{ delta?: { content?: unknown; refusal?: unknown } }>;
+    }
   )?.choices?.[0]?.delta;
   return Boolean(
-    deltaReasoningText(delta) || extractDeltaText(delta?.content).text,
+    deltaReasoningText(delta) ||
+      extractDeltaText(delta?.content).text ||
+      (typeof delta?.refusal === "string" && delta.refusal),
   );
 }
 
@@ -49,8 +53,11 @@ export function appendRecoveredDelta(
   deltaRecord: unknown,
 ): RecoveredReply {
   let { raw, reasoningOpen, parseThink, splitReasoningSeen } = reply;
-  const content = (deltaRecord as { content?: unknown } | null | undefined)
-    ?.content;
+  const record = deltaRecord as
+    | { content?: unknown; refusal?: unknown }
+    | null
+    | undefined;
+  const content = record?.content || record?.refusal;
   const reasoning = deltaReasoningText(deltaRecord);
   const { text: delta, hasStructuredReasoning } = extractDeltaText(content);
   if (reasoning || hasStructuredReasoning) parseThink = true;
@@ -74,6 +81,7 @@ export function appendRecoveredDelta(
 export function generationChunkCountsTowardTiming(payload: unknown): boolean {
   const chunk = payload as
     | {
+        _admissionStatus?: unknown;
         _reasoningDurationMs?: unknown;
         _contextUsage?: unknown;
         _generationProgress?: unknown;
@@ -86,6 +94,7 @@ export function generationChunkCountsTowardTiming(payload: unknown): boolean {
     | undefined;
   if (!chunk || typeof chunk !== "object") return false;
   if (
+    "_admissionStatus" in chunk ||
     "_reasoningDurationMs" in chunk ||
     "_contextUsage" in chunk ||
     "_generationProgress" in chunk ||
@@ -128,6 +137,11 @@ export function generationIsSettled(
   lastEventSeq: number,
 ): boolean {
   return status !== null && TERMINAL.has(status) && cursor >= lastEventSeq;
+}
+
+/** Seqs have no gaps, so a jump means chunks were dropped, once another client saved the reply. */
+export function generationChunksWereDropped(cursor: number, seq: number): boolean {
+  return seq > cursor + 1;
 }
 
 export function createRecoveryPublishSchedule(
@@ -246,6 +260,10 @@ export function recoveredGenerationFinalMetadata(options: {
   if (next.serverTimings === undefined && timings !== undefined) {
     next.serverTimings = timings;
   }
+  // Failed runs share the same incomplete stamp, even for ordinary provider errors.
+  if (run.finishReason === "interrupted") {
+    next.generationInterrupted = true;
+  }
   // Only the stream's own vocabulary: "cancelled" / "interrupted" are run states the reply already shows.
   if (next.stopReason === undefined && RECOVERED_STOP_REASONS.has(run.finishReason ?? "")) {
     next.stopReason = run.finishReason;
@@ -282,6 +300,10 @@ export function recoveredGenerationFinalMetadata(options: {
         ? { messageCount: markers.messageCount, estimatedTokens: markers.estimatedTokens }
         : markers),
     };
+  }
+  // Stopped before the usage chunk: keep the settings the run used.
+  if (next.contextUsage === undefined && !isExternalModelId(modelId)) {
+    next.reasoningKey ??= contextUsageReasoningKey(run.requestPayload);
   }
   if (next.responseDetails === undefined) {
     next.responseDetails = {

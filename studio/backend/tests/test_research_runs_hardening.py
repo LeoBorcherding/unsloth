@@ -186,6 +186,32 @@ def test_sanitize_query_redacts_bearer_token():
     assert token not in cleaned
     assert "summarize" in cleaned
     assert "bearer of bad news" in _sanitize_public_query("write about the bearer of bad news")
+    for prose in ("how does bearer authentication work", "Bearer Authentication vs Basic"):
+        assert _sanitize_public_query(prose) == prose
+    for value in ("kzvqmtprxwjyhfn", "authentication.Ab9", "authentication\\/Ab9"):
+        assert _sanitize_public_query(f"debug bearer {value} 401") == "debug 401"
+
+
+def test_sanitize_query_keeps_public_token_labels():
+    assert _sanitize_public_query("splunk SPLUNK_TOKEN=0123abcd-89ab hec") == "splunk SPLUNK_ hec"
+    for query in (
+        'figma {"design_token":"color.primary"} example',
+        "css design_token=blue",
+        "dotnet cancellation-token: ct",
+        "Authorization: Basic",
+        '"Authorization: Bearer" header syntax',
+        "tokenizer.pad_token = tokenizer.eos_token",
+        "unk_token=<unk> cls-token: [CLS]",
+    ):
+        assert _sanitize_public_query(query) == query
+    for nested in (
+        "url=https://example.com/?SPLUNK_TOKEN=Hunter2b",
+        "see https://example.com/?a=1&keypad_token=Hunter2b",
+        "url=https://example.com/?redesign_token=Hunter2b",
+    ):
+        assert "Hunter2b" not in _sanitize_public_query(nested)
+    cleaned = _sanitize_public_query("pad_token=x api_token=Hunter2b")
+    assert "pad_token=x" in cleaned and "Hunter2b" not in cleaned
 
 
 def test_sanitize_query_redacts_scheme_and_credential_in_authorization_header():
@@ -1458,7 +1484,7 @@ def _response(
     return httpx.Response(status, text = body, request = request)
 
 
-_NO_MODEL = "No model loaded. Call POST /inference/load first."
+_NO_MODEL = "No model loaded. Call POST /models/load first."
 
 
 def test_model_unloaded_only_matches_the_no_model_refusal():
@@ -2325,6 +2351,33 @@ def test_prefill_progress_renews_the_first_output_budget(monkeypatch):
     supervisor = _make_supervisor(_noop_check_active)
 
     assert _run_stream(supervisor, timeout_seconds = 5.0) == ("report", "", "stop", None)
+
+
+def test_a_long_prompt_gets_longer_to_the_first_output(monkeypatch):
+    monkeypatch.setattr(research_runs, "_MODEL_FIRST_OUTPUT_TIMEOUT_SECONDS", 0.05)
+
+    class _SlowReader:
+        status_code = 200
+
+        def raise_for_status(self):
+            return self
+
+        async def aclose(self):
+            return None
+
+        async def aiter_lines(self):
+            await asyncio.sleep(0.3)
+            yield 'data: {"choices":[{"delta":{"content":"report"}}]}'
+            yield 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}'
+            yield "data: [DONE]"
+
+    _install_fake_client(monkeypatch, [_SlowReader()])
+    supervisor = _make_supervisor(_noop_check_active)
+    prompt = [{"role": "user", "content": "word " * 72_000}]
+
+    assert asyncio.run(
+        supervisor._stream_completion(_waiting_run(5.0), prompt, report_progress = False)
+    ) == ("report", "", "stop", None)
 
 
 def test_prefill_progress_marker_matches_the_inference_route():

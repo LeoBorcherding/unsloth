@@ -239,6 +239,8 @@ class VideoFamily:
     bf16_components_gb: Optional[tuple[float, float, float]] = None
     # true when the DiT compiles cleanly with regional torch.compile (declares _repeated_blocks)
     supports_torch_compile: bool = True
+    # Default tier leaves TF32 off so the family's fp32 layers stay strict (UNSLOTH_DIFFUSION_TF32=1 overrides).
+    strict_fp32: bool = False
     # CUDA-graph capture: only for one forward per step, no CFG and no step cache.
     supports_cuda_graph: bool = False
     # Opt-in to the capture when the denoiser is offloaded: the replay then records the onloads too (set from an A/B).
@@ -597,6 +599,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         duration_presets = (5.0, 10.0, 14.4),
         # Decimal GB resident estimates: transformer, Qwen3-VL conditioner, video+audio VAEs.
         bf16_components_gb = (66.3, 66.8, 11.1),
+        # fp32 proj_in / time_embedder / proj_out (video + audio): TF32 moved their velocity further from fp32.
+        strict_fp32 = True,
         # Regionally compilable; dynamic=True traces once. Engage only when resident (slower under offload).
         supports_torch_compile = True,
         # Near-equal inductor norm-reduction configs rendered different clips per fresh process for one seed.
@@ -746,6 +750,9 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # Gemma3 TE counted at bf16 resident (~24.4), not its fp32 hub size.
         bf16_components_gb = (37.8, 24.4, 5.5),
         gguf_repo = "unsloth/LTX-2.3-GGUF",
+        # The repo root holds the dev files: 40 steps of four passes each, against 8 single ones for distilled/.
+        gguf_default_subdir = "distilled",
+        gguf_root_label = "dev",
         # pre-cast Gemma3-12B TE (fp32 ~49 GB on the hub, pre-cast ~13.2 GB): the biggest download win
         te_prequant_repos = (("fp8", "text_encoder", "unsloth/LTX-2-FP8"),),
         # fp8 default; ComfyUI uses gemma_3_12B_it_fp4_mixed; hosted layerwise fp8 is nearest.
@@ -777,7 +784,13 @@ _FAMILIES: tuple[VideoFamily, ...] = (
             # No auto_prequant_when_resident: Auto keeps bf16 where the DiT stays resident. Re-gate 2026-11-24 (RTX PRO
             # 6000, Studio defaults, 8 clips): INT8 weights 0.213 mean / 0.376 max LPIPS vs bf16 (bf16 A/A 0.000), CI
             # upper 0.289 against the 0.05 video bar, for 1.22x. INT8 stays where bf16 does not fit and on request.
-            untiled_vae = UntiledVae(bytes_per_latent_pixel = 2.5 * 2**20, output_scale = (16, 4)),
+            # 1280x704x121 on an RTX 5060 Ti: 8221 MiB in use, 11630 MiB reserved at an estimate of 10047 MiB
+            untiled_vae = UntiledVae(
+                bytes_per_latent_pixel = 2.5 * 2**20,
+                output_scale = (16, 4),
+                measured_margin = (1.16, 512),
+                measured_up_to = (31, 44 * 80),
+            ),
             preview_factors = "wan22_5b",
             auto_static_skip = (
                 ("wan-ai/wan2.2-ti2v-5b-diffusers", (("default", 2), ("max", 3), ("steps", 50))),
@@ -838,9 +851,10 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         bf16_components_gb = (10.0, 11.4, 2.8),
         vae_force_fp32 = True,
         cudnn_benchmark = False,
-        # gfx1151: fresh processes rendered one seed into up to 4 clips (two reduction kernels benchmark R0_BLOCK 2048
-        # vs 4096 per process); with the filter every process matched bitwise. NVIDIA was already bit-exact.
-        filter_reduction_configs_archs = ("gfx1151",),
+        # Two reduction kernels benchmark R0_BLOCK 2048 vs 4096 per process with a cold inductor cache: gfx1151 fresh
+        # processes rendered one seed into up to 4 clips, and L4 (sm89) fresh Studio homes diverged at step 0 while
+        # a kept home repeated. With the filter every process matches bitwise.
+        filter_reduction_configs = True,
         # Streamed: faster than eager with bit-identical latents; two replays per step (CFG), one graph per shape.
         offload_cuda_graph = True,
         # UMT5 keeps its overflowing `wo` in fp32 itself; the VAE stays fp32 (vae_force_fp32).
@@ -915,6 +929,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         # bf16-RESIDENT: each expert ~28.6 GB bf16 (ships fp32), ~57.2 for both.
         bf16_components_gb = (57.2, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Both experts stay finite in plain float16: a T4 keeps fp16 (57 GB) instead of the 114 GB fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -982,6 +998,8 @@ _FAMILIES: tuple[VideoFamily, ...] = (
         ui_default_resolution = (832, 480),
         bf16_components_gb = (28.6, 11.4, 0.5),
         vae_force_fp32 = True,
+        # Same blocks as one A14B expert, finite in float16: a T4 keeps fp16, not the fp32 promotion.
+        fp16_guard = "native",
         # UMT5-XXL pre-cast fp8, one file for all four Wan bases (diffusion_te_prequant._TE_EQUIVALENT_BASES), the
         # int8 ConvRot one beside it (TE_INT8_CONVROT_FILES). fp8 by default, as ComfyUI's Wan templates load
         # umt5_xxl_fp8_e4m3fn_scaled (workflow templates video_wan2_2_5B_ti2v.json, video_wan2_2_14B_t2v.json,
@@ -1240,7 +1258,7 @@ def unsupported_video_checkpoint_reason(
     """Why a Wan 2.1 / FastWan / AnyFlow pick, or a Cosmos3 checkpoint that is not a generator, cannot load, or None.
     ``wan21_checkpoint``: the selected checkpoint of a pick that already resolved to a Wan2.1 family, whose last segment
     may omit the Wan2.1 token (``i2v-14b-480p-Q4_K_M.gguf``) and is judged as if it carried it; containers never are."""
-    needles = [normalize_family_name(str(identifier)) for identifier in identifiers if identifier]
+    needles = [normalize_family_name(model_identity(str(i))) for i in identifiers if i]
     if wan21_checkpoint:
         needle = normalize_family_name(str(wan21_checkpoint))
         needles.append(needle)
@@ -1716,7 +1734,7 @@ def video_family_uses_i2v_pipeline(fam: VideoFamily) -> bool:
 
 
 def _identifier_blob(identifiers: tuple[Optional[str], ...]) -> list[str]:
-    return [str(i).strip().lower() for i in identifiers if i and str(i).strip()]
+    return [model_identity(str(i).strip()).lower() for i in identifiers if i and str(i).strip()]
 
 
 def video_checkpoint_refusal(fam: VideoFamily, *identifiers: Optional[str]) -> Optional[str]:

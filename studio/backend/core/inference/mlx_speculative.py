@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import inspect
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -14,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -70,9 +70,7 @@ class SpecResolution:
 
 def _read_config(path) -> dict:
     try:
-        with open(os.path.join(path, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
-        return config if isinstance(config, dict) else {}
+        return read_checkpoint_config(path) or {}
     except (OSError, ValueError):
         return {}
 
@@ -440,6 +438,12 @@ def build_draft(
             unfit.append(source)
         elif ok is not None:  # priced, and the drafter would shrink it
             reason = AUTO_CONTEXT_COST
+        else:
+            logger.warning(
+                "MLX drafter %s (%s) not attached under auto: its memory fit could not be priced",
+                source.path,
+                source.kind,
+            )
     # Priced one at a time, so the last source stretch admitted is the one that attaches.
     for source in unfit if stretch else ():
         ok, context = stretch(source)

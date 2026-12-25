@@ -24,6 +24,9 @@ class _FakeExternalClient:
     async def served_context_window(self, model):
         return None
 
+    async def served_engine(self, model):
+        return None, None
+
     def __init__(self, **kwargs):
         _FakeExternalClient.last = {"ctor": kwargs}
         self.provider_type = kwargs.get("provider_type")
@@ -37,6 +40,9 @@ class _FakeExternalClient:
         return gen()
 
     async def served_chat_template(self, model):
+        return None
+
+    async def ask_ahead(self, model, **questions):
         return None
 
     async def serves_ollama(self):

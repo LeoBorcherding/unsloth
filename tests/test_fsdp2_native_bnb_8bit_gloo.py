@@ -16,12 +16,14 @@ bitsandbytes' CPU kernels):
 import multiprocessing
 import os
 
-if multiprocessing.parent_process() is not None or getattr(
+_SPAWNED = multiprocessing.parent_process() is not None or getattr(
     multiprocessing.current_process(), "_inheriting", False
-):
+)
+if _SPAWNED:
     os.environ["CUDA_VISIBLE_DEVICES"] = ""  # spawned gloo ranks: CPU only, also on GPU hosts
 
 import datetime  # noqa: E402
+import importlib.util  # noqa: E402
 import sys  # noqa: E402
 import time  # noqa: E402
 
@@ -29,9 +31,19 @@ import pytest  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from test_fsdp2_native_units import _load_native  # noqa: E402
+from test_fsdp2_native_units import REPO, _load_native  # noqa: E402
 from test_fsdp2_native_trainer_ckpt_gloo import _free_port, _model, _stub_unsloth_save  # noqa: E402
 from test_fsdp2_native_trainer_args_gloo import _install_wrapped_trainer_init  # noqa: E402
+
+if _SPAWNED and importlib.util.find_spec("bitsandbytes") is None:
+    # The tests' own process has Unsloth's stand-in from `import unsloth`, which registers it for that process only.
+    _spec = importlib.util.spec_from_file_location(
+        "_unsloth_bnb_shim", os.path.join(REPO, "unsloth", "bnb_shim", "__init__.py")
+    )
+    _shim = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_shim)
+    os.environ["UNSLOTH_BNB_SHIM"] = "1"  # its automatic mode wants a GPU, hidden from the ranks
+    _shim.install()
 
 _SHAPES = {"w": (96, 64), "b": (96,), "row": (1, 5000), "odd": (3, 1000), "mis": (5, 1000)}
 _REPLICATED = {"rep": (4096,)}
@@ -572,6 +584,19 @@ def test_trainer_adamw_8bit_keeps_bnb_state_and_resumes(tmp_path):
     assert results[0]["saved_keys"] == ["state1", "state2", "step"], results[0]
 
 
+@pytest.mark.parametrize("n", [0, 1, 255, 256, 257, 512, 513, 777])
+def test_decode_block_scales_and_tail(n):
+    _load_native()
+    from unsloth.models.fsdp2_bnb_optim import _dequantize
+
+    codes = torch.arange(2 * n).to(torch.uint8)[1::2]
+    code = torch.arange(256, dtype = torch.float32) - 129
+    scales = torch.arange((n + 255) // 256, dtype = torch.float32)
+    raw = {"state1": codes, "qmap1": code, "absmax1": scales}
+    ref = code[codes.long()] * scales.repeat_interleave(256)[:n]
+    assert torch.equal(_dequantize(raw, "state1", "cpu", chunk_blocks = 2), ref)
+
+
 def test_percentile_clipping_history_survives_resume(tmp_path):
     bnb = pytest.importorskip("bitsandbytes")
     import inspect
@@ -595,6 +620,22 @@ def test_bnb_optimizer_that_cannot_step_shards_is_refused_when_built(tmp_path):
     for rank, r in _run("refuse", tmp_path).items():
         assert r["base_hook"] == "refused", (rank, r)
         assert r["subclass_hook"] == "refused", (rank, r)
+
+
+def test_quantize_into_keeps_permuted_map_and_high_tie():
+    _load_native()
+    from unsloth.models.fsdp2_bnb_optim import _quantize_into
+    for low in (-127, 0):
+        code = torch.arange(256, dtype = torch.float32).add_(low).roll(29)
+        high = float(255 + low)
+        code.div_(high)
+        x = torch.tensor([high, 1.5, 0.0, 2.5, high] * 103)
+        out = torch.empty_like(x, dtype = torch.uint8)
+        scale = torch.empty(3)
+        _quantize_into(x, code, out, scale, chunk_blocks = 1)
+        assert torch.equal(scale, torch.full_like(scale, high))
+        expected = (torch.tensor([high, 2, 0, 3, high] * 103).long() - low + 29) % 256
+        assert torch.equal(out.long(), expected)
 
 
 def test_chunked_requantization_is_bitwise_equal_to_one_pass():

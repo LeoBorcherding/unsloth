@@ -124,24 +124,37 @@ def _canvas(resolution: Any) -> tuple[int, int]:
     return int(resolution), int(resolution)
 
 
-def _crop_to_canvas(
-    path: str, resolution: Any, center_crop: bool, pick: Any, flip: Any
-) -> tuple[Any, tuple[int, int, int, int, int, int]]:
-    """Cover-resize to the canvas, crop at ``pick(range_x, range_y)``, optionally mirror. Returns
-    CxHxW pixels in [-1, 1] and SDXL time ids (original_h, original_w, crop_top, crop_left,
-    target_h, target_w); a square canvas reproduces the legacy short-side geometry exactly."""
-    import numpy as np
-    import torch
+def _open_resized(path: str, resolution: Any) -> tuple[Any, tuple[int, int]]:
+    """The upright picture cover-resized to the canvas, and its size before the resize."""
     from PIL import Image, ImageOps
 
     from core.inference.mcp_images import flattened_rgb
 
-    cw, ch = _canvas(resolution)
     # apply EXIF orientation before geometry so rotated photos train upright.
     img = flattened_rgb(ImageOps.exif_transpose(Image.open(path)), background = (255, 255, 255))
-    original_w, original_h = img.size
-    resized_w, resized_h = cover_resize_dims(original_w, original_h, cw, ch)
-    img = img.resize((resized_w, resized_h), Image.LANCZOS)
+    size = cover_resize_dims(*img.size, *_canvas(resolution))
+    return img.resize(size, Image.LANCZOS), img.size
+
+
+def _crop_to_canvas(
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    pick: Any,
+    flip: Any,
+    resized: Any = None,
+) -> tuple[Any, tuple[int, int, int, int, int, int]]:
+    """Cover-resize to the canvas, crop at ``pick(range_x, range_y)``, optionally mirror. Returns
+    CxHxW pixels in [-1, 1] and SDXL time ids (original_h, original_w, crop_top, crop_left,
+    target_h, target_w); a square canvas reproduces the legacy short-side geometry exactly.
+    ``resized`` is a prior ``_open_resized`` result, reused across crops."""
+    import numpy as np
+    import torch
+    from PIL import Image
+
+    cw, ch = _canvas(resolution)
+    img, (original_w, original_h) = resized or _open_resized(path, resolution)
+    resized_w, resized_h = img.size
     if center_crop:
         left, top = (resized_w - cw) // 2, (resized_h - ch) // 2
     else:
@@ -172,7 +185,13 @@ def _load_image_tensor(
 
 
 def _load_image_tensor_planned(
-    path: str, resolution: Any, center_crop: bool, u_left: float, u_top: float, flip: bool
+    path: str,
+    resolution: Any,
+    center_crop: bool,
+    u_left: float,
+    u_top: float,
+    flip: bool,
+    resized: Any = None,
 ) -> tuple[Any, tuple[int, int, int, int, int, int]]:
     """cache loader preserving ``_load_image_tensor`` crop, flip, and legacy center semantics."""
     return _crop_to_canvas(
@@ -184,6 +203,7 @@ def _load_image_tensor_planned(
             min(int(u_top * (ry + 1)), max(0, ry)),
         ),
         lambda: flip,
+        resized,
     )
 
 
@@ -261,14 +281,11 @@ def _build_sdxl_latent_cache(
     gated = False
     for i, path in enumerate(image_paths):
         variants = []
+        canvas = cfg.resolution if canvases is None else canvases[i]
+        resized = _open_resized(path, canvas) if plan[i] else None
         for u_left, u_top, flip in plan[i]:
             tensor, time_ids = _load_image_tensor_planned(
-                path,
-                cfg.resolution if canvases is None else canvases[i],
-                cfg.center_crop,
-                u_left,
-                u_top,
-                flip,
+                path, canvas, cfg.center_crop, u_left, u_top, flip, resized = resized
             )
             pixel_values = tensor.unsqueeze(0).to(device, dtype = torch.float32)
             with torch.no_grad():
@@ -978,7 +995,16 @@ def run_diffusion_lora_training(
             catalog_path = _publish_to_lora_catalog(lora_path, cfg, done)
             if not stopped:
                 # Retire this run's own bundles so a later resume does not roll back to them.
-                retire_own_checkpoints(out_dir, preexisting_checkpoints, resumed_here = resumed_here)
+                try:
+                    retire_own_checkpoints(
+                        out_dir,
+                        preexisting_checkpoints,
+                        resumed_here = resumed_here,
+                        keep_completed = cfg.save_total_limit == 0,
+                    )
+                except OSError as exc:
+                    # The adapter is already saved; a failed archive move must not fail the run.
+                    _emit(on_event, "warning", message = f"Could not archive checkpoints: {exc}")
             elif not resumed_here:
                 # A lower-step partial would be outranked by the earlier run's leftovers.
                 discard_preexisting_checkpoints(out_dir, preexisting_checkpoints)
@@ -1069,6 +1095,12 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
         # normalized() validates the family; the registry sends DiT families to their own trainer.
         cfg = _config_from_dict(config).normalized()
         trainer = get_trainer(cfg.resolved_family)
+        from utils.torch_native_fallback import install as _keep_torch_bmm_working
+
+        _keep_torch_bmm_working()
+        from core._triton_guard import ensure_triton_builds
+
+        ensure_triton_builds()
         if cfg.num_gpus > 1 and getattr(trainer, "__name__", "") != "run_dit_lora_training":
             on_event(
                 {
@@ -1083,9 +1115,17 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
         with TrainingDownloadProgress(on_event) as report:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
+        import traceback
+
         # Emit both keys: the diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
-            {"type": "error", "message": str(exc), "error": str(exc), "ts": time.time()}
+            {
+                "type": "error",
+                "message": str(exc),
+                "error": str(exc),
+                "stack": traceback.format_exc(limit = -20),
+                "ts": time.time(),
+            }
         )
 
 

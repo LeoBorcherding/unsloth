@@ -161,7 +161,8 @@ def test_finished_training_results_remain_private_and_successor_clears_them(trai
     backend.loss_history.append(4.0)
     jobs.refresh_job_owner(backend)
     assert backend.job_account is None
-    assert run_as(BOB, backend.get_training_status)[1].loss != 4.0
+    assert run_as(BOB, lambda: backend.trainer.training_progress).loss != 4.0
+    assert run_as(ALICE, lambda: backend.trainer.training_progress).loss == 4.0
     run_as(BOB, backend.reserve_start_request, "bob", "b")
     assert backend.loss_history == []
     assert backend._progress.status_message != "Alice done"
@@ -302,6 +303,7 @@ def test_export_owner_single_mode_preserves_operation_and_status_bytes(export, m
         "last_op_error": None,
         # Not a decision model checkpoint, so the decision export details stay null.
         "decision": None,
+        "run": None,
     }
     assert result.model_dump_json() == json.dumps(expected, separators = (",", ":"))
     exported = backend.export_lora_adapter("/arbitrary/export")

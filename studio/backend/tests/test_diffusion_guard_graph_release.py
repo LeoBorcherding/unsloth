@@ -206,7 +206,9 @@ def test_generate_guard_releases_before_the_check():
     call = src.index("guard_kwargs = _release_graphs_for_guard(")
     check = src.index("verdict = raise_on_image_activation_shortfall(**guard_kwargs)")
     assert call < check
-    assert src.count("_release_graphs_for_guard(") == 2  # the definition and the generate call
+    assert (
+        src.count("_release_graphs_for_guard(") == 3
+    )  # the definition, the request, one image of a batch
 
 
 class _Wrapper:
@@ -299,3 +301,20 @@ def test_guard_reads_the_pipelines_own_card(monkeypatch):
     h.state.device = "cuda:1"
     h.run(_kwargs(7_600))
     assert h.reads == [(("g",), 1)]
+
+
+def test_an_idle_race_render_refuses_instead_of_releasing_the_serving_graphs(monkeypatch):
+    """The idle batch race never makes a user's next render re-record (diffusion_batch_idle_race): the size is refused."""
+    from core.inference import diffusion_batch_idle_race as idle_race
+    from core.inference.diffusion_batch_race import MemoryRefused
+
+    monkeypatch.delenv(dm.GUARD_RELEASE_GRAPHS_ENV, raising = False)
+    h = _Harness(monkeypatch)
+    token = idle_race._RACING.set(True)
+    try:
+        with pytest.raises(MemoryRefused):
+            h.run(_kwargs(7_600))
+    finally:
+        idle_race._RACING.reset(token)
+    assert h.resets == [] and h.rebuilds == 0
+    assert h.run(_kwargs(7_600)) == {"rebuilt": True}, "a user's request still releases them"

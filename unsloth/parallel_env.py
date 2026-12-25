@@ -15,8 +15,10 @@ is dp_shard=N), dp_shard=N / dp_replicate=N (dp with FSDP2 / DDP), pp_schedule (
 default 1f1b), pp_microbatches, pp_stages_per_rank (interleaved1f1b only, default 2; needs pp_microbatches and
 UNSLOTH_PP_KEEP_REPLICA=0, and gradient accumulation is not folded into one schedule step).
 ep=N (ep_size): expert parallel, N dividing the world size (data parallel ranks that each keep E / N of every MoE
-block's routed experts; world / N replica groups, models/ep_native.py); not with tp / pp / cp / fsdp yet. transformers' DistributedConfig names are
-accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size); efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
+block's routed experts); with cp or with fsdp=1, not with tp / pp yet. If ep=N alone is short of memory, add
+offload_layers = N to from_pretrained before fsdp=1: on GPUs linked by PCIe it saves about as much, at no visible cost
+in time. transformers' DistributedConfig names are accepted too (tp_size, pp_size, fsdp_size, cp_size, ep_size);
+efsdp is reserved and refused. The flag is parsed once, at `import unsloth`, and translated to the variables
 the existing paths read: UNSLOTH_TP_SIZE, UNSLOTH_PP_SIZE, UNSLOTH_FSDP2, UNSLOTH_PP_SCHEDULE,
 UNSLOTH_PP_MICROBATCHES, UNSLOTH_PP_STAGES_PER_RANK, UNSLOTH_CP_SIZE and UNSLOTH_CP_BACKEND. Those variables keep working on their own; a
 variable that disagrees with the flag is refused.
@@ -28,8 +30,9 @@ flattened (dp, cp) mesh, because context parallel peers hold different tokens of
 splits over dp only. Size-1 axes are left out of the mesh, so they create no process group.
 
 UNSLOTH_PARALLEL=auto (opt-in) picks DDP when the model and its training state fit on every GPU, DDP with
-offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, else native FSDP2, once
-per process at the first from_pretrained (unsloth/parallel_auto.py).
+offload_layers = "auto" when a LoRA load is at most half over on PCIe-linked GPUs, expert parallel (with offload_layers
+when memory is short) for MoE families measured with it, else native FSDP2, once per process at the first
+from_pretrained (unsloth/parallel_auto.py).
 
 Imports nothing heavy at module level: the flag is translated before transformers / accelerate read it.
 """
@@ -271,12 +274,10 @@ def translate(spec, environ = None):
     ep = spec.get("ep", 1)
     if ep > 1:
         # Experts shard over every rank; experts are token-local, so cp shards dispatch like dp rows.
-        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k != "cp"] + (
-            ["fsdp=1"] if spec.get("fsdp") else []
-        )
-        # The inherited legacy variables too: only the spec was checked, so an exported UNSLOTH_FSDP2=1 would
-        # shard (and sync rank 0's values into) every rank's own expert slices.
-        for key in ("tp", "pp", "fsdp"):
+        others = [f"{k}={v}" for k, v in sizes.items() if v > 1 and k != "cp"]
+        if sizes["cp"] > 1 and (spec.get("fsdp") or _legacy_value("fsdp", environ)):
+            others.append(f"both cp={sizes['cp']} and fsdp=1")
+        for key in ("tp", "pp"):
             if key in spec:
                 continue  # the spec value is checked above; a disagreeing variable is refused below
             current = _legacy_value(key, environ)
@@ -286,6 +287,7 @@ def translate(spec, environ = None):
         if others:
             raise ValueError(
                 f'Unsloth: {FLAG}="{given}": expert parallel (ep) cannot be combined with {", ".join(others)} yet.'
+                f' Instead: "ep={ep}" alone (its ranks are data parallel), "ep={ep},fsdp=1", or drop ep.'
             )
         # ep ranks share one copy of the experts (replica groups when ep < world).
         cp = sizes["cp"]  # an exported UNSLOTH_CP_SIZE that disagrees is refused below
@@ -346,33 +348,52 @@ def apply_parallel_env(environ = None):
 
 
 def refuse_ep_composition(environ = None, source = None):
-    """ValueError when UNSLOTH_EP_SIZE (set alone, or inherited beside UNSLOTH_PARALLEL) meets tp / pp /
-    UNSLOTH_FSDP2, as translate refuses ep in the spec: before any model loads. cp composes (the capability
+    """ValueError when UNSLOTH_EP_SIZE meets tp / pp, or cp together with UNSLOTH_FSDP2, before any model loads.
+    cp alone and FSDP2 alone compose (the capability
     registry's ep x cp cells decide the backend and model)."""
     environ = os.environ if environ is None else environ
     ep = _legacy_value("ep", environ)
     if not isinstance(ep, int) or ep <= 1:
         return  # ep_native.ep_env_size refuses a non-integer value
     others = []
-    for key in ("tp", "pp", "fsdp"):
+    for key in ("tp", "pp"):
         value = _legacy_value(key, environ)
         if value is None or value is False or (key in _SIZE_KEYS and value == 1):
             continue
         others.append(f"{_LEGACY[key]}={environ.get(_LEGACY[key])}")
+    if (_legacy_value("cp", environ) or 1) != 1 and _legacy_value("fsdp", environ):
+        others.append(f"both UNSLOTH_CP_SIZE={environ.get('UNSLOTH_CP_SIZE')} and UNSLOTH_FSDP2=1")
     if others:
         given = f"UNSLOTH_EP_SIZE={environ.get('UNSLOTH_EP_SIZE')}" + (
             f" ({source})" if source else ""
         )
         raise ValueError(
             f"Unsloth: {given}: expert parallel (ep) cannot be combined with {', '.join(others)} yet; "
-            "expert parallel shards the experts over data / context parallel ranks that each hold the rest of the "
-            "model. "
+            "expert parallel shards the experts over data / context parallel ranks that each run the whole rest of "
+            "the model (whole, or sharded by UNSLOTH_FSDP2=1). "
             "Unset UNSLOTH_EP_SIZE, or the other variables."
         )
 
 
+_PROCESS_GROUP_BACKENDS = {"cuda": "nccl", "xpu": "cpu:gloo,xpu:xccl"}
+
+
+def _local_accelerator(torch):
+    if (
+        os.environ.get("UNSLOTH_FORCE_CPU", "0") == "1"
+        and os.environ.get("UNSLOTH_ALLOW_CPU", "0") != "1"
+    ):
+        return None
+    if torch.cuda.is_available():
+        return "cuda"
+    xpu = getattr(torch, "xpu", None)
+    if xpu is not None and xpu.is_available():
+        return "xpu"
+    return None
+
+
 def bind_local_cuda_device(environ = None):
-    """Make cuda:LOCAL_RANK current before CUDA use, else each rank opens a context on cuda:0."""
+    """Pin LOCAL_RANK's device; otherwise every rank opens a context on device 0."""
     environ = os.environ if environ is None else environ
     try:
         world = int(environ.get("WORLD_SIZE", "1") or "1")
@@ -383,9 +404,12 @@ def bind_local_cuda_device(environ = None):
         return None
     try:
         import torch
-        if not torch.cuda.is_available() or local >= torch.cuda.device_count():
+
+        accelerator = _local_accelerator(torch)
+        backend = getattr(torch, accelerator) if accelerator is not None else None
+        if backend is None or local >= backend.device_count():
             return None
-        torch.cuda.set_device(local)
+        backend.set_device(local)
     except Exception:
         return None
     return local
@@ -551,6 +575,11 @@ def parallelize(
     os.environ.update(resolved)
     os.environ[FLAG] = raw
     _SET_BY_PARALLELIZE[0] = raw
+    from .nccl_env import apply_ulysses_graph_register_env
+
+    if apply_ulysses_graph_register_env():
+        # Ours too: a later parallelize() without Ulysses undoes it like the layout variables.
+        _SET_BY_PARALLELIZE[1].setdefault("NCCL_GRAPH_REGISTER", None)
     _reinstall_after_import()
     return resolved
 
@@ -745,13 +774,22 @@ class ParallelLayout:
         return [(name, size) for name, size in dims if size > 1]
 
     def check_backend(self):
-        """RuntimeError when mesh() would need NCCL (CUDA GPUs; RCCL under the same name on ROCm, no process
-        group yet) on a PyTorch build without it (native Windows): before any model loads, instead of failing in
-        init_process_group."""
         import torch
         import torch.distributed as dist
 
-        if not dist.is_available() or dist.is_initialized() or dist.is_nccl_available():
+        if not dist.is_available() or dist.is_initialized():
+            return
+        accelerator = _local_accelerator(torch)
+        if accelerator == "xpu":
+            is_xccl_available = getattr(dist, "is_xccl_available", None)
+            if is_xccl_available is not None and is_xccl_available():
+                return
+            raise RuntimeError(
+                f"Unsloth: {self.env_vars} ({self}) runs its collectives over XCCL on Intel XPU, but this "
+                "PyTorch build has no XCCL backend (torch.distributed.is_xccl_available() is False). Use a "
+                "PyTorch XPU build with XCCL (2.8 or newer), or train on one XPU."
+            )
+        if accelerator != "cuda" or dist.is_nccl_available():
             return
         rocm = getattr(torch.version, "hip", None) is not None
         if (torch.version.cuda is None and not rocm) or not torch.cuda.is_available():
@@ -771,19 +809,19 @@ class ParallelLayout:
         from torch.distributed.device_mesh import init_device_mesh
 
         self.check_backend()
-        cuda = torch.cuda.is_available()
-        if cuda:
-            torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        accelerator = _local_accelerator(torch)
+        if accelerator is not None:
+            getattr(torch, accelerator).set_device(int(os.environ.get("LOCAL_RANK", "0")))
         if not dist.is_initialized():
             # What the Trainer's accelerate state would create; it reuses an existing group.
             from .nccl_env import init_default_process_group
-            init_default_process_group("nccl" if cuda else "gloo")
+            init_default_process_group(_PROCESS_GROUP_BACKENDS.get(accelerator, "gloo"))
         if dist.get_world_size() != self.world:
             raise RuntimeError(
                 f"Unsloth: {self.env_vars} read WORLD_SIZE={self.world}, but the process group has "
                 f"{dist.get_world_size()} ranks."
             )
-        device = "cuda" if cuda else "cpu"
+        device = accelerator or "cpu"
         dims = self.dims or [("tp", self.tp)]
         mesh = init_device_mesh(
             device, tuple(size for _, size in dims), mesh_dim_names = tuple(name for name, _ in dims)

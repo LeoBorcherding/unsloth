@@ -98,6 +98,7 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "prompt": row["prompt"],
         "schedule": json.loads(row["schedule_json"]),
         "timezone": row["timezone"],
+        "language": row["language"],
         "enabled": bool(row["enabled"]),
         "notify": row["notify"],
         "named": bool(row["named"]),
@@ -106,7 +107,12 @@ def _task_from_row(row: sqlite3.Row) -> dict:
         "allowModelLoad": bool(row["allow_model_load"]),
         "archiveSuccessful": bool(row["archive_successful"]),
         "projectId": row["project_id"],
-        "webSearch": bool(row["web_search"]),
+        "tools": json.loads(row["tools_json"]),
+        "skills": None if row["skills_json"] is None else json.loads(row["skills_json"]),
+        "access": row["access"],
+        "sandboxLevel": row["sandbox_level"],
+        "maxToolCalls": row["max_tool_calls"],
+        "maxRunMinutes": row["max_run_minutes"],
         "mcpServerIds": json.loads(row["mcp_server_ids_json"]),
         "threadId": row["thread_id"],
         "nextRunAt": row["next_run_at"],
@@ -182,6 +188,7 @@ _TASK_COLUMNS = (
     "prompt",
     "schedule_json",
     "timezone",
+    "language",
     "enabled",
     "notify",
     "named",
@@ -190,7 +197,12 @@ _TASK_COLUMNS = (
     "allow_model_load",
     "archive_successful",
     "project_id",
-    "web_search",
+    "tools_json",
+    "skills_json",
+    "access",
+    "sandbox_level",
+    "max_tool_calls",
+    "max_run_minutes",
     "mcp_server_ids_json",
     "thread_id",
     "next_run_at",
@@ -203,6 +215,7 @@ def _task_values(task: dict) -> tuple:
         task["prompt"],
         json.dumps(task["schedule"]),
         task["timezone"],
+        task.get("language"),
         1 if task["enabled"] else 0,
         task["notify"],
         1 if task["named"] else 0,
@@ -211,7 +224,12 @@ def _task_values(task: dict) -> tuple:
         1 if task.get("allowModelLoad") else 0,
         1 if task.get("archiveSuccessful") else 0,
         task.get("projectId"),
-        1 if task.get("webSearch") else 0,
+        json.dumps(task.get("tools", [])),
+        None if task.get("skills") is None else json.dumps(task["skills"]),
+        task.get("access", "sandboxed"),
+        task.get("sandboxLevel", "high"),
+        task.get("maxToolCalls", 200),
+        task.get("maxRunMinutes", 30),
         json.dumps(task.get("mcpServerIds", [])),
         task.get("threadId"),
         task["nextRunAt"],
@@ -334,6 +352,9 @@ def poll(
             _stale, due = _state(conn, now, None)
         if due is None or due > now:
             return None, due
+        # On the disk before the run loads its model: a claim lost in a power cut would run again.
+        conn.execute("PRAGMA synchronous=FULL")
+        conn.execute("PRAGMA fullfsync=ON")
         conn.execute("BEGIN IMMEDIATE")
         return _claim(conn, now, worker_id, next_run_after), due
 

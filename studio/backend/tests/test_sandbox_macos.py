@@ -150,6 +150,8 @@ def test_optional_literals_are_allowed_even_though_they_do_not_exist(profile):
     for path in backend._OPTIONAL_READ_LITERALS:
         assert path in literals, f"{path} lost its unconditional read allowance"
     assert {"/private/etc/gitconfig", "/private/etc/gitattributes"} <= literals
+    # xcode-select reads this link before /usr/bin/swift, clang or git can run.
+    assert "/private/var/select/developer_dir" in literals
     absent = [path for path in backend._OPTIONAL_READ_LITERALS if not os.path.exists(path)]
     assert absent, "no optional literal is absent here, so this test proved nothing"
 
@@ -385,6 +387,19 @@ def test_sysctl_and_shm_rules_survive(profile):
         assert f'(sysctl-name "{name}")' in sysctl
     assert "(allow ipc-posix-sem)" in profile
     assert "^/torch_[0-9]+_[0-9]+_[0-9]+$" in profile
+
+
+def test_a_uv_minor_version_link_is_readable_when_no_prefix_names_it(tmp_path, monkeypatch):
+    patch = tmp_path / "cpython-3.13.18-macos-aarch64-none"
+    (patch / "bin").mkdir(parents = True)
+    linked = tmp_path / "cpython-3.13-macos-aarch64-none"
+    linked.symlink_to(patch)
+    for name in ("prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "_base_executable", str(linked / "bin" / "python3.13"))
+    assert str(linked / "bin") in backend.runtime_read_paths()
+    # A runtime the tools can write to stays out by its own path.
+    assert str(linked / "bin") not in backend.runtime_read_paths(str(patch))
 
 
 def test_runtime_read_paths_cover_the_interpreter_and_the_site_shim():
