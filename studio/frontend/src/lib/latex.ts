@@ -1058,6 +1058,7 @@ function hasInlineMathCloser(
   content: string,
   offset: number,
   mathRegions: Array<[number, number]>,
+  codeRegions: Array<[number, number]>,
   shellQuoteStates: Map<number, number>,
   legacyArithmeticCloses: Int32Array | undefined,
   isStreaming: boolean,
@@ -1070,10 +1071,14 @@ function hasInlineMathCloser(
     if (c !== "$") continue;
     if (content[i - 1] === "\\") continue;
     // Generated `\(...\)` openers cannot close currency spans because they would consume the price as math.
-    if (isInRegion(i, mathRegions)) return false;
+    if (isInRegion(i, mathRegions) || isInRegion(i, codeRegions)) return false;
     if (content[i + 1] === "$") {
       i++;
       continue;
+    }
+    // In "$5 for user_id and $p$", the second dollar opens a new formula.
+    if (/[\s([]/.test(content[i - 1]) && /[^\s.,;:!?)\]]/.test(content[i + 1] ?? "")) {
+      return false;
     }
     if (/\d/.test(content[i + 1] ?? "")) {
       continue;
@@ -1274,6 +1279,7 @@ export function preprocessLaTeX(
         text,
         offset,
         mathRegions,
+        codeRegions,
         shellQuoteStates,
         legacyArithmeticCloses,
         isStreaming,
