@@ -5298,6 +5298,30 @@ html [data-sonner-toast][data-styled='true'] [data-content] {
 	padding-bottom: calc(22px * var(--ui-space-scale, 1)) !important;
 }
 
+/* Sonner's mobile layout, where toasts span the screen. data-full-text is set in sonner.tsx.
+   [data-type] leaves out the model load toast, whose description holds its progress bar. */
+@media (max-width: 600px) {
+	[data-sonner-toast][data-styled='true'][data-type] {
+		height: auto !important;
+		padding-top: calc(10px * var(--ui-space-scale, 1)) !important;
+		padding-bottom: calc(12px * var(--ui-space-scale, 1)) !important;
+	}
+	[data-sonner-toast][data-type]:not([data-full-text]) [data-description] {
+		display: -webkit-box;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 1;
+		line-clamp: 1;
+		overflow: hidden;
+	}
+	[data-sonner-toast]:is([data-type='warning'], [data-type='error']):not([data-full-text]) [data-description] {
+		-webkit-line-clamp: 2;
+		line-clamp: 2;
+	}
+	[data-sonner-toast][data-full-text]:not([data-removed='true']) ~ [data-sonner-toast] {
+		margin-top: var(--full-text-growth);
+	}
+}
+
 .dark [data-sonner-toast][data-styled='true'] {
 	background-color: var(--card) !important;
 }

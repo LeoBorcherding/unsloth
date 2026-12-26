@@ -13,6 +13,29 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
+// Phones shorten a toast's description (index.css); a tap shows it whole, a second tap shortens it.
+function toggleFullTextOnTap(scope: HTMLElement): () => void {
+  const onClick = (event: MouseEvent) => {
+    const target = event.target as Element | null;
+    const toast = target?.closest?.<HTMLElement>("[data-sonner-toast]");
+    if (!(target && toast?.parentElement)) return;
+    if (target.closest("a,button")) return;
+    if (window.getSelection()?.toString()) return;
+    for (const other of scope.querySelectorAll("[data-full-text]")) {
+      if (other !== toast) other.removeAttribute("data-full-text");
+    }
+    const height = toast.offsetHeight;
+    toast.toggleAttribute("data-full-text");
+    // Sonner places the toasts below from heights it measured earlier.
+    toast.parentElement.style.setProperty(
+      "--full-text-growth",
+      `${toast.offsetHeight - height}px`,
+    );
+  };
+  scope.addEventListener("click", onClick);
+  return () => scope.removeEventListener("click", onClick);
+}
+
 // Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
   event: React.PointerEvent<HTMLDivElement>,
@@ -70,9 +93,11 @@ function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
   const releaseLines = markMultilineToasts(element);
+  const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
     releaseLines();
+    releaseTap();
   };
 }
 
