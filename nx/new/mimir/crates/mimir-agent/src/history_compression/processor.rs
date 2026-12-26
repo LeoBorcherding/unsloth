@@ -423,26 +423,32 @@ async fn prepare_active_checkpoint<'a>(
         .copied()
         .filter(|_| raw_rounds.is_empty() && keep_newest);
     let in_round = |index: usize, round: &(usize, usize)| (round.0..=round.1).contains(&index);
-    let carried_folded = carried
-        .iter()
-        .enumerate()
-        .filter(|(index, entry)| {
-            match carried_rounds.iter().find(|round| in_round(*index, round)) {
-                Some(round) => Some(*round) != kept_carried_round,
-                None => *index < finished && is_turn_text(entry),
-            }
-        })
-        .map(|(_, entry)| entry.clone())
-        .collect::<Vec<_>>();
-    let folded = |cut: Option<usize>| {
-        carried_folded
+    let carried_folds = |texts: bool| {
+        carried
+            .iter()
+            .enumerate()
+            .filter(|(index, entry)| {
+                match carried_rounds.iter().find(|round| in_round(*index, round)) {
+                    Some(round) => Some(*round) != kept_carried_round,
+                    None => texts && *index < finished && is_turn_text(entry),
+                }
+            })
+            .map(|(_, entry)| entry.clone())
+            .collect::<Vec<_>>()
+    };
+    let carried_folded = carried_folds(true);
+    // While there is room, tool rounds alone decide on a checkpoint: the
+    // request may be about the long answer just before it.
+    let carried_reason = carried_folds(cut != ActiveCut::Proactive);
+    let folded = |carried: &[ProjectedSessionEntry], cut: Option<usize>| {
+        carried
             .iter()
             .chain(cut.map_or(&[][..], |cut| &raw_entries[..=cut]))
             .cloned()
             .collect::<Vec<_>>()
     };
     let clears_floor = |cut: Option<usize>| {
-        let dropped = folded(cut);
+        let dropped = folded(&carried_reason, cut);
         checkpoint_reducing(
             current_chars.saturating_sub(message_chars(
                 dropped.iter().map(ProjectedSessionEntry::message),
@@ -465,7 +471,7 @@ async fn prepare_active_checkpoint<'a>(
         .or_else(|| active_tool_round_cut(raw_entries, false, keep_rounds));
     let source_boundary = match (raw_cut, &snapshot.latest_compaction) {
         (Some(cut), _) => raw_entries[cut].entry_id().to_string(),
-        (None, Some(latest)) if !carried_folded.is_empty() => {
+        (None, Some(latest)) if !carried_reason.is_empty() => {
             latest.compaction.source_boundary.clone()
         }
         _ => {
@@ -477,7 +483,7 @@ async fn prepare_active_checkpoint<'a>(
         tracing::debug!(target: "mimir_agent", reason = "insufficient_possible_savings", "active checkpoint preparation skipped");
         return Ok(None);
     }
-    let dropped = folded(raw_cut);
+    let dropped = folded(&carried_folded, raw_cut);
     // Each eligible folded output gets its own short summary request, and the
     // rolling conversation summary sees the tool calls. At 32k this solved
     // more and evaluated fewer uncached prompt tokens than deterministic
@@ -6073,6 +6079,53 @@ mod tests {
         let kept = tasks(&[[10].as_slice(), &[300; 40]].concat());
         assert!((10..40).contains(&kept.len()));
         assert!(!kept[0].request.starts_with("Request 0"));
+    }
+
+    /// The last answer is long and the next request may be about it.
+    #[tokio::test]
+    async fn a_long_answer_stays_for_the_next_request_while_there_is_room() {
+        let prepare = async |rounds: usize, cut: ActiveCut| {
+            let mut entries = [
+                Message::user(
+                    CheckpointFacts::default()
+                        .render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+                ),
+                Message::user("tell a story"),
+                Message::assistant("once upon a time ".repeat(10_000)),
+            ]
+            .map(|message| {
+                ProjectedSessionEntry::Compaction(mimir_memory::ProjectedMessage {
+                    entry_id: "checkpoint-1".to_string(),
+                    message,
+                })
+            })
+            .to_vec();
+            entries.push(projected_message("q2", Message::user("shorten it")));
+            append_large_tool_rounds(&mut entries, 0..rounds, "output");
+            let mut snapshot = Arc::try_unwrap(active_snapshot("answer", entries)).unwrap();
+            snapshot.latest_compaction = Some(mimir_memory::ProjectedCompaction {
+                entry_id: "checkpoint-1".to_string(),
+                compaction: SessionCompaction {
+                    trigger: SessionCompactionTrigger::Automatic,
+                    source_revision: snapshot.revision(),
+                    source_boundary: "earlier-boundary".to_string(),
+                    usage: Usage::default(),
+                    messages: Vec::new(),
+                },
+            });
+            let (summary, _) = summary_capture(Duration::ZERO, "");
+            let cancellation = test_cancellation();
+            let snapshot = Arc::new(snapshot);
+            prepare_active_checkpoint(snapshot, &summary, &cancellation, None, cut, 131_072)
+                .await
+                .unwrap()
+        };
+        // Also when the only round that could fold is too small to pay.
+        for rounds in [0, 1, 2] {
+            assert!(prepare(rounds, ActiveCut::Proactive).await.is_none());
+        }
+        assert!(prepare(6, ActiveCut::Proactive).await.is_some());
+        assert!(prepare(0, ActiveCut::Refused).await.is_some());
     }
 
     /// Three questions wait behind a checkpoint made while the third runs. The
