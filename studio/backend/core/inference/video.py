@@ -19095,7 +19095,7 @@ class VideoBackend:
                 _h3_shift_check_engine(state),
                 flow_shift,
                 audio_flow_shift,
-                pipe = state.pipe,
+                pipe = getattr(state, "pipe", None),
             )
             if references:
                 references = _h3_reference_prefix(state, references, run_num_frames)
@@ -20316,7 +20316,7 @@ class VideoBackend:
                         _h3_shift_check_engine(state),
                         flow_shift,
                         audio_flow_shift,
-                        pipe = state.pipe,
+                        pipe = getattr(state, "pipe", None),
                     )
                 else:
                     first_pil = _resolved_inputs.first_frame
