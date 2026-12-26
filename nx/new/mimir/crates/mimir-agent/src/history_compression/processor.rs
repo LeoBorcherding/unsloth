@@ -57,6 +57,8 @@ const TOOL_SUMMARY_TIMEOUT: Duration = Duration::from_secs(30);
 const PREPARATION_NOTICE_DELAY: Duration = Duration::from_millis(300);
 const TOOL_SUMMARY_MAX_CHARS: usize = 2_000;
 const TASK_SECTION_CHARS: usize = 40_000;
+/// What is left of an older request that does not fit any more.
+const SHORT_REQUEST_CHARS: usize = 200;
 
 // Keeps one verbose task record from crowding out more recent actionable tasks.
 const TASK_RECORD_CHARS: usize = 4_000;
@@ -386,7 +388,8 @@ async fn prepare_active_checkpoint<'a>(
         .len()
         .saturating_sub(raw_entries.len());
     let carried = &snapshot.projected_entries[..raw_start];
-    let checkpoint_follow_ups = retained_follow_ups(carried);
+    let finished = finished_carried_turns(carried, raw_entries);
+    let checkpoint_follow_ups = retained_follow_ups(&carried[finished..]);
     facts.merge_retained_follow_ups(&checkpoint_follow_ups);
     let started = Instant::now();
     let calls = counts_calls(context_window, cut);
@@ -419,10 +422,17 @@ async fn prepare_active_checkpoint<'a>(
         .last()
         .copied()
         .filter(|_| raw_rounds.is_empty() && keep_newest);
-    let carried_folded = carried_rounds
+    let in_round = |index: usize, round: &(usize, usize)| (round.0..=round.1).contains(&index);
+    let carried_folded = carried
         .iter()
-        .filter(|round| Some(**round) != kept_carried_round)
-        .flat_map(|(start, end)| carried[*start..=*end].iter().cloned())
+        .enumerate()
+        .filter(|(index, entry)| {
+            match carried_rounds.iter().find(|round| in_round(*index, round)) {
+                Some(round) => Some(*round) != kept_carried_round,
+                None => *index < finished && is_turn_text(entry),
+            }
+        })
+        .map(|(_, entry)| entry.clone())
         .collect::<Vec<_>>();
     let folded = |cut: Option<usize>| {
         carried_folded
@@ -483,8 +493,12 @@ async fn prepare_active_checkpoint<'a>(
     facts.ingest_subagents(&snapshot);
     facts.limit();
 
-    let mut observation_messages =
-        preserved_active_observations(carried, &checkpoint_follow_ups, kept_carried_round);
+    let mut observation_messages = preserved_active_observations(
+        carried,
+        finished,
+        &checkpoint_follow_ups,
+        kept_carried_round,
+    );
     let raw_kept = raw_cut.map_or(0, |cut| cut.saturating_add(1));
     // The retained tail stays verbatim, including follow-ups the task has not
     // finished acting on; they fold into the current task at a later checkpoint.
@@ -706,10 +720,45 @@ fn retained_follow_ups(entries: &[ProjectedSessionEntry]) -> Vec<RetainedFollowU
     retained
 }
 
-/// Messages the previous checkpoint carried that stay: its user messages and,
-/// when given, the one tool round still kept verbatim.
+/// How many of the messages the previous checkpoint carried belong to turns
+/// that are over, because a newer request came. Kept, these questions would
+/// stand last, after the checkpoint that holds the one asked now.
+fn finished_carried_turns(
+    carried: &[ProjectedSessionEntry],
+    raw_entries: &[ProjectedSessionEntry],
+) -> usize {
+    let is_request = |entry: &ProjectedSessionEntry| {
+        preserved_active_user_message(entry).is_some_and(|message| {
+            matches!(
+                semantic_user_turn(&message.model_text()),
+                SemanticUserTurn::Request(_)
+            )
+        })
+    };
+    if raw_entries.iter().any(is_request) {
+        return carried.len();
+    }
+    let Some(request) = carried.iter().rposition(is_request) else {
+        return 0;
+    };
+    // A follow-up folds into its task, so that task must be in the facts.
+    let followed_up = carried[request + 1..]
+        .iter()
+        .any(|entry| preserved_active_user_message(entry).is_some());
+    if followed_up { carried.len() } else { request }
+}
+
+/// A user message or the text of a reply, not an earlier checkpoint.
+fn is_turn_text(entry: &ProjectedSessionEntry) -> bool {
+    matches!(entry.message(), Message::Assistant(_))
+        || preserved_active_user_message(entry).is_some()
+}
+
+/// Messages the previous checkpoint carried that stay: the user messages of the
+/// turn that is not over and, when given, the one tool round still kept verbatim.
 fn preserved_active_observations(
     entries: &[ProjectedSessionEntry],
+    finished: usize,
     retained_follow_ups: &[RetainedFollowUp],
     kept_round: Option<(usize, usize)>,
 ) -> Vec<Message> {
@@ -717,15 +766,17 @@ fn preserved_active_observations(
         .iter()
         .enumerate()
         .filter(|(index, _)| {
-            !retained_follow_ups
-                .iter()
-                .any(|follow_up| follow_up.removable_indices.contains(index))
+            !retained_follow_ups.iter().any(|follow_up| {
+                index
+                    .checked_sub(finished)
+                    .is_some_and(|index| follow_up.removable_indices.contains(&index))
+            })
         })
         .filter_map(|(index, entry)| {
             kept_round
                 .is_some_and(|(start, end)| (start..=end).contains(&index))
                 .then(|| entry.message())
-                .or_else(|| preserved_active_user_message(entry))
+                .or_else(|| preserved_active_user_message(entry).filter(|_| index >= finished))
         })
         .collect()
 }
@@ -2061,6 +2112,18 @@ impl CheckpointFacts {
     ) -> Result<(Self, Usage, CheckpointTiming)> {
         let summary = summary.into();
         let (mut facts, raw_entries) = recover_checkpoint(&snapshot.projected_entries);
+        // An active checkpoint kept the turns after its cut word for word, so
+        // they are not in its facts yet. Its tool rounds are quoted anew.
+        let carried = snapshot.projected_entries.len() - raw_entries.len();
+        let turns = snapshot.projected_entries[..carried]
+            .iter()
+            .filter(|entry| {
+                is_turn_text(entry) && entry.message().get_tool_call_blocks().is_empty()
+            })
+            .chain(raw_entries)
+            .cloned()
+            .collect::<Vec<_>>();
+        let raw_entries = turns.as_slice();
         let (mut usage, summary_jobs) = facts
             .ingest_messages(raw_entries, summary, cancellation)
             .await?;
@@ -2275,6 +2338,16 @@ impl CheckpointFacts {
 
     fn budget(&self, chars: usize) -> usize {
         chars / self.budget_divisor.max(1)
+    }
+
+    /// Characters for what the user wrote, about a fifth of a small window. It
+    /// can stand nowhere else: a file can be read again.
+    fn request_room(&self) -> usize {
+        let window = usize::try_from(FULL_CHECKPOINT_WINDOW).unwrap_or(usize::MAX)
+            / self.budget_divisor.max(1).saturating_add(1);
+        (window / 4 * 3)
+            .min(TASK_SECTION_CHARS)
+            .max(self.budget(TASK_SECTION_CHARS))
     }
 
     fn shrunk(&self, chars: usize) -> usize {
@@ -2602,11 +2675,12 @@ impl CheckpointFacts {
             ),
             None => (tasks.as_slice(), None),
         };
+        let budget = self.budget(TASK_SECTION_CHARS);
         let current = if current_task_last {
-            push_task_section(&mut output, older, None, self.budget(TASK_SECTION_CHARS));
+            push_task_section(&mut output, older, None, budget, self.request_room());
             newest
         } else {
-            push_task_section(&mut output, older, newest, self.budget(TASK_SECTION_CHARS));
+            push_task_section(&mut output, older, newest, budget, self.request_room());
             None
         };
         push_json_section(
@@ -2814,24 +2888,42 @@ fn parse_push<T: for<'de> Deserialize<'de>>(line: &str, output: &mut Vec<T>) {
 }
 
 /// Older records fill the remaining budget newest first; the newest task's
-/// record is never evicted by the section budget.
+/// record is never evicted by the section budget. Records past the budget leave
+/// out the answers, and the requests go on up to `request_room`.
 fn push_task_section(
     output: &mut String,
     older: &[TaskFact],
     newest: Option<String>,
     max_chars: usize,
+    request_room: usize,
 ) {
-    let reserved = newest
-        .as_ref()
-        .map_or(0, |line| line.chars().count().saturating_add(1));
-    let mut lines = select_bounded_lines(
-        older
-            .iter()
-            .rev()
-            .filter_map(|task| serde_json::to_string(&bounded_task_record(task, false)).ok()),
-        max_chars.saturating_sub(reserved),
-        false,
-    );
+    let line_chars = |line: &String| line.chars().count().saturating_add(1);
+    let mut used = newest.as_ref().map_or(0, line_chars);
+    let mut lines = Vec::new();
+    for task in older.iter().rev() {
+        let mut task = bounded_task_record(task, false);
+        let line = |task: &TaskFact| serde_json::to_string(task).unwrap_or_default();
+        let mut record = line(&task);
+        if used.saturating_add(line_chars(&record)) > max_chars {
+            task.outcome = None;
+            for follow_up in &mut task.follow_ups {
+                follow_up.response = None;
+            }
+            record = line(&task);
+        }
+        if used.saturating_add(line_chars(&record)) > request_room {
+            task.follow_ups.clear();
+            task.request = bounded(&task.request, SHORT_REQUEST_CHARS);
+            record = line(&task);
+        }
+        used = used.saturating_add(line_chars(&record));
+        if used > request_room {
+            // An older request must not stand where a newer one, which may
+            // correct it, is gone.
+            break;
+        }
+        lines.push(record);
+    }
     lines.reverse();
     lines.extend(newest);
     if lines.is_empty() {
@@ -3797,6 +3889,15 @@ mod tests {
             .project_session(session_id, mimir_memory::SessionLeafTarget::Default)
             .await
             .unwrap()
+    }
+
+    #[test]
+    fn a_small_window_asks_for_no_summaries() {
+        for (window, asks) in [(8_192, false), (32_768, false), (65_536, true)] {
+            let provider = mimir_test_support::CapturingProvider::with_context_window([], window);
+            let agent = Agent::builder().provider(provider).build().unwrap();
+            assert_eq!(asks_for_summaries(&agent), asks, "{window}");
+        }
     }
 
     #[tokio::test]
@@ -5603,7 +5704,7 @@ mod tests {
     #[test]
     fn previous_tasks_keep_newest_records_in_chronological_order_under_pressure() {
         let facts = CheckpointFacts {
-            tasks: (0..20)
+            tasks: (0..400)
                 .map(|index| TaskFact {
                     request: format!("task-{index}-{}", "x".repeat(TASK_RECORD_CHARS)),
                     follow_ups: Vec::new(),
@@ -5614,18 +5715,18 @@ mod tests {
         };
         let recovered =
             CheckpointFacts::recover(&facts.render(SessionCompactionTrigger::Automatic));
-        assert!(recovered.tasks.len() < 20);
+        assert!(recovered.tasks.len() < 400);
         assert!(
             !recovered
                 .tasks
                 .iter()
-                .any(|task| task.request.starts_with("task-0"))
+                .any(|task| task.request.starts_with("task-0-"))
         );
         assert!(
             recovered
                 .tasks
                 .last()
-                .is_some_and(|task| task.request.starts_with("task-19"))
+                .is_some_and(|task| task.request.starts_with("task-399-"))
         );
         let indexes = recovered
             .tasks
@@ -5911,6 +6012,141 @@ mod tests {
         assert!(!finalization_context.contains("<real_time_follow_up>"));
         assert!(finalization_context.contains("\"follow_ups\""));
     }
+
+    #[test]
+    fn a_long_chat_in_a_small_window_keeps_what_the_user_said_first() {
+        let turn = |index: usize| TaskFact {
+            request: if index == 0 {
+                "The deadline is 10 May.".to_string()
+            } else {
+                format!("Request {index}: {}", "read the report. ".repeat(10))
+            },
+            follow_ups: Vec::new(),
+            outcome: Some(format!("Answer {index}: {}", "it says so. ".repeat(10))),
+        };
+        for window in [8_192, 16_384, 32_768] {
+            let mut facts = CheckpointFacts {
+                tasks: (0..20).map(turn).collect(),
+                budget_divisor: checkpoint_budget_divisor(window),
+                ..CheckpointFacts::default()
+            };
+            // Each checkpoint starts from the text of the one before it.
+            for _ in 0..3 {
+                facts =
+                    CheckpointFacts {
+                        budget_divisor: facts.budget_divisor,
+                        ..CheckpointFacts::recover(&facts.render_for(
+                            SessionCompactionTrigger::Automatic,
+                            CheckpointKind::Active,
+                        ))
+                    };
+            }
+            assert_eq!(facts.tasks.len(), 20, "{window}");
+            assert_eq!(facts.tasks[0].request, "The deadline is 10 May.");
+            assert!(facts.tasks[18].outcome.is_some(), "{window}");
+        }
+    }
+
+    #[test]
+    fn a_long_request_is_shortened_and_no_older_one_stands_without_the_newer() {
+        let tasks = |sizes: &[usize]| {
+            let task = |(index, size): (usize, &usize)| TaskFact {
+                request: format!("Request {index} {}", "x".repeat(*size)),
+                follow_ups: Vec::new(),
+                outcome: None,
+            };
+            let facts = CheckpointFacts {
+                tasks: sizes.iter().enumerate().map(task).collect(),
+                budget_divisor: checkpoint_budget_divisor(8_192),
+                ..CheckpointFacts::default()
+            };
+            CheckpointFacts::recover(
+                &facts.render_for(SessionCompactionTrigger::Automatic, CheckpointKind::Active),
+            )
+            .tasks
+        };
+        let kept = tasks(&[10, 3_500, 3_500, 10]);
+        assert_eq!(kept.len(), 4);
+        assert!(kept[1].request.starts_with("Request 1 x"));
+        assert!(kept[1].request.len() < 300);
+
+        let kept = tasks(&[[10].as_slice(), &[300; 40]].concat());
+        assert!((10..40).contains(&kept.len()));
+        assert!(!kept[0].request.starts_with("Request 0"));
+    }
+
+    /// Three questions wait behind a checkpoint made while the third runs. The
+    /// next checkpoint comes in the fourth.
+    #[tokio::test]
+    async fn finished_questions_fold_with_their_answers_before_the_one_asked_now() {
+        let ask =
+            |text: &str| Message::user(format!("<issue_description>{text}</issue_description>"));
+        let mut entries = vec![projected_message("q1", ask("question one"))];
+        append_large_tool_rounds(&mut entries, 0..2, "tool output");
+        entries.push(projected_message("a1", Message::assistant("answer one")));
+        entries.push(projected_message("q2", ask("question two")));
+        entries.push(projected_message("a2", Message::assistant("answer two")));
+        entries.push(projected_message("q3", ask("question three")));
+        append_large_tool_rounds(&mut entries, 2..3, "later output");
+        let (summary, _) = summary_capture(Duration::ZERO, "");
+        let prepare = async |entries| {
+            prepare_active_checkpoint(
+                active_snapshot("turns", entries),
+                &summary,
+                &test_cancellation(),
+                None,
+                ActiveCut::Pressed,
+                32_768,
+            )
+            .await
+            .unwrap()
+            .expect("the checkpoint should reduce history")
+        };
+        let kept = |prepared: &PreparedCheckpoint| {
+            prepared
+                .observation_messages
+                .iter()
+                .filter(|message| matches!(message, Message::User(_)))
+                .map(Message::model_text)
+                .collect::<Vec<_>>()
+        };
+        let first_again = prepare(entries.clone()).await;
+        let first = prepare(entries).await;
+        assert_eq!(kept(&first).len(), 2, "{:?}", kept(&first));
+
+        // The third question still runs: it stays, the finished one folds.
+        let mut running = active_checkpoint_entries(first_again);
+        append_large_tool_rounds(&mut running, 3..5, "third output");
+        let second = prepare(running).await;
+        assert_eq!(kept(&second), [ask("question three").model_text()]);
+
+        // A fourth question runs: nothing older stands after the checkpoint.
+        let mut entries = active_checkpoint_entries(first);
+        append_large_tool_rounds(&mut entries, 3..4, "third output");
+        entries.push(projected_message("a3", Message::assistant("answer three")));
+        let terminal = active_snapshot("turns-over", entries.clone());
+        entries.push(projected_message("q4", ask("question four")));
+        append_large_tool_rounds(&mut entries, 4..7, "fourth output");
+        let third = prepare(entries).await;
+        assert!(kept(&third).is_empty());
+        let tasks = |facts: &CheckpointFacts| {
+            facts
+                .tasks
+                .iter()
+                .map(|task| (task.request.clone(), task.outcome.clone()))
+                .collect::<Vec<_>>()
+        };
+        let mut expected = ["one", "two", "three"]
+            .map(|n| (format!("question {n}"), Some(format!("answer {n}"))))
+            .to_vec();
+        let (facts, ..) = CheckpointFacts::from_snapshot(&terminal, &summary, &test_cancellation())
+            .await
+            .unwrap();
+        assert_eq!(tasks(&facts), expected);
+        expected.push(("question four".to_string(), None));
+        assert_eq!(tasks(&third.facts), expected);
+    }
+
     #[tokio::test]
     async fn active_checkpoint_keeps_latest_follow_up_verbatim() {
         let follow_up = Message::user(format!(

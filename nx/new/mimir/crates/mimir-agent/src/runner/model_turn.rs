@@ -543,7 +543,15 @@ async fn fit_assembled_request(
     refused: bool,
 ) -> Result<()> {
     let uncounted = if refused {
-        context_window.saturating_sub(request_input_tokens(request_bundle, analysis))
+        // How much more than a window it holds is not known. Without a reserve
+        // that would cover it, a sixteenth.
+        let more = match context_safety_tokens(window_of(request_bundle, context_window)) {
+            0 => (context_window / 16).min(4_096),
+            _ => 0,
+        };
+        context_window
+            .saturating_sub(request_input_tokens(request_bundle, analysis))
+            .saturating_add(more)
     } else {
         0
     };
@@ -1362,14 +1370,14 @@ mod tests {
     #[test]
     fn a_request_keeps_room_for_a_useful_reply() {
         assert_eq!(missing_reply_tokens(1_000_000, 0), 0);
-        // 8,192 less the reserve of 512 and a reply of 1,024.
-        assert_eq!(missing_reply_tokens(6_656, 8_192), 0);
-        assert_eq!(missing_reply_tokens(7_000, 8_192), 344);
-        assert_eq!(missing_reply_tokens(29_696, 32_768), 0);
-        assert_eq!(missing_reply_tokens(30_000, 32_768), 304);
+        // 8,192 less a reply of 512.
+        assert_eq!(missing_reply_tokens(7_680, 8_192), 0);
+        assert_eq!(missing_reply_tokens(8_000, 8_192), 320);
+        assert_eq!(missing_reply_tokens(32_256, 32_768), 0);
+        assert_eq!(missing_reply_tokens(32_500, 32_768), 244);
         assert_eq!(missing_reply_tokens(125_952, 131_072), 0);
         // A small window has no room left when its checkpoint starts.
-        assert!(matches!(checkpoint_cut(29_800, 32_768), ActiveCut::Pressed));
+        assert!(matches!(checkpoint_cut(32_300, 32_768), ActiveCut::Pressed));
         // A large one waits for the savings floor until nothing fits.
         assert_eq!(missing_reply_tokens(126_975, 131_072), 0);
         for (input, proactive) in [(115_000, true), (126_975, true), (126_976, false)] {

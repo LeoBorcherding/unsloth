@@ -54,24 +54,25 @@ impl From<u64> for ContextWindow {
     }
 }
 
-/// Reserve shared by request admission and proactive history checkpoints: a
-/// sixteenth of the window, capped so windows from 64k up keep the full reserve.
-/// New text held at most 6% of the window more than its estimate in real runs.
+/// Reserve shared by request admission and proactive history checkpoints. A
+/// small window and one the server reported are filled to the end: what the
+/// server counted is exact, and only text it has not seen can be off, see
+/// `UNSEEN_SHARE`.
 pub(crate) fn context_safety_tokens(window: impl Into<ContextWindow>) -> u64 {
     let window = window.into();
-    if window.measured && !window.is_small() {
-        return 0;
-    }
-    let share = window.tokens / 16;
-    if share < CONTEXT_SAFETY_TOKENS {
-        share
+    if window.tokens == 0 || window.is_small() || window.measured {
+        0
     } else {
         CONTEXT_SAFETY_TOKENS
     }
 }
 
-/// Windows below this have no room for a wrong estimate, so they count and
-/// reserve more closely. From here up the plain estimate and reserve hold.
+/// In a small window text the server has not counted yet is taken for a tenth
+/// more than its estimate.
+const UNSEEN_SHARE: u64 = 10;
+
+/// Windows below this have no room for a wrong estimate, so they count more
+/// closely. From here up the plain estimate and reserve hold.
 pub(crate) const SMALL_WINDOW: u64 = 65_536;
 
 pub(crate) const fn is_small_window(context_window: u64) -> bool {
@@ -166,9 +167,16 @@ fn reconcile_prompt_tokens_from_anchor(
         Message::Assistant(assistant) => assistant.request_token_anchor.as_ref(),
         Message::User(_) | Message::System(_) | Message::ToolResult(_) => None,
     });
+    let unseen = |tokens: u64| {
+        if context_window.is_small() {
+            tokens / UNSEEN_SHARE
+        } else {
+            0
+        }
+    };
     let Some(anchor) = anchor.filter(|anchor| accepts_anchor(anchor)) else {
         return PromptTokenUsage {
-            used_prompt_tokens: local_tokens,
+            used_prompt_tokens: local_tokens + unseen(local_tokens),
             confirmed_prompt_tokens: 0,
             estimated_tail_tokens: i64::try_from(local_tokens).unwrap_or(i64::MAX),
             provider_confirmed: false,
@@ -185,7 +193,8 @@ fn reconcile_prompt_tokens_from_anchor(
         delta = delta.saturating_mul(counted) / estimated;
         floor = i128::from(local_tokens);
     }
-    let used = (counted + delta).clamp(floor, i128::from(u64::MAX));
+    let unseen = i128::from(unseen(u64::try_from(delta).unwrap_or(0)));
+    let used = (counted + delta + unseen).clamp(floor, i128::from(u64::MAX));
     PromptTokenUsage {
         used_prompt_tokens: u64::try_from(used).unwrap_or(u64::MAX),
         confirmed_prompt_tokens: anchor.confirmed_prompt_tokens,
@@ -340,7 +349,8 @@ mod tests {
         // 8,000 estimated tokens came since, which are 16,000: with the old
         // count of 24,000 the request went out and passed the 32k window.
         let used = |local| used_in(32_768, local);
-        assert_eq!(used(16_000), 32_000);
+        // A tenth is added for what the provider has not counted.
+        assert_eq!(used(16_000), 32_000 + 1_600);
         // What a checkpoint takes away was dense too.
         assert_eq!(used(4_000), 8_000);
         assert_eq!(used(0), 0);
@@ -405,23 +415,23 @@ mod tests {
 
     #[test]
     fn small_windows_keep_room_for_work() {
-        for (window, reserve) in [(0, 0), (4_096, 256), (8_192, 512), (32_768, 2_048)] {
-            assert_eq!(context_safety_tokens(window), reserve);
+        for window in [0, 4_096, 32_768] {
+            assert_eq!(context_safety_tokens(window), 0);
         }
         for window in [65_536, 131_072, 1_048_576] {
             assert_eq!(context_safety_tokens(window), CONTEXT_SAFETY_TOKENS);
         }
-        // A small window fills up until a reply of 1,024 tokens just fits.
-        for (window, input) in [(8_192, 6_656), (16_384, 14_336), (32_768, 29_696)] {
+        // A small window fills up until a reply of 512 tokens just fits.
+        for (window, input) in [(8_192, 7_680), (16_384, 15_872), (32_768, 32_256)] {
             assert!(!checkpoint_input_pressure(input - 1, window));
             assert!(checkpoint_input_pressure(input, window));
         }
         // Pressure starts with the whole output room, and from half of it on
         // any saving counts.
-        for (window, input) in [(8_192, 7_000), (32_768, 30_000)] {
+        for (window, input) in [(8_192, 7_700), (32_768, 32_300)] {
             assert!(checkpoint_input_pressure(input, window));
             assert!(keeps_half_output_room(input, window));
-            assert!(!keeps_half_output_room(input + window / 32, window));
+            assert!(!keeps_half_output_room(input + 256, window));
         }
     }
 }

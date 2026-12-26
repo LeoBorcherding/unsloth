@@ -71,15 +71,18 @@ pub(crate) fn bounded_issue_updates(authored: impl IntoIterator<Item = String>) 
 /// admission safety budget as `max_tokens`.
 const CHECKPOINT_OUTPUT_ROOM_CAP: u64 = 16_384;
 
-/// A reply shorter than this cannot carry a tool call or an answer: an eighth
-/// of the window, at most 1,024 tokens. A large window starts its checkpoint
-/// long before, so there any reply goes out.
+/// A shorter reply is not worth its request: most calls and short answers fit,
+/// and a longer reply goes on after the checkpoint. A large window starts its
+/// checkpoint long before, so there any reply goes out.
 pub(crate) fn smallest_reply_tokens(window: impl Into<ContextWindow>) -> u64 {
     let window = window.into();
-    if !window.is_small() && !window.measured {
-        return 1;
+    if window.is_small() {
+        (window.tokens / 16).min(512)
+    } else if window.measured {
+        1_024
+    } else {
+        1
     }
-    (window.tokens / 8).min(1_024)
 }
 
 pub(crate) fn checkpoint_input_pressure(
