@@ -7,11 +7,13 @@ import weakref
 from core.training.account_jobs import account_is_retired, account_key, job_accounts
 from utils.account_context import arun_as, current_account, run_as
 import asyncio
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import string
+import tempfile
 import threading
 import time
 import uuid
@@ -98,6 +100,8 @@ from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
 from storage.studio_db import (
     get_chat_message,
+    get_chat_project,
+    get_chat_thread,
     is_sqlite_busy_error,
     list_chat_messages,
     upsert_chat_message,
@@ -128,6 +132,7 @@ _OPENAI_RESPONSES_FIXED_SAMPLING_MODEL = re.compile(
     r"o\d+(?:[-.]|$)|codex-mini(?:[-.]|$))"
 )
 _OPENAI_NON_REASONING_CHAT_ALIAS = re.compile(r"-chat(?:-latest)?$")
+_EDIT_RECEIPT = re.compile(r"Edited \./([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)")
 # RFC 3986 bars unencoded []{}|\^; typographic quotes and CJK punctuation end a URL in prose.
 _QUESTION_URL = re.compile(
     r"https?://[^\s<>\"`\x00\[\]{}|\\^\u00ab\u00bb\u2018-\u201f\u3000-\u303f\uff00-\uffef]+",
@@ -141,6 +146,9 @@ _MAX_CONTEXT_PROMPT_COST = 144_000
 _MAX_CONTEXT_CHARS = 12_000
 _MAX_CONTEXT_MESSAGE_CHARS = 4_000
 _MAX_ATTACHMENT_CHARS = 12_000
+_MAX_MADE_FILES = 5
+_MAX_MADE_FILES_CHARS = 48_000
+_CHAT_FILES_SECONDS = 5
 _MAX_STEP_RESULT_CHARS = 12_000
 _MAX_SYNTHESIS_EVIDENCE_CHARS = 32_000
 _LONG_EVIDENCE_ABOVE_TOKENS = 32_768
@@ -485,7 +493,126 @@ def _trim_conversation(context: str, limit: int) -> str:
     return json.dumps(turns, ensure_ascii = False)
 
 
-def _research_attachments(thread_id: str, user_message_id: str, question: str) -> dict[str, str]:
+def _chat_file(
+    thread_id: str,
+    session: str,
+    name: str,
+    label: str,
+    original: str = "",
+) -> str:
+    from core.chat_originals import MAX_BYTES
+    from core.inference import file_history
+    from core.library import _open_regular
+    from core.rag import parsers
+    from routes.inference import _contained_sandbox_path
+
+    try:
+        folder, _ = _contained_sandbox_path(session, name)
+        path = os.path.join(folder, *name.split("/"))
+        with _open_regular(path) as source:
+            data = source.read(MAX_BYTES + 1)
+        digest = hashlib.sha256(data).hexdigest()
+        history = file_history.store()
+        shared = session != thread_id or name in history.others_texts(thread_id, session)
+        own = history.last_wrote if shared else history.no_other_chat_wrote
+        if len(data) > MAX_BYTES or digest == original or not own(thread_id, folder, name, digest):
+            return ""
+        with tempfile.TemporaryDirectory() as spare:
+            copy = os.path.join(spare, os.path.basename(path))
+            with open(copy, "wb") as target:
+                target.write(data)
+            text = "\n\n".join(page.text for page in parsers.parse_for_chat(copy)).strip()
+    except Exception:
+        logger.debug("research.chat_file_unreadable", exc_info = True)
+        return ""
+    return f"<attachment name={label}>\n{text}\n</attachment>" if text else ""
+
+
+def _moved_name(thread_id: str, copies: dict, session: str, name: str) -> str:
+    from core.inference.moved_chats import _history
+    own = _history("moved_files", thread_id, session).get(name, ("", None))[1]
+    return copies.get(own, "") if own else ""
+
+
+def _saved_names(
+    thread_id: str, copies: dict, reply: dict, session: str, project: dict
+) -> list[str]:
+    from core.inference.tools import _ATTACHMENTS_DIR
+    from core.rag.config import DOCUMENT_UPLOAD_EXTS, SUPPORTED_UPLOAD_EXTS
+    from core.rag.conversation_archive import _sandbox_wrapper
+
+    kinds = SUPPORTED_UPLOAD_EXTS | DOCUMENT_UPLOAD_EXTS | {".csv", ".tsv"}
+    content = reply.get("content")
+    names: list[str] = []
+    for part in reversed(content if isinstance(content, list) else []):
+        result = part.get("result") if isinstance(part, dict) else None
+        if not _sandbox_wrapper(result, part.get("toolName")):
+            continue
+        saved = [file["name"] for file in result.get("files") or []]
+        if part["toolName"] == "edit_file" and (edit := _EDIT_RECEIPT.match(result["text"])):
+            saved.append(edit[1])
+        ran_in = result["sessionId"], result.get("folder", project.get("unmarkedFolder"))
+        here = ran_in == (session, project.get("folder"))
+        if ran_in[0] != session:
+            names += [_moved_name(thread_id, copies, ran_in[0], name) for name in saved]
+        else:
+            names += [name if here else copies.get(name, "") for name in saved]
+    return [
+        name
+        for name in dict.fromkeys(names)
+        if os.path.splitext(name)[1].lower() in kinds and not name.startswith(_ATTACHMENTS_DIR)
+    ][:_MAX_MADE_FILES]
+
+
+def _read_chat_files(
+    thread_id: str, user_message_id: str, changed: dict[str, str], made: dict[str, str]
+) -> None:
+    from core.chat_originals import attachment_sha256
+    from core.inference.moved_chats import _history
+    from core.inference.tools import project_session_id, sandbox_attachment_path
+    from core.scheduled_tasks.scheduler import _message_pictures
+
+    until = time.monotonic() + _CHAT_FILES_SECONDS
+    project = get_chat_project((get_chat_thread(thread_id) or {}).get("projectId") or "") or {}
+    session = project_session_id(project["id"]) if project else thread_id
+    moved = _history("moved_files", thread_id, session).items()
+    copies = {name: copy for copy, (_digest, name) in moved}
+    by_id = {message["id"]: message for message in list_chat_messages(thread_id)}
+    branch: list[dict] = []
+    message = by_id.pop(user_message_id, None)
+    while message is not None:
+        branch.append(message)
+        message = by_id.pop(message.get("parentId"), None)
+    read: set[str] = set()
+    for attachment in [item for message in branch for item in message.get("attachments") or ()]:
+        original = attachment_sha256(attachment)
+        if original is None:
+            continue
+        path = sandbox_attachment_path(original, str(attachment.get("name") or ""))
+        place = attachment.get("projectPlace")
+        there, own = (
+            (place.get("sessionId"), place.get("file")) if isinstance(place, dict) else ("", "")
+        )
+        if there and there != session:
+            own = _moved_name(thread_id, copies, there, own)
+        for name in filter(None, (own, copies.get(path, path))):
+            file = name, os.path.basename(path), original
+            if time.monotonic() < until and (text := _chat_file(thread_id, session, *file)):
+                changed[content_to_text(attachment.get("content")).strip()] = text
+                read.add(name)
+                break
+    if len(branch) < 2 or any(map(_message_pictures, branch[:3])):
+        return
+    for name in _saved_names(thread_id, copies, branch[1], session, project):
+        if name in read:
+            continue
+        if time.monotonic() < until and (text := _chat_file(thread_id, session, name, name)):
+            made[text] = name
+
+
+def _research_attachments(
+    thread_id: str, user_message_id: str, question: str, changed: dict[str, str]
+) -> dict[str, str]:
     by_id = {str(message["id"]): message for message in list_chat_messages(thread_id)}
     texts: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -498,6 +625,7 @@ def _research_attachments(thread_id: str, user_message_id: str, question: str) -
                 if not isinstance(attachment, dict):
                     continue
                 text = content_to_text(attachment.get("content")).strip()
+                text = changed.get(text, text)
                 if text and (pasted_text_body(text) or text) not in question:
                     texts.append((text, str(attachment.get("name") or "attachment")))
         parent_id = message.get("parentId")
@@ -2813,8 +2941,19 @@ class ResearchSupervisor:
             run["userMessageId"],
             str(run["config"].get("question") or ""),
         )
+        changed: dict[str, str] = {}
+        made: dict[str, str] = {}
+        if not _external_provider_run(_run_inference_request(run)):
+            reading = asyncio.to_thread(
+                _read_chat_files, run["threadId"], run["userMessageId"], changed, made
+            )
+            try:
+                await asyncio.wait_for(reading, _CHAT_FILES_SECONDS)
+            except Exception:
+                logger.debug("research.chat_files_unreadable run_id=%s", run["id"], exc_info = True)
+            changed, made = dict(changed), dict(made)
         attachments = await asyncio.to_thread(
-            _research_attachments, run["threadId"], run["userMessageId"], question
+            _research_attachments, run["threadId"], run["userMessageId"], question, changed
         )
         question_urls = [
             url
@@ -3390,9 +3529,13 @@ class ResearchSupervisor:
         if not completed_steps and not sources and not document_sources:
             # Not deduplicated: a paste already inlined in the question is still user material.
             attached = await asyncio.to_thread(
-                _research_attachments, run["threadId"], run["userMessageId"], ""
+                _research_attachments, run["threadId"], run["userMessageId"], "", changed
             )
             readable = [t for t in attached if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+            if not readable and made:
+                readable = [t for t in made if _ATTACHMENT_WRAPPER_LINE.sub("", t).strip()]
+                attachments.update({text: made[text] for text in readable})
+                made.clear()
             if not readable:
                 raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
             attachments_are_only_evidence = all(text in attachments for text in readable)
@@ -3489,6 +3632,34 @@ class ResearchSupervisor:
         ):
             raise ValueError(f"No research step gathered any evidence. {step_error}".rstrip())
 
+        made_text = made_block = ""
+
+        def _add_made_files(messages: list[dict]) -> None:
+            nonlocal made_text, made_block
+            made_block = ""
+            if not made:
+                return
+            system, user = messages
+            prompt = "" if attachments else _ATTACHMENTS_PROMPT
+            used = "".join((system["content"], prompt, user["content"]))
+            chars = 3 * len(used) - 2 * len(used.encode("ascii", "ignore"))
+            room = max(
+                min((window or 0) - _prompt_cost(used), _MAX_MADE_FILES_CHARS),
+                _trimmable_budget(total_budget, chars, _MAX_ATTACHMENT_CHARS),
+            )
+            made_text = _fit_attachments(
+                [("Files saved in this chat, as they are now:", *made)], room, 0
+            )
+            if len(made_text) < min(_MIN_SYNTHESIS_EVIDENCE_CHARS, sum(map(len, made))):
+                return
+            made_block = (
+                f"<user_attachments>\n{_shield_untrusted(made_text)}\n</user_attachments>\n\n"
+            )
+            system["content"] += prompt
+            user["content"] = user["content"].replace(
+                "<approved_plan>", f"{made_block}<approved_plan>", 1
+            )
+
         def _attachments_block() -> str:
             if not attachment_text:
                 return ""
@@ -3500,7 +3671,13 @@ class ResearchSupervisor:
 
         def _shorten_attachments(messages: list[dict]) -> bool:
             """Some scripts, rate limits and slow machines need less than the window."""
-            nonlocal attachment_text, attachments_block
+            nonlocal attachment_text, attachments_block, made_block
+            if made_block:
+                logger.warning("research.made_files_dropped run_id=%s", run["id"], exc_info = True)
+                messages[1]["content"] = messages[1]["content"].replace(made_block, "", 1)
+                made.clear()
+                made_block = ""
+                return True
             if attachment_floor <= 0 or len(attachment_text) <= attachment_floor:
                 return False
             logger.warning(
@@ -3568,6 +3745,7 @@ class ResearchSupervisor:
                 ),
             },
         ]
+        _add_made_files(audit_messages)
         while True:
             try:
                 (
@@ -3701,6 +3879,7 @@ class ResearchSupervisor:
                 ),
             },
         ]
+        _add_made_files(synthesis_messages)
 
         def _shorten_evidence(refused: Exception | None = None) -> bool:
             nonlocal evidence_text
@@ -3731,6 +3910,11 @@ class ResearchSupervisor:
                 sources,
                 unread,
                 *(name for text, name in attachments.items() if text not in attachment_text),
+                *(
+                    name
+                    for text, name in made.items()
+                    if made_block and text not in made_text and os.path.basename(name) in draft
+                ),
             )
 
         def _keep_draft(

@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS chat_files(
   chat_id TEXT NOT NULL, session_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT NOT NULL,
   name TEXT, checkpoint_id INTEGER NOT NULL, PRIMARY KEY(chat_id, session_id, rel_path));
 CREATE INDEX IF NOT EXISTS cf_name ON chat_files(chat_id, session_id, name);
+CREATE TABLE IF NOT EXISTS attachment_edits(
+  chat_id TEXT NOT NULL, rel_path TEXT NOT NULL, digest TEXT, PRIMARY KEY(chat_id, rel_path));
 CREATE TABLE IF NOT EXISTS trimmed_changes(
   workdir TEXT NOT NULL, rel_path TEXT NOT NULL, chat_id TEXT NOT NULL, after_kind TEXT NOT NULL,
   kind TEXT NOT NULL, ambiguous INTEGER NOT NULL, checkpoint_id INTEGER NOT NULL,
@@ -592,6 +594,7 @@ class FileHistory:
         paths = None,
         complete = True,
         still_running = False,
+        wrote = None,
     ) -> Optional[int]:
         if token.done:
             return None
@@ -621,12 +624,12 @@ class FileHistory:
                         running.remove(token)
                     if not running:
                         self._active.pop(token.workdir, None)
+            for rel in (paths or ()) if wrote else ():
+                entry = self._load_state(token.workdir).get(rel)
+                if entry is not None:
+                    # Not entry.blob: another chat can have written since.
+                    self._edits[token.chat_id, token.workdir, rel] = entry.blob and wrote
             if checkpoint is not None:
-                # edit_file writes only the file it names, whoever else runs in the folder.
-                for rel in paths or ():
-                    entry = self._load_state(token.workdir).get(rel)
-                    if entry is not None:
-                        self._edits[token.chat_id, token.workdir, rel] = entry.blob
                 self._trim_chat(token.chat_id)
             return checkpoint
 
@@ -746,6 +749,51 @@ class FileHistory:
                 " WHERE c.workdir=? AND c.chat_id<>? AND fv.rel_path=? AND fv.after_blob=? LIMIT 1",
                 (workdir, chat_id, rel, digest),
             ).fetchone()
+
+    def note_attachment_edit(self, chat_id, rel, digest) -> None:
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO attachment_edits VALUES(?,?,?)", (chat_id, rel, digest)
+            )
+
+    def last_wrote(self, chat_id, workdir, rel, digest) -> bool:
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            if rel not in _probe(workdir, [rel]):
+                return False
+            own = {
+                left
+                for (left,) in self._db.execute(
+                    "SELECT digest FROM chat_files WHERE chat_id=? AND rel_path=?"
+                    " UNION SELECT digest FROM attachment_edits WHERE chat_id=? AND rel_path=?"
+                    " UNION SELECT fv.after_blob FROM file_versions fv"
+                    " JOIN checkpoints c ON c.id=fv.checkpoint_id WHERE c.chat_id=? AND fv.rel_path=?"
+                    " AND c.workdir=? AND c.kind='tool' AND c.ambiguous=0",
+                    (*(chat_id, rel) * 3, workdir),
+                )
+            }
+            own.add(self._edits.get((chat_id, workdir, rel)))
+            own.discard(None)
+            if digest in own:
+                return True
+            if not self.no_other_chat_wrote(chat_id, workdir, rel, digest):
+                return False
+            now = self._load_state(workdir).get(rel)
+            known = (now.kind, now.blob) if now else ("absent", None)
+            for chat, *before, kind, blob in self._db.execute(
+                "SELECT c.chat_id, fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+                " FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND fv.rel_path=? ORDER BY c.id DESC",
+                (workdir, rel),
+            ):
+                if (kind, blob) != known or kind in ("absent", "untracked"):
+                    return False
+                if blob in own:
+                    return True
+                if chat is not None:
+                    return False
+                known = tuple(before)
+            return known[1] in own
 
     def latest(self) -> int:
         with self._lock:
@@ -1144,6 +1192,7 @@ class FileHistory:
             self._db.execute("DELETE FROM checkpoints WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_workdirs WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM chat_files WHERE chat_id=?", (chat_id,))
+            self._db.execute("DELETE FROM attachment_edits WHERE chat_id=?", (chat_id,))
             self._edits = {key: blob for key, blob in self._edits.items() if key[0] != chat_id}
             self._db.execute("DELETE FROM trimmed_changes WHERE chat_id=?", (chat_id,))
             self._db.execute("DELETE FROM trimmed_writes WHERE chat_id=?", (chat_id,))
@@ -1411,10 +1460,11 @@ def end_call(
     paths = None,
     complete = True,
     still_running = False,
+    wrote = None,
 ) -> None:
     if token is None:
         return
     try:
-        store().end(token, snap, paths, complete, still_running)
+        store().end(token, snap, paths, complete, still_running, wrote)
     except Exception:
         logger.warning("file history: could not record a tool call", exc_info = True)
