@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { authFetch } from "@/features/auth";
-import { hubTokenHeader } from "@/features/hub";
+import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
@@ -154,8 +154,7 @@ export async function startTraining(
   payload: TrainingStartRequest,
   startRequestId: string,
 ): Promise<TrainingStartResponse> {
-  // The worker downloads the base model and datasets itself, bypassing requestStart. Only the pre
-  // reading belongs here; useTrainingCompletionWatch takes the post-download one. Never gates the start.
+  // Pre-download disk check only, as the worker's downloads bypass requestStart; never gates the start.
   void checkDiskSpace();
   let result: TrainingStartResponse;
   try {

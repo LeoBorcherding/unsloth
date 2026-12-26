@@ -1,15 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Affero General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Affero General Public License for more details.
-# You should have received a copy of the GNU Affero General Public License
-# along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
 """compressed-tensors ``mxfp4-pack-quantized`` Linears stay packed and train through."""
 
@@ -164,8 +154,7 @@ def test_dequant_matches_compressed_tensors_decompress(device):
 
 @pytest.mark.parametrize("device", DEVICES)
 def test_torch_fp16_decode_rounds_once_for_every_finite_scale(device):
-    # E8M0 1..254 (0xFF is NaN): past fp16's range a value is inf, a zero nibble stays +-0, small ones go subnormal.
-    # torch < 2.12's ldexp built 2^e in fp16, so 0 * 2^16 was NaN, 2^-10 * 2^20 inf and 6 * 2^-25 zero.
+    # torch < 2.12's ldexp built 2^e in fp16; scale 0xFF is NaN.
     packed, scale = _random_packed(8, 64, low = 1, high = 255)
     packed[0, :16] = torch.arange(0, 256, 16, dtype = torch.uint8)
     packed[1, :16] = torch.arange(0, 16, dtype = torch.uint8)
@@ -456,6 +445,95 @@ def test_torch_fallback_without_the_zoo_kernel(monkeypatch):
     assert torch.equal(dequantize_mxfp4_packed(packed, scale, torch.bfloat16), with_zoo)
 
 
+def _fake_current_cuda_device(monkeypatch):
+    """Replace torch.cuda.device with a guard that only records the current device."""
+    import contextlib
+
+    current = ["cuda:0"]
+
+    @contextlib.contextmanager
+    def fake_cuda_device(device):
+        previous, current[0] = current[0], str(torch.device(device))
+        try:
+            yield
+        finally:
+            current[0] = previous
+
+    monkeypatch.setattr(torch.cuda, "device", fake_cuda_device)
+    return current
+
+
+def test_the_torch_decode_runs_inside_its_operands_device_guard(monkeypatch):
+    # Any torch build, CPU-only included: the fake-tensor test below needs a CUDA-linked one.
+    import types
+    import unsloth.models.mxfp4_compressed_linear as mcl
+
+    current = _fake_current_cuda_device(monkeypatch)
+    seen = []
+
+    def spy_impl(blocks, scales, dtype):
+        seen.append(current[0])
+        return "decoded"
+
+    monkeypatch.setattr(mcl, "_dequantize_torch_impl", spy_impl)
+    on_gpu1 = types.SimpleNamespace(device = torch.device("cuda:1"))
+    assert mcl._dequantize_torch(on_gpu1, None, torch.float32) == "decoded"
+    assert seen == ["cuda:1"] and current == ["cuda:0"]
+    # A CPU operand, or a CUDA one with no index, keeps the current device.
+    for device in ("cpu", "cuda"):
+        seen.clear()
+        mcl._dequantize_torch(types.SimpleNamespace(device = torch.device(device)), None, None)
+        assert seen == ["cuda:0"], device
+
+
+@pytest.mark.skipif(
+    not torch.backends.cuda.is_built(),
+    reason = "FakeTensorMode places a tensor on cuda only in a CUDA-linked torch build",
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_torch_fallback_runs_ldexp_on_the_operands_gpu(dtype, monkeypatch):
+    # float32 always takes this path (the zoo decoder serves only fp16 / bf16).
+    from torch._subclasses.fake_tensor import FakeTensorMode
+    import unsloth.models.mxfp4_compressed_linear as mcl
+
+    current = _fake_current_cuda_device(monkeypatch)
+    seen = []
+    real_ldexp = torch.ldexp
+
+    def spy_ldexp(x, other, *args, **kwargs):
+        seen.append((str(x.device), current[0]))
+        return real_ldexp(x, other, *args, **kwargs)
+
+    monkeypatch.setattr(torch, "ldexp", spy_ldexp)
+    monkeypatch.setattr(mcl, "_LUT_CACHE", {})
+    monkeypatch.setattr(mcl, "_zoo_mxfp4_dequantize", None)
+    with FakeTensorMode(allow_non_fake_inputs = True):
+        packed = torch.empty(8, 32, dtype = torch.uint8, device = "cuda:1")
+        scale = torch.empty(8, 2, dtype = torch.uint8, device = "cuda:1")
+        out = dequantize_mxfp4_packed(packed, scale, dtype)
+    assert out.shape == (8, 64) and out.dtype == dtype
+    assert seen == [("cuda:1", "cuda:1")]
+    assert current == ["cuda:0"]
+
+
+@pytest.mark.skipif(
+    not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two CUDA devices"
+)
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])
+def test_torch_fallback_on_a_non_current_gpu_matches_cpu(dtype, monkeypatch):
+    import unsloth.models.mxfp4_compressed_linear as mcl
+
+    monkeypatch.setattr(mcl, "_zoo_mxfp4_dequantize", None)
+    packed, scale = _random_packed(64, 128, low = 100, high = 140)
+    want = dequantize_mxfp4_packed(packed, scale, dtype)
+    with torch.cuda.device(0):
+        got = dequantize_mxfp4_packed(packed.to("cuda:1"), scale.to("cuda:1"), dtype)
+        torch.cuda.synchronize(1)
+        assert torch.cuda.current_device() == 0
+    assert got.device == torch.device("cuda:1")
+    assert torch.equal(got.cpu(), want)
+
+
 def test_dtype_casts_keep_the_packed_bytes_and_set_the_decode_dtype():
     module = _filled(32, 64, dtype = torch.float16)
     module.weight_scale.data.clamp_(110, 130)  # stay inside fp16's range
@@ -650,6 +728,8 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     x = torch.randn(3, 64, generator = torch.Generator().manual_seed(0)).to(torch.bfloat16)
     base = packed_model.base_model.model[0].base_layer
     packed_bytes, scale = base.weight_packed, base.weight_scale
+    # merge_and_unload keeps a light LoRA by its own rounding, merge_adapter rounds to nearest.
+    dense_unloaded = copy.deepcopy(dense_model).merge_and_unload()
     with torch.no_grad():
         with_lora = packed_model(x)
         packed_model.merge_adapter()
@@ -669,7 +749,7 @@ def test_peft_merge_densifies_exactly_and_unmerge_restores_the_packed_bytes():
     torch.testing.assert_close(merged.float(), with_lora.float(), atol = 2e-2, rtol = 2e-2)
     unloaded = packed_model.merge_and_unload()
     assert type(unloaded[0]) is nn.Linear
-    assert torch.equal(unloaded[0].weight, dense_model.base_model.model[0].base_layer.weight)
+    assert torch.equal(unloaded[0].weight, dense_unloaded[0].weight)
 
 
 def _write_tiny_mxfp4_llama(root):

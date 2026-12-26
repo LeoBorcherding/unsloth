@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Native prequant cache for offloaded two-expert video DiTs: round trip, keys, all-or-nothing reads, routing."""
-
 from __future__ import annotations
 
 import os
@@ -36,7 +34,7 @@ def _family():
 
 
 def _tiny_config() -> dict:
-    # 2 x 256 = 512 wide: every attention / FFN Linear passes the 512 filter and the g256 ConvRot divides it.
+    # 2 x 256 = 512 wide: the Linears pass the 512 filter and g256 ConvRot divides them.
     return dict(
         patch_size = (1, 2, 2),
         num_attention_heads = 2,
@@ -82,7 +80,6 @@ def _fresh_build(
     component: str,
     act_int8 = True,
 ):
-    """What the offloaded load's runtime quant builds: dense bf16 from_pretrained, then the native pass."""
     model = diffusers.WanTransformer3DModel.from_pretrained(
         base_dir, subfolder = component, torch_dtype = torch.bfloat16
     )
@@ -248,7 +245,7 @@ def test_a_rejected_entry_is_replaced_by_the_next_build(base_dir):
         p, diffusers.WanTransformer3DModel, base_dir, component = "transformer", spec = spec
     )
     assert load(path) is None
-    # same key and size: without the rejection check this save was skipped and every later load missed
+    # Same key and size: without the rejection check this save was skipped and later loads missed.
     replaced = NC.save(_fresh_build(base_dir, "transformer"), fam, spec, **kw)
     assert replaced is not None and load(replaced) is not None
     assert os.path.realpath(replaced) not in C._REJECTED
@@ -352,8 +349,39 @@ def test_offload_routing_gate(nvidia, quant, plan, kind, device, expect):
 
 
 def test_hosted_int8_is_not_the_offload_build():
-    """The hosted A14B INT8 is a torchao v1 W8A8 checkpoint without ConvRot; the offload build rotates (g256)."""
+    """Hosted A14B INT8 is torchao W8A8 without ConvRot; the offload build rotates (g256)."""
     from core.inference.diffusion_transformer_quant import int8_convrot_enabled
 
     assert not int8_convrot_enabled(FAMILY)
     assert _spec()["rot_group"] == 256
+
+
+def _file_mapped(path) -> bool:
+    real = os.path.realpath(str(path))
+    with open("/proc/self/maps") as maps:
+        return any(line.rstrip("\n").endswith(real) for line in maps)
+
+
+def test_offload_repoint_releases_the_cache_entry(base_dir):
+    import gc
+
+    fam = _family()
+    spec = _spec()
+    fresh = _fresh_build(base_dir, "transformer")
+    assert NC.save(fresh, fam, spec, base_repo = base_dir, component = "transformer") is not None
+    del fresh
+    path = NC.lookup(fam, spec, base_repo = base_dir, component = "transformer")
+    cached = NC.load(
+        path, diffusers.WanTransformer3DModel, base_dir, component = "transformer", spec = spec
+    )
+    assert cached is not None
+    tensors = [*cached.parameters(), *cached.buffers()]
+    assert all(t._base is None for t in tensors)
+    if not os.path.exists("/proc/self/maps"):
+        return
+    assert _file_mapped(path)
+    for t in tensors:
+        t.data = t.data.clone()
+    del t, tensors
+    gc.collect()
+    assert not _file_mapped(path)

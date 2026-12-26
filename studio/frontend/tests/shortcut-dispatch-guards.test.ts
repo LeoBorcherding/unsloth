@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import {
   readSrc,
@@ -51,14 +51,12 @@ test("a keydown mid-IME-composition is not a chord", () => {
 });
 
 test("the dispatcher checks composition before it matches anything", async () => {
-  // Before the match and preventDefault, so the candidate window keeps its key.
   assert.match(
     USE_SHORTCUT,
     /if \(isImeComposing\(event\)\) return;\n\s*const hit = bindings\.find/,
   );
 });
 
-// Bare Tab moves focus; binding it would make the card's own buttons unreachable.
 test("bare Tab is refused even for a prompt-gated action", () => {
   assert.equal(isAcceptableBinding(parseBinding("Tab")!, true), false);
   assert.equal(isAcceptableBinding(parseBinding("Shift+Tab")!, true), false);
@@ -87,7 +85,6 @@ function withElements(...els: { closest: (selector: string) => unknown }[]) {
 const under = { closest: () => ({}) };
 const clear = { closest: () => null };
 
-// Radix marks the rest of the page aria-hidden under a modal; that is the general signal.
 test("a surface under a modal is not in the foreground", () => {
   withElements(under);
   assert.equal(isSurfaceInForeground(".aui-composer-input"), false);
@@ -118,7 +115,6 @@ test("dictation asks at press time, not through enabled", async () => {
   const at = THREAD.indexOf('useShortcut(\n    "startDictation"');
   assert.notEqual(at, -1, "the dictation chord lost its call site");
   const body = THREAD.slice(at, THREAD.indexOf("\n  );", at));
-  // Inside the handler: a dialog opening need not re-render this component.
   assert.match(
     body,
     /\(\) => \{\n\s*\/\/[\s\S]*?if \(!isSurfaceInForeground\(COMPOSER_INPUT_SELECTOR\)\) return;/,
@@ -205,7 +201,7 @@ test("route shortcuts stay idle while Settings is open", async () => {
   }
   assert.equal(
     enabledById.get("switchToTrain"),
-    "routeShortcutEnabled && !chatOnlyMeasured",
+    "routeShortcutEnabled && !trainBlocked",
   );
   assert.equal(
     enabledById.get("switchToVideo"),
@@ -217,7 +213,6 @@ test("route shortcuts stay idle while Settings is open", async () => {
   );
 });
 
-// A module store outlives the sidebar, so sign-out must reset it.
 test("signing out drops the previous account's navigation state", async () => {
   const store = await readSrcAsync("features/chat/stores/chat-navigation-store.ts");
   assert.match(store, /resetAccountState: \(\) =>/);
@@ -311,7 +306,6 @@ test("an absent surface is not a covered one", () => {
   }
 });
 
-// Window-level chords stay registered under a dialog, so check foreground at press time.
 test("the sidebar's mutating chords refuse to fire under a dialog", async () => {
   for (const id of [
     "archiveChat",
@@ -333,7 +327,7 @@ test("the sidebar's mutating chords refuse to fire under a dialog", async () => 
   assert.match(APP_SIDEBAR, /isSurfaceBackgrounded\(SIDEBAR_SELECTOR\)/);
   assert.match(
     APP_SIDEBAR,
-    /document\.querySelector\(SIDEBAR_SELECTOR\) === null &&\n\s*isSurfaceBackgrounded\("#root"\)/,
+    /surfaceElements\(SIDEBAR_SELECTOR\)\.length === 0 &&\n\s*isSurfaceBackgrounded\("#root"\)/,
   );
 });
 
@@ -348,9 +342,8 @@ test("the sandbox probe leaves the shared project folder alone", async () => {
   assert.equal(OPEN_CHAT_FOLDER.split("sandboxSessionIdsHolding(ids)").length - 1, 1);
 });
 
-// An effort the model does not list makes indexOf return -1.
 test("an unlisted reasoning effort steps to the first supported level", async () => {
-  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(state.reasoningEffort);");
+  const at = CHAT_PAGE.indexOf("const current = levels.indexOf(");
   assert.notEqual(at, -1);
   const body = CHAT_PAGE.slice(at, at + 700);
   assert.match(
@@ -446,7 +439,7 @@ test("a tool call cannot be answered from behind a dialog", async () => {
   }
   assert.match(
     source,
-    /const chatUncovered = \(\) => !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
+    /const chatUncovered = \(\) =>\s*claimsShortcut\(\) && !isSurfaceBackgrounded\(COMPOSER_INPUT_SELECTOR\);/,
   );
 });
 
@@ -464,7 +457,7 @@ test("selection and clipboard chords stop at a covered sidebar", async () => {
 
 // resolveNavRowState leaves pending rows enabled, so chords must match their rows.
 test("the workspace chords wait on the same verdict their rows do", async () => {
-  assert.match(SRC__ROOT, /enabled: routeShortcutEnabled && !chatOnlyMeasured,/);
+  assert.match(SRC__ROOT, /enabled: routeShortcutEnabled && !trainBlocked,/);
   assert.match(SRC__ROOT, /enabled: routeShortcutEnabled && !videoDisabled,/);
   const rowState = await readSrcAsync("components/nav-row-state.ts");
   assert.match(

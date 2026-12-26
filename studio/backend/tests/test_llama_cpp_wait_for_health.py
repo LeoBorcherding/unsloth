@@ -1,11 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""_wait_for_health swallows transient httpx errors so a crashed llama-server logs its exit code."""
-
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import threading
@@ -47,7 +44,6 @@ for _exc_name in (
 
 
 def _make_backend(port: int = 12345) -> LlamaCppBackend:
-    """Barebones LlamaCppBackend with only the attributes _wait_for_health touches (bypasses __init__)."""
     b = LlamaCppBackend.__new__(LlamaCppBackend)
     b._port = port
     b._stdout_thread = None
@@ -65,8 +61,6 @@ class TestWaitForHealthResilience:
         assert b._wait_for_health(timeout = 1.0, interval = 0.01) is True
 
     def test_timeout_records_marker_for_classification(self, monkeypatch):
-        """A live-but-never-healthy server leaves a marker so the failure is
-        classified as a /health timeout, not a bad GGUF (#5740)."""
         b = _make_backend()
         b._process.poll.return_value = None
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock.Mock(status_code = 503))
@@ -74,9 +68,7 @@ class TestWaitForHealthResilience:
         assert any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_a_teardown_during_the_wait_is_a_failed_load_not_a_crash(self, monkeypatch):
-        """Shutdown clears the reference mid-wait; reading it once and treating
-        its absence as "gone" is what stops the AttributeError the user saw as
-        "Error loading model: 'NoneType' object has no attribute 'poll'" (#10353)."""
+        """Shutdown may clear _process mid-wait, so the waiter reads it once per loop (#10353)."""
         b = _make_backend()
         b._process.poll.return_value = None
         probes = []
@@ -101,8 +93,7 @@ class TestWaitForHealthResilience:
         assert b._health_wait_cancelled is True
 
     def test_a_teardown_is_terminal_so_the_caller_reads_no_exit_code(self, monkeypatch):
-        """False alone is not enough: _spawn_and_wait stops only on this flag, else
-        it reads the cleared reference and raises one frame up, and respawns."""
+        """_spawn_and_wait stops only on this flag; otherwise it respawns or raises."""
         b = _make_backend()
         b._process = None
         monkeypatch.setattr(httpx, "get", lambda *a, **kw: mock.Mock(status_code = 503))
@@ -113,8 +104,6 @@ class TestWaitForHealthResilience:
         ) is False
 
     def test_a_crash_leaves_the_wait_unmarked_so_the_retries_still_run(self, monkeypatch):
-        """The other side: a real crash must NOT look terminal, or the --fit off
-        and CPU fallbacks stop recovering loads that used to recover."""
         b = _make_backend()
         b._process.poll.return_value = 1
         b._process.returncode = 1
@@ -134,8 +123,6 @@ class TestWaitForHealthResilience:
         assert b._health_wait_cancelled is False
 
     def test_a_teardown_from_a_real_thread_is_not_a_crash(self, monkeypatch):
-        """Two real threads, not a probe callback: the once-per-iteration read is
-        what makes it safe, so drive it that way."""
         b = _make_backend()
         b._process.poll.return_value = None
         in_probe = threading.Event()
@@ -162,7 +149,7 @@ class TestWaitForHealthResilience:
         assert b._health_wait_cancelled is True
 
     def test_a_signalled_exit_during_teardown_is_not_a_startup_crash(self, monkeypatch):
-        """Publish teardown before signalling, or a SIGTERM exit reads as a startup crash and respawns."""
+        """Publish teardown before signalling, or a SIGTERM exit reads as a crash and respawns."""
         b = _make_backend()
         b._process.poll.return_value = None
 
@@ -180,8 +167,6 @@ class TestWaitForHealthResilience:
         assert not any("exited with code" in str(c) for c in log.error.call_args_list)
 
     def test_a_teardown_between_the_spawn_and_the_wait_still_counts(self, monkeypatch):
-        """The teardown marker is keyed to the process, so a teardown between spawn and wait still
-        counts."""
         b = _make_backend()
         b._torn_down_process = b._process
         b._process.poll.return_value = -15
@@ -193,8 +178,6 @@ class TestWaitForHealthResilience:
         assert not any("exited with code" in str(c) for c in log.error.call_args_list)
 
     def test_shutdown_is_terminal_however_late_it_lands(self, monkeypatch):
-        """The durable shutdown flag only moves false to true and is re-read each loop; waits end
-        terminally."""
         b = _make_backend()
         b._process.poll.return_value = None
 
@@ -208,8 +191,6 @@ class TestWaitForHealthResilience:
         assert not any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_kill_process_marks_shutdown_only_for_a_teardown(self):
-        """The flag must not be set by the retry ladder reaping its own child, or
-        the first crash retry would look like a shutdown and abort the load."""
         for teardown in (True, False):
             b = _make_backend()
             b._stop_mtp_crash_watchdog = lambda *a, **kw: None
@@ -223,8 +204,6 @@ class TestWaitForHealthResilience:
             assert getattr(b, "_shutting_down", False) is teardown
 
     def test_a_started_shutdown_refuses_to_spawn(self, monkeypatch):
-        """A refused spawn during shutdown must be logged, or the caller health-waits on the
-        previous child."""
         import subprocess
 
         b = _make_backend()
@@ -236,9 +215,7 @@ class TestWaitForHealthResilience:
         assert ["llama-server"] not in spawned, "started a server after shutdown had begun"
 
     def test_a_teardown_with_no_process_still_marks_shutdown(self):
-        """Quitting during a download or staging has nothing to kill, so
-        _kill_process returns early. Marking teardown only on the path that has a
-        process let the load spawn a server after the shutdown sweep finished."""
+        """Mark teardown even with no process, or a load can spawn after the shutdown sweep."""
         b = _make_backend()
         b._process = None
         b._stop_mtp_crash_watchdog = lambda *a, **kw: None
@@ -247,8 +224,6 @@ class TestWaitForHealthResilience:
         assert b._shutting_down is True
 
     def test_the_published_child_survives_post_spawn_setup(self, monkeypatch):
-        """Post-spawn setup must use the Popen it just made, since shutdown can clear self._process
-        at once."""
         import subprocess
 
         b = _make_backend()
@@ -263,9 +238,6 @@ class TestWaitForHealthResilience:
         monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: proc)
 
         class _TeardownWinsTheLock:
-            """Shutdown taking the lock the instant the spawn releases it, which is
-            the whole window: it clears the reference before the pid is read."""
-
             def __enter__(self):
                 return None
 
@@ -278,9 +250,7 @@ class TestWaitForHealthResilience:
         assert recorded == [4242]
 
     def test_a_new_server_lifecycle_clears_the_shutdown_state(self):
-        """The backend is a module singleton and an embedded host may call
-        run_server() again in the same process, so this state is scoped to a
-        lifecycle. Left latched, every launch of the second session is refused."""
+        """A latched shutdown flag would refuse every launch of a second run_server() in one process."""
         b = _make_backend()
         b._shutting_down = True
         b._torn_down_process = b._process
@@ -289,8 +259,6 @@ class TestWaitForHealthResilience:
         assert b._torn_down_process is None
 
     def test_a_healthy_probe_during_shutdown_is_not_a_healthy_server(self, monkeypatch):
-        """The probe blocks for up to 2s. A 200 arriving as teardown begins must not
-        publish a child the shutdown is already killing, exactly as for a cancel."""
         b = _make_backend()
         b._process.poll.return_value = None
 
@@ -303,8 +271,6 @@ class TestWaitForHealthResilience:
         assert b._health_wait_cancelled is True
 
     def test_a_teardown_during_the_last_probe_is_not_reported_as_a_timeout(self, monkeypatch):
-        """The deadline must check the teardown flag too, or a teardown in the last probe reads as a
-        timeout."""
         b = _make_backend()
         b._process.poll.return_value = None
 
@@ -318,7 +284,6 @@ class TestWaitForHealthResilience:
         assert not any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_a_timeout_with_no_teardown_still_reports_a_timeout(self, monkeypatch):
-        """The check above must not swallow the ordinary #5740 classification."""
         b = _make_backend()
         b._process.poll.return_value = None
         b._torn_down_process = mock.Mock()
@@ -328,8 +293,6 @@ class TestWaitForHealthResilience:
         assert any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_an_earlier_childs_teardown_does_not_end_a_later_wait(self, monkeypatch):
-        """The other half of keying on identity: the marker names one child, so a
-        load that replaced a torn-down one is not aborted by its predecessor."""
         b = _make_backend()
         b._torn_down_process = mock.Mock()
         b._process.poll.return_value = 1
@@ -342,7 +305,6 @@ class TestWaitForHealthResilience:
 
     @pytest.mark.parametrize("teardown", [True, False])
     def test_kill_process_publishes_a_teardown_before_it_signals(self, teardown):
-        """Teardown is published before terminate(); retry reaps must not mark it terminal."""
         b = _make_backend()
         b._torn_down_process = None
         b._stop_mtp_crash_watchdog = lambda *a, **kw: None
@@ -366,8 +328,6 @@ class TestWaitForHealthResilience:
         ), "teardown published late, or a reap marked terminal"
 
     def test_a_crash_still_reports_the_exit_code(self, monkeypatch):
-        """The teardown guard must not swallow the crash branch: an exited
-        process still has to name its exit code and its output."""
         b = _make_backend()
         b._process.poll.return_value = 1
         b._process.returncode = 1
@@ -419,9 +379,6 @@ class TestWaitForHealthResilience:
         assert not any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_a_scoped_load_cancel_stops_the_wait(self, monkeypatch):
-        """An auto-switch or a /load carrying load_request_id cancels through its own
-        event and never calls unload_model, so _cancel_event stays clear. The wait has
-        to honor the predicate load_model passes down or it polls the full timeout."""
         b = _make_backend()
         b._process.poll.return_value = None
         b._cancel_event = threading.Event()
@@ -434,8 +391,6 @@ class TestWaitForHealthResilience:
         assert not any("health check timed out" in ln for ln in b._stdout_lines)
 
     def test_a_cancel_during_the_probe_does_not_publish_the_model(self, monkeypatch):
-        """The probe blocks for up to 2s. A cancel landing inside that window used to be
-        ignored because the 200 returned first, so the unwanted model went live."""
         b = _make_backend()
         b._process.poll.return_value = None
         b._cancel_event = threading.Event()
@@ -449,7 +404,6 @@ class TestWaitForHealthResilience:
         assert b._wait_for_health(timeout = 30.0, interval = 0.01, cancelled = scoped.is_set) is False
 
     def test_read_error_loops_to_subprocess_poll(self, monkeypatch):
-        """WinError 10054 (httpx.ReadError) must be swallowed; the next iteration sees the dead subprocess and returns False with a structured exit-code log."""
         b = _make_backend()
         b._process.poll.side_effect = [None, 1]
         b._process.returncode = 1
@@ -463,8 +417,6 @@ class TestWaitForHealthResilience:
         assert b._process.poll.call_count >= 2
 
     def test_remote_protocol_error_also_swallowed(self, monkeypatch):
-        """A partial/malformed probe response (server crashed mid-headers)
-        raises RemoteProtocolError -- also non-fatal."""
         b = _make_backend()
         b._process.poll.side_effect = [None, -1]
         b._process.returncode = -1
@@ -477,8 +429,6 @@ class TestWaitForHealthResilience:
         assert b._process.poll.call_count >= 2
 
     def test_write_error_also_swallowed(self, monkeypatch):
-        """Send-side socket failure mid-request raises WriteError --
-        same recovery path as ReadError."""
         b = _make_backend()
         b._process.poll.side_effect = [None, 1]
         b._process.returncode = 1
@@ -491,8 +441,6 @@ class TestWaitForHealthResilience:
         assert b._process.poll.call_count >= 2
 
     def test_connect_error_swallowed_until_success(self, monkeypatch):
-        """Sanity: existing ConnectError swallowing still works -- the loop
-        retries until llama-server answers 200."""
         b = _make_backend()
         b._process.poll.return_value = None
         calls = {"n": 0}
@@ -546,8 +494,6 @@ class TestWaitForHealthResilience:
         assert event_seen_while_draining == [True]
 
     def test_dead_process_before_probe_returns_false(self, monkeypatch):
-        """poll() != None on entry: _wait_for_health returns False
-        immediately without calling httpx."""
         b = _make_backend()
         b._process.poll.return_value = 137
         b._process.returncode = 137
@@ -564,12 +510,8 @@ class TestWaitForHealthResilience:
 
 
 class TestCrashLogTail:
-    """The exit log keeps the tail of the output, since crash diagnostics print after the startup banner."""
-
     @staticmethod
     def _capture_error_logs(monkeypatch) -> list:
-        """Capture module-logger .error() messages directly -- immune to
-        whatever logging/structlog config sibling test modules installed."""
         import core.inference.llama_cpp as _llama_mod
 
         records: list = []
@@ -610,8 +552,7 @@ class TestCrashLogTail:
 
 
 class TestRetryLogFilenameUnique:
-    """The log name must include the attempt index, or a retry in the same second truncates the
-    crash log."""
+    """The log name needs the attempt index, or a same-second retry truncates the crash log."""
 
     def test_log_name_includes_attempt_index(self):
         src = (
@@ -621,8 +562,6 @@ class TestRetryLogFilenameUnique:
 
 
 class TestFitOffRetryEligible:
-    """The --fit off retry needs Unsloth's VRAM math to have placed the model and no explicit fit mode."""
-
     def test_eligible_for_plain_ngl_launch(self):
         cmd = ["llama-server", "-m", "x.gguf", "-ngl", "-1", "--jinja"]
         assert LlamaCppBackend._fit_off_retry_eligible(cmd, use_fit = False) is True
@@ -661,9 +600,7 @@ class TestFitOffRetryEligible:
 
 
 class TestCancelledWaitEndsTheLoad:
-    """An auto-switch cancels through its own event and never unloads, so the child is
-    still alive and poll() reports no exit code. Classifying that as a start failure
-    raises a 500 at the caller before it can run its own cancellation handling."""
+    """An auto-switch cancel leaves the child alive; it must not read as a start failure."""
 
     def test_a_cancelled_health_wait_returns_false_instead_of_raising(self, tmp_path):
         gguf = tmp_path / "model.gguf"
@@ -711,8 +648,6 @@ class TestCancelledWaitEndsTheLoad:
         )
 
     def test_a_teardown_mid_load_ends_the_load_instead_of_raising(self, tmp_path, monkeypatch):
-        """The whole race through the real caller (#10353): the waiter tests above
-        never reach _spawn_and_wait, which is where the traceback resurfaced."""
         gguf = tmp_path / "model.gguf"
         gguf.write_bytes(b"GGUF" + b"\0" * 4096)
 
@@ -765,8 +700,7 @@ class TestCancelledWaitEndsTheLoad:
 
 
 def test_a_cancelled_diffusion_start_reaps_the_runner():
-    """An automatic switch cancels without unloading, so nothing else reaps the shim
-    and the visual server; they would keep loading and holding memory."""
+    """An auto-switch cancel skips unload, so nothing else reaps the runner."""
     b = LlamaCppBackend()
     kills = []
     b._kill_process = lambda *a, **kw: kills.append(1)
@@ -842,7 +776,6 @@ def test_a_diffusion_cancel_after_health_reaps_the_runner():
 
 
 def _cancel_scaffold(tmp_path, kills):
-    """A backend wired far enough to run load_model without weights or a server."""
     b = LlamaCppBackend()
     fake_server = fake_llama_server(tmp_path / "bin")
     b._find_llama_server_binary = lambda *a, **kw: fake_server
@@ -909,9 +842,6 @@ def test_remote_download_observes_both_load_cancel_sources(tmp_path, cancel_sour
 
 
 def test_a_stale_cancel_marker_does_not_abort_the_next_load(tmp_path):
-    """The marker belongs to one attempt. Left set, a guard that runs before this
-    load's first health wait reads the previous request's cancellation and swallows
-    a genuine start failure."""
     kills = []
     b, gguf = _cancel_scaffold(tmp_path, kills)
     b._health_wait_cancelled = True
@@ -967,8 +897,6 @@ def test_cancelled_health_wait_removes_the_staged_cpu_runtime(tmp_path):
 
 
 def test_a_cancel_after_the_server_is_healthy_does_not_publish_it(tmp_path):
-    """Cancelling during the post-health setup used to leave the child resident while
-    the cancel route saw is_loaded and skipped teardown."""
     kills = []
     cleaned = []
     b, gguf = _cancel_scaffold(tmp_path, kills)
@@ -1044,7 +972,7 @@ def test_a_cancel_after_audio_setup_unloads_the_codec(tmp_path, monkeypatch):
 
 
 def _run_server_body() -> str:
-    """Parses run.py with ast; importing it would pull in fastapi and the whole route tree."""
+    """Parsed with ast because importing run.py pulls in fastapi and the route tree."""
     import ast
 
     run_py = Path(__file__).resolve().parent.parent / "run.py"
@@ -1056,8 +984,7 @@ def _run_server_body() -> str:
 
 
 def test_the_lifecycle_reset_does_not_import_the_route_module_early():
-    """The lifecycle reset must follow `from main import app`, which makes the backend singleton a
-    lookup."""
+    """The reset must follow `from main import app`, so main builds the backend singleton."""
     body = _run_server_body()
 
     main_import = body.index("from main import app")
@@ -1079,7 +1006,6 @@ def test_the_lifecycle_reset_does_not_import_the_route_module_early():
 
 
 def test_the_lifecycle_reset_stays_below_the_argument_checks():
-    """A rejected invocation must not touch the backend at all."""
     body = _run_server_body()
 
     assert body.index("choose an explicit port.") < body.index(
@@ -1088,7 +1014,6 @@ def test_the_lifecycle_reset_stays_below_the_argument_checks():
 
 
 def test_the_lifecycle_reset_is_the_last_thing_before_the_serve():
-    """Nothing that can abort startup, such as a port conflict or SystemExit, may follow the flag reset."""
     body = _run_server_body()
     # Match statements, not text: surrounding comments name these calls too.
     reset = body.index("_llama_cpp_backend._begin_server_lifecycle()")
@@ -1105,8 +1030,6 @@ def test_the_lifecycle_reset_is_the_last_thing_before_the_serve():
 
 
 class TestARefusedSpawnClosesItsLog:
-    """A refused spawn must close its tee log; with no process, nothing else ever closes it."""
-
     def _backend(self, tmp_path):
         b = _make_backend()
         b._shutting_down = True
@@ -1119,9 +1042,6 @@ class TestARefusedSpawnClosesItsLog:
         return b
 
     def test_start_llama_process_closes_it(self, tmp_path):
-        """The handle under test is the one the method opens for itself, not one
-        set beforehand: _start_llama_process clears the attribute and opens a fresh
-        per-attempt log before it reaches the shutdown check."""
         b = self._backend(tmp_path)
         opened = []
         real_open = open
@@ -1143,8 +1063,7 @@ class TestARefusedSpawnClosesItsLog:
         assert b._llama_log_fh is None
 
     def test_the_kill_path_does_not_cover_it(self, tmp_path):
-        """Why the explicit close is needed: _kill_process is the only other closer
-        and it returns before that, since a refusal published no process."""
+        """Explicit close needed: _kill_process returns early when nothing was published."""
         b = self._backend(tmp_path)
         fh = open(tmp_path / "kill.log", "w", encoding = "utf-8")
         b._llama_log_fh = fh
@@ -1160,7 +1079,7 @@ class TestARefusedSpawnClosesItsLog:
 
 
 def test_the_pid_is_recorded_before_the_spawn_lock_is_released():
-    """The pid must be recorded before the spawn lock is released, or a sweep may have forgotten it."""
+    """Record the pid before releasing the spawn lock, or a sweep may have forgotten it."""
     b = _make_backend()
     b._shutting_down = False
     b._stop_mtp_crash_watchdog = lambda: None
@@ -1199,8 +1118,6 @@ def test_the_pid_is_recorded_before_the_spawn_lock_is_released():
 
 
 class TestHealthPublicationIsAtomicWithTeardown:
-    """Health is published under the teardown lock, or a teardown between probe and commit is missed."""
-
     def _backend(self):
         b = _make_backend()
         b._stop_mtp_crash_watchdog = lambda: None
@@ -1223,9 +1140,6 @@ class TestHealthPublicationIsAtomicWithTeardown:
         assert b._healthy is True
 
     def test_the_teardown_mark_and_the_commit_cannot_interleave(self):
-        """The two orders the lock permits are the only safe ones: publish then
-        teardown (which clears _healthy on its way out), or teardown then a refused
-        publish. This drives the first order and asserts the second is impossible."""
         b = self._backend()
         b._shutting_down = False
         # A real child: _kill_process returns before clearing _healthy when nothing to kill.
@@ -1247,7 +1161,6 @@ class TestHealthPublicationIsAtomicWithTeardown:
 
 
 def test_the_deadline_asks_the_durable_flag_too(monkeypatch):
-    """The deadline must also check the durable flag, or a teardown mid-kill is reported as a timeout."""
     b = _make_backend()
     b._process.poll.return_value = None
     b._shutting_down = False
@@ -1266,12 +1179,8 @@ def test_the_deadline_asks_the_durable_flag_too(monkeypatch):
 
 
 class TestAStaleLoadIsDroppedAtTheSerialScope:
-    """A stale load must be refused at the serial scope, before replacement work can kill the new model."""
-
     def test_the_check_precedes_the_replacement_work(self):
-        """Checked over the AST, not the text: a first version matched the words
-        '_kill_process' in the explanatory comment above the guard and failed on
-        correct code."""
+        """Checked over the AST because a text match also hits comments."""
         import ast
         import inspect
         import textwrap
@@ -1308,7 +1217,6 @@ class TestAStaleLoadIsDroppedAtTheSerialScope:
 
 
 def test_a_lifecycle_cannot_reopen_while_a_teardown_is_still_killing():
-    """Teardown keeps the lock until _process is cleared, or a new load can spawn into the gap."""
     b = _make_backend()
     b._stop_mtp_crash_watchdog = lambda: None
     b._reset_effective_parallel_slots = lambda: None
@@ -1360,7 +1268,6 @@ def test_a_lifecycle_cannot_reopen_while_a_teardown_is_still_killing():
 
 
 def test_the_shutdown_cancels_loads_before_it_kills_the_server():
-    """Order matters: killing first leaves the load to respawn into the teardown."""
     import ast
     import textwrap
     from pathlib import Path
@@ -1379,9 +1286,6 @@ def test_the_shutdown_cancels_loads_before_it_kills_the_server():
 
 
 class TestATeardownDoesNotBlockASpawnItWillRefuse:
-    """Teardown and spawn use separate locks so a spawn refused by shutdown never queues behind a
-    SIGTERM."""
-
     def _backend(self, on_terminate):
         b = _make_backend()
         b._stop_mtp_crash_watchdog = lambda: None
@@ -1439,8 +1343,6 @@ class TestATeardownDoesNotBlockASpawnItWillRefuse:
         )
 
     def test_a_lifecycle_reset_still_waits_for_the_kill(self):
-        """The other half, and the reason the long hold exists at all: clearing the
-        flag mid-kill would let a new load spawn a child this teardown then drops."""
         in_kill = threading.Event()
         release = threading.Event()
         b = self._backend(lambda: (in_kill.set(), release.wait(2.0)))
@@ -1467,7 +1369,6 @@ class TestATeardownDoesNotBlockASpawnItWillRefuse:
 
 
 def test_the_lock_order_is_teardown_then_spawn():
-    """Two locks means an order, and taking them the other way round deadlocks."""
     import ast
     import inspect
 
@@ -1488,7 +1389,6 @@ def test_the_lock_order_is_teardown_then_spawn():
 
 
 def test_no_kill_double_still_returns_the_legacy_shape():
-    """Kill-path doubles must return _collect_descendants' (descendants, known) pair, not a bare list."""
     import ast
     import inspect
     import sys
@@ -1513,22 +1413,6 @@ class TestHealthWaitMeasuresStalls:
         "end = time.monotonic() + float(sys.argv[1])\n"
         "while time.monotonic() < end:\n"
         "    held.append(b'\\x01' * (4 << 20))\n"
-        "    time.sleep(0.05)\n"
-        "time.sleep(60)\n"
-    )
-
-    _MMAP_WORKER = (
-        "import mmap, os, sys, time\n"
-        "fd = os.open(sys.argv[1], os.O_RDONLY | getattr(os, 'O_BINARY', 0))\n"
-        "view = 16 << 20\n"
-        "end = time.monotonic() + float(sys.argv[2])\n"
-        "offset = 0\n"
-        "while time.monotonic() < end:\n"
-        "    if hasattr(os, 'posix_fadvise'):\n"
-        "        os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)\n"
-        "    with mmap.mmap(fd, view, access = mmap.ACCESS_READ, offset = offset) as m:\n"
-        "        sum(m[p] for p in range(0, view, mmap.PAGESIZE))\n"
-        "    offset = view - offset\n"
         "    time.sleep(0.05)\n"
         "time.sleep(60)\n"
     )
@@ -1605,21 +1489,74 @@ class TestHealthWaitMeasuresStalls:
         assert ok is True
         assert elapsed >= 2.5
 
-    def test_mmap_page_ins_with_flat_resident_memory_count(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(LlamaCppBackend, "_STARTUP_PROGRESS_MIN_CPU_FRACTION", 100.0)
-        monkeypatch.setattr(LlamaCppBackend, "_STARTUP_PROGRESS_MIN_BYTES", 1 << 40)
-        model = tmp_path / "model.gguf"
-        # Small writes avoid collapsing the file into 2 MiB cache folios.
-        with open(model, "wb") as f:
-            for _ in range(512):
-                f.write(os.urandom(64 << 10))
-        # Longer stall window: page faults use a flat threshold, so CPU starvation hits this test.
-        # Without fault progress the wait still dies at 1.5s, before the 2.5s health flip.
-        b, ok, elapsed = self._wait_on_child(
-            monkeypatch, [self._MMAP_WORKER, str(model), "3.0"], healthy_after = 2.5, timeout = 1.5
+    @pytest.mark.parametrize("faults_progress", [True, False])
+    def test_mmap_page_ins_with_flat_resident_memory_count(self, monkeypatch, faults_progress):
+        import contextlib
+        import psutil
+
+        module = sys.modules[LlamaCppBackend.__module__]
+        clock = _types.SimpleNamespace(now = 0.0)
+        fake_time = _types.SimpleNamespace(monotonic = lambda: clock.now)
+        monkeypatch.setattr(module, "time", fake_time)
+        monkeypatch.setattr(module, "_local_ssl_context", lambda: None)
+        monkeypatch.setattr(LlamaCppBackend, "_STARTUP_PROGRESS_SAMPLE_S", 0.1)
+        monkeypatch.setattr(
+            LlamaCppBackend, "_health_listener_is_ours", staticmethod(lambda p, port: True)
         )
-        assert ok is True
-        assert elapsed >= 2.5
+
+        class Event:
+            def clear(self):
+                pass
+
+            def wait(self, interval):
+                clock.now = round(clock.now + interval, 6)
+
+        fake_pid = (1 << 63) - 1
+        member = mock.Mock(pid = fake_pid)
+        member.children.return_value = []
+        member.oneshot.side_effect = contextlib.nullcontext
+        member.cpu_times.return_value = _types.SimpleNamespace(user = 1.0, system = 0.0)
+        member.io_counters.return_value = _types.SimpleNamespace(read_bytes = 100, read_chars = 100)
+        member.memory_info.side_effect = lambda: _types.SimpleNamespace(
+            rss = 1000, pfaults = 1000 + (round(clock.now * 10) * 128 if faults_progress else 0)
+        )
+        monkeypatch.setattr(psutil, "Process", lambda pid: member)
+        monkeypatch.setattr(
+            httpx, "get", lambda *a, **kw: mock.Mock(status_code = 200 if clock.now >= 2.5 else 503)
+        )
+        b = _make_backend()
+        b._process.pid = fake_pid
+        b._process.poll.return_value = None
+        b._health_probe_event = Event()
+        ok = b._wait_for_health(timeout = 1.5, interval = 0.1)
+        assert ok is faults_progress
+        if faults_progress:
+            assert clock.now >= 2.5
+            assert not b._health_wait_stalled
+        else:
+            assert clock.now == pytest.approx(1.5)
+            assert b._health_wait_stalled
+            assert any("no startup progress for 1.5s" in ln for ln in b._stdout_lines)
+
+    def test_page_fault_counters_from_platform_and_linux_stat(self, monkeypatch):
+        import io
+
+        member = _types.SimpleNamespace(pid = (1 << 63) - 1)
+        assert LlamaCppBackend._page_faults(member, _types.SimpleNamespace(pfaults = 71)) == 71
+        assert (
+            LlamaCppBackend._page_faults(member, _types.SimpleNamespace(num_page_faults = 93)) == 93
+        )
+        opened = []
+
+        def fake_open(path, mode):
+            opened.append((path, mode))
+            return io.BytesIO(
+                f"{member.pid} (name with ) in it) R 1 2 3 4 5 6 123 8 45 10".encode()
+            )
+
+        monkeypatch.setattr("builtins.open", fake_open)
+        assert LlamaCppBackend._page_faults(member, _types.SimpleNamespace()) == 168
+        assert opened == [(f"/proc/{member.pid}/stat", "rb")]
 
     def test_unreadable_counters_keep_the_fixed_deadline(self, monkeypatch):
         monkeypatch.setattr(LlamaCppBackend, "_startup_work_sample", staticmethod(lambda p: None))

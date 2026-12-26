@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Which tool panels a model gets. Free of JSX so the node test runner can load it.
+// JSX-free so the node test runner can load it.
 
 import type { AudioConvertCaps } from "@/features/chat/types/api";
 import type { AudioOptionSpec } from "../audio-options";
@@ -29,7 +29,7 @@ export function instructionsKindFor(
     : nativeAudioInstructionsKind(ctx.audioType);
 }
 
-/** Only a loaded music model without studio modes (native MiniMax) keeps the old description. */
+/** True only for a music model without studio modes (native MiniMax). */
 export function legacyMusicDescription(ctx: AudioModelContext): boolean {
   return ctx.audioMusic !== true && isMusicGenerationModel(null, ctx.audioType);
 }
@@ -67,6 +67,7 @@ export function audioModelContextFor(
     audio_reference_text?: string | null;
     audio_convert?: AudioConvertCaps | null;
     audio_music?: unknown;
+    audio_clone?: unknown;
   } | null,
   page: {
     musicGeneration: boolean;
@@ -75,6 +76,7 @@ export function audioModelContextFor(
   },
 ): AudioModelContext {
   const referenceText = status?.audio_reference_text;
+  const clone = status?.audio_clone;
   return {
     audioType: status?.audio_type ?? null,
     audioFamily: status?.audio_family ?? null,
@@ -97,10 +99,11 @@ export function audioModelContextFor(
       : null,
     audioMusic: parseMusicCapabilities(status?.audio_music) !== null,
     convert: convertCapsOf(status?.audio_convert),
+    cloneDescription: isPlainObject(clone) && clone.description === true,
   };
 }
 
-/** Whether the model reads one of these request inputs; unknown (null) counts as yes. */
+/** Whether the model reads any of these request inputs; unknown (null) counts as yes. */
 export function readsRequestInput(
   ctx: Pick<AudioModelContext, "requestInputs">,
   ...names: string[]
@@ -150,7 +153,7 @@ export function toolValueKey(
 const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-// Kept value over defaults, so a value saved by an older build still has every field.
+// Spread over defaults so values from older builds have every field.
 export function panelValue<V>(
   panel: Pick<AudioToolPanel<V>, "id" | "initial">,
   values: Readonly<Record<string, unknown>>,

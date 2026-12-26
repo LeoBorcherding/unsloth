@@ -146,8 +146,7 @@ test("the overlay is presentation only, with no way out of a wedged reap", async
   assert.doesNotMatch(body, /setTimeout|useState/);
 });
 
-// Since #15723 the quit covers the backend reap by hiding the main window on every platform;
-// Rust no longer emits app-closing, so the overlay above is unreachable until it is removed.
+// Rust no longer emits app-closing (#15723).
 test("a quit with no window on screen leaves it hidden", async () => {
   const rust = readText("../../src-tauri/src/main.rs");
   const hide = rust.slice(
@@ -171,8 +170,8 @@ test("the overlay names the wait it is covering", async () => {
   const screen = await readSrc("components/tauri/startup-screen.tsx");
   const body = closingContent(screen);
 
-  assert.match(body, /Closing Unsloth Desktop\.\.\./);
-  assert.match(body, /Shutting down the backend\./);
+  assert.match(body, /t\("desktopStartup\.closing"\)/);
+  assert.match(body, /t\("desktopStartup\.closingDetail"\)/);
   assert.match(body, /<Spinner className="size-6 text-primary" \/>/);
 });
 

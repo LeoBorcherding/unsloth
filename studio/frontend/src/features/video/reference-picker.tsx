@@ -2,7 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Delete02Icon, FlimSlateIcon, MusicNote01Icon } from "@hugeicons/core-free-icons";
+import { TrashIcon } from "@/lib/hugeicons-derived";
+import { FlimSlateIcon, MusicNote01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { Button } from "@/components/ui/button";
@@ -31,8 +32,7 @@ export interface ReferenceMedia {
 
 export const REFERENCE_DURATION_TIMEOUT_MS = 15_000;
 
-/** Bounded, since an element firing neither event would hang the slot. Stays a data URL
- * because WebKit reports no metadata for an object URL. */
+/** Data URL: WebKit reports no metadata for object URLs. */
 function readVideoDuration(dataUrl: string): Promise<number | undefined> {
   return new Promise((resolve) => {
     const media = document.createElement("video");
@@ -44,7 +44,6 @@ function readVideoDuration(dataUrl: string): Promise<number | undefined> {
       media.onloadedmetadata = null;
       media.onerror = null;
       media.removeAttribute("src");
-      // Without load() the element can keep the resource it was decoding.
       media.load();
       resolve(duration);
     };
@@ -73,7 +72,7 @@ export function ReferenceMediaPicker({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [gate] = useState(createReferenceSelectionGate);
   useEffect(() => gate.mount(), [gate]);
-  // Index-keyed slots can receive a sibling when an earlier reference is removed.
+  // Index-keyed slots can receive a sibling's value.
   const seen = useRef(value);
   useEffect(() => {
     if (seen.current === value) return;
@@ -85,7 +84,7 @@ export function ReferenceMediaPicker({
     async (picked: File | undefined | null) => {
       if (!picked) return;
       const claim = gate.begin();
-      // A .3gp may be a recording or a clip, so read its tracks before the kind check.
+      // A .3gp may be audio: read tracks first.
       const file = await classifiedAttachmentFile(picked);
       if (!claim.isCurrent()) return;
       readReferenceFile(kind, file, {
@@ -110,7 +109,7 @@ export function ReferenceMediaPicker({
     [gate, kind, onChange],
   );
 
-  // Tauri suppresses webview drop events, so claim the OS drop here (#9036).
+  // Tauri suppresses webview drop events, so claim the OS drop (#9036).
   const { ref: dropRef, dragging, dragHandlers } = useNativeFileDrop({
     onFiles: (files) => void readFile(files[0]),
     accept: REFERENCE_DROP_ACCEPT[kind],
@@ -128,8 +127,7 @@ export function ReferenceMediaPicker({
         )}
       >
         <HugeiconsIcon icon={icon} className="size-3.5 shrink-0 text-muted-foreground" />
-        {/* The file input is early-returned past in this branch, so the
-            type=file redaction never sees it: mark the name itself. */}
+        {/* Redaction never sees a file input here: mark the name. */}
         <span
           data-reload-snapshot-sensitive
           className="min-w-0 flex-1 truncate text-ui-11 text-foreground"
@@ -149,7 +147,7 @@ export function ReferenceMediaPicker({
                 if (inputRef.current) inputRef.current.value = "";
               }}
             >
-              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+              <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Remove</TooltipContent>

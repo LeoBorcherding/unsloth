@@ -60,12 +60,23 @@ export function closestDurationIndex(
   return bestIndex;
 }
 
-/** A stored recipe owns the first seed; later model defaults apply unless the user claimed
- *  the form after the pick. */
+/** Stored recipes block only initial seeding. */
 export function shouldApplyModelDefaults(
   alreadySeeded: boolean,
   storedRecipe: boolean,
   supersededByUser = false,
 ): boolean {
   return !supersededByUser && (alreadySeeded || !storedRecipe);
+}
+
+/** Without restore, a Default-only store is a fresh page. */
+export function hydratedParams<Params>(
+  currentParams: Params,
+  active: { name: string; params: Params },
+  restoreWorkingParams: boolean,
+): Params | null {
+  if (restoreWorkingParams) {
+    return currentParams;
+  }
+  return active.name === DEFAULT_PRESET_NAME ? null : active.params;
 }

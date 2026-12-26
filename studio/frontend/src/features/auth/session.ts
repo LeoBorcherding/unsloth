@@ -15,10 +15,6 @@ export { AUTH_SESSION_CLEARED_EVENT, AUTH_SESSION_STORED_EVENT } from "./session
 export const AUTH_TOKEN_KEY = "unsloth_auth_token";
 export const AUTH_REFRESH_TOKEN_KEY = "unsloth_auth_refresh_token";
 export const AUTH_MUST_CHANGE_PASSWORD_KEY = "unsloth_auth_must_change_password";
-/**
- * Cross-tab counterpart to `authSessionEpoch`: written when a session begins, removed when it
- * ends, never on refresh, so a `storage` listener can tell a switch from a rotation.
- */
 export const AUTH_SESSION_MARK_KEY = "unsloth_auth_session_mark";
 
 
@@ -28,7 +24,6 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
 
 let authSessionEpoch = 0;
 
-/** Stable across access-token refreshes; changes when an auth session starts or clears. */
 export function getAuthSessionEpoch(): number {
   return authSessionEpoch;
 }
@@ -59,25 +54,41 @@ export function getRefreshToken(): string | null {
   return localStorage.getItem(AUTH_REFRESH_TOKEN_KEY);
 }
 
+export function getAuthSessionMark(): string | null {
+  if (!canUseStorage()) return null;
+  return localStorage.getItem(AUTH_SESSION_MARK_KEY);
+}
+
+export function ensureAuthSessionMark(): string | null {
+  if (!canUseStorage()) return null;
+  let mark = getAuthSessionMark();
+  if (!mark) {
+    mark = `${Date.now()}.${Math.random()}`;
+    localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
+  }
+  return mark;
+}
+
 export function storeAuthTokens(
   accessToken: string,
   refreshToken: string,
+  preserveSessionMark = false,
 ): void {
-  // must_change_password is set via setMustChangePassword() so CodeQL does not flag the JWT writes.
+  // Set must_change_password separately so CodeQL does not flag JWT writes.
   if (!canUseStorage()) return;
   const sessionStarted = !localStorage.getItem(AUTH_TOKEN_KEY);
   localStorage.setItem(AUTH_TOKEN_KEY, accessToken);
   localStorage.setItem(AUTH_REFRESH_TOKEN_KEY, refreshToken);
   if (sessionStarted) {
     authSessionEpoch += 1;
-    localStorage.setItem(
-      AUTH_SESSION_MARK_KEY,
-      `${Date.now()}.${Math.random()}`,
-    );
+    if (!preserveSessionMark || !getAuthSessionMark()) {
+      localStorage.setItem(
+        AUTH_SESSION_MARK_KEY,
+        `${Date.now()}.${Math.random()}`,
+      );
+    }
     window.dispatchEvent(new Event(AUTH_SESSION_STORED_EVENT));
   } else if (!localStorage.getItem(AUTH_SESSION_MARK_KEY)) {
-    // Backfill the key for pre-existing sessions so a later sign-out has something to remove (and
-    // fire a storage event). Not a new session, so no epoch bump.
     localStorage.setItem(
       AUTH_SESSION_MARK_KEY,
       `${Date.now()}.${Math.random()}`,
@@ -95,8 +106,7 @@ export function clearAuthTokens(): void {
   window.dispatchEvent(new Event(AUTH_SESSION_CLEARED_EVENT));
 }
 
-// Stored as key presence so CodeQL does not flow must_change_password into setItem.
-// The value is a route hint, not a secret.
+// Stored as key presence so CodeQL sees no password flag flow into setItem.
 export function mustChangePassword(): boolean {
   if (!canUseStorage()) return false;
   return localStorage.getItem(AUTH_MUST_CHANGE_PASSWORD_KEY) !== null;
@@ -119,7 +129,6 @@ export function getPostAuthRoute(): PostAuthRoute {
   return "/chat";
 }
 
-/** Until a required password change lands, the backend 403s every other route. */
 export function hasSettledAuthSession(): boolean {
   return hasAuthToken() && getPostAuthRoute() === "/chat";
 }

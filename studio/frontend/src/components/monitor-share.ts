@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+export interface MemoryShare {
+  unsloth: number;
+  other: number;
+  free: number;
+}
+
+export interface ModelShare {
+  id: string;
+  name: string;
+  gb: number;
+  measured?: boolean;
+}
+
+export interface ModelBreakdown {
+  models: ModelShare[];
+  app: number | null;
+}
+
+const MIB_PER_GIB = 1024;
+
+export function memoryShare(
+  usedGb: number,
+  totalGb: number,
+  unslothGb: number | null,
+): MemoryShare | null {
+  if (!(totalGb > 0) || unslothGb === null || !Number.isFinite(unslothGb)) {
+    return null;
+  }
+  const used = Math.min(Math.max(0, usedGb), totalGb);
+  const unsloth = Math.min(Math.max(0, unslothGb), used);
+  return { unsloth, other: used - unsloth, free: totalGb - used };
+}
+
+interface GpuInventory {
+  backend?: string | null;
+  available?: boolean;
+  devices?: readonly { index?: number; is_displayed_gpu?: boolean | null }[];
+}
+
+export interface InferenceCards {
+  displayed: ReadonlySet<number>;
+  elsewhere: ReadonlySet<number>;
+  otherBackend: boolean;
+}
+
+/** Null: residentOnGpu alone places models; cuda+vulkan counts as another card. */
+export function displayedInferenceCards(
+  systemGpu: GpuInventory | null | undefined,
+  inferenceGpu: GpuInventory | null | undefined,
+): InferenceCards | null {
+  const inferenceBackend = inferenceGpu?.backend;
+  if (inferenceBackend === "vulkan") {
+    const devices = inferenceGpu?.available === false ? [] : (inferenceGpu?.devices ?? []);
+    if (!devices.some((device) => device.is_displayed_gpu !== undefined)) return null;
+    const displayed = new Set<number>();
+    const elsewhere = new Set<number>();
+    for (const device of devices) {
+      if (typeof device.index !== "number") continue;
+      if (device.is_displayed_gpu === true) displayed.add(device.index);
+      else if (device.is_displayed_gpu === false) elsewhere.add(device.index);
+    }
+    return { displayed, elsewhere, otherBackend: false };
+  }
+  const systemBackend = systemGpu?.available ? systemGpu.backend : undefined;
+  if (!systemBackend || !inferenceBackend || inferenceBackend.split("+").includes(systemBackend)) {
+    return null;
+  }
+  return { displayed: new Set(), elsewhere: new Set(), otherBackend: true };
+}
+
+type ShareEntry = {
+  id: string;
+  name: string;
+  label?: string;
+  source?: string;
+  residentMib?: number;
+  residentOnGpu?: boolean;
+  residentVulkanMib?: Readonly<Record<string, number>>;
+};
+
+/** Null if unproven; 0 on another backend. */
+function displayedVulkanMib(entry: ShareEntry, cards: InferenceCards): number | null {
+  if (cards.otherBackend) return 0;
+  const sizes = entry.residentVulkanMib;
+  if (!sizes) return null;
+  let sum = 0;
+  for (const [ordinal, mib] of Object.entries(sizes)) {
+    const index = Number(ordinal);
+    if (cards.displayed.has(index)) sum += mib;
+    else if (!cards.elsewhere.has(index)) return null;
+  }
+  return sum;
+}
+
+export function modelShares(
+  entries: readonly ShareEntry[],
+  gpuOnly = false,
+  inferenceCards: InferenceCards | null = null,
+): ModelShare[] {
+  const mibOf = (entry: ShareEntry) => {
+    if (!gpuOnly) return entry.residentMib ?? 0;
+    if (entry.residentOnGpu === false) return 0;
+    if (inferenceCards && entry.source === "chat") return displayedVulkanMib(entry, inferenceCards) ?? 0;
+    return entry.residentOnGpu === true ? (entry.residentMib ?? 0) : 0;
+  };
+  return entries
+    .filter((entry) => mibOf(entry) > 0)
+    .map((entry) => ({
+      id: entry.id,
+      name: entry.label || entry.name.split("/").pop() || entry.name,
+      gb: mibOf(entry) / MIB_PER_GIB,
+      ...(entry.source === "chat" ? { measured: true } : {}),
+    }))
+    .sort((a, b) => b.gb - a.gb);
+}
+
+/** Apple RSS can miss Metal buffers; model size is the floor. */
+export function unslothPoolGb(
+  processGb: number | null,
+  modelsGb: number,
+  modelsInPool: boolean,
+): number | null {
+  if (processGb === null || !Number.isFinite(processGb)) return null;
+  return modelsInPool ? Math.max(processGb, modelsGb) : processGb;
+}
+
+export function modelBreakdown(
+  unslothGb: number | null,
+  models: ModelShare[],
+  modelsInPool: boolean,
+): ModelBreakdown {
+  if (unslothGb === null || !Number.isFinite(unslothGb)) {
+    return { models, app: null };
+  }
+  const inPool = modelsInPool ? models.reduce((sum, model) => sum + model.gb, 0) : 0;
+  const app = unslothGb - inPool;
+  return { models, app: app >= 0.01 ? app : null };
+}
+
+export interface MemorySegment {
+  id: string;
+  kind: "model" | "app" | "unsloth" | "other" | "unattributed" | "free";
+  name?: string;
+  gb: number;
+}
+
+export function memorySegments(
+  share: MemoryShare,
+  breakdown: ModelBreakdown | null,
+  /** False on VRAM: the rest may be Unsloth's KV cache or training. */
+  restIsOtherApps = true,
+): MemorySegment[] {
+  const parts = breakdown && breakdown.models.length > 0
+    ? [
+        ...breakdown.models.map((model) => ({
+          id: `model:${model.id}`,
+          kind: "model" as const,
+          name: model.name,
+          gb: model.gb,
+          measured: model.measured === true,
+        })),
+        ...(breakdown.app !== null
+          ? [{ id: "app", kind: "app" as const, gb: breakdown.app, measured: false }]
+          : []),
+      ]
+    : null;
+  // Status can be newer than memory: shrink estimates before measured rows.
+  const sum = (list: { gb: number }[]) => list.reduce((total, part) => total + part.gb, 0);
+  const exactGb = sum(parts?.filter((part) => part.measured) ?? []);
+  const restGb = sum(parts?.filter((part) => !part.measured) ?? []);
+  const fit = (gb: number, room: number) => (gb > room && gb > 0 ? Math.max(0, room) / gb : 1);
+  const exactScale = fit(exactGb, share.unsloth);
+  const restScale = fit(restGb, share.unsloth - exactGb * exactScale);
+  const unsloth: MemorySegment[] = parts
+    ? parts.map(({ measured, ...part }) => ({
+        ...part,
+        gb: part.gb * (measured ? exactScale : restScale),
+      }))
+    : [{ id: "unsloth", kind: "unsloth", gb: share.unsloth }];
+  return [
+    ...unsloth,
+    { id: "other", kind: restIsOtherApps ? "other" : "unattributed", gb: share.other },
+    { id: "free", kind: "free", gb: share.free },
+  ];
+}
+
+export interface PoolSplitInput {
+  entries: Parameters<typeof modelShares>[0];
+  showShare: boolean;
+  showBreakdown: boolean;
+  modelsInVram: boolean;
+  inferenceCards: InferenceCards | null;
+  processGb: number | null;
+  ramUsedGb: number;
+  ramTotalGb: number;
+  vramUsedGb: number | null;
+  vramTotalGb: number;
+}
+
+export interface PoolSplit {
+  ram: MemorySegment[] | null;
+  vram: MemorySegment[] | null;
+  noModels: boolean;
+}
+
+export function poolSplit(input: PoolSplitInput): PoolSplit {
+  const { showShare, showBreakdown, modelsInVram } = input;
+  if (!showShare && !showBreakdown) return { ram: null, vram: null, noModels: false };
+  const sum = (list: ModelShare[]) => list.reduce((total, model) => total + model.gb, 0);
+  const vramModels = modelsInVram
+    ? modelShares(input.entries, true, input.inferenceCards)
+    : [];
+  const ramModels = modelShares(
+    modelsInVram ? input.entries.filter((entry) => entry.residentOnGpu === false) : input.entries,
+  );
+  const unslothRamGb = unslothPoolGb(input.processGb, sum(ramModels), true);
+  const ramBreakdown =
+    showBreakdown && (!modelsInVram || ramModels.length > 0)
+      ? modelBreakdown(unslothRamGb, ramModels, true)
+      : null;
+  const ramShare =
+    showShare || ramBreakdown
+      ? memoryShare(input.ramUsedGb, input.ramTotalGb, unslothRamGb)
+      : null;
+  // Unsized or unknown-pool models would read as 0 GiB of Unsloth VRAM.
+  const cards = input.inferenceCards;
+  const unsized = input.entries.some(
+    (entry) =>
+      !((entry.residentMib ?? 0) > 0) ||
+      (entry.residentOnGpu !== false &&
+        (cards && entry.source === "chat"
+          ? displayedVulkanMib(entry, cards) === null
+          : typeof entry.residentOnGpu !== "boolean")),
+  );
+  const vramShare =
+    modelsInVram && !unsized && input.vramUsedGb !== null
+      ? memoryShare(input.vramUsedGb, input.vramTotalGb, sum(vramModels))
+      : null;
+  return {
+    ram: ramShare && memorySegments(ramShare, ramBreakdown),
+    vram:
+      vramShare &&
+      memorySegments(vramShare, showBreakdown ? { models: vramModels, app: null } : null, false),
+    noModels: showBreakdown && input.entries.length === 0,
+  };
+}

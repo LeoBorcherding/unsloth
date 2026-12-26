@@ -7,6 +7,13 @@ export const NativeAttachmentDragContext = createContext(false);
 
 export const NativeAttachmentTargetContext = createContext<string | null>(null);
 
+// Tells reused draft IDs apart.
+export const NativeAttachmentOwnerScopeContext = createContext<string | null>(null);
+
 export function useNativeAttachmentTargetKey(): string | null {
   return useContext(NativeAttachmentTargetContext);
+}
+
+export function useNativeAttachmentOwnerScope(): string | null {
+  return useContext(NativeAttachmentOwnerScopeContext);
 }

@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""checkpoint_skip_layers = "auto" under torchrun, on CPU gloo: which runs take the collective, that
-every rank takes it at the same forward, and that DDP training is unchanged by the plan."""
 
 import datetime
+import math
 import multiprocessing
 import os
 import sys
@@ -26,9 +25,8 @@ def _load(
     distributed = None,
     tensor_parallel = False,
     pipeline_parallel = False,
+    context_parallel = 1,
 ):
-    """The planner from _utils.py, with its package-relative imports (is_distributed,
-    is_tensor_parallel, is_pipeline_parallel) answered by stubs instead of falling back."""
     sys.path.insert(0, HERE)
     import test_gc_skip_auto as T
 
@@ -47,13 +45,45 @@ def _load(
     tp.is_tensor_parallel = lambda model: tensor_parallel
     pp = types.ModuleType("unsloth_s9stub.models.pp_native")
     pp.is_pipeline_parallel = lambda model: pipeline_parallel
-    for module in (package, models, loader, tp, pp):
+    # "tp": one stage over both ranks, which are its tp peers.
+    import torch.distributed as dist
+
+    def stage_of(model):
+        if not pipeline_parallel:
+            return None
+        if pipeline_parallel == "tp":
+            return types.SimpleNamespace(
+                schedule = "1f1b",
+                n_microbatches = 4,
+                num_stages = 1,
+                stage_index = 0,
+                stages_per_rank = 1,
+                composed = True,
+                tp_mesh = types.SimpleNamespace(get_group = lambda: dist.group.WORLD),
+                dp_mesh = None,
+                ddp_mesh = None,
+            )
+        return types.SimpleNamespace(
+            schedule = "1f1b",
+            n_microbatches = 4,
+            num_stages = int(os.environ.get("WORLD_SIZE", "1")),
+            stage_index = int(os.environ.get("RANK", "0")),
+            stages_per_rank = 1,
+        )
+
+    pp.pipeline_stage_of = stage_of
+    env = types.ModuleType("unsloth_s9stub.parallel_env")
+    env.layout_signature = lambda: {"cp": context_parallel}
+    for module in (package, models, loader, tp, pp, env):
         sys.modules[module.__name__] = module
+    if context_parallel > 1:
+        cp = types.ModuleType("unsloth.context_parallel")
+        cp.get_cp_manager = lambda: types.SimpleNamespace(size = context_parallel)
+        sys.modules[cp.__name__] = cp
     return T, ns
 
 
 def _spoof_cuda(ns, usable, memory):
-    # Process-local CPU stand-ins for the CUDA calls the planner makes (as T._fake_cuda does).
     torch.cuda.is_available = lambda: True
     torch.Tensor.is_cuda = property(lambda self: True)
     torch.cuda.reset_peak_memory_stats = lambda device = None: None
@@ -77,23 +107,36 @@ def _count_collectives():
 
 
 def _fake_scenario(rank, scenario, usable):
-    """The fake 8-layer model of test_gc_skip_auto, with rank-local extra forwards."""
+    default = scenario.endswith("_default")
+    kind = scenario[: -len("_default")] if default else scenario
     T, ns = _load(
-        tensor_parallel = scenario == "tp",
-        pipeline_parallel = scenario == "pp",
+        tensor_parallel = kind == "tp",
+        pipeline_parallel = "tp" if kind == "pp_tp" else kind == "pp",
+        context_parallel = 2 if kind.startswith("cp") else 1,
     )
     memory = {"allocated": 0}
     _spoof_cuda(ns, usable, memory)
     calls = _count_collectives()
     model = T._FakeModel([GIB // 16] * 8, memory)
-    ns["skip_checkpointing"](model, "auto")
+    if default:
+        os.environ.pop("UNSLOTH_GC_KEEP_LAYERS", None)
+    ns["skip_checkpointing"](model, 0 if default else "auto")
     planner = model._unsloth_auto_skip
+    if kind == "cp_long":
+        model.max_seq_length = 64  # 32 tokens on each rank, twice the first batch
+    elif kind == "cp_packed":
+        planner.target_batch = 4  # 4 rows of 8 tokens, 4 on each rank: the 16 measured
+        model.max_seq_length = 8
     if scenario == "rank0_pretrain_forward" and rank == 0:
-        # A grad-enabled training forward only rank 0 runs before step 1 (no backward).
         model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
+    waited = None
+    if kind in ("pp", "pp_tp"):
+        # Pipeline stages plan only after the first optimizer step.
+        model(torch.zeros(1, 16, 4))
+        waited = planner.kept
+        planner.stepped = True
     if scenario == "rank0_eval_and_generate" and rank == 0:
-        # Rank-0-only evaluation / sample generation between steps: eval mode, no grad.
         model.eval()
         model(torch.zeros(1, 16, 4))
         model.train()
@@ -104,11 +147,10 @@ def _fake_scenario(rank, scenario, usable):
     model(torch.zeros(1, 16, 4))
     T._fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"]}
+    return {"kept": list(planner.kept), "all_reduce": calls["all_reduce"], "waited": waited}
 
 
 def _ddp_scenario(rank, scenario, usable):
-    """A tiny Qwen3 under DDP (gloo), HF reentrant gradient checkpointing, 4 optimizer steps."""
     from torch.nn.parallel import DistributedDataParallel as DDP
 
     static_graph, find_unused, accumulation, auto = scenario
@@ -122,7 +164,7 @@ def _ddp_scenario(rank, scenario, usable):
     model = T._model(layers = 4)
     if auto:
         _spoof_cuda(ns, usable, memory)
-        # Each grad-mode layer call "allocates" 1/16 GiB, so the planner measures a cost.
+
         for layer in model.model.layers:
             layer.register_forward_hook(
                 lambda m, a, o: memory.__setitem__(
@@ -172,8 +214,67 @@ def _ddp_scenario(rank, scenario, usable):
     }
 
 
+def _fsdp2_grad_bytes_scenario(rank, scenario, usable):
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.fsdp import fully_shard
+
+    root_only, mode = scenario
+    mesh = init_device_mesh("cpu", (torch.distributed.get_world_size(),))
+    T, ns = _load()
+    model = T._model(layers = 2)
+    global_bytes = sum(p.numel() * p.element_size() for p in model.parameters())
+    memory = {"allocated": 0}
+    _spoof_cuda(ns, usable, memory)
+    for layer in model.model.layers:
+        layer.register_forward_hook(
+            lambda m, a, o: memory.__setitem__(
+                "allocated", memory["allocated"] + (GIB // 16 if torch.is_grad_enabled() else 0)
+            )
+        )
+    ns["skip_checkpointing"](model, "auto")
+    planner = model._unsloth_auto_skip
+    if not root_only:
+        for layer in model.model.layers:
+            fully_shard(layer, mesh = mesh)
+    fully_shard(model, mesh = mesh)
+    optimizer = torch.optim.AdamW(model.parameters(), lr = 0.001)
+    # Only the planner's CUDA predicates are spoofed; AdamW still runs on CPU.
+    optimizer._accelerator_graph_capture_health_check = lambda: None
+    parameters = list(model.parameters())
+    local_numel = sum(p.to_local().numel() for p in parameters)
+    if mode != "sync":
+        model.set_requires_gradient_sync(False)
+        model.set_reshard_after_backward(mode != "defer")
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(rank))
+    model(input_ids = ids, labels = ids).loss.backward()
+    expected_grad = (
+        sum(p.grad.to_local().numel() * p.grad.element_size() for p in parameters)
+        if mode == "sync"
+        else global_bytes
+    )
+    measured_grad = planner._fresh_grad_bytes(torch.device("cpu"))
+    memory["allocated"] += expected_grad
+    if mode == "sync":
+        optimizer.step()
+        optimizer.zero_grad(set_to_none = True)
+        memory["allocated"] -= expected_grad
+    model.set_requires_gradient_sync(True)
+    model.set_reshard_after_backward(True)
+    activation = 2 * (GIB // 16) * 4 + (expected_grad if mode == "sync" else 0)
+    optimizer_bytes = local_numel * (4 if mode == "sync" else 12)
+    available = math.ceil(activation + optimizer_bytes + (GIB + GIB // 4) / 0.75) + 128
+    ns["usable_cuda_bytes"] = lambda device: available
+    model(input_ids = ids, labels = ids).loss.backward()
+    optimizer.step()
+    return {
+        "utils": T.UTILS,
+        "planner": measured_grad,
+        "expected": expected_grad,
+        "kept": planner.kept,
+    }
+
+
 def _join_scenario(rank, scenario, usable):
-    """DDP.join(): rank 0 runs out of inputs before rank 1's planning forward."""
     from torch.nn.parallel import DistributedDataParallel as DDP
 
     T, ns = _load()
@@ -230,7 +331,11 @@ def _worker(rank, world, port, kind, scenario, usable, queue):
             world_size = world,
             timeout = datetime.timedelta(seconds = 30),
         )
-        run = {"fake": _fake_scenario, "join": _join_scenario}.get(kind, _ddp_scenario)
+        run = {
+            "fake": _fake_scenario,
+            "join": _join_scenario,
+            "fsdp2_grad_bytes": _fsdp2_grad_bytes_scenario,
+        }.get(kind, _ddp_scenario)
         queue.put((rank, run(rank, scenario, usable[rank]), None))
     except Exception:
         import traceback
@@ -266,18 +371,56 @@ def _launch(kind, scenario, usable):
 
 @pytest.mark.parametrize("scenario", ["rank0_pretrain_forward", "rank0_eval_and_generate"])
 def test_rank_local_forwards_do_not_desync_the_collective(scenario):
-    # Rank 0 has room for 8 layers, rank 1 for 2; rank-local forwards must not move rank 0's plan.
     results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
     assert results[0]["kept"] == results[1]["kept"] == [3, 7]
     assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
-@pytest.mark.parametrize("scenario", ["tp", "pp"])
-def test_tensor_and_pipeline_parallel_stay_checkpointed_without_a_collective(scenario, capfd):
-    results = _launch("fake", scenario, [4 * GIB, 4 * GIB])
-    for rank in (0, 1):
-        assert results[rank]["kept"] == []
-        assert results[rank]["all_reduce"] == 0
+def test_tensor_parallel_ranks_keep_the_smallest_count_with_one_agreement():
+    results = _launch("fake", "tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+@pytest.mark.parametrize("scenario", ["cp", "cp_default"])
+def test_context_parallel_ranks_keep_the_smallest_count_with_one_agreement(scenario):
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+
+
+@pytest.mark.parametrize("scenario, kept", [("cp_long", 4), ("cp_packed", 8)])
+def test_context_parallel_counts_the_share_of_a_rank(scenario, kept):
+    """32 tokens double the step and layer cost, so 3 GiB keep 4; packed full-batch rows keep 8."""
+    results = _launch("fake", scenario, [3 * GIB, 3 * GIB])
+    assert len(results[0]["kept"]) == len(results[1]["kept"]) == kept
+
+
+def test_pipeline_stages_plan_their_own_layers_without_a_collective():
+    results = _launch("fake", "pp", [2 * GIB, 2 * GIB])
+    assert results[0]["waited"] is None and results[1]["waited"] is None
+    assert results[0]["kept"] == [7]
+    assert results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+@pytest.mark.parametrize("scenario", ["tp_default", "pp_default"])
+def test_unset_default_plans_tensor_and_pipeline_parallel(scenario):
+    results = _launch("fake", scenario, [4 * GIB, 2 * GIB])
+    if scenario == "tp_default":
+        assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
+    else:
+        # Stage 0 (2 in flight) has 1.625 GiB for all 8; stage 1 has 0.125 GiB for 2.
+        assert len(results[0]["kept"]) == 8 and results[1]["kept"] == [3, 7]
+        assert results[0]["all_reduce"] == results[1]["all_reduce"] == 0
+
+
+def test_tensor_parallel_peers_of_a_pipeline_stage_agree():
+    """A recompute re-runs tp collectives, so a stage's tp peers must keep the same layers."""
+    results = _launch("fake", "pp_tp", [4 * GIB, 2 * GIB])
+    assert results[0]["kept"] == results[1]["kept"] == [3, 7]
+    assert results[0]["all_reduce"] == results[1]["all_reduce"] == 1
 
 
 def test_process_group_missing_under_torchrun_keeps_every_layer(monkeypatch, capsys):
@@ -318,7 +461,7 @@ def test_single_process_plans_alone_without_a_collective(monkeypatch, world_size
     planner = model._unsloth_auto_skip
     T._fake_step(model, rows = 16)
     model(torch.zeros(1, 16, 4))
-    # (4 GiB - 0.5 GiB step) * 0.75 - 1 GiB = 1.6 GiB: all 8 sixteenth-GiB layers, as before.
+
     assert planner.kept == list(range(8))
     monkeypatch.undo()
 
@@ -337,11 +480,10 @@ def _assert_same_training(auto, reference):
 
 @pytest.mark.parametrize(
     "static_graph, find_unused, accumulation",
-    # static_graph + no_sync and find_unused_parameters fail with reentrant checkpointing regardless (DDP limits).
+    # static_graph + no_sync and find_unused_parameters fail with reentrant checkpointing (DDP limits).
     [(False, False, 1), (False, False, 2), (True, False, 1)],
 )
 def test_ddp_training_unchanged_and_ranks_agree(static_graph, find_unused, accumulation):
-    # Rank 0 fits 4, rank 1 fits 2: both keep 2; losses / weights match full checkpointing.
     usable = [8 * GIB, 2 * GIB + GIB // 4]
     auto = _launch("ddp", (static_graph, find_unused, accumulation, True), usable)
     reference = _launch("ddp", (static_graph, find_unused, accumulation, False), usable)
@@ -354,14 +496,13 @@ def test_ddp_training_unchanged_and_ranks_agree(static_graph, find_unused, accum
 
 
 def _fsdp2_runs_on_cpu():
-    # torch 2.6's FSDP2 all-gather records events on a CPU stream that has no record_event.
+    # torch 2.6's FSDP2 all-gather needs record_event, which its CPU stream lacks.
     return hasattr(torch.cpu.current_stream(), "record_event")
 
 
 @pytest.mark.skipif(not _fsdp2_runs_on_cpu(), reason = "this torch has no CPU FSDP2 path")
 @pytest.mark.parametrize("accumulation", [1, 2])
 def test_fsdp2_training_unchanged_and_ranks_agree(accumulation):
-    # The collective runs in the root forward pre-hook, next to FSDP2's own all-gathers.
     usable = [8 * GIB, 2 * GIB + GIB // 4]
     auto = _launch("ddp", ("fsdp2", False, accumulation, True), usable)
     reference = _launch("ddp", ("fsdp2", False, accumulation, False), usable)
@@ -370,6 +511,17 @@ def test_fsdp2_training_unchanged_and_ranks_agree(accumulation):
     for rank in (0, 1):
         assert reference[rank]["checkpointed"] == [True] * 4
         _assert_same_training(auto[rank], reference[rank])
+
+
+@pytest.mark.skipif(not _fsdp2_runs_on_cpu(), reason = "this torch has no CPU FSDP2 path")
+@pytest.mark.parametrize("root_only", [False, True])
+@pytest.mark.parametrize("mode", ["sync", "skip", "defer"])
+def test_fsdp2_gradient_bytes_are_rank_local(root_only, mode):
+    results = _launch("fsdp2_grad_bytes", (root_only, mode), [8 * GIB, 8 * GIB])
+    for rank, r in results.items():
+        print("FSDP2_GRAD_BYTES", rank, r)
+        assert r["planner"] == r["expected"] > 0, r
+        assert r["kept"] == [1], r
 
 
 def test_ddp_join_with_uneven_inputs_keeps_every_layer_checkpointed():

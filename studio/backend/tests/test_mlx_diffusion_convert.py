@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""GGUF -> MLX affine converter for the opt-in MLX image engine: numpy + gguf only, runs on Linux."""
-
 import json
 import struct
 import threading
@@ -59,7 +57,6 @@ def test_affine_bf16_scales_within_rounding_bound(kind):
     q = conv._unpack(w, bits).astype(np.float32).reshape(8, 4, 32)
     bound = (q * np.abs(sb - s)[..., None] + np.abs(bb - b)[..., None]).reshape(8, 128)
     assert np.all(np.abs(got - reference) <= bound * 1.0001 + 1e-12)
-    # and bf16 keeps ~8 bits: never worse than 2^-8 relative on the scale
     assert np.all(np.abs(sb - s) <= np.abs(s) * 2.0**-8)
 
 
@@ -102,7 +99,7 @@ def test_kquant_codes_and_scales_reproduce_gguf_dequantize_exactly(kind):
     assert w.shape == (4, 512 * bits // 32) and s.shape == b.shape == (4, 16)
     # Same fp32 products as gguf-py: exact before the 16-bit scale store.
     assert np.array_equal(conv.dequantize_affine(w, s, b, bits), reference)
-    # The fp16 store rounds d * sc only: error bounded by the rounding of each group's scale and bias.
+    # The fp16 store rounds d * sc only, so each group's scale and bias rounding bounds the error.
     s16 = s.astype(np.float16).astype(np.float32)
     b16 = b.astype(np.float16).astype(np.float32)
     q = conv._unpack(w, bits).astype(np.float32).reshape(4, 16, 32)
@@ -118,8 +115,7 @@ def test_q6_k_requantizes_to_8_bits_within_a_quarter_of_its_own_step():
     w, s, b, bits = conv.affine_from_ggml("Q6_K", raw, 4, 512)
     assert bits == 8
     got = conv.dequantize_affine(w, s, b, bits)
-    # Q6_K's own step per 16 values is |d * scale|; the 8-bit group-32 step over the same values is <= 64 / 255 of
-    # the larger one, so the rounding error stays within half of that.
+    # The 8-bit group-32 step is <= 64/255 of the larger Q6_K step |d * scale| of its two 16-value halves.
     blocks = raw.reshape(-1, 210)
     d = blocks[:, 208:210].copy().view(np.float16).astype(np.float32)
     sc = blocks[:, 192:208].view(np.int8).astype(np.float32)
@@ -142,6 +138,87 @@ def test_pack_matches_mlx_layout_bit_for_bit(bits):
     assert np.array_equal(conv._unpack(np.array(packed), bits), q.reshape(8, 256))
 
 
+def _pack_reference(q, bits):
+    rows, cols = q.shape
+    if 32 % bits == 0:
+        per_word = 32 // bits
+        q = q.reshape(rows, cols // per_word, per_word).astype(np.uint32)
+        shifts = (bits * np.arange(per_word, dtype = np.uint32)).astype(np.uint32)
+        return np.bitwise_or.reduce(q << shifts, axis = -1).astype(np.uint32)
+    stream = ((q.astype(np.uint8)[..., None] >> np.arange(bits, dtype = np.uint8)) & 1).reshape(
+        rows, -1
+    )
+    return np.ascontiguousarray(np.packbits(stream, axis = -1, bitorder = "little")).view("<u4")
+
+
+def _quantize_dense_reference(
+    w,
+    bits,
+    group_size = 32,
+):
+    rows, cols = w.shape
+    g = w.reshape(rows, cols // group_size, group_size)
+    levels = float((1 << bits) - 1)
+    bias = conv.round_to_bf16(g.min(axis = -1))
+    scale = conv.round_to_bf16((g.max(axis = -1) - bias) / levels)
+    flat = scale == 0
+    safe_scale = np.where(flat, np.float32(1.0), scale).astype(np.float32)
+    q = np.rint((g - bias[..., None]) / safe_scale[..., None])
+    q = np.where(flat[..., None], 0.0, q)
+    q = np.clip(q, 0, levels).astype(np.uint8).reshape(rows, cols)
+    return _pack_reference(q, bits), scale, bias
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 8])
+@pytest.mark.parametrize("dtype", [np.uint8, np.int64])
+def test_pack_is_byte_identical_to_the_reference(bits, dtype):
+    for cols in (32, 96, 256, 1024):
+        q = _rng(bits * cols).integers(0, 1 << bits, size = (600, cols)).astype(dtype)
+        got = conv._pack(q, bits)
+        ref = _pack_reference(q, bits)
+        assert got.dtype == np.uint32 and got.shape == ref.shape
+        assert got.tobytes() == ref.tobytes()
+    edge = np.full((3, 32), (1 << bits) - 1, dtype)
+    edge[1] = 0
+    assert conv._pack(edge, bits).tobytes() == _pack_reference(edge, bits).tobytes()
+
+
+@pytest.mark.parametrize("bits", [2, 3, 4, 5, 6, 8])
+def test_pack_takes_fortran_order_and_strided_inputs(bits):
+    q = _rng(bits).integers(0, 1 << bits, size = (300, 64), dtype = np.uint8)
+    ref = _pack_reference(q, bits).tobytes()
+    assert conv._pack(np.asfortranarray(q), bits).tobytes() == ref
+    assert conv._pack(np.ascontiguousarray(q.T).T, bits).tobytes() == ref
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_pack_does_not_widen_to_uint32_per_element(bits):
+    import tracemalloc
+
+    q = _rng(bits).integers(0, 1 << bits, size = (512, 4096), dtype = np.uint8)
+    tracemalloc.start()
+    try:
+        conv._pack(q, bits)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    # Output plus one uint8 lane; a uint32 copy of q alone is 4 * q.nbytes.
+    assert peak <= q.nbytes * bits // 8 + q.nbytes
+
+
+@pytest.mark.parametrize("bits", [4, 8])
+def test_quantize_dense_is_byte_identical_to_the_reference(bits):
+    w = (_rng(bits).standard_normal((300, 256)) * 0.1).astype(np.float32)
+    w[3, :32] = 0.5
+    w[4, 32:64] = -2.0
+    w[5, :] = np.linspace(-1e4, 1e4, 256, dtype = np.float32)
+    w[6, :32] = np.float32(1e-38)
+    got = conv.quantize_dense_affine(w, bits)
+    ref = _quantize_dense_reference(w, bits)
+    for a, b in zip(got, ref):
+        assert a.tobytes() == np.asarray(b, dtype = a.dtype).tobytes()
+
+
 @pytest.mark.parametrize("bits", [4, 8])
 def test_quantize_dense_roundtrip(bits):
     w = (_rng(1).standard_normal((5, 64)) * 0.1).astype(np.float32)
@@ -150,7 +227,7 @@ def test_quantize_dense_roundtrip(bits):
     assert np.array_equal(conv.round_to_bf16(s), s) and np.array_equal(conv.round_to_bf16(b), b)
     got = conv.dequantize_affine(packed, s, b, bits)
     err = np.abs(got - w).reshape(5, 2, 32)
-    # half a step from rounding, plus the top edge the bf16 rounding of scale may shave off
+    # Half a rounding step, plus the top edge bf16 rounding of scale may shave off.
     slack = (s * 2.0**-8 * ((1 << bits) - 1) + np.abs(b) * 2.0**-8)[..., None]
     assert np.all(err <= s[..., None] / 2 + slack + 1e-7)
 
@@ -217,9 +294,6 @@ def test_quant_convertible(name, ok):
 def test_quant_convertible_names_the_kquant():
     _ok, reason = conv.quant_convertible("z_image_turbo-Q3_K_M.gguf")
     assert "Q3_K_M" in reason and "not convertible" in reason
-
-
-# ── End to end on a tiny synthetic GGUF ─────────────────────────────────────────────────────────
 
 
 def _read_safetensors(path):
@@ -363,7 +437,6 @@ def test_convert_dense_bits_quantizes_dense_linears(tmp_path):
     )
     dense = sources[base + ".weight"][1]
     assert np.max(np.abs(got - dense)) < 0.05
-    # norms (1-D) and pad tokens stay dense
     assert tensors["layers.0.attention.norm_q.weight"][0] == "BF16"
     assert tensors["cap_pad_token"][0] == "BF16"
 
@@ -434,7 +507,7 @@ def test_planned_output_bytes_refuses_what_conversion_refuses(tmp_path):
 
 
 def test_mflux_loads_a_mixed_4_and_8_bit_conversion_at_each_layers_bits(tmp_path):
-    """The 8-bit dense rung beside 4-bit GGUF blocks: mflux must rebuild each layer at its stored bits."""
+    """mflux must rebuild each layer of a mixed 4/8-bit conversion at its stored bits."""
     mx = pytest.importorskip("mlx.core")
     nn = pytest.importorskip("mlx.nn")
     applier = pytest.importorskip("mflux.models.common.weights.loading.weight_applier")
@@ -508,7 +581,6 @@ def test_mlx_loads_the_output_when_available(tmp_path):
 
 
 def test_a_q4_k_m_mixture_converts_and_mlx_reads_every_layer(tmp_path):
-    """Q4_K + Q5_K + Q6_K + Q5_0 beside the Q4_0 / Q8_0 / BF16 tensors, read back with MLX's own dequantize."""
     mx = pytest.importorskip("mlx.core")
     src = tmp_path / "z-image-turbo-Q4_K_M.gguf"
     extra_sources = {}
@@ -552,7 +624,6 @@ def test_a_q4_k_m_mixture_converts_and_mlx_reads_every_layer(tmp_path):
         reference = (
             quants.dequantize(raw, getattr(T, kind)).astype(np.float32).reshape(np.array(got).shape)
         )
-        # bf16 scales and biases, and MLX dequantizes into bf16: a few bf16 ulps of the largest weight (a layout
-        # error would be off by the weight itself).
+        # MLX dequantizes into bf16, so allow a few bf16 ulps of the largest weight.
         tol = 2.0**-6 * np.max(np.abs(reference))
         np.testing.assert_allclose(np.array(got), reference, atol = tol, rtol = 0)

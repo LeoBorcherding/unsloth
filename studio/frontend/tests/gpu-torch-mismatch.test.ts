@@ -88,7 +88,7 @@ function mismatchFor(gpuInventory: Inventory | null) {
   };
 }
 
-// #14067: an account outside the render group. Repair installation cannot add it to one.
+// #14067: Repair installation cannot add an account to the render group.
 const HINT =
   "This account cannot open /dev/kfd, so ROCm cannot use the AMD card even though the driver is loaded. Add the account to the render and video groups and then log out and back in: sudo usermod -a -G render,video ada";
 
@@ -118,7 +118,6 @@ test("a closed AMD device node is named instead of the repair advice", () => {
   assert.equal(cpu.gpuPermissionHint, HINT);
   assert.equal(cpu.gpuMismatchMessage, CPU_BUILD);
 
-  // permission_hint_only without a hint never blanks the banner.
   const noHint = mismatchFor({
     mismatch: {
       reason: "torch_cuda_unavailable",
@@ -182,7 +181,7 @@ test("the verdict is taken from a settled read only, and from the training view"
     /hostUnread\s*\n?\s*\?\s*null/,
     "gated on the read having settled",
   );
-  // systemInfo.gpu, NOT displayedGpu: Vulkan llama.cpp makes displayedGpu fall back.
+  // systemInfo.gpu, not displayedGpu, which falls back under Vulkan llama.cpp.
   assert.match(inventory, /systemInfo\.gpu/);
   assert.doesNotMatch(inventory, /displayedGpu/);
 });
@@ -255,14 +254,13 @@ test("the sidebar's Train hint stops doing the same", () => {
     chatOnlyHint: string | null = null,
   ) =>
     new Function(
-      "chatOnlyMeasured",
+      "trainBlocked",
       "chatOnlyReason",
       "chatOnlyDetail",
       "chatOnlyHint",
       `${hint.replace(": string | undefined", "")}\nreturn trainDisabledHint;`,
     )(true, chatOnlyReason, chatOnlyDetail, chatOnlyHint) as string | undefined;
 
-  // #14067: a closed AMD node replaces the reinstall advice.
   const closed = forReason("torch_cuda_unavailable", "2.11.0+rocm7.0", HINT);
   assert.ok(closed?.includes("sudo usermod -a -G render,video ada"));
   assert.doesNotMatch(closed ?? "", /repair the installation/);
@@ -276,10 +274,11 @@ test("the sidebar's Train hint stops doing the same", () => {
     assert.ok(withoutDetail);
     assert.doesNotMatch(withoutDetail, /needs an NVIDIA or AMD GPU/);
   }
-  assert.equal(
-    forReason("no_gpu", null),
-    "Training needs an NVIDIA or AMD GPU.",
-  );
+  // A CPU-only host with PyTorch trains on CPU and never reaches the hint.
+  const noGpu = forReason("no_gpu", null);
+  assert.ok(noGpu);
+  assert.doesNotMatch(noGpu, /needs an NVIDIA or AMD GPU/);
+  assert.match(noGpu, /PyTorch/);
   assert.equal(forReason("detection_failed", null), undefined);
 });
 
@@ -308,7 +307,9 @@ test("every string the banner reaches for exists", () => {
   assert.match(gpu.mismatchCpuBuild, /\{version\}/);
   assert.match(gpu.mismatchUnavailable, /\{version\}/);
   assert.equal(t(NO_GPU), NO_GPU);
-  assert.match(gpu.noGpu, /No visible GPU detected/);
+  assert.match(gpu.noGpu, /No dedicated GPU detected/);
+  // Unified-memory hosts share RAM with a built-in GPU, so it is not "CPU-only".
+  assert.doesNotMatch(gpu.noGpu, /CPU-only/);
 });
 
 // start_managed_repair rejects external backends only after the shell already swapped screens.

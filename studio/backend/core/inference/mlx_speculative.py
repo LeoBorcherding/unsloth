@@ -1,12 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Resolves MLX speculative_type and spec_draft_model to the target's MTP head or cached drafters."""
-
 from __future__ import annotations
 
 import inspect
-import json
 import os
 import re
 from dataclasses import dataclass
@@ -14,6 +11,7 @@ from pathlib import Path
 from typing import Optional
 
 from loggers import get_logger
+from utils.checkpoint_config import read_checkpoint_config
 
 logger = get_logger(__name__)
 
@@ -37,12 +35,11 @@ DRAFTER_NOT_FOUND = "drafter_not_found"
 DRAFTER_INCOMPATIBLE = "drafter_incompatible"
 DRAFTER_NO_MEMORY = "drafter_no_memory"
 RUNTIME_ERROR = "runtime_error"
-KV_QUANT = "kv_quant"
 AUTO_CONTEXT_COST = "auto_context_cost"
 
 
 def mlx_spec_mode(value) -> str:
-    """``speculative_type`` as an MLX load reads it: absent or unknown is ``auto``, as on llama.cpp."""
+    """Absent or unknown is ``auto``, as on llama.cpp."""
     if not isinstance(value, str) or not value.strip():
         return "auto"
     mode = value.strip().lower()
@@ -71,16 +68,14 @@ class SpecResolution:
 
 def _read_config(path) -> dict:
     try:
-        with open(os.path.join(path, "config.json"), encoding = "utf-8") as handle:
-            config = json.load(handle)
-        return config if isinstance(config, dict) else {}
+        return read_checkpoint_config(path) or {}
     except (OSError, ValueError):
         return {}
 
 
 def companion_kind(config: dict) -> Optional[str]:
-    """``dflash2``, ``dflash``, ``dspark``, ``eagle3`` or ``mtp`` (a separate MTP head or a Gemma assistant) for a companion drafter config."""
-    # mlx-vlm executes a checkpoint's own model_file on load; a drafter never gets the target's remote-code grant.
+    """``mtp`` means a separate MTP head or a Gemma assistant."""
+    # mlx-vlm executes a checkpoint's own model_file on load; drafters get no remote-code grant.
     if config.get("model_file"):
         return None
     architectures = " ".join(str(name) for name in config.get("architectures") or ())
@@ -119,7 +114,6 @@ def _alnum(name: str) -> str:
 
 
 def _stem(name: str) -> str:
-    """A drafter repo's name without its organization, drafter and weight-format words, as alphanumerics."""
     base = _GGUF_QUANT.sub("", os.path.basename(str(name).rstrip("/")).lower())
     words = re.split(r"[-_]", base.replace("speculator.eagle3", ""))
     return _alnum(
@@ -144,7 +138,7 @@ def _vocab_size(config: dict) -> Optional[int]:
 
 
 def _fits(kind: str, config: dict, target: dict) -> bool:
-    """Whether a drafter's config is built for a target of this shape. A dimension either side does not state cannot refuse."""
+    """A dimension either side does not state cannot refuse."""
     text, own = _text(target), _text(config)
     layers, flash = text.get("num_hidden_layers"), config.get("dflash_config") or {}
     if kind == "eagle3":
@@ -223,7 +217,6 @@ def discover_companions(
     target_config: dict,
     allowed = None,
 ) -> list:
-    """The cached drafters auto attaches: those named for the target, within ``allowed`` repos when given."""
     found = cached_drafters(target_name, target_config)
     return [
         source for repo, source, named in found if named and (allowed is None or repo in allowed)
@@ -237,6 +230,18 @@ def _named_companion(spec_draft_model: str) -> Optional[DrafterSource]:
     snapshot = path if path.is_dir() else hf_cache_snapshot_dir_for_repo(spec_draft_model)
     kind = companion_kind(_read_config(snapshot)) if snapshot is not None else None
     return None if kind is None else DrafterSource(_reported(kind), str(snapshot), False)
+
+
+def _bundled_companion(model_dir: Optional[str]) -> Optional[DrafterSource]:
+    """Ollama's Gemma 4 assistants ship at ``draft/``."""
+    if not model_dir:
+        return None
+    path = os.path.join(model_dir, "draft")
+    config = _read_config(path)
+    kind = companion_kind(config)
+    if kind is None or not _fits(kind, config, _read_config(model_dir)) or not _has_weights(path):
+        return None
+    return DrafterSource(_reported(kind), path, False)
 
 
 def has_builtin_head(model_dir: Optional[str]) -> bool:
@@ -255,6 +260,18 @@ def has_builtin_head(model_dir: Optional[str]) -> bool:
         return False
 
 
+def _builtin_head_kind(model_dir: str) -> str:
+    """``dspark`` for a head mlx-vlm builds as a DSpark drafter (Inkling 2), else ``mtp``."""
+    try:
+        from mlx_vlm.speculative.drafters.mtp_split import get_mtp_splitter
+        splitter = get_mtp_splitter(source_config = _read_config(model_dir))
+    except Exception as exc:
+        logger.debug("MLX speculative: no MTP splitter for %s: %s", model_dir, exc)
+        return "mtp"
+    output = str(getattr(splitter, "output_model_type", ""))
+    return "dspark" if output.endswith("_dspark") else "mtp"
+
+
 def resolve_speculation(
     speculative_type,
     spec_draft_model: Optional[str],
@@ -263,7 +280,6 @@ def resolve_speculation(
     target_name: str,
     allowed = None,
 ) -> SpecResolution:
-    """The drafters an MLX load tries: a named ``spec_draft_model``, then cached companions (any kind under auto) and the built-in head, in ``_COMPANION_ORDER``."""
     mode = mlx_spec_mode(speculative_type)
     if mode == "off":
         return SpecResolution(mode)
@@ -283,11 +299,17 @@ def resolve_speculation(
     companions = discover_companions(
         target_name, _read_config(model_dir) if model_dir else {}, allowed
     )
+    bundled = _bundled_companion(model_dir)
     companions = [
-        source for source in companions if (auto or source.kind == kind) and source not in sources
+        source
+        for source in ([bundled] if bundled else []) + companions
+        if (auto or source.kind == kind) and source not in sources
     ]
-    if kind == "mtp" and has_builtin_head(model_dir):
-        companions.insert(0, DrafterSource("mtp", str(model_dir), True))
+    # ``mtp`` (and so auto) takes a head of either kind; ``dspark`` only a DSpark head.
+    if kind in ("mtp", "dspark") and has_builtin_head(model_dir):
+        head = _builtin_head_kind(model_dir)
+        if kind in ("mtp", head):
+            companions.insert(0, DrafterSource(head, str(model_dir), True))
     sources += companions
     if not sources and auto:
         return SpecResolution(mode, reason = reason)
@@ -297,8 +319,6 @@ def resolve_speculation(
 
 
 def offload_drafter(speculative_type, spec_draft_model, **where) -> Optional[tuple]:
-    """``(path, builtin)`` of the drafter a load tries first, for an auto offload plan to make room for.
-    ``where`` as ``resolve_speculation`` takes it."""
     sources = resolve_speculation(speculative_type, spec_draft_model, **where).sources
     return (sources[0].path, sources[0].builtin) if sources else None
 
@@ -308,7 +328,7 @@ def speculates_on_route(
     vision: bool,
     named = None,
 ) -> bool:
-    """Whether a load in ``mode`` looks for a drafter: auto only where mlx-vlm serves it anyway, or for a drafter the request names."""
+    """Auto looks for a drafter only where mlx-vlm serves the load anyway, or when the request names one."""
     return mode != "off" and (mode != "auto" or vision or bool(named))
 
 
@@ -319,10 +339,7 @@ _MAX_COPY = 16
 _EXACT_HEAD_DEPTH = 3  # MTP heads and assistants chain a forward per drafted token
 
 
-def speculation_refusal(*, kv_quant: bool, distributed: bool, lora: bool) -> Optional[str]:
-    """The reason an MLX load cannot speculate at all, or None."""
-    if kv_quant:
-        return KV_QUANT
+def speculation_refusal(*, distributed: bool, lora: bool) -> Optional[str]:
     if distributed or lora:
         return RUNTIME_ERROR
     try:
@@ -356,8 +373,7 @@ def _draft(drafter, copies: bool, draft_n_max: Optional[int]):
 
 
 def _carries_encoder_state(target) -> bool:
-    # generate_step threads these from forward to forward (Mllama, Florence2, Nemotron Parse); the
-    # speculative rounds refuse them only after prefill, too late to decode the reply unspeculated.
+    # The speculative rounds refuse encoder state only after prefill, too late to decode unspeculated.
     for module in (target, getattr(target, "language_model", None)):
         try:
             parameters = inspect.signature(module).parameters
@@ -373,35 +389,61 @@ def build_draft(
     resolution: SpecResolution,
     *,
     fits,
+    stretch = None,
     draft_n_max: Optional[int] = None,
+    fast_verify: Optional[bool] = None,
 ) -> tuple:
-    """``(draft, kind, reason, context)`` for the first source ``fits`` accepts that builds, else copies
-    alone when the mode allows. ``reason`` names a passed-over choice, so a substitute never attaches silently."""
+    """``reason`` names a passed-over choice, so a substitute never attaches silently."""
     from unsloth_zoo.mlx.speculative import companion_drafter, native_mtp_drafter
 
     if _carries_encoder_state(target):
         logger.info("MLX speculative decoding: %s carries encoder state", type(target).__name__)
         return None, None, None if resolution.mode == "auto" else RUNTIME_ERROR, None
-    reason = resolution.reason
-    for source in resolution.sources:
-        ok, context = fits(source)
-        if not ok:
-            if resolution.mode != "auto":
-                reason = DRAFTER_NO_MEMORY
-            elif ok is not None:  # priced, and the drafter would shrink it
-                reason = AUTO_CONTEXT_COST
-            continue
+    reason, incompatible, unfit = resolution.reason, False, []
+    decision = {} if fast_verify is None else {"fast_verify": fast_verify}
+
+    def build(source):
+        nonlocal reason, incompatible
         try:
             drafter = (native_mtp_drafter if source.builtin else companion_drafter)(
-                source.path, target
+                source.path, target, **decision
             )
             if drafter is None:
                 raise ValueError("no MTP splitter knows this checkpoint")
+            return drafter
         except Exception as exc:
             logger.warning("MLX drafter %s (%s) not attached: %s", source.path, source.kind, exc)
-            reason = DRAFTER_INCOMPATIBLE
+            reason, incompatible = DRAFTER_INCOMPATIBLE, True
+
+    for source in resolution.sources:
+        ok, context = fits(source)
+        if ok:
+            if (drafter := build(source)) is not None:
+                return _draft(drafter, resolution.copies, draft_n_max), source.kind, reason, context
+        elif resolution.mode != "auto":
+            reason = DRAFTER_NO_MEMORY
+            unfit.append(source)
+        elif ok is not None:  # priced, and the drafter would shrink it
+            reason = AUTO_CONTEXT_COST
+        else:
+            logger.warning(
+                "MLX drafter %s (%s) not attached under auto: its memory fit could not be priced",
+                source.path,
+                source.kind,
+            )
+    # Priced one at a time, so the last source stretch admitted is the one that attaches.
+    for source in unfit if stretch else ():
+        ok, context = stretch(source)
+        if ok is False:
             continue
-        return _draft(drafter, resolution.copies, draft_n_max), source.kind, reason, context
+        logger.warning(
+            "MLX drafter %s (%s) fits only in the prompt cache's share; attaching it as chosen",
+            source.path,
+            source.kind,
+        )
+        if (drafter := build(source)) is not None:
+            reason = DRAFTER_INCOMPATIBLE if incompatible else resolution.reason
+            return _draft(drafter, resolution.copies, draft_n_max), source.kind, reason, context
     if resolution.copies and resolution.mode != "auto":  # auto copies only alongside a drafter
         return _draft(None, True, draft_n_max), "ngram", reason, None
     return None, None, reason, None

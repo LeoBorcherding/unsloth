@@ -1,14 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/*
- * Counts and times DOM operations suspected of forcing synchronous layout during streaming.
- * Off by default (perturbing); zero counts are distinguishable from patches that never installed.
- * Counts how often the app asks for layout, not layout time; scrollY, getBoundingClientRect,
- * offsetHeight and getComputedStyle are deliberately not wrapped (not in the suspected path).
- * selfCostEstimate() times wrapped vs original-descriptor reads on a detached element to give
- * per-call wrapper overhead. maxMs 0 means below clockGranularityMs, not free.
- */
+/* Off by default as it perturbs; maxMs 0 means below clockGranularityMs, not free. */
 
 (function () {
   "use strict";
@@ -19,7 +12,6 @@
 
   var W = window;
 
-  // Idempotence: add_init_script runs per document; double wrapping would double every count.
   if (W.__sbLayoutCostInstalled) {
     return;
   }
@@ -137,7 +129,7 @@
     }
   }
 
-  // Keyed by a coarse descriptor, not element identity, so detached DOM is not pinned; keys capped.
+  // Keyed by descriptor, not element, so detached DOM is not pinned; keys are capped.
 
   function keyFor(el) {
     try {
@@ -196,7 +188,6 @@
     };
     state.breakdown[key] = b;
     if (!isOther) {
-      // The overflow bucket is not charged to the budget, so breakdownKeyCount counts real keys.
       state.breakdownKeyCount += 1;
     }
     return b;
@@ -417,8 +408,7 @@
     }
   }
 
-  // A subclass, not a Proxy, so instanceof and native methods keep working. The autoscroll observer
-  // is split out (viewportObserver) by viewport class and its aria-expanded attributeFilter.
+  // A subclass, not a Proxy, so instanceof and native methods keep working.
 
   function installMutationObserver() {
     var Native = W.MutationObserver;
@@ -584,7 +574,7 @@
     state.breakdown = saved.breakdown;
     state.breakdownKeyCount = saved.breakdownKeyCount;
     state.breakdownCapped = saved.breakdownCapped;
-    // Rebind the aliases or a caller reading __sbLayoutCost.counters watches a detached copy.
+    // Rebind the aliases or readers of __sbLayoutCost.counters see a detached copy.
     api.counters = state.counters;
     api.timings = state.timings;
     api.mo = state.mo;

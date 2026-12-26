@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""CPU-only import and API checks under the CUDA spoof harness, catching spoof-flipped gates."""
 
 from __future__ import annotations
 
@@ -25,8 +24,7 @@ _spoof.apply()
 
 
 def _stub_module(name: str, attrs: dict | None = None) -> None:
-    """Stub a missing optional dep, with __spec__ set so find_spec() doesn't
-    raise `ValueError: __spec__ is None` for torch/transformers/torchcodec callers."""
+    """__spec__ is set so find_spec() does not raise ValueError on the stub."""
     if name in sys.modules:
         return
     m = types.ModuleType(name)
@@ -55,7 +53,6 @@ _stub_module("torchcodec")
 
 @pytest.fixture(autouse = True)
 def _torch_distributed_safe(monkeypatch):
-    """unsloth_zoo modules occasionally probe torch.distributed."""
     try:
         import torch.distributed as dist
 
@@ -86,12 +83,15 @@ _ZOO_VLLM_FREE_MODULES = [
     "unsloth_zoo.llama_cpp",
     "unsloth_zoo.logging_utils",
     "unsloth_zoo.loss_utils",
+    "unsloth_zoo.memory_budget",
     "unsloth_zoo.patching_utils",
     "unsloth_zoo.patch_torch_functions",
     "unsloth_zoo.peft_utils",
     "unsloth_zoo.rl_replacements",
     "unsloth_zoo.saving_utils",
+    "unsloth_zoo.sequence_tiling",
     "unsloth_zoo.tiled_mlp",
+    "unsloth_zoo.tiling_registry",
     "unsloth_zoo.tokenizer_utils",
     "unsloth_zoo.training_utils",
     "unsloth_zoo.utils",
@@ -102,7 +102,6 @@ _ZOO_VLLM_FREE_MODULES = [
 @pytest.mark.skipif(not _has_unsloth_zoo(), reason = "unsloth_zoo not installed")
 @pytest.mark.parametrize("modname", _ZOO_VLLM_FREE_MODULES)
 def test_unsloth_zoo_module_imports_under_spoof(modname: str):
-    """Each unsloth_zoo module imports cleanly under spoof (catches import-time symbol drift)."""
     sys.modules.pop(modname, None)
     try:
         importlib.import_module(modname)
@@ -114,10 +113,8 @@ def test_unsloth_zoo_module_imports_under_spoof(modname: str):
 
 @pytest.mark.skipif(not _has_unsloth(), reason = "unsloth not installed")
 def test_unsloth_is_mlx_false_under_spoof():
-    """CUDA spoof must not flip _IS_MLX on non-Apple-Silicon hosts."""
     sys.modules.pop("unsloth", None)
     import unsloth
-
     assert unsloth._IS_MLX is False, (
         f"_IS_MLX activated on a non-Apple-Silicon runner under CUDA spoof; "
         f"the MLX gate logic in unsloth/__init__.py is too lax"
@@ -132,14 +129,14 @@ _UNSLOTH_CORE_MODULES = [
     "unsloth.models.loader",
     "unsloth.models.loader_utils",
     "unsloth.models.mapper",
+    "unsloth.tiling",
 ]
 
 
 @pytest.mark.skipif(not _has_unsloth(), reason = "unsloth not installed")
 @pytest.mark.parametrize("modname", _UNSLOTH_CORE_MODULES)
 def test_unsloth_core_module_imports_under_spoof(modname: str):
-    """Core unsloth modules must import under spoof (module-top symbol drift
-    crashes here). Bootstraps `import unsloth` first for its _gpu_init side effects."""
+    """`import unsloth` comes first for its _gpu_init side effects."""
     try:
         import unsloth  # noqa: F401  -- triggers _gpu_init side effects
     except Exception as e:
@@ -148,7 +145,7 @@ def test_unsloth_core_module_imports_under_spoof(modname: str):
     try:
         importlib.import_module(modname)
     except Exception as e:
-        # Do not skip OSError: a second import of unsloth.models._utils used to fail this way (real bug).
+        # Do not skip OSError: a second import of unsloth.models._utils once failed this way.
         pytest.fail(
             f"{modname} failed to import under CUDA spoof: " f"{type(e).__name__}: {str(e)[:300]}"
         )

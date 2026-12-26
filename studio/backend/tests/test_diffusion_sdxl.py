@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""SDXL's denoiser is pipe.unet, and one single-file safetensors is the whole pipeline."""
-
 from __future__ import annotations
 
 import types
@@ -79,7 +77,6 @@ class _FakeVae:
 
 
 def test_align_vae_dtype_uses_unet_denoiser():
-    # the VAE dtype comes from a U-Net parameter, hence the _FakeVae
     import torch
 
     vae = _FakeVae(dtype = torch.float32)
@@ -125,6 +122,25 @@ def test_align_vae_dtype_skips_gguf_packed_uint8_params():
     assert vae2.moved_to is None
 
 
+def test_align_vae_dtype_falls_back_to_pipe_dtype_when_denoiser_is_all_packed():
+    import torch
+
+    class _AllPacked:
+        def parameters(self):
+            yield types.SimpleNamespace(dtype = torch.uint8)
+
+    vae = _FakeVae(dtype = torch.float32)
+    te = _FakeVae(dtype = torch.float16)
+    pipe = types.SimpleNamespace(
+        transformer = _AllPacked(),
+        text_encoder = te,
+        dtype = torch.float16,
+        vae = vae,
+    )
+    DiffusionBackend._align_vae_dtype(pipe)
+    assert vae.moved_to == torch.float16
+
+
 def test_sdxl_lora_supported_on_diffusers():
     assert diffusion_lora.supports_lora(
         engine = "diffusers", family = "sdxl", model_kind = "pipeline", transformer_quant = None
@@ -135,7 +151,6 @@ def test_sdxl_lora_supported_on_diffusers():
 
 
 def test_pipeline_prefetch_skips_non_torch_artifacts():
-    # SDXL Base ships fp16, ONNX, OpenVINO and Flax exports; the prefetch must skip them
     from core.inference.diffusion import _pipeline_file_downloaded as keep
 
     assert keep("model_index.json")
@@ -159,8 +174,6 @@ def test_sdxl_refiner_not_trusted():
 
 
 def test_sdxl_gguf_load_rejected_up_front():
-    # SDXL's single file is the whole pipeline, so only an on-disk GGUF carrying all of it loads (#11391); a Hub
-    # GGUF request still fails cheap validation before the GPU handoff.
     backend = DiffusionBackend()
     with pytest.raises(ValueError, match = "also carries the text encoders and VAE"):
         backend.validate_load_request(

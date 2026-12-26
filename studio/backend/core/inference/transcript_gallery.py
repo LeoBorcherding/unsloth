@@ -5,15 +5,19 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 import os
 import re
+import sys
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.inference import gallery_flags
+from core.inference import gallery_flags, temporary_media
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, ensure_dir, studio_root
 from utils.paths.storage_roots import account_path
@@ -152,7 +156,21 @@ def save(result: dict, title: str) -> dict:
     }
     if details:
         record = _sanitize_details({**record, **details})
-    _write(gallery_dir(), record)
+    directory = gallery_dir()
+    temporary_media.hold(directory, transcript_id)
+    _write(directory, record)
+    return record
+
+
+def _load(path: Path, transcript_id: str) -> dict | None:
+    """The record stored at ``path`` once its base keys check out, before any sanitizing."""
+    record = json.loads(path.read_text(encoding = "utf-8"))
+    if not isinstance(record, dict) or record.get("id") != transcript_id:
+        return None
+    if not all(
+        isinstance(record.get(key), str) for key in ("text", "model", "title", "created_at")
+    ):
+        return None
     return record
 
 
@@ -163,12 +181,8 @@ def _read(directory: Path, transcript_id: str) -> dict | None:
     if path.is_symlink():
         return None
     try:
-        record = json.loads(path.read_text(encoding = "utf-8"))
-        if not isinstance(record, dict) or record.get("id") != transcript_id:
-            return None
-        if not all(
-            isinstance(record.get(key), str) for key in ("text", "model", "title", "created_at")
-        ):
+        record = _load(path, transcript_id)
+        if record is None:
             return None
         if any(key not in _BASE_KEYS for key in record):
             return _sanitize_details(record)
@@ -185,29 +199,108 @@ def get(transcript_id: str) -> dict | None:
     return record
 
 
+def _deep_size(value) -> int:
+    if isinstance(value, dict):
+        return sys.getsizeof(value) + sum(_deep_size(k) + _deep_size(v) for k, v in value.items())
+    if isinstance(value, list):
+        return sys.getsizeof(value) + sum(_deep_size(item) for item in value)
+    return sys.getsizeof(value)
+
+
+def _row_size(row: dict) -> int | None:
+    """Bytes a cached row pins, or None when a hand-edited base value is not a scalar."""
+    for key in _BASE_KEYS:
+        value = row[key]
+        if value is not None and not isinstance(value, (str, bool, int, float)):
+            return None
+    # getsizeof, not len: non-ASCII text takes 2-4 bytes per character.
+    return 4096 + _deep_size(row)
+
+
+# Listing rows keyed by full path (which includes the account directory) and stat identity.
+_ROW_CACHE_MAX = 4096
+_ROW_CACHE_ITEM_MAX = 4 * 1024 * 1024
+_ROW_CACHE_BUDGET = 64 * 1024 * 1024
+_row_cache: OrderedDict[str, tuple[tuple, dict, int]] = OrderedDict()
+_row_cache_bytes = 0
+_row_cache_lock = threading.Lock()
+
+
+def _cached_row(directory: Path, transcript_id: str) -> dict | None:
+    """The listing row of ``_read(directory, transcript_id)``; callers must not mutate it."""
+    global _row_cache_bytes
+    if not _ID_RE.fullmatch(transcript_id):
+        return None
+    path = directory / f"{transcript_id}.json"
+    if path.is_symlink():
+        return None
+    try:
+        info = os.stat(path)
+    except OSError:
+        info = None
+    name = str(path)
+    ident = None
+    if info is not None:
+        # Studio writes via os.replace (new inode); any other write moves size, mtime or ctime.
+        ident = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        with _row_cache_lock:
+            hit = _row_cache.get(name)
+            if hit is not None and hit[0] == ident:
+                _row_cache.move_to_end(name)
+                return hit[1]
+    try:
+        record = _load(path, transcript_id)
+        if record is None:
+            return None
+        if any(key not in _BASE_KEYS for key in record):
+            record = _sanitize_details(record)
+        row = summary(record)
+    except (OSError, ValueError):
+        return None
+    size = _row_size(row) if ident is not None else None
+    if size is not None and size <= _ROW_CACHE_ITEM_MAX:
+        with _row_cache_lock:
+            old = _row_cache.pop(name, None)
+            if old is not None:
+                _row_cache_bytes -= old[2]
+            _row_cache[name] = (ident, row, size)
+            _row_cache_bytes += size
+            while len(_row_cache) > _ROW_CACHE_MAX or _row_cache_bytes > _ROW_CACHE_BUDGET:
+                _row_cache_bytes -= _row_cache.popitem(last = False)[1][2]
+    return row
+
+
 def list_transcripts(
     limit: int = 50,
     before: str | None = None,
     archived: bool = False,
 ) -> dict:
     directory = gallery_dir()
+    # Listed before the flags are read: a save in between must not show up without its hold.
+    paths = list(directory.glob("*.json"))
     flags = gallery_flags.read(directory)
-    records = []
-    for path in directory.glob("*.json"):
-        record = _read(directory, path.stem)
-        if record is None or gallery_flags.is_archived(flags, path.stem) != archived:
+    rows = []
+    for path in paths:
+        # Archive state comes from the flags store, never from a cached row.
+        if not gallery_flags.on_shelf(flags, path.stem, archived):
             continue
-        cursor = f"{record['created_at']}|{record['id']}"
+        row = _cached_row(directory, path.stem)
+        if row is None:
+            continue
+        cursor = f"{row['created_at']}|{row['id']}"
         if before is not None and cursor >= before:
             continue
-        record["archived"] = archived
-        records.append(summary(record))
-    records.sort(key = lambda record: (record["created_at"], record["id"]), reverse = True)
-    visible = records[:limit]
+        rows.append(row)
+    rows.sort(key = lambda row: (row["created_at"], row["id"]), reverse = True)
+    visible = []
+    for row in rows[:limit]:
+        row = copy.deepcopy(row)
+        row["archived"] = archived
+        visible.append(row)
     return {
         "transcripts": visible,
         "next_cursor": (
-            f"{visible[-1]['created_at']}|{visible[-1]['id']}" if len(records) > limit else None
+            f"{visible[-1]['created_at']}|{visible[-1]['id']}" if len(rows) > limit else None
         ),
     }
 
@@ -272,7 +365,10 @@ def clear() -> int:
         flags = gallery_flags.read_trusted(directory)
         removed = []
         for path in directory.glob("*.json"):
-            if gallery_flags.is_archived(flags, path.stem) or _read(directory, path.stem) is None:
+            if (
+                not gallery_flags.on_shelf(flags, path.stem, False)
+                or _read(directory, path.stem) is None
+            ):
                 continue
             path.unlink()
             removed.append(path.stem)

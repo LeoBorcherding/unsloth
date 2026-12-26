@@ -1,25 +1,35 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Exact attribute resolvers feed primitives; by-type denoisers() serves profile, audit and no-data
-families, and never feeds a primitive of a registered family"""
+"""Attribute resolvers feed primitives; by-type denoisers() never feed a registered family."""
 
 from __future__ import annotations
 
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 # The DiT attributes every denoise loop may run, in the order the speed / attention layers have always visited them.
 DIT_ATTRS: tuple[str, ...] = ("transformer", "transformer_2", "unconditional_transformer")
 # Attributes an offload hook may move (the graph layer's stale-pointer check).
 HOOKED_ATTRS: tuple[str, ...] = DIT_ATTRS + ("unet",)
-# Named partitions a modular workflow compiles through a view (MiniMax-H3's reference DiT).
 PARTITION_ATTRS: tuple[str, ...] = ("transformer_ref",)
 
-# U-Net denoisers ship no ``_repeated_blocks``, so the regional compile cannot reach them; these classes get a
-# WHOLE-module static compile (diffusion_speed).
+# Whole-module U-Net compile only under max-autotune or UNSLOTH_DIFFUSION_UNET_REGIONAL=0.
 UNET_WHOLE_COMPILE: frozenset[str] = frozenset({"UNet2DConditionModel"})
+UNET_REGIONAL_BLOCKS: tuple[str, ...] = (
+    "BasicTransformerBlock",
+    "ResnetBlock2D",
+    "Downsample2D",
+    "Upsample2D",
+)
+UNET_REGIONAL_ENV = "UNSLOTH_DIFFUSION_UNET_REGIONAL"
 
-# Component names that are never a denoiser even when they are a ModelMixin with repeated blocks.
+
+def unet_regional_enabled() -> bool:
+    import os
+    raw = (os.environ.get(UNET_REGIONAL_ENV) or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
 _NOT_DENOISERS = (
     "vae",
     "controlnet",
@@ -52,7 +62,6 @@ def denoiser_dits(pipe: Any) -> list:
 
 
 def denoiser_unet(pipe: Any) -> Any:
-    """The pipe's U-Net when its class is on the whole-compile list, else None."""
     unet = getattr(pipe, "unet", None)
     if unet is not None and type(unet).__name__ in UNET_WHOLE_COMPILE:
         return unet
@@ -60,7 +69,6 @@ def denoiser_unet(pipe: Any) -> Any:
 
 
 def guarded_dits(pipe: Any) -> list:
-    """:func:`denoiser_dits` plus a modular workflow's named partition (compiled through a view)."""
     dits = denoiser_dits(pipe)
     for attr in PARTITION_ATTRS:
         extra = getattr(pipe, attr, None)
@@ -70,11 +78,9 @@ def guarded_dits(pipe: Any) -> list:
 
 
 def hooked_denoisers(pipe: Any) -> list:
-    """The modules whose offload hooks make a captured graph replay stale pointers."""
     return [m for m in (getattr(pipe, a, None) for a in HOOKED_ATTRS) if m is not None]
 
 
-# ----------------------------------------------------------------------------------------------- by-type resolver
 def _is_model_mixin(module: Any) -> bool:
     try:
         from diffusers.models.modeling_utils import ModelMixin  # noqa: PLC0415
@@ -101,10 +107,7 @@ def _components(pipe: Any) -> dict:
 
 
 def denoisers(pipe: Any, family: Any = None) -> list:
-    """Denoiser modules of ``pipe`` resolved by type, primary first.
-
-    Order: ``family.denoiser_attr`` (``unet`` for SDXL), the standard DiT attributes, named partitions, then any other
-    ``ModelMixin`` component that declares repeated blocks and is not a VAE / encoder / ControlNet."""
+    """Denoisers by type, primary first; the fallback scan skips VAEs, encoders and ControlNets."""
     found: list = []
     attr = getattr(family, "denoiser_attr", None)
     if isinstance(attr, str) and attr:
@@ -121,13 +124,5 @@ def denoisers(pipe: Any, family: Any = None) -> list:
 
 
 def discovered_only(pipe: Any, family: Any = None) -> list:
-    """Denoisers the by-type resolver finds that the attribute contracts above miss (what the generic path adds)."""
     known = guarded_dits(pipe) + [m for m in [getattr(pipe, "unet", None)] if m is not None]
     return [m for m in denoisers(pipe, family) if not any(m is k for k in known)]
-
-
-# ------------------------------------------------------------------------------------------------------- runners
-def runner_for(base: Any, runner: Optional[Any] = None) -> Any:
-    """The pipeline that executes a call: ``runner`` when a workflow swapped one in (from_pipe img2img / inpaint,
-    the I2V class swap, LTX-2.5's condition pipe), else ``base``."""
-    return runner if runner is not None else base

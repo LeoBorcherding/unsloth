@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for the find bar: real bar, index and CSS Custom Highlight API; no backend.
-
 /* eslint-disable no-restricted-imports -- a harness entry point, not app code. */
 import {
   Popover,
@@ -19,6 +17,12 @@ import {
 import "@/index.css";
 import { StrictMode, useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import {
+  COMPOSER_SURFACE,
+  FIND_SCOPE_SURFACE,
+  trustSurfaceRegistry,
+  useSurfaceRef,
+} from "@/lib/surface-registry";
 
 declare global {
   interface Window {
@@ -73,8 +77,7 @@ function Conversation({ extra, older }: { extra: string[]; older: string[] }) {
           ) : null}
         </div>
       ))}
-      {/* Skipped, not hidden: what a Hub README and a maths-bearing thread use. It sits below the
-          fold of a long list, so the engine really is skipping it, and it has to stay searchable. */}
+      {/* Must stay searchable though skipped. */}
       <div
         data-skipped=""
         style={{
@@ -109,16 +112,13 @@ function Conversation({ extra, older }: { extra: string[]; older: string[] }) {
         <span className="block">Open</span>
         <span className="block">AI models</span>
       </div>
-      {/* An inline SVG, as a Mermaid diagram renders. Its tag name is lowercase in an HTML
-          document, which is how it slipped past a skip list spelled in HTML casing. */}
       <svg viewBox="0 0 200 40" role="img" aria-label="diagram">
         <title>diagram</title>
         <text x="0" y="20">
           unsloth drawn into a diagram
         </text>
       </svg>
-      {/* Boxless, not hidden: `display: contents` is how the shell and the training page hand a
-          grid its children, and `checkVisibility` calls a wrapper with no box invisible. */}
+      {/* `checkVisibility` calls a display: contents wrapper invisible. */}
       <div className="contents">
         <p>unsloth inside a display contents wrapper</p>
       </div>
@@ -158,6 +158,8 @@ function Harness() {
   const [outerScroll, setOuterScroll] = useState(false);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
+  const scopeSurfaceRef = useSurfaceRef(FIND_SCOPE_SURFACE, scopeRef);
+  const composerRef = useSurfaceRef<HTMLTextAreaElement>(COMPOSER_SURFACE);
 
   const stream = useCallback((text: string, msPerChar = 12) => {
     setStreamed((rows) => [...rows, ""]);
@@ -250,7 +252,7 @@ function Harness() {
         }
       >
         <div
-          ref={scopeRef}
+          ref={scopeSurfaceRef}
           {...{ [FIND_SCOPE_ATTRIBUTE]: "" }}
           aria-hidden={modal || undefined}
           className={
@@ -277,6 +279,7 @@ function Harness() {
             className="shrink-0 border-border border-t p-2"
           >
             <textarea
+              ref={composerRef}
               className="aui-composer-input w-full resize-none bg-transparent text-sm outline-none"
               placeholder="Message"
               rows={2}
@@ -297,8 +300,9 @@ function Harness() {
   );
 }
 
-// StrictMode as in main.tsx: effects mount, unmount and remount in development.
-createRoot(document.getElementById("root") as HTMLElement).render(
+const rootElement = document.getElementById("root") as HTMLElement;
+trustSurfaceRegistry(rootElement);
+createRoot(rootElement).render(
   <StrictMode>
     <Harness />
   </StrictMode>,

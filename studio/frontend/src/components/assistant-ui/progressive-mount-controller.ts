@@ -1,102 +1,82 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Widen-only mount window. Not a virtualizer: unmounting breaks find-in-page, selection, copy,
-// screen readers, print and export. The window only grows; nothing is ever unmounted.
-
-/** Indices `[start, count)` may mount; `null` means no restriction (settled or short thread). */
-export type MountWindow = { start: number } | null;
-
-/** Below this many messages the whole thread mounts in one commit. */
-export const MIN_PROGRESSIVE_MESSAGES = 40;
-
-/** Even, and sized so 16 of the shortest rows fill a clientHeight up to about 1890px. */
-export const INITIAL_MESSAGES = 16;
-
-/** Messages added per widening frame; trades build-in height against length, not total work. */
 export const CHUNK_MESSAGES = 32;
 
-/** Caps the tail walk so a tail of non-rendering messages cannot mount the whole thread. */
-export const MAX_INITIAL_SPAN = INITIAL_MESSAGES * 4;
+const MOMENTUM_MS = 3000;
 
-/** A running thread opens unrestricted: widening and streaming write the same scroll position. */
-export function initialWindow(
-  count: number,
-  isRunning: boolean,
-  isRenderable?: (index: number) => boolean,
-): MountWindow {
-  if (isRunning || count < MIN_PROGRESSIVE_MESSAGES) return null;
-  // Sized on rows that render (system messages paint nothing); without isRenderable, count-based.
-  if (!isRenderable) return { start: Math.max(0, count - INITIAL_MESSAGES) };
-  // Never walk past MAX_INITIAL_SPAN, or a tail dense with non-rendering rows mounts everything.
-  const floor = Math.max(0, count - MAX_INITIAL_SPAN);
-  let renderable = 0;
-  for (let index = count - 1; index >= floor; index -= 1) {
-    if (!isRenderable(index)) continue;
-    renderable += 1;
-    if (renderable >= INITIAL_MESSAGES) return { start: index };
+export function watchProgressiveScroll(
+  viewport: EventTarget,
+  now: () => number = () => performance.now(),
+) {
+  let resumeAt = now() + 300;
+  let inputAt = Number.NEGATIVE_INFINITY;
+  const pause = () => { resumeAt = now() + 300; };
+  const onInput = () => { inputAt = now(); pause(); };
+  // Stream autoscroll alone must not block mounting.
+  const onScroll = () => { if (now() < resumeAt && now() - inputAt < MOMENTUM_MS) pause(); };
+  const onKey = (event: Event) => {
+    const key = event as KeyboardEvent;
+    if (key.defaultPrevented || !["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End", " "].includes(key.key)) return;
+    const target = key.target as HTMLElement | null;
+    if (target?.isContentEditable || target?.closest?.("input, textarea, select")) return;
+    onInput();
+  };
+  const listeners = { wheel: onInput, touchmove: onInput, keydown: onKey, scroll: onScroll };
+  const inputTarget = (viewport as HTMLElement).ownerDocument ?? viewport;
+  inputTarget.addEventListener("pointerdown", onInput, { capture: true, passive: true });
+  inputTarget.addEventListener("beforeinput", pause, { capture: true, passive: true });
+  inputTarget.addEventListener("compositionupdate", pause, { capture: true, passive: true });
+  for (const [type, listener] of Object.entries(listeners)) {
+    viewport.addEventListener(type, listener, { capture: true, passive: true });
   }
-  if (floor > 0) return { start: floor };
-  return null;
+  return {
+    blocked(pointerHeld: boolean): boolean {
+      if (pointerHeld) pause();
+      return now() < resumeAt;
+    },
+    dispose() {
+      inputTarget.removeEventListener("pointerdown", onInput, { capture: true });
+      inputTarget.removeEventListener("beforeinput", pause, { capture: true });
+      inputTarget.removeEventListener("compositionupdate", pause, { capture: true });
+      for (const [type, listener] of Object.entries(listeners)) {
+        viewport.removeEventListener(type, listener, { capture: true });
+      }
+    },
+  };
 }
 
-export function isCovered(current: MountWindow): boolean {
-  return current == null || current.start <= 0;
-}
+export const FAR_MOUNT_CHUNK = 16;
 
-/** Returns null once it would cover the thread, so the restriction drops in the same commit. */
-export function widen(current: MountWindow, count: number): MountWindow {
-  if (current == null) return null;
-  // A start past the end withholds nothing; clamping then subtracting would unmount rows.
-  if (current.start >= count) return null;
-  const start = Math.max(0, current.start - CHUNK_MESSAGES);
-  if (start <= 0) return null;
-  return { start };
-}
-
-/** Out-of-window indices are not rendered at all: hiding would not avoid the mount cost. */
-export function admits(current: MountWindow, index: number): boolean {
-  return current == null || index >= current.start;
+export function nextMountChunk(
+  previous: number,
+  frontierAbovePx: number | null,
+  near: number,
+  reach: number,
+  max = FAR_MOUNT_CHUNK,
+): number {
+  if (frontierAbovePx == null || !(frontierAbovePx > reach)) return near;
+  return Math.max(near, Math.min(max, previous * 4));
 }
 
 export type AnchorSample = {
-  /** Offset from the scroll container top, not the window, so container moves are not corrected. */
   viewportOffset: number;
   scrollTop: number;
-  /** For the clamp when content above a reader near the bottom shrinks; see anchorCorrection. */
   maxScrollTop: number;
 };
 
-/**
- * scrollTop delta keeping the reader on the same content, or null. Document space: correct only
- * because native scroll anchoring is off while the window is open (absent or per-frame
- * suppressed on some engines, so it cannot be trusted).
- */
+/** Native scroll anchoring must be off. */
 export function anchorCorrection(
   captured: AnchorSample,
   now: AnchorSample,
+  minShift = 1,
 ): number | null {
-  // Subtract what the browser already absorbed via the clamp when content above shrank. Exact only
-  // for a reader who did not scroll this frame.
+  // Exact only if the reader did not scroll this frame.
   const clamped = Math.max(0, captured.scrollTop - now.maxScrollTop);
   const shift =
     now.viewportOffset +
     now.scrollTop -
     (captured.viewportOffset + captured.scrollTop) +
     clamped;
-  // Whole pixels only, so a subpixel reflow does not issue a scroll write every frame.
-  return Math.abs(shift) >= 1 ? shift : null;
-}
-
-/** Tests assert on this so the constants cannot drift into a thread that never converges. */
-export function stepsToCover(count: number): number {
-  let steps = 0;
-  let current = initialWindow(count, false);
-  while (current != null) {
-    current = widen(current, count);
-    steps += 1;
-    // Bounded by construction; fails a test rather than hanging the browser if that ever changes.
-    if (steps > count + 2) throw new Error("widen made no progress");
-  }
-  return steps;
+  return Math.abs(shift) >= minShift ? shift : null;
 }

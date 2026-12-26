@@ -1,12 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""One gloo rank for test_plain_trainer_ddp_gc.py. No unsloth import at module level: a spawned rank must set up the GPU-free harness first."""
+"""No module-level unsloth import: set up the GPU-free harness first."""
 
 from __future__ import annotations
 
 import os
 import runpy
 import tempfile
+
+
+def _report(queue, item):
+    """Flush before teardown, which can block holding the GIL and leave results unsent."""
+    queue.put(item)
+    queue.close()
+    queue.join_thread()
 
 
 def run_rank(rank, port, cases, queue):
@@ -30,7 +37,6 @@ def run_rank(rank, port, cases, queue):
     import transformers
     from unsloth.models._utils import patch_gradient_accumulation_fix
 
-    # What FastLanguageModel / FastModel.from_pretrained installs on transformers.Trainer.
     patch_gradient_accumulation_fix(transformers.Trainer)
 
     out = {}
@@ -46,7 +52,6 @@ def run_rank(rank, port, cases, queue):
                 num_key_value_heads = 1,
             )
             model = transformers.LlamaForCausalLM(config)
-            # Reentrant checkpointing armed on the model (Unsloth's get_peft_model does this), not in the args.
             model.gradient_checkpointing_enable(
                 gradient_checkpointing_kwargs = {"use_reentrant": True}
             )
@@ -99,12 +104,11 @@ def run_rank(rank, port, cases, queue):
                 losses = [h["loss"] for h in trainer.state.log_history if "loss" in h],
             )
             if error is not None:
-                # A rank that raised leaves the group unusable for the next case.
                 break
-        queue.put((rank, out))
+        _report(queue, (rank, out))
     except BaseException:
         import traceback
-        queue.put((rank, {"error": traceback.format_exc()}))
+        _report(queue, (rank, {"error": traceback.format_exc()}))
         raise
     if not any(case.get("error") for case in out.values()):
         import torch.distributed as dist

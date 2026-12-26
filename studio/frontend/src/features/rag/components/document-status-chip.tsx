@@ -4,10 +4,12 @@
 import { Badge } from "@/components/assistant-ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { FileEmpty02Icon, Folder02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { FileEmpty02Icon, Cancel01Icon } from "@hugeicons/core-free-icons";
+import { Folder02Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactElement, ReactNode } from "react";
 import type { DocumentStatus } from "../types/rag";
+import { runningPercent } from "./source-folder-copy";
 
 export const STAGE_LABELS: Record<string, string> = {
   parsing: "Reading document",
@@ -28,6 +30,7 @@ export function DocumentStatusChip({
   onOpen,
   openTrigger,
   onRetry,
+  title,
   shared = false,
 }: {
   filename: string;
@@ -36,13 +39,13 @@ export function DocumentStatusChip({
   stage?: string | null;
   error?: string | null;
   onRemove?: () => void;
-  /** Makes the name a button that opens the source. */
   onOpen?: () => void;
-  /** Hands that button to a viewer that owns its own open state (e.g. a dialog trigger). */
+  /** For a viewer that owns its open state, e.g. a dialog trigger. */
   openTrigger?: (trigger: ReactElement) => ReactNode;
   onRetry?: () => void;
-  /** Indexed for the whole project rather than this one chat: swap the file
-   * glyph for a folder so the two scopes are told apart at a glance. */
+  /** Hover text; an error still wins. */
+  title?: string;
+  /** Indexed for the whole project, not just this chat. */
   shared?: boolean;
 }) {
   const processing = status === "pending" || status === "running";
@@ -63,6 +66,7 @@ export function DocumentStatusChip({
       size="sm"
       title={
         error ??
+        title ??
         (processing && stage && STAGE_LABELS[stage]
           ? `${filename} — ${STAGE_LABELS[stage]}`
           : shared
@@ -98,11 +102,10 @@ export function DocumentStatusChip({
           Retry
         </button>
       ) : null}
-      {/* spinner while indexing, else close button */}
       {processing ? (
         <span className="flex shrink-0 items-center gap-1 text-ui-10 text-muted-foreground">
           {progress != null
-            ? `${Math.round(progress <= 1 ? progress * 100 : progress)}%`
+            ? `${runningPercent(progress)}%`
             : null}
           <Spinner className="size-3.5" />
         </span>

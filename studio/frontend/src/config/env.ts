@@ -2,15 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
-import { setHfEndpoints } from "@/lib/hf-endpoint";
+import { DEFAULT_HF_ENDPOINT, setHfEndpoints, setHubPageLinks } from "@/lib/hf-endpoint";
 import {
   isDetectionDeferred,
   isProvisionalVerdict,
   resolveVerdict,
+  trainsOnCpu,
 } from "@/config/hardware-verdict";
 import { create } from "zustand";
 
-// Backend routes, so same origin: the page CSP already allows them whatever endpoint is saved later.
 const MODELSCOPE_HUB_PATH = "/api/hub/modelscope";
 
 function backendUrl(path: string): string {
@@ -30,30 +30,28 @@ export type FileManager = "finder" | "explorer" | "files" | null;
 
 interface PlatformState {
   deviceType: DeviceType;
-  // Unified memory: an over-committed load takes the machine down. Narrower than deviceType
-  // "mac" (Intel Macs spill to RAM). Mirrors the backend's is_apple_silicon gate.
+  // Unified memory: over-committing crashes; false on Intel Macs.
   appleSilicon: boolean;
   fileManager: FileManager | undefined;
   chatOnly: boolean;
-  // /api/health reason for chatOnly; null while training is enabled.
   chatOnlyReason: string | null;
-  // MLX gate covers mlx, mlx-lm, and mlx-vlm together; record the blocker when known.
   chatOnlyDetail: string | null;
   chatOnlyHint: string | null;
-  // Developer mode's CPU video opt-in, from authed /api/health; keeps the Video row navigable
-  // on a no-GPU host that opted in.
   videoCpuOptIn: boolean;
-  // authenticated /api/health values for cloudflareUrl, serverUrl, and secure.
+  cpuTraining: boolean;
+  mlxInference: boolean | null;
   cloudflareUrl: string | null;
   serverUrl: string | null;
   secure: boolean;
+  toolCallsPaused: boolean;
   lanUrls: string[];
   fetched: boolean;
   verdictStale: boolean;
-  // torch-warm kill switch defers detection to first use; the sidebar polls.
   detectionDeferred: boolean;
+  deviceTypeReported: boolean;
   isChatOnly: () => boolean;
-  // true until /api/health returns a verdict; guesses cannot gate features.
+  isTrainUnavailable: () => boolean;
+  isCpuTrainingHost: () => boolean;
   capabilitiesUnknown: () => boolean;
 }
 
@@ -72,63 +70,80 @@ export const usePlatformStore = create<PlatformState>()((_, get) => ({
   deviceType: localDeviceType,
   appleSilicon: false,
   fileManager: undefined,
-  // user-agent guess for redirects; capability gates await the server.
   chatOnly: localDeviceType === "mac",
   chatOnlyReason: null,
   chatOnlyDetail: null,
   chatOnlyHint: null,
   videoCpuOptIn: false,
+  cpuTraining: false,
+  mlxInference: null,
   cloudflareUrl: null,
   serverUrl: null,
   secure: false,
+  toolCallsPaused: false,
   lanUrls: [],
   fetched: false,
   verdictStale: false,
   detectionDeferred: false,
+  deviceTypeReported: false,
   isChatOnly: () => get().chatOnly,
-  // deferred detection is settled because no verdict will arrive this session.
+  isTrainUnavailable: () => get().chatOnly && !get().isCpuTrainingHost(),
+  isCpuTrainingHost: () => {
+    const state = get();
+    return state.chatOnly && trainsOnCpu(state.chatOnlyReason, state.cpuTraining);
+  },
   capabilitiesUnknown: () => {
     const state = get();
-    return (!state.fetched || state.verdictStale) && !state.detectionDeferred;
+    return !state.fetched || state.verdictStale || state.detectionDeferred;
   },
 }));
 
-// Never let a non-forced response overwrite an authoritative platform: the early unauthed fetch
-// in main.tsx can resolve late. Forced refreshes still write.
+// A late unauthed reply must not replace an authoritative platform.
 function shouldKeepAuthoritativePlatform(force?: boolean): boolean {
   return !force && usePlatformStore.getState().fetched;
 }
 
-// Wait for a still-detecting backend, sized from the warm torch import (~1-2s) plus headroom.
 const HARDWARE_DETECT_WAIT_MS = 5000;
 const HARDWARE_DETECT_POLL_MS = 200;
-// The bounded wait above is spent at most once per page load: see fetchDeviceType.
 let hardwareWaitSpent = false;
 
-/** A repair or restart replaced the backend: its predecessor's verdict is no longer measured. Platform fields stay. */
 export function forgetMeasuredVerdict(): void {
   hardwareWaitSpent = false;
   backendGeneration += 1;
-  // The old deferred flag would mask staleness, so a failed first read would look settled.
+  // A stale deferred flag would mask a failed read's staleness.
   usePlatformStore.setState({ verdictStale: true, detectionDeferred: false });
 }
 
-// Backend not ready: use client detection, keep fetched=false, but never wipe an authoritative one.
 function localPlatformFallback(force?: boolean): DeviceType {
   if (shouldKeepAuthoritativePlatform(force)) {
     return usePlatformStore.getState().deviceType;
   }
   const deviceType = detectLocalPlatform();
   const chatOnly = deviceType === "mac";
-  usePlatformStore.setState({ deviceType, chatOnly, fetched: false });
+  usePlatformStore.setState({ deviceType, chatOnly, fetched: false, deviceTypeReported: false });
   return deviceType;
 }
 
-// Bumped on a backend replacement so a read sent to the old backend is never joined.
 let backendGeneration = 0;
+let requestedHardwareGeneration: number | null = null;
+let systemVerdictRead: { generation: number; promise: Promise<DeviceType> } | null = null;
 
-// main.tsx and __root.tsx's beforeLoad both read at startup: an unforced call joins an unforced
-// read in flight for the same token, URL and backend generation. Forced refreshes never share.
+export function refreshDeviceTypeAfterSystemInfo(
+  { detectHardware = false }: { detectHardware?: boolean } = {},
+): void {
+  if (!usePlatformStore.getState().capabilitiesUnknown()) return;
+  if (systemVerdictRead?.generation === backendGeneration) return;
+  const entry = {
+    generation: backendGeneration,
+    promise: fetchDeviceType({ force: true, detectHardware }),
+  };
+  systemVerdictRead = entry;
+  const release = () => {
+    if (systemVerdictRead === entry) systemVerdictRead = null;
+  };
+  void entry.promise.then(release, release);
+}
+
 let sharedHealthRead: {
   token: string | null;
   url: string;
@@ -137,30 +152,29 @@ let sharedHealthRead: {
 } | null = null;
 
 function readAuthToken(): string | null {
-  // device_type is only reported to authed callers. Read the token directly: importing
-  // features/auth would cycle.
+  // device_type is authed-only; importing features/auth would cycle.
   return typeof window === "undefined"
     ? null
     : localStorage.getItem("unsloth_auth_token");
 }
 
-// `force` re-reads /api/health even if cached, to pick up a late-arriving tunnel URL.
 export async function fetchDeviceType(options?: {
   force?: boolean;
+  detectHardware?: boolean;
 }): Promise<DeviceType> {
   const { fetched } = usePlatformStore.getState();
-  if (fetched && !options?.force) return usePlatformStore.getState().deviceType;
-  // Desktop before server-port: port 0 never connects, so take the refused-fetch fallback.
+  if (fetched && !options?.force && !options?.detectHardware)
+    return usePlatformStore.getState().deviceType;
   if (isTauri && getApiPort() === null) {
     return localPlatformFallback(options?.force);
   }
+  if (options?.detectHardware) return readHealth({ ...options, force: true });
   if (options?.force) return readHealth(options);
 
   let token: string | null;
   try {
     token = readAuthToken();
   } catch {
-    // Same fallback as a failed read; readHealth records it.
     return readHealth(options);
   }
   const url = apiUrl("/api/health");
@@ -187,58 +201,98 @@ export async function fetchDeviceType(options?: {
   return entry.promise;
 }
 
+export async function refreshToolCallsPaused(): Promise<void> {
+  if (isTauri && getApiPort() === null) return;
+  try {
+    const token = readAuthToken();
+    if (!token) return;
+    const res = await fetch(apiUrl("/api/health"), {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as { version?: string; tool_calls_paused?: boolean };
+    if (data.version === undefined) return;
+    usePlatformStore.setState({ toolCallsPaused: data.tool_calls_paused === true });
+  } catch {
+    return;
+  }
+}
+
 async function readHealth(
-  options: { force?: boolean } | undefined,
+  options: { force?: boolean; detectHardware?: boolean } | undefined,
   knownToken?: string | null,
 ): Promise<DeviceType> {
+  const generation = backendGeneration;
   try {
     const token = knownToken === undefined ? readAuthToken() : knownToken;
-    // Re-read while the backend is still detecting: chat_only is its pre-detection default and
-    // __root.tsx's beforeLoad acts on it.
     const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
-    // Wait only when authed (else beforeLoad stalls /login), and only once. Claim the latch after.
+    // Wait once, only when authed, else beforeLoad stalls /login.
     const spendWait = Boolean(token) && !hardwareWaitSpent;
     const deadline = spendWait ? Date.now() + HARDWARE_DETECT_WAIT_MS : 0;
     let tokenRejected = false;
-    let res = await fetch(apiUrl("/api/health"), { headers });
+    let detectionDeferred = false;
+    // Only an authed, explicit visit may probe cold hardware.
+    const healthUrl = apiUrl(
+      options?.detectHardware && token ? "/api/health?detect_hardware=true" : "/api/health",
+    );
+    let res = await fetch(healthUrl, { headers });
     while (res.ok && Date.now() < deadline) {
       const peek = (await res.clone().json()) as {
         hardware_detecting?: boolean;
         hardware_detection_deferred?: boolean;
         version?: string;
       };
-      // Deferred is not "in progress": nothing will settle, so do not wait.
-      if (!isProvisionalVerdict(peek) || isDetectionDeferred(peek)) break;
-      // A rejected token gets the unauthed body: no `version`, so the wait could only time out.
+      detectionDeferred = isDetectionDeferred(peek);
+      if (!isProvisionalVerdict(peek) || detectionDeferred) break;
+      // A rejected token gets no `version`, so stop waiting.
       if (peek.version === undefined) {
         tokenRejected = true;
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, HARDWARE_DETECT_POLL_MS));
-      res = await fetch(apiUrl("/api/health"), { headers });
+      res = await fetch(healthUrl, { headers });
     }
-    // Not spent on a rejected token, so a later sign-in in this page load still gets the wait.
-    if (spendWait && !tokenRejected) hardwareWaitSpent = true;
+    if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
+    if (spendWait && !tokenRejected && !detectionDeferred) hardwareWaitSpent = true;
     if (res.ok) {
       const data = (await res.json()) as {
         device_type?: string;
+        version?: string;
         apple_silicon?: boolean;
         file_manager?: FileManager;
         chat_only?: boolean;
         chat_only_reason?: string | null;
         video_cpu_opt_in?: boolean;
+        cpu_training?: boolean;
+        mlx_inference?: boolean;
         hardware_detecting?: boolean;
         cloudflare_url?: string | null;
         server_url?: string | null;
         secure?: boolean;
+        tool_calls_paused?: boolean;
         hf_endpoint?: string;
         hf_datasets_server?: string;
         hub_source?: string;
         hub_proxy?: string | null;
         datasets_server_proxy?: string | null;
+        modelscope_pages?: unknown;
       };
-      // Before the authoritative-platform guard: hub_proxy is unauthed and idempotent, and a mirror
-      // whose first authoritative reply already landed would otherwise never route Hub calls.
+      if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
+      if (
+        data.version !== undefined &&
+        !isDetectionDeferred(data) &&
+        (options?.detectHardware || !isProvisionalVerdict(data))
+      ) {
+        requestedHardwareGeneration = generation;
+      }
+      if (
+        !options?.detectHardware &&
+        isDetectionDeferred(data) &&
+        requestedHardwareGeneration === backendGeneration
+      ) {
+        return usePlatformStore.getState().deviceType;
+      }
+      // Precede the platform guard, or a mirror may never route Hub calls.
       const hubProxy = typeof data.hub_proxy === "string" ? data.hub_proxy : null;
       const datasetsProxy =
         typeof data.datasets_server_proxy === "string" ? data.datasets_server_proxy : null;
@@ -252,15 +306,18 @@ async function readHealth(
         data.hub_source,
         { endpoint: hubProxy !== null, datasetsServer: datasetsProxy !== null },
       );
+      setHubPageLinks(
+        hubProxy && data.hf_endpoint !== DEFAULT_HF_ENDPOINT ? data.hf_endpoint : null,
+        data.modelscope_pages,
+      );
       if (shouldKeepAuthoritativePlatform(options?.force)) {
         return usePlatformStore.getState().deviceType;
       }
       const previous = usePlatformStore.getState();
-      // A provisional reply omits device_type; keep the server's answer rather than relabel a remote host.
+      // A provisional reply omits device_type; don't relabel a remote host.
       const keepPlatform = data.device_type === undefined && previous.fetched;
       const deviceType =
         data.device_type ?? (keepPlatform ? previous.deviceType : detectLocalPlatform());
-      // Kept on the same terms as device_type; absent means false (correct on Intel Macs).
       const appleSilicon =
         data.apple_silicon ?? (keepPlatform ? previous.appleSilicon : false);
       const fileManager =
@@ -269,16 +326,12 @@ async function readHealth(
           : keepPlatform
             ? previous.fileManager
             : undefined;
-      // Provisional keeps the stored verdict (resolveVerdict); deferred settles it without a replaced backend's reason.
       const { chatOnly, chatOnlyReason, chatOnlyDetail, chatOnlyHint } = resolveVerdict(
         data,
         previous.verdictStale && isDetectionDeferred(data)
           ? { chatOnly: previous.chatOnly, chatOnlyReason: null, chatOnlyDetail: null, chatOnlyHint: null }
           : previous,
       );
-      // Cache only a server-reported platform. Unauthenticated responses fall
-      // back to the browser platform, which can differ from the host (WSL,
-      // SSH); keeping fetched=false retries once a token exists.
       usePlatformStore.setState({
         deviceType,
         appleSilicon,
@@ -287,21 +340,32 @@ async function readHealth(
         chatOnlyReason,
         chatOnlyDetail,
         chatOnlyHint,
-        // Rides with the verdict: a provisional reply carries neither, so it keeps the stored one.
         videoCpuOptIn:
           data.video_cpu_opt_in === undefined
             ? previous.videoCpuOptIn
             : data.video_cpu_opt_in === true,
+        cpuTraining:
+          data.cpu_training === undefined ? previous.cpuTraining : data.cpu_training === true,
+        mlxInference:
+          isProvisionalVerdict(data) || isDetectionDeferred(data)
+            ? previous.mlxInference
+            : typeof data.mlx_inference === "boolean"
+              ? data.mlx_inference
+              : null,
         cloudflareUrl: data.cloudflare_url ?? null,
         serverUrl: data.server_url ?? null,
         secure: data.secure ?? false,
-        fetched: data.device_type !== undefined || keepPlatform,
+        toolCallsPaused: data.tool_calls_paused === true,
+        // A deferred reply stays unfetched so later reads can settle it.
+        fetched: (data.device_type !== undefined && !isDetectionDeferred(data)) || keepPlatform,
         verdictStale: previous.verdictStale && isProvisionalVerdict(data) && !isDetectionDeferred(data),
         detectionDeferred: isDetectionDeferred(data),
+        deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
       return deviceType;
     }
   } catch {
+    if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
     return localPlatformFallback(options?.force);
   }
 

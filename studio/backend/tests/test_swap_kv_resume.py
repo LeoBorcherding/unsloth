@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The chat KV kept across a media swap: saved before the acquire, promoted to the reload stash
-only when _evict_chat unloads that model, and bounded so a slow save never stalls the load POST.
-
-The llama backend, the evictors and the settings are fakes: no llama-server, no GPU."""
-
 from __future__ import annotations
 
 import asyncio
@@ -14,6 +9,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -21,6 +17,7 @@ import core.inference.chat_swap_kv as cs
 import core.inference.gpu_arbiter as arb
 import routes.inference as inference_routes
 from core.inference import llama_keepwarm as kw
+from models.inference import UnloadRequest
 from utils import openai_auto_switch_settings as settings
 from utils.account_context import current_account_id
 
@@ -28,6 +25,7 @@ _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
     sys.path.insert(0, _TESTS_DIR)
 
+from test_active_generations import _route_gate, _stub_unload_backends  # noqa: E402
 from test_diffusion_routes import client  # noqa: E402,F401
 
 
@@ -103,6 +101,7 @@ def env(monkeypatch, tmp_path):
         monkeypatch.setitem(arb._EVICTORS, owner, lambda: None)
     monkeypatch.setitem(arb._EVICTORS, arb.CHAT, _evict_chat)
     monkeypatch.setattr(kw, "_kv_resume", None)
+    monkeypatch.setattr(kw, "_loaded_by", None, raising = False)
     monkeypatch.setattr(cs, "_pending", None)
     monkeypatch.setattr(cs, "_committed", None)
     monkeypatch.setattr(cs, "_saving", {})
@@ -889,8 +888,7 @@ def test_a_cancelled_video_preflight_never_unloads_the_image_model():
 
 
 def test_a_token_unload_names_the_engine_the_preflight_settled_on(client, env, monkeypatch):
-    # The named POST finishes switching engines while its preflight is being cancelled: the unload
-    # must check the load on the engine it registered on, not the one active before the cancel.
+    # The POST switches engines mid-cancel; unload must check the engine the load registered on.
     import types
 
     import core.inference.diffusion_engine_router as router
@@ -916,3 +914,348 @@ def test_a_token_unload_names_the_engine_the_preflight_settled_on(client, env, m
     resp = client.post(f"{_LOADS['image'][0]}/unload", json = {"expected_load_id": "t1"})
     assert resp.status_code == 200, resp.text
     assert seen == ["new"]
+
+
+def _unload(monkeypatch, llama):
+    _route_gate()
+    _stub_unload_backends(
+        monkeypatch,
+        llama = llama,
+        backend = SimpleNamespace(
+            get_loading_model = lambda: None,
+            active_model_name = None,
+            models = {},
+            unload_model = lambda path: None,
+        ),
+    )
+    request = UnloadRequest(model_path = llama.model_identifier)
+    asyncio.run(inference_routes.unload_model(request, "tester"))
+    assert not llama.is_loaded
+
+
+def test_switching_away_and_back_restores_the_first_models_slots(env, monkeypatch, tmp_path):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    a_gguf = env._gguf_path
+    b_gguf = tmp_path / "other.gguf"
+    b_gguf.write_bytes(b"gguf")
+
+    _unload(monkeypatch, env)
+    env.reload(b_gguf)
+    kw.note_model_loaded(env)
+    assert env.restores == []
+
+    _unload(monkeypatch, env)
+    env.reload(a_gguf)
+    kw.note_model_loaded(env)
+
+    assert [restored["gguf"] for restored in env.restores] == [a_gguf]
+
+
+def test_an_idle_save_of_another_model_does_not_cost_the_loading_models_slots(
+    env, monkeypatch, tmp_path
+):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    a_gguf = env._gguf_path
+    b_gguf = tmp_path / "other.gguf"
+    b_gguf.write_bytes(b"gguf")
+
+    _unload(monkeypatch, env)
+    env.reload(b_gguf)
+    kw.note_model_loaded(env)
+    other = dict(env.save_slots_for_resume(lambda: False), gguf = b_gguf)
+    kw._kv_resume = other
+    env.reload(a_gguf)
+    kw.note_model_loaded(env)
+
+    assert [restored["gguf"] for restored in env.restores] == [a_gguf]
+
+
+@pytest.mark.parametrize(
+    "guard, value",
+    [("_switch_busy", lambda counted: True), ("_chat_account", lambda: "someone-else")],
+)
+def test_a_manual_unload_leaves_a_busy_or_foreign_chat_unsaved(env, monkeypatch, guard, value):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(cs, guard, value)
+
+    _unload(monkeypatch, env)
+
+    assert env.saves == []
+
+
+def test_a_load_saves_nothing_of_another_accounts_model(env):
+    asyncio.run(cs.save_chat_kv_before_unload(owner = lambda: "someone-else"))
+    assert env.saves == []
+
+
+@pytest.mark.parametrize(
+    "counted, inflight, pending, unwaited, saved",
+    [
+        (True, 1, 0, 0, 1),
+        (True, 1, 1, 0, 1),
+        (False, 0, 0, 1, 1),
+        (True, 2, 0, 1, 1),
+        (True, 2, 0, 0, 0),
+        (False, 1, 0, 0, 0),
+    ],
+)
+def test_a_switch_saves_unless_another_request_still_uses_the_model(
+    env, monkeypatch, counted, inflight, pending, unwaited, saved
+):
+    import core.inference.model_slots as model_slots
+    from state import active_generations
+
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(kw, "_inflight", inflight)
+    monkeypatch.setattr(kw, "_pending", pending)
+    monkeypatch.setattr(active_generations, "count", lambda *a, **k: unwaited)
+    kept = [threading.Event()] if unwaited and inflight > 1 else []
+    monkeypatch.setattr(model_slots, "all_generations", lambda: kept)
+    aborted = []
+    save = env.save_slots_for_resume
+
+    def _save(should_abort):
+        aborted.append(should_abort())
+        return save(should_abort)
+
+    monkeypatch.setattr(env, "save_slots_for_resume", _save)
+
+    asyncio.run(cs.save_chat_kv_before_unload(counted = counted))
+
+    assert len(env.saves) == saved and len(kw._unload_kv) == saved
+    assert aborted == [False] * saved
+
+
+def test_a_manual_unload_saves_nothing_with_keep_context_off(env, monkeypatch):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: False)
+
+    _unload(monkeypatch, env)
+
+    assert env.saves == []
+
+
+def test_turning_keep_context_off_deletes_saved_unloads(env, monkeypatch):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+
+    _unload(monkeypatch, env)
+    assert env.files and not _no_files(env)
+
+    kw.purge_kv_resume()
+
+    assert _no_files(env)
+
+
+def test_a_save_that_lands_as_the_unload_times_out_is_deleted(env, monkeypatch):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    real_wait_for = asyncio.wait_for
+
+    async def _times_out_after_delivery(aw, timeout):
+        if timeout != cs.SWAP_KV_SAVE_BUDGET_S:
+            return await real_wait_for(aw, timeout)
+        await aw
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(asyncio, "wait_for", _times_out_after_delivery)
+
+    _unload(monkeypatch, env)
+
+    assert len(env.saves) == 1
+    assert kw._unload_kv == []
+    assert _no_files(env)
+
+
+@pytest.fixture
+def three_byte_cap(monkeypatch):
+    import core.inference.llama_cpp as llama_cpp
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 3)
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+
+
+def test_an_idle_or_swap_save_evicts_older_unload_saves_past_the_cap(env, three_byte_cap):
+    first = env.save_slots_for_resume(lambda: False)
+    kw.stash_unload_kv(first)
+    second = env.save_slots_for_resume(lambda: False)
+
+    kw._set_kv_resume({"origin": "idle", **second})
+
+    assert kw._unload_kv == []
+    assert not env.files[0].exists()
+    assert env.files[1].exists()
+
+
+def test_an_unload_save_replaces_an_idle_save_past_the_cap(env, three_byte_cap):
+    idle = env.save_slots_for_resume(lambda: False)
+    kw._set_kv_resume({"origin": "idle", **idle})
+    unloaded = env.save_slots_for_resume(lambda: False)
+
+    kw.stash_unload_kv(unloaded)
+
+    assert kw._kv_resume is None
+    assert kw._unload_kv == [unloaded]
+    assert not env.files[0].exists()
+    assert env.files[1].exists()
+
+
+@pytest.mark.parametrize("loader, claim, saved", [(None, None, 1), ("x", None, 0), (None, "x", 1)])
+def test_a_cpu_only_primary_is_saved_for_the_account_that_loaded_it(
+    env, monkeypatch, loader, claim, saved
+):
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(cs, "_chat_account", lambda: claim)
+    env.holds_no_vram = True
+    kw.note_model_loaded(env)
+    if loader is not None:
+        monkeypatch.setattr(kw, "_loaded_by", (env._gguf_path, loader))
+
+    _unload(monkeypatch, env)
+
+    assert len(env.saves) == saved
+
+
+class _SwitchingMlx(_FakeMlxOrchestrator):
+    def __init__(self, tmp_path):
+        super().__init__(tmp_path)
+        self.saves = 0
+
+    @property
+    def models(self):
+        return {self.active_model_name: {"is_mlx": True}} if self.active_model_name else {}
+
+    def save_prompt_cache_for_resume(self, should_abort):
+        self.saves += 1
+        directory = self.root / f"resume-mlx-{self.saves}"
+        directory.mkdir()
+        (directory / "text-0.safetensors").write_bytes(b"kv")
+        slot = {"filename": "text-0.safetensors", "store": "text"}
+        return {"engine": "mlx", "dir": str(directory), "fingerprint": (), "slots": [slot]}
+
+
+@pytest.fixture
+def mlx(env, monkeypatch, tmp_path):
+    import core.inference.orchestrator as orchestrator_mod
+    from hub.services.models import account_access
+
+    orch = _SwitchingMlx(tmp_path)
+    env.unload_model()
+    monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
+    monkeypatch.setattr(orchestrator_mod, "peek_inference_backend", lambda: orch)
+    monkeypatch.setattr(account_access, "clear_resident", lambda owner: None)
+    monkeypatch.setattr(inference_routes, "release_chat_gpu_claim", lambda: True)
+    return orch
+
+
+def _unload_mlx(monkeypatch, env, orch):
+    _route_gate()
+    _stub_unload_backends(monkeypatch, llama = env, backend = orch)
+    request = UnloadRequest(model_path = orch.active_model_name)
+    asyncio.run(inference_routes.unload_model(request, "tester"))
+    assert orch.active_model_name is None
+
+
+def _load_mlx(orch, name):
+    orch.active_model_name = name
+    kw.note_model_loaded(orch)
+
+
+@pytest.mark.parametrize("keep_kv", [True, False])
+def test_switching_between_mlx_models_restores_each_ones_prompt_cache(
+    env, mlx, monkeypatch, keep_kv
+):
+    monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: keep_kv)
+
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/B-MLX")
+    assert mlx.restores == []
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/A-MLX")
+
+    if not keep_kv:
+        assert mlx.saves == 0 and mlx.restores == [] and kw._unload_kv == []
+        return
+    assert [m["identity"][0] for m in mlx.restores] == ["unsloth/A-MLX"]
+    assert not Path(mlx.restores[0]["dir"]).exists()
+    assert [m["identity"][0] for m in kw._unload_kv] == ["unsloth/B-MLX"]
+    _unload_mlx(monkeypatch, env, mlx)
+    _load_mlx(mlx, "unsloth/B-MLX")
+    assert [m["identity"][0] for m in mlx.restores] == ["unsloth/A-MLX", "unsloth/B-MLX"]
+
+
+def test_an_mlx_speech_model_is_not_saved_when_switched_away(env, mlx, monkeypatch):
+    speech = property(lambda self: {self.active_model_name: {"is_mlx": True, "is_audio": True}})
+    monkeypatch.setattr(_SwitchingMlx, "models", speech)
+    _unload_mlx(monkeypatch, env, mlx)
+    assert mlx.saves == 0 and kw._unload_kv == []
+
+
+def test_gguf_and_mlx_saves_are_restored_only_onto_their_own_model(env, mlx, monkeypatch):
+    _unload_mlx(monkeypatch, env, mlx)
+    env.reload()
+    kw.note_model_loaded(env)
+    assert env.restores == [] and mlx.restores == []
+    _unload(monkeypatch, env)
+    assert len(kw._unload_kv) == 2
+
+    _load_mlx(mlx, "/hub/models--unsloth--A-MLX/snapshots/1")
+    assert len(mlx.restores) == 1 and env.restores == []
+    mlx.active_model_name = None
+    env.reload()
+    kw.note_model_loaded(env)
+    assert [m["gguf"] for m in env.restores] == [env._gguf_path]
+    assert len(mlx.restores) == 1 and kw._unload_kv == []
+
+
+@pytest.mark.parametrize("kept", [None, "owner"])
+@pytest.mark.parametrize("swapped", ["unsloth/B-MLX", "unsloth/A-MLX"])
+def test_an_mlx_load_restores_the_newest_save_of_its_own_model(
+    env, mlx, monkeypatch, swapped, kept
+):
+    _unload_mlx(monkeypatch, env, mlx)
+    unloaded = kw._unload_kv[0]
+    unloaded["kept"] = kept and cs._account_id()
+    swap = mlx.save_prompt_cache_for_resume(lambda: False)
+    kw._set_kv_resume({"identity": (swapped, None, swapped, "mlx"), "origin": "swap", **swap})
+
+    _load_mlx(mlx, "unsloth/A-MLX")
+
+    newest = swapped == "unsloth/A-MLX"
+    assert [m["dir"] for m in mlx.restores] == [(swap if newest else unloaded)["dir"]]
+    assert not Path(swap["dir"]).exists() and not Path(unloaded["dir"]).exists()
+
+
+@pytest.mark.parametrize(
+    "account, busy, keep, saved",
+    [(None, 0, 1, 1), ("own", 0, 1, 1), ("x", 0, 1, 0), (None, 1, 1, 0), (None, 0, 0, 0)],
+)
+def test_a_kept_model_saves_its_chat_context_for_its_own_next_load(
+    env, monkeypatch, tmp_path, account, busy, keep, saved
+):
+    from core.inference import model_slots
+    from core.inference.orchestrator import routed_slot
+
+    (tmp_path / "kept").mkdir()
+    kept = model_slots.ExtraSlot(_FakeLlama(tmp_path / "kept"), SimpleNamespace(), cs._account_id())
+
+    def llama():
+        return (routed_slot.get() or SimpleNamespace(llama = env)).llama
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", llama)
+    monkeypatch.setattr(kw, "_unload_kv", [])
+    monkeypatch.setattr(settings, "get_auto_unload_keep_kv", lambda: bool(keep))
+    kept.generations.update({object()} if busy else ())
+    called_off = cs.load_cancelled.set(lambda: True)
+    cs.kept_kv_saver()(kept)
+    cs.load_cancelled.reset(called_off)
+    cs.kept_kv_saver(kept.account if account == "own" else account)(kept)
+    assert len(kept.llama.saves) == saved and env.saves == []
+
+    kept.llama.reload(kept.llama.gguf)
+    kw.restore_unload_kv(env, kept.account)
+    kw.restore_unload_kv(kept.llama, "other")
+    assert kept.llama.restores == []
+    kw.restore_unload_kv(kept.llama, kept.account)
+    assert len(kept.llama.restores) == saved and env.restores == []
+    on = iter([True, False])
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: next(on))
+    cs.kept_kv_saver(origin = "idle")(kept)
+    assert kw._unload_kv == []

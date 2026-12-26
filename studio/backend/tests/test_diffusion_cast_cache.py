@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Local float16 cast cache of fp32-shard components: candidates, bit-identical round trip, refusals, video wiring."""
-
 from __future__ import annotations
 
 import json
@@ -166,7 +164,7 @@ def test_skip_and_narrow_shards(pipe_dir):
 @pytest.mark.parametrize("component", ["transformer", "text_encoder"])
 def test_round_trip_is_bit_identical(pipe_dir, component):
     cand = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))[component]
-    assert CC.read(cand) is None  # cold: a miss
+    assert CC.read(cand) is None
     dense = _dense(cand)
     path = _save(cand, dense)
     assert path is not None and C.path_in_cache(path)
@@ -244,7 +242,6 @@ def test_video_reader_injects_hits_and_returns_misses(pipe_dir):
     assert [c.component for c in missed] == ["transformer"]
     assert isinstance(pipe_kwargs["text_encoder"], transformers.UMT5EncoderModel)
     assert "transformer" not in pipe_kwargs
-    # an injected component is never a candidate
     again = V._read_cast_cache(dict(pipe_kwargs), source = str(pipe_dir), revision = None, base = None)
     assert [c.component for c in again] == ["transformer"]
 
@@ -291,3 +288,66 @@ def test_resident_device_module_is_read_back_bit_identical(pipe_dir):
     hit = CC.read(cand)
     for k, v in hit.state_dict().items():
         assert v.dtype == reference[k].dtype and torch.equal(_bits(v), _bits(reference[k])), k
+
+
+def test_source_cast_matches_the_live_module_cast_bit_for_bit(pipe_dir, tmp_path, monkeypatch):
+    cand = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"]
+    path = CC.save_from_source(cand)
+    assert path is not None and C.path_in_cache(path)
+    from_source = Path(path).read_bytes()
+    hit = CC.read(_by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"])
+    assert hit is not None
+    dense = _dense(cand)
+    _identical(dense, hit)
+    monkeypatch.setenv(C.ENV_DIR, str(tmp_path / "cache_live"))
+    live = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"]
+    live_path = _save(live, dense)
+    assert live_path is not None
+    assert Path(live_path).read_bytes() == from_source
+
+
+def test_source_cast_refuses_a_class_its_shards_do_not_match(pipe_dir):
+    cand = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["transformer"]
+    cand.cls = (
+        diffusers.UNet2DModel
+    )  # a different architecture: names / shapes disagree with the shards
+    cand.config_path = str(pipe_dir / "transformer" / "config.json")
+    assert CC.save_from_source(cand) is None
+    # transformers components are not cast from source (their dense load is the small one)
+    te = _by_name(CC.candidates(pipe_dir, torch_dtype = FP16_DEFAULT))["text_encoder"]
+    assert CC.save_from_source(te) is None
+
+
+def test_source_cast_of_a_hunyuanvideo15_denoiser_reads_back_as_the_dense_load(tmp_path):
+    """HunyuanVideo-1.5's fp32 DiT is too large for host RAM beside the converted encoder."""
+    torch.manual_seed(0)
+    model = diffusers.HunyuanVideo15Transformer3DModel(
+        in_channels = 9,
+        out_channels = 4,
+        num_attention_heads = 2,
+        attention_head_dim = 32,
+        num_layers = 1,
+        num_refiner_layers = 1,
+        mlp_ratio = 2.0,
+        text_embed_dim = 64,
+        text_embed_2_dim = 32,
+        image_embed_dim = 32,
+        rope_axes_dim = (8, 12, 12),
+        target_size = 64,
+    ).to(torch.float32)
+    root = tmp_path / "HunyuanVideo-1.5-tiny"
+    model.save_pretrained(root / "transformer", max_shard_size = "200KB")
+    (root / "model_index.json").write_text(
+        json.dumps(
+            {
+                "_class_name": "HunyuanVideo15Pipeline",
+                "transformer": ["diffusers", "HunyuanVideo15Transformer3DModel"],
+            }
+        )
+    )
+    cand = _by_name(CC.candidates(root, torch_dtype = FP16_DEFAULT))["transformer"]
+    assert len(cand.shards) > 1
+    assert CC.save_from_source(cand) is not None
+    hit = CC.read(_by_name(CC.candidates(root, torch_dtype = FP16_DEFAULT))["transformer"])
+    assert hit is not None
+    _identical(_dense(cand), hit)

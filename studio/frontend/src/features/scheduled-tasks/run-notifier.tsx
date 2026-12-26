@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LazyImportBoundary } from "@/components/lazy-import-boundary";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { AUTH_SESSION_STORED_EVENT, getAuthSessionEpoch, hasSettledAuthSession } from "@/features/auth";
-import { notifyChatHistoryUpdated, useChatNavigationStore } from "@/features/chat";
+import { notifyChatHistoryUpdated } from "@/features/chat/api/chat-api";
+import { useChatNavigationStore } from "@/features/chat/stores/chat-navigation-store";
+import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { translate } from "@/i18n";
 import { browserAccountKey } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
@@ -34,14 +37,12 @@ import {
 } from "./results";
 import { useUnseenScheduledRuns } from "./unseen";
 
-// More than this at once, e.g. on reopening Studio, and one toast speaks for them all.
 const INDIVIDUAL_TOASTS = 2;
 const ModelLoadPrompt = lazy(() => import("./model-load-prompt"));
 const RECHECK_MS = 500;
 // Lock one tab holds while claiming what to announce (account name appended).
 const ANNOUNCE_LOCK_PREFIX = "unsloth-scheduled-task-results:";
 
-/** The signed-in account the record belongs to, by id so a recreated name starts afresh. */
 function currentAccount(): string {
   return browserAccountKey();
 }
@@ -62,7 +63,7 @@ function saveSeen(account: string, seen: SeenRuns): void {
   }
 }
 
-/** `claim` under a Web Lock where available (secure contexts); elsewhere two tabs may both announce. */
+/** Without Web Locks (insecure contexts), two tabs may both announce. */
 async function exclusively<T>(name: string, claim: () => T): Promise<T> {
   const locks = (navigator as Navigator & { locks?: LockManager }).locks;
   if (!locks) return claim();
@@ -119,7 +120,6 @@ function notifySystem(runs: FinishedScheduledTaskRun[]): void {
   }
 }
 
-/** Watches for scheduled results: refreshes Recents, marks chats unread, toasts and notifies. Renders nothing. */
 export function ScheduledTaskRunNotifier() {
   const navigate = useNavigate();
   const [asking, setAsking] = useState<FinishedScheduledTaskRun[]>([]);
@@ -127,13 +127,18 @@ export function ScheduledTaskRunNotifier() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const pathnameRef = useRef(pathname);
   const openThread = useRouterState({
-    select: (state) => (state.location.search as { thread?: unknown }).thread,
+    select: (state) => {
+      const search = state.location.search as { thread?: unknown; compare?: unknown };
+      return state.location.pathname === "/chat" && !search.compare && typeof search.thread === "string"
+        ? search.thread
+        : null;
+    },
   });
   useEffect(() => {
-    if (typeof openThread === "string") useUnseenScheduledRuns.getState().clearThread(openThread);
+    const { ttsEnabled, autoReadAloud } = useVoiceSettingsStore.getState();
+    useUnseenScheduledRuns.getState().openThread(openThread, ttsEnabled && autoReadAloud);
   }, [openThread]);
-  // Recents' unread marks follow the account's stored unseen results, so every tab and a reload
-  // show them, and opening one anywhere clears it everywhere.
+  // Recents' unread marks follow stored unseen results, syncing tabs and reloads.
   useEffect(() => {
     const sync = (now: readonly string[], before: readonly string[]) => {
       const chats = useChatNavigationStore.getState();
@@ -146,8 +151,7 @@ export function ScheduledTaskRunNotifier() {
     const offUnseen = useUnseenScheduledRuns.subscribe((state, previous) => {
       if (state.threads !== previous.threads) sync(state.threads, previous.threads);
     });
-    // Read in Recents (opened, "Mark as read", all at once) is read for good. A sign-out's reset
-    // comes after the token is gone, when the record is out of reach and stays as it was.
+    // Reading in Recents clears the stored unseen result; a sign-out's unread reset comes too late to clear it.
     const offChats = useChatNavigationStore.subscribe((state, previous) => {
       if (state.unreadThreadIds === previous.unreadThreadIds) return;
       const unseen = useUnseenScheduledRuns.getState();
@@ -186,7 +190,7 @@ export function ScheduledTaskRunNotifier() {
       window.dispatchEvent(new Event(SCHEDULED_TASK_RUNS_FINISHED_EVENT));
     };
 
-    // Only the claiming tab records and notifies, so it cannot revive a dot cleared in a faster tab.
+    // Only the claiming tab records, so it cannot revive a dot cleared in a faster tab.
     const announce = (claimed: FinishedScheduledTaskRun[]) => {
       const runs = runsToAnnounce(claimed);
       if (runs.length === 0) return;
@@ -267,7 +271,7 @@ export function ScheduledTaskRunNotifier() {
         }
         seen = result.seen;
         const state = `${result.last.activeRuns}:${result.last.nextRunAt}`;
-        // The first answer only sets the baseline: a page that just mounted read its own list.
+        // The first answer only sets the baseline.
         const changed = result.fresh.length > 0 || (lastState !== "" && state !== lastState);
         lastState = state;
         if (changed) refreshFor(result.fresh);
@@ -293,7 +297,6 @@ export function ScheduledTaskRunNotifier() {
     const onVisible = () => {
       if (document.visibilityState === "visible") recheck();
     };
-    // Another tab's change: it may have made a task due sooner than this tab's next look.
     const onStorage = (event: StorageEvent) => {
       if (event.key === SCHEDULED_TASKS_WRITTEN_KEY) recheck();
     };
@@ -317,13 +320,15 @@ export function ScheduledTaskRunNotifier() {
   const ask = asking[0];
   if (!ask) return null;
   return (
-    <Suspense fallback={null}>
-      <ModelLoadPrompt
-        key={ask.id}
-        run={ask}
-        // By id: Load and run closes the dialog too, and both must not drop the next prompt.
-        onDone={() => setAsking((current) => current.filter((run) => run.id !== ask.id))}
-      />
-    </Suspense>
+    <LazyImportBoundary fallback={null}>
+      <Suspense fallback={null}>
+        <ModelLoadPrompt
+          key={ask.id}
+          run={ask}
+          // By id: Load and run closes the dialog too, and both must not drop the next prompt.
+          onDone={() => setAsking((current) => current.filter((run) => run.id !== ask.id))}
+        />
+      </Suspense>
+    </LazyImportBoundary>
   );
 }

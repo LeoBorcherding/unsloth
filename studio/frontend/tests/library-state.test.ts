@@ -4,9 +4,12 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import type * as NativeFilesModule from "../src/lib/native-files.ts";
 import * as fflate from "fflate";
 import * as zustand from "zustand";
 import * as zustandMiddleware from "zustand/middleware";
+import { keepUnchanged } from "../src/lib/keep-unchanged.ts";
+import { readLimitedBlob } from "../src/lib/read-limited-blob.ts";
 
 import { installLocalStorageFake } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -82,6 +85,7 @@ function loadApi(session: { epoch: number }, authFetch: (url: string, init?: Req
     "@/i18n": { translate: (key: string) => key },
     "@/lib/api-base": {},
     "@/lib/format-fastapi-error": {},
+    "@/lib/read-limited-blob": { readLimitedBlob },
     "./file-name": {},
     "./note-text": {},
   });
@@ -188,6 +192,8 @@ function loadStore(
   session: { epoch: number } = { epoch: 0 },
   starsUndone: string[] = [],
   prepareChatAttachmentDeletion: (attachmentId: string) => Promise<void> = async () => {},
+  unstarred: string[] = [],
+  adopted: unknown[] = [],
 ) {
   return loadWithStubs<{
     useLibraryStore: zustand.UseBoundStore<
@@ -217,17 +223,24 @@ function loadStore(
     },
     "@/i18n": { translate: (key: string) => key },
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
+    "@/lib/keep-unchanged": { keepUnchanged },
     "./api": { errorMessage: String, ...api },
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({
           begin: () => ({}),
-          adopt: (_: unknown, ids: unknown) => ids,
-          mark: (id: string) => ({ settle: () => {}, undo: () => starsUndone.push(id) }),
+          adopt: (_: unknown, ids: unknown) => {
+            adopted.push(ids);
+            return ids;
+          },
+          mark: (id: string, favorite: boolean) => {
+            if (!favorite) unstarred.push(id);
+            return { settle: () => {}, undo: () => starsUndone.push(id) };
+          },
         }),
       },
     },
-    "./object-url-cache": { clearCachedObjectUrls: () => {} },
+    "@/lib/object-url-cache": { clearCachedObjectUrls: () => {} },
   }).useLibraryStore;
 }
 
@@ -347,7 +360,10 @@ test("a sandbox file is deleted as the file it was listed as", async () => {
       items: [{ ...item("sandbox:t:a.png"), fingerprint }],
       folders: [],
     }),
-    deleteLibraryItem: async (...args: unknown[]) => void deleted.push(args),
+    deleteLibraryItem: async (...args: unknown[]) => {
+      deleted.push(args);
+      return [];
+    },
   });
   await store.getState().refresh();
   const shown = store.getState().items[0] as Item & { fingerprint: string };
@@ -371,19 +387,68 @@ test("deleting a fine-tune also drops its model picker pin", async () => {
   assert.deepEqual(unpinned, [path]);
 });
 
-test("deleting a chat attachment tells an open chat to drop it", async () => {
+test("deleting a chat attachment tells an open chat to drop every version of it", async () => {
   const emitted: unknown[] = [];
   const store = loadStore(
     {
       getLibrary: async () => ({ items: [item("attachment:m%3A1:content-part-x")], folders: [] }),
-      deleteLibraryItem: async () => {},
+      deleteLibraryItem: async (id: string) =>
+        id === "upload:a" ? [id] : [id, "attachment:m%3A2:content-part-x"],
     },
     emitted,
   );
   await store.getState().refresh();
   await store.getState().removeItem("attachment:m%3A1:content-part-x");
   await store.getState().removeItem("upload:a");
-  assert.deepEqual(emitted, [{ messageId: "m:1", attachmentId: "content-part-x" }]);
+  assert.deepEqual(emitted, [
+    { messageId: "m:1", attachmentId: "content-part-x" },
+    { messageId: "m:2", attachmentId: "content-part-x" },
+  ]);
+});
+
+test("deleting a newer version of a chat file drops the card and star of the oldest", async () => {
+  const unstarred: string[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [{ ...item("attachment:q1:a"), favorite: true }, item("attachment:q3:a")],
+        folders: [],
+      }),
+      deleteLibraryItem: async () => ["attachment:q1:a", "attachment:q2:a"],
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    unstarred,
+  );
+  await store.getState().refresh();
+  await store.getState().removeItem("attachment:q2:a");
+  assert.deepEqual(store.getState().items.map(({ id }) => id), ["attachment:q3:a"]);
+  assert.ok(unstarred.includes("attachment:q1:a"));
+});
+
+test("a refresh keeps the star on every version of a chat file", async () => {
+  const adopted: unknown[] = [];
+  const store = loadStore(
+    {
+      getLibrary: async () => ({
+        items: [
+          { ...item("attachment:q1:a"), favorite: true, versions: ["attachment:q2:a"] },
+          { ...item("attachment:q1:b"), versions: ["attachment:q2:b"] },
+        ],
+        folders: [],
+      }),
+    },
+    [],
+    { epoch: 0 },
+    [],
+    undefined,
+    [],
+    adopted,
+  );
+  await store.getState().refresh();
+  assert.deepEqual(adopted, [new Set(["attachment:q1:a", "attachment:q2:a"])]);
 });
 
 test("a chat attachment is not deleted when an open chat could not drop it afterwards", async () => {
@@ -399,6 +464,7 @@ test("a chat attachment is not deleted when an open chat could not drop it after
       }),
       deleteLibraryItem: async (id: string) => {
         deleted.push(id);
+        return [id];
       },
     },
     emitted,
@@ -422,16 +488,25 @@ test("a chat attachment is not deleted when an open chat could not drop it after
   assert.deepEqual(emitted, [{ messageId: "m:1", attachmentId: "content-part-sha256-ab" }]);
 });
 
+const cancelledDownload = new Error("Save cancelled");
+
 function loadDownloads(
   fflate: object,
   saved: (File | Blob)[],
   fileNames: object,
   session: { epoch: number } = { epoch: 0 },
   fetched: (name: string) => void = () => {},
+  options: {
+    native?: boolean;
+    save?: (file: File | Blob) => Promise<unknown>;
+    nativeFiles?: Partial<typeof NativeFilesModule>;
+    downloadUrl?: (item: { id: string }) => Promise<string>;
+    errors?: unknown[];
+  } = {},
 ) {
-  const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: () => {} });
+  const toast = Object.assign(() => {}, { loading: () => 0, dismiss: () => {}, error: (...args: unknown[]) => options.errors?.push(args) });
   return loadWithStubs<{
-    downloadLibraryItems: (items: { name: string; sizeBytes: number | null }[]) => Promise<void>;
+    downloadLibraryItems: (items: { id?: string; name: string; sizeBytes: number | null; textOnly?: boolean }[]) => Promise<void>;
   }>(new URL("../src/features/library/actions.ts", import.meta.url), {
     fflate,
     "@/config/env": { usePlatformStore: { getState: () => ({ deviceType: "linux" }) } },
@@ -442,24 +517,30 @@ function loadDownloads(
     "@/features/model-picker": {},
     "@/i18n": { translate: (key: string) => key },
     "@/lib/audio-utils": {},
-    "@/lib/api-base": { isTauri: false },
+    "@/lib/api-base": { isTauri: options.native ?? false },
     "@/lib/image-fit": {},
     "@/stores/image-edit-handoff": {},
     "@/lib/native-files": {
-      downloadFile: async (f: File | Blob) => saved.push(f),
-      isDownloadCancelled: () => false,
+      downloadFile: options.save ?? (async (f: File | Blob) => saved.push(f)),
+      downloadUrlStreaming: async (_url: string, name: string) => {
+        const save = options.save ?? (async (f: File | Blob) => saved.push(f));
+        return save(file(name));
+      },
+      isDownloadCancelled: (error: unknown) => error === cancelledDownload,
+      ...options.nativeFiles,
     },
     "@/lib/toast": { toast },
     "@/lib/video-utils": {},
     "./api": {
       errorMessage: String,
+      libraryDownloadUrl: options.downloadUrl ?? (async (i: { id: string }) => `/download/${i.id}`),
       libraryItemFile: async (i: { name: string }) => {
         fetched(i.name);
         return file(i.name);
       },
     },
     "./file-kind": {},
-    "./file-name": { hasOwnFile: () => true, ...fileNames },
+    "./file-name": { hasOwnFile: () => true, libraryFileName: (i: { name: string }) => i.name, ...fileNames },
     "./chat-handoff-store": {},
     "./start-chat": {},
   }).downloadLibraryItems;
@@ -544,4 +625,198 @@ test("a file named __proto__ is kept in a zipped download", async () => {
   ]);
   const archive = fflate.unzipSync(new Uint8Array(await saved[0]!.arrayBuffer()));
   assert.deepEqual(Object.keys(archive), ["__proto__ (2)", "a.txt"]);
+});
+
+
+function loadNativeDownloads(
+  invoke: (command: string, args?: { token?: string; url?: string; fileName?: string }) => Promise<unknown>,
+) {
+  return loadWithStubs<typeof NativeFilesModule>(new URL("../src/lib/native-files.ts", import.meta.url), {
+    "@/lib/api-base": { isTauri: true },
+    "@/lib/data-uri": {},
+    "@tauri-apps/api/core": { invoke },
+  });
+}
+
+test("Desktop exports images with numbered names through one directory without fetching their bodies", async () => {
+  const saved: { token?: string; url?: string; fileName?: string }[] = [];
+  const fetched: string[] = [];
+  let pickers = 0;
+  let released = 0;
+  const nativeFiles = loadNativeDownloads(async (command, args) => {
+    if (command === "pick_native_download_directory") {
+      pickers += 1;
+      return "directory-token";
+    }
+    if (command === "release_native_download_directory") {
+      assert.deepEqual(args, { token: "directory-token" });
+      released += 1;
+      return;
+    }
+    assert.equal(command, "save_native_file_in_directory");
+    saved.push(args!);
+    return "saved.png";
+  });
+  const download = loadDownloads({}, [], {}, undefined, (name) => fetched.push(name), {
+    native: true,
+    nativeFiles,
+  });
+  await download(Array.from({ length: 10 }, (_, index) => ({
+    id: `image:${index}`,
+    name: "same.png",
+    sizeBytes: index % 2 ? null : 300 * 1024 * 1024,
+  })));
+  assert.deepEqual(saved, [
+    "01-same.png", "02-same.png", "03-same.png", "04-same.png", "05-same.png",
+    "06-same.png", "07-same.png", "08-same.png", "09-same.png", "10-same.png",
+  ].map((fileName, index) => ({ token: "directory-token", url: `/download/image:${index}`, fileName })));
+  assert.deepEqual(fetched, []);
+  assert.equal(pickers, 1);
+  assert.equal(released, 1);
+});
+
+test("cancelling the directory picker stops a batch without fetching or saving its files", async () => {
+  const calls: string[] = [];
+  const errors: unknown[] = [];
+  const nativeFiles = loadNativeDownloads(async (command) => {
+    calls.push(command);
+    return null;
+  });
+  let lookups = 0;
+  const download = loadDownloads({}, [], {}, undefined, undefined, {
+    native: true,
+    nativeFiles,
+    errors,
+    downloadUrl: async () => {
+      lookups += 1;
+      return "/download/image";
+    },
+  });
+  await download([
+    { id: "image:first", name: "first.png", sizeBytes: 1 },
+    { id: "image:second", name: "second.png", sizeBytes: 1 },
+  ]);
+  assert.deepEqual(calls, ["pick_native_download_directory"]);
+  assert.equal(lookups, 0);
+  assert.deepEqual(errors, []);
+});
+
+test("a single Desktop image retains its individual save", async () => {
+  const saved: File[] = [];
+  let pickers = 0;
+  const download = loadDownloads({}, saved, {}, undefined, undefined, {
+    native: true,
+    nativeFiles: {
+      pickNativeDownloadDirectory: async () => {
+        pickers += 1;
+        return "directory-token";
+      },
+    },
+  });
+  await download([{ id: "image:first", name: "single.png", sizeBytes: 1 }]);
+  assert.deepEqual(names(saved), ["single.png"]);
+  assert.equal(pickers, 0);
+});
+
+test("a native batch stops after an account switch and a fresh attempt can save the full batch", async () => {
+  const session = { epoch: 1 };
+  const saved: string[] = [];
+  let pickers = 0;
+  let released = 0;
+  let switchAccount = true;
+  const nativeFiles = loadNativeDownloads(async (command, args) => {
+    if (command === "pick_native_download_directory") return `directory-${++pickers}`;
+    if (command === "release_native_download_directory") {
+      released += 1;
+      return;
+    }
+    assert.equal(command, "save_native_file_in_directory");
+    saved.push(args!.url!);
+    if (switchAccount) {
+      session.epoch += 1;
+      switchAccount = false;
+    }
+    return "saved.png";
+  });
+  const download = loadDownloads({}, [], {}, session, undefined, { native: true, nativeFiles });
+  const images = [
+    { id: "image:first", name: "first.png", sizeBytes: null },
+    { id: "image:second", name: "second.png", sizeBytes: null },
+  ];
+  await download(images);
+  assert.deepEqual(saved, ["/download/image:first"]);
+  assert.equal(released, 1);
+  await download(images);
+  assert.deepEqual(saved, ["/download/image:first", "/download/image:first", "/download/image:second"]);
+  assert.equal(pickers, 2);
+  assert.equal(released, 2);
+});
+
+for (const failure of ["lookup", "save"]) {
+  test(`a native batch reports a failed ${failure} but continues to the remaining images`, async () => {
+    const attempted: string[] = [];
+    const saved: string[] = [];
+    const errors: unknown[] = [];
+    let released = 0;
+    const nativeFiles = loadNativeDownloads(async (command, args) => {
+      if (command === "pick_native_download_directory") return "directory-token";
+      if (command === "release_native_download_directory") {
+        released += 1;
+        return;
+      }
+      assert.equal(command, "save_native_file_in_directory");
+      attempted.push(args!.url!);
+      if (failure === "save" && args!.url === "/download/image:failed") throw new Error("Disk full");
+      saved.push(args!.url!);
+      return "saved.png";
+    });
+    const lookedUp: string[] = [];
+    const download = loadDownloads({}, [], {}, undefined, undefined, {
+      native: true,
+      nativeFiles,
+      errors,
+      downloadUrl: async ({ id }) => {
+        lookedUp.push(id);
+        if (failure === "lookup" && id === "image:failed") throw new Error("Download failed with status 404");
+        return `/download/${id}`;
+      },
+    });
+    await download(["first", "failed", "remaining"].map((id) => ({
+      id: `image:${id}`, name: `${id}.png`, sizeBytes: 1,
+    })));
+    assert.deepEqual(lookedUp, ["image:first", "image:failed", "image:remaining"]);
+    assert.deepEqual(attempted, failure === "lookup"
+      ? ["/download/image:first", "/download/image:remaining"]
+      : ["/download/image:first", "/download/image:failed", "/download/image:remaining"]);
+    assert.deepEqual(saved, ["/download/image:first", "/download/image:remaining"]);
+    assert.equal(errors.length, 1);
+    assert.equal(released, 1);
+  });
+}
+
+test("cancelling a sequential export stops it and a later retry still saves every file", async () => {
+  const saved: File[] = [];
+  const attempts: string[] = [];
+  const errors: unknown[] = [];
+  let cancel = true;
+  const download = loadDownloads({}, saved, {}, undefined, undefined, {
+    native: true,
+    errors,
+    save: async (f) => {
+      const image = f as File;
+      attempts.push(image.name);
+      if (cancel) throw cancelledDownload;
+      saved.push(image);
+    },
+  });
+  const files = [
+    { name: "first.txt", sizeBytes: null, textOnly: true },
+    { name: "second.txt", sizeBytes: null, textOnly: true },
+  ];
+  await download(files);
+  assert.deepEqual(attempts, ["first.txt"]);
+  assert.deepEqual(errors, []);
+  cancel = false;
+  await download(files);
+  assert.deepEqual(names(saved), ["first.txt", "second.txt"]);
 });

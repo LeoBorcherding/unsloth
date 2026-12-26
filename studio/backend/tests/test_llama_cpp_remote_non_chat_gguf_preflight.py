@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A repo load decides from a 256 KiB header range, since a truncated KV walk must yield no verdict."""
-
 from __future__ import annotations
 
 import contextlib
@@ -20,6 +18,12 @@ from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend
 GGUF_MAGIC = 0x46554747
 
 
+@pytest.fixture(autouse = True)
+def _auto_dflash_opt_in(monkeypatch):
+    # Auto no longer promotes DFlash sidecars by default; these tests cover the opted-in path.
+    monkeypatch.setenv("UNSLOTH_AUTO_DFLASH", "1")
+
+
 def _gguf_bytes(
     *,
     arch: str | None,
@@ -27,9 +31,7 @@ def _gguf_bytes(
     declared_kv: int | None = None,
     general_type: str | None = None,
 ) -> bytes:
-    """A GGUF header as BYTES. ``declared_kv`` overstates the KV count without writing the
-    pairs -- the shape a byte-range prefix of a chat model has: the counts say more is
-    coming and the buffer ends first."""
+    """declared_kv overstates the KV count with no pairs written, as a byte-range prefix does."""
     body = b""
     kv_count = 0
     for key, value in ((b"general.architecture", arch), (b"general.type", general_type)):
@@ -54,7 +56,6 @@ def _probe(
     local: str | None = None,
     patch_cache: bool = True,
 ):
-    """Run the remote probe against a canned header, recording whether it went to the Hub."""
     requests: list[tuple[str, str]] = []
 
     def _fake_remote(repo_id, gguf_filename, hf_token):
@@ -154,7 +155,6 @@ def test_a_chat_repo_gguf_is_not_refused(monkeypatch):
 
 
 def test_a_prefix_cut_mid_kv_yields_no_verdict(monkeypatch):
-    # A truncated KV read must not be taken as 'declares no architecture'.
     message, _ = _probe(monkeypatch, header = _gguf_bytes(arch = "llama", declared_kv = 32))
     assert message is None
 
@@ -240,6 +240,7 @@ def _repo_load(monkeypatch, backend, order):
     monkeypatch.setattr(backend, "_find_llama_server_binary", lambda **_kwargs: "/bin/llama")
     monkeypatch.setattr(backend, "_is_vulkan_backend", lambda _binary = None: False)
     monkeypatch.setattr(backend, "_backend_lacks_gpu_lib", lambda _binary = None: False)
+    monkeypatch.setattr(backend, "_dspark_auto_build_allowed", lambda _binary = None: True)
     monkeypatch.setattr(backend, "_kill_process", lambda: order.append("kill"))
     monkeypatch.setattr(llama_cpp_module, "_resolve_repo_id_casing", lambda repo: repo)
     monkeypatch.setattr(
@@ -290,32 +291,126 @@ def test_a_non_chat_repo_load_keeps_the_resident_model_and_never_downloads(
     assert order == []
 
 
-def test_a_chat_repo_load_still_proceeds_past_the_teardown(monkeypatch):
-    backend = LlamaCppBackend()
-    order: list[str] = []
+_SIDECARS = ("_download_mmproj", "_download_mtp", "_download_dspark", "_download_dflash")
+
+
+def _chat_repo_load(monkeypatch, backend, order, **downloads):
     _repo_load(monkeypatch, backend, order)
-
-    def _download(**_kwargs):
-        order.append("download")
-        raise RuntimeError("stop here")
-
-    monkeypatch.setattr(backend, "_download_gguf", _download)
+    monkeypatch.setattr(
+        backend, "_download_gguf", lambda **_kwargs: order.append("download") or "/cache/m.gguf"
+    )
+    for name in _SIDECARS:
+        monkeypatch.setattr(backend, name, lambda **_kwargs: None)
+    for name, fn in downloads.items():
+        monkeypatch.setattr(backend, name, fn)
     monkeypatch.setattr(
         diffusion_compat,
         "_read_gguf_header",
         lambda *_a, **_k: _gguf_bytes(arch = "qwen3", declared_kv = 32),
     )
 
-    with pytest.raises(RuntimeError, match = "stop here"):
-        backend.load_model(
-            GgufLoadIntent(
-                hf_repo = "unsloth/Qwen3-0.6B-GGUF",
-                hf_variant = "Q4_K_M",
-                model_identifier = "unsloth/Qwen3-0.6B-GGUF",
-            )
-        )
+    def _launch(*_a, **_k):
+        order.append("launch")
+        raise RuntimeError("stop here")
 
-    assert order == ["kill", "download"]
+    monkeypatch.setattr(backend, "_read_gguf_metadata", _launch)
+    return backend.load_model(
+        GgufLoadIntent(
+            hf_repo = "unsloth/Qwen3-VL-2B-Instruct-GGUF",
+            hf_variant = "Q4_K_M",
+            model_identifier = "unsloth/Qwen3-VL-2B-Instruct-GGUF",
+            is_vision = True,
+        )
+    )
+
+
+def _connection_reset(**_kwargs):
+    raise RuntimeError("connection reset")
+
+
+def test_a_chat_repo_load_still_proceeds_past_the_teardown(monkeypatch):
+    order: list[str] = []
+    with pytest.raises(RuntimeError, match = "stop here"):
+        _chat_repo_load(monkeypatch, LlamaCppBackend(), order)
+    assert order == ["download", "kill", "launch"]
+
+
+def test_a_failed_download_leaves_the_resident_model_running(monkeypatch):
+    order: list[str] = []
+
+    def _download(**_kwargs):
+        order.append("download")
+        raise RuntimeError("connection reset")
+
+    with pytest.raises(RuntimeError, match = "connection reset"):
+        _chat_repo_load(monkeypatch, LlamaCppBackend(), order, _download_gguf = _download)
+    assert order == ["download"]
+
+
+@pytest.mark.parametrize("sidecar", _SIDECARS)
+def test_a_failed_sidecar_download_leaves_the_resident_model_running(monkeypatch, sidecar):
+    order: list[str] = []
+    with pytest.raises(RuntimeError, match = "connection reset"):
+        _chat_repo_load(monkeypatch, LlamaCppBackend(), order, **{sidecar: _connection_reset})
+    assert order == ["download"]
+
+
+@pytest.mark.parametrize("sidecar", _SIDECARS)
+def test_a_sidecar_download_cancelled_mid_fetch_leaves_the_resident_model_running(
+    monkeypatch, sidecar
+):
+    backend = LlamaCppBackend()
+    order: list[str] = []
+    cancel = {sidecar: lambda **_k: backend._cancel_event.set()}
+    assert _chat_repo_load(monkeypatch, backend, order, **cancel) is False
+    assert order == ["download"]
+
+
+def _sidecar_outcome(backend):
+    def _dspark(**_kwargs):
+        backend._dspark_sidecar_absent = False
+
+    def _dflash(**_kwargs):
+        backend._dflash_sidecar_absent = False
+        backend._dflash_retry_needed = True
+
+    return {"_download_dspark": _dspark, "_download_dflash": _dflash}
+
+
+def _sidecar_flags(backend):
+    return (
+        backend._dspark_sidecar_absent,
+        backend._dflash_sidecar_absent,
+        backend._dflash_retry_needed,
+    )
+
+
+def test_a_failed_load_keeps_the_resident_servers_sidecar_flags(monkeypatch):
+    backend = LlamaCppBackend()
+    backend._dspark_sidecar_absent = backend._dflash_sidecar_absent = True
+    downloads = _sidecar_outcome(backend)
+    fetched = downloads["_download_dflash"]
+
+    def _dflash_then_fail(**kwargs):
+        fetched(**kwargs)
+        raise RuntimeError("connection reset")
+
+    downloads["_download_dflash"] = _dflash_then_fail
+    order: list[str] = []
+    with pytest.raises(RuntimeError, match = "connection reset"):
+        _chat_repo_load(monkeypatch, backend, order, **downloads)
+    assert order == ["download"]
+    assert _sidecar_flags(backend) == (True, True, False)
+
+
+def test_a_committed_load_takes_the_fetched_sidecar_flags(monkeypatch):
+    backend = LlamaCppBackend()
+    backend._dspark_sidecar_absent = backend._dflash_sidecar_absent = True
+    order: list[str] = []
+    with pytest.raises(RuntimeError, match = "stop here"):
+        _chat_repo_load(monkeypatch, backend, order, **_sidecar_outcome(backend))
+    assert order == ["download", "kill", "launch"]
+    assert _sidecar_flags(backend) == (False, False, True)
 
 
 def test_a_preflighted_file_is_judged_without_a_second_request(monkeypatch, tmp_path):
@@ -408,11 +503,11 @@ def test_the_per_load_resets_sit_below_the_teardown_in_source():
     src = inspect.getsource(llama_cpp_module.LlamaCppBackend.load_model)
     teardown = src.index("# ── Phase 1: kill old process")
     assert src.index("self._launch_binary_revision = self._binary_revision(binary)") > teardown
-    assert src.index("self._dflash_retry_needed = False") > teardown
+    assert src.index(") = _load_sidecar_flags") > teardown
 
 
 def test_the_cached_probe_is_verified_the_way_the_loader_verifies_it(monkeypatch, tmp_path):
-    # A truncated cached snapshot is skipped by _download_gguf, so it must not be judged here.
+    # _download_gguf skips a truncated cached snapshot, so it must not be judged here.
     cached = tmp_path / "ltx-2-19b-dev-Q4_K_M.gguf"
     cached.write_bytes(_gguf_bytes(arch = "ltxv"))
     seen: list[bool] = []
@@ -603,11 +698,9 @@ def _intent(**changes) -> GgufLoadIntent:
 
 
 def _hub_cache(monkeypatch, root):
-    """Point the active Hub cache at ``root``."""
     import types as _types
 
     import utils.hf_cache_settings as hf_cache_settings
-
     monkeypatch.setattr(
         hf_cache_settings,
         "get_hf_cache_paths",
@@ -616,7 +709,6 @@ def _hub_cache(monkeypatch, root):
 
 
 def _cached_gguf(root: Path, name: str, payload: bytes) -> Path:
-    """Create a cached GGUF under ``root``."""
     snapshot = root / "models--owner--model" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents = True, exist_ok = True)
     path = snapshot / name
@@ -629,7 +721,6 @@ def _verified(
     repo: str = "owner/model",
     variant: str = "Q4_K_M",
 ):
-    """What config resolution carries for a cached copy it just verified."""
     return (
         repo,
         variant,
@@ -639,7 +730,6 @@ def _verified(
 
 
 def test_a_verified_cached_file_is_judged_without_resolving_it_again(monkeypatch, tmp_path):
-    """The probe reuses the file verified during config resolution."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "ltx-2-19b-dev-Q4_K_M.gguf", _gguf_bytes(arch = "ltxv"))
 
@@ -682,7 +772,6 @@ def test_a_chat_gguf_carried_the_same_way_is_still_not_refused(monkeypatch, tmp_
 def test_a_carried_path_is_only_used_for_the_repo_and_variant_it_was_verified_for(
     monkeypatch, tmp_path
 ):
-    """A carried path is valid only for its verified repo and variant."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "model-Q4_K_M.gguf", b"GGUF")
     verified = _verified(cached)
@@ -710,7 +799,6 @@ def test_a_carried_path_is_only_used_for_the_repo_and_variant_it_was_verified_fo
 
 
 def test_a_file_deleted_between_the_request_and_the_launch_is_not_reused(monkeypatch, tmp_path):
-    """A deleted carried file must not be reused."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "model-Q4_K_M.gguf", b"GGUF")
     intent = _intent(verified_gguf = _verified(cached))
@@ -754,7 +842,7 @@ def test_an_incomplete_shard_set_after_config_resolution_is_not_reused(monkeypat
 
 
 def test_a_shard_truncated_after_config_resolution_is_not_reused(monkeypatch, tmp_path):
-    """Carry every shard's byte count so Phase 2 rechecks each one; a shrunk shard is unusable."""
+    """Every shard's byte count is carried so Phase 2 rechecks each one."""
     _hub_cache(monkeypatch, tmp_path)
     main = _cached_gguf(tmp_path, "model-Q4_K_M-00001-of-00003.gguf", b"first shard")
     second = _cached_gguf(tmp_path, "model-Q4_K_M-00002-of-00003.gguf", b"second shard")
@@ -771,7 +859,6 @@ def test_a_shard_truncated_after_config_resolution_is_not_reused(monkeypatch, tm
 
 
 def test_the_probe_falls_back_to_resolving_when_nothing_usable_is_carried(monkeypatch, tmp_path):
-    """An unusable carried file falls back to normal resolution."""
     missing = tmp_path / "gone-Q4_K_M.gguf"
     header = _gguf_bytes(arch = "flux")
     requests: list[tuple[str, str]] = []
@@ -798,16 +885,14 @@ def test_the_probe_falls_back_to_resolving_when_nothing_usable_is_carried(monkey
 
 
 def test_the_launch_reuses_the_carried_file_instead_of_resolving_it_again():
-    """The launch checks the carried file before downloading."""
     src = inspect.getsource(llama_cpp_module.LlamaCppBackend.load_model)
     teardown = src.index("# ── Phase 1: kill old process")
     reuse = src.index("self._verified_cached_gguf(intent, hf_repo, hf_variant)")
-    download = src.index("model_path = self._download_gguf(", teardown)
-    assert teardown < reuse < download, "the carried file is not consulted before the download"
+    download = src.index("model_path = self._download_gguf(", reuse)
+    assert reuse < download < teardown, "the carried file is not consulted before the download"
 
 
 def test_a_carried_path_outside_the_active_cache_is_not_reused(monkeypatch, tmp_path):
-    """A carried path must remain inside the active Hub cache."""
     old_root, new_root = tmp_path / "old", tmp_path / "new"
     _hub_cache(monkeypatch, old_root)
     cached = _cached_gguf(old_root, "model-Q4_K_M.gguf", b"GGUF")
@@ -838,7 +923,6 @@ def test_a_carried_path_outside_the_active_cache_is_not_reused(monkeypatch, tmp_
 
 
 def test_the_probe_resolves_normally_when_the_cache_moved_under_it(monkeypatch, tmp_path):
-    """A moved cache falls back to normal resolution."""
     old_root, new_root = tmp_path / "old", tmp_path / "new"
     new_root.mkdir()
     cached = _cached_gguf(old_root, "model-Q4_K_M.gguf", _gguf_bytes(arch = "ltxv"))
@@ -866,7 +950,6 @@ def test_the_probe_resolves_normally_when_the_cache_moved_under_it(monkeypatch, 
 
 
 def test_the_launch_opens_the_carried_file_instead_of_resolving_it(monkeypatch, tmp_path):
-    """Phase 2 opens the carried file; with nothing carried it resolves and verifies again."""
     _hub_cache(monkeypatch, tmp_path)
     cached = _cached_gguf(tmp_path, "m-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
 
@@ -882,22 +965,22 @@ def test_the_launch_opens_the_carried_file_instead_of_resolving_it(monkeypatch, 
             diffusion_compat, "_read_gguf_header", lambda *_a, **_k: _gguf_bytes(arch = "llama")
         )
 
-        def _stop(**_kwargs):
+        for name in _SIDECARS:
+            monkeypatch.setattr(backend, name, lambda **_k: None)
+
+        def _stop(*_a, **_k):
             raise RuntimeError("stop here")
 
-        # _download_mtp is the first fetch past the download decision.
-        monkeypatch.setattr(backend, "_download_mtp", _stop)
+        monkeypatch.setattr(backend, "_read_gguf_metadata", _stop)
         with pytest.raises(RuntimeError, match = "stop here"):
             backend.load_model(_intent(verified_gguf = verified))
         return order
 
     assert _load(_verified(cached)) == ["kill"]
-    assert _load(None) == ["kill", "download"]
+    assert _load(None) == ["download", "kill"]
 
 
 def _launchable_backend(monkeypatch) -> LlamaCppBackend:
-    """A backend whose launch succeeds without a real llama-server."""
-
     class _Process:
         pid = 123
         stdout = ()
@@ -936,8 +1019,7 @@ def _launchable_backend(monkeypatch) -> LlamaCppBackend:
 
 
 def test_the_snapshot_kept_for_a_respawn_carries_no_verified_file(monkeypatch, tmp_path):
-    """_respawn_if_dead replays this snapshot arbitrarily later, so it holds no path this
-    request happened to verify: recovery resolves and verifies the file again."""
+    """_respawn_if_dead replays this snapshot much later, so it must hold no verified path."""
     gguf = tmp_path / "m-Q4_K_M.gguf"
     gguf.write_bytes(_gguf_bytes(arch = "llama"))
     intent = GgufLoadIntent(

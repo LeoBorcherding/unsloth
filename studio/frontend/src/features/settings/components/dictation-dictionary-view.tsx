@@ -5,8 +5,8 @@ import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useT } from "@/i18n";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
-  Delete02Icon,
   PlusSignIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -70,7 +70,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
             <Input
               value={entry}
               onChange={(e) => updateDictionaryEntry(index, e.target.value)}
-              // Tabbing to remove must not commit-splice first, which would delete the wrong entry.
+              // Tabbing to remove must not commit-splice first, which deletes the wrong entry.
               onBlur={(e) => {
                 if (
                   e.relatedTarget instanceof HTMLElement &&
@@ -97,7 +97,7 @@ export function DictationDictionaryView({ onBack }: { onBack: () => void }) {
                 index: index + 1,
               })}
             >
-              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+              <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             </Button>
           </div>
         ))}

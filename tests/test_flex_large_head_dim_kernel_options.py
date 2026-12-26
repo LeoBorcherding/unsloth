@@ -1,11 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""FlexAttention above head_dim 256 needs explicit kernel_options, or the launch faults with
-`CUDA error: misaligned address`."""
 
 import pytest
 
 import unsloth  # noqa: F401  (must precede transformers)
 import unsloth.models._utils as u
+
+
+@pytest.fixture(autouse = True)
+def _flex_decoding_available(monkeypatch):
+    monkeypatch.setattr(u, "_flex_decoding_unavailable", lambda: False, raising = False)
 
 
 @pytest.mark.parametrize("head_dim", [32, 64, 128, 192, 256])
@@ -15,7 +18,7 @@ def test_no_kernel_options_at_or_below_256(head_dim):
 
 @pytest.mark.parametrize("head_dim", [264, 272, 288, 320, 384, 512])
 def test_kernel_options_above_256(head_dim):
-    # 264 is the first multiple of 8 above the boundary and already faults without these.
+    # 264 is the first multiple of 8 above 256 and already faults without these.
     assert u._flex_kernel_options_for_head_dim(head_dim) == {
         "BLOCK_M": 32,
         "BLOCK_N": 32,
@@ -27,7 +30,7 @@ def test_kernel_options_above_256(head_dim):
 
 
 def test_block_m_is_32_not_64():
-    # 64 fits the naive shared-memory estimate and still faults.
+    # 64 fits a naive shared-memory estimate but faults.
     assert u._flex_kernel_options_for_head_dim(512)["BLOCK_M"] == 32
     assert u._flex_kernel_options_for_head_dim(512)["BLOCK_N"] == 32
 
@@ -38,8 +41,6 @@ def test_a_non_integer_head_dim_is_left_alone():
 
 
 class _Tensor:
-    """Just enough of a tensor for the wrapper's head-dim probe."""
-
     def __init__(self, shape):
         self.shape = shape
 
@@ -69,6 +70,18 @@ def _call(head_dim, **kwargs):
 
 def test_wrapper_injects_kernel_options_above_256():
     assert _call(512)["kernel_options"]["BLOCK_M"] == 32
+
+
+def test_wrapper_injects_kernel_options_inside_a_compiled_block():
+    import torch
+
+    original, seen = _record()
+    wrapped = u._wrap_flex_attention_forward(original)
+    torch._dynamo.reset()
+    torch.compile(lambda q: wrapped(None, q, q, q, None), backend = "eager")(
+        torch.zeros(1, 2, 8, 512)
+    )
+    assert seen["kernel_options"]["BLOCK_M"] == 32
 
 
 def test_wrapper_leaves_256_alone():
@@ -114,7 +127,6 @@ def test_the_patch_is_installed_and_reapplying_it_changes_nothing():
 
 
 def test_the_wrapper_keeps_the_original_signature():
-    # Registered attention functions are introspected, so functools.wraps must keep the signature.
     import inspect
 
     from transformers.modeling_utils import ALL_ATTENTION_FUNCTIONS
@@ -170,8 +182,7 @@ def test_an_explicit_backend_is_not_combined_with_the_legacy_knob():
 
 
 def test_compiled_flex_backward_matches_eager_for_a_short_static_batch():
-    # B > 1, static query 121 < 128, 16 * 121 floats per batch (not a multiple of 32): the shape
-    # where flex_decoding's padded logsumexp gave grads off by 10x.
+    # B > 1, short static query not a multiple of 32: padded logsumexp gave wrong grads.
     import torch
 
     if not torch.cuda.is_available():

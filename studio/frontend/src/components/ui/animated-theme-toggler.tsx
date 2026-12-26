@@ -2,16 +2,11 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { Moon02Icon, Sun03Icon } from "@hugeicons/core-free-icons"
-import { HugeiconsIcon } from "@hugeicons/react"
 import { flushSync } from "react-dom"
 
-import { cn } from "@/lib/utils"
-import { prefersReducedMotion, setTheme } from "@/features/settings"
-
-interface AnimatedThemeTogglerProps extends React.ComponentPropsWithoutRef<"button"> {
-  duration?: number
-}
+import { prefersReducedMotion } from "@/features/settings/stores/appearance-custom-store"
+import { setTheme } from "@/features/settings/stores/theme-store"
+import { isWebKitGTK } from "./theme-view-transition"
 
 export function useAnimatedThemeToggle(duration = 400) {
   const [isDark, setIsDark] = useState(false)
@@ -32,21 +27,24 @@ export function useAnimatedThemeToggle(duration = 400) {
   }, [])
 
   const toggleTheme = useCallback(async () => {
-    // One toggle per animation, or clicks mid-transition queue up as invisible flips.
     if (inFlightRef.current) return
     const anchorRect = anchorRef.current?.getBoundingClientRect() ?? null
 
     const applyTheme = () => {
       flushSync(() => {
-        // Read the live class: React state can lag the DOM during a transition capture.
+        // React state can lag the DOM during a transition.
         const nextDark = !document.documentElement.classList.contains("dark")
         setIsDark(nextDark)
         setTheme(nextDark ? "dark" : "light")
       })
     }
 
-    // Reduced motion cannot reach the view transition's Web Animations clip-path, so skip it.
-    if (!document.startViewTransition || prefersReducedMotion()) {
+    // startViewTransition can crash WebKitGTK; respect reduced motion.
+    if (
+      !document.startViewTransition ||
+      prefersReducedMotion() ||
+      isWebKitGTK(navigator.platform, navigator.userAgent)
+    ) {
       applyTheme()
       return
     }
@@ -87,26 +85,4 @@ export function useAnimatedThemeToggle(duration = 400) {
   }, [duration])
 
   return { isDark, toggleTheme, anchorRef }
-}
-
-export const AnimatedThemeToggler = ({
-  className,
-  duration = 400,
-  ...props
-}: AnimatedThemeTogglerProps) => {
-  const { isDark, toggleTheme, anchorRef } = useAnimatedThemeToggle(duration)
-
-  return (
-    <button
-      ref={(node) => {
-        anchorRef.current = node
-      }}
-      onClick={toggleTheme}
-      className={cn(className)}
-      {...props}
-    >
-      {isDark ? <HugeiconsIcon icon={Sun03Icon} strokeWidth={2} /> : <HugeiconsIcon icon={Moon02Icon} strokeWidth={2} />}
-      <span className="sr-only">Toggle theme</span>
-    </button>
-  )
 }

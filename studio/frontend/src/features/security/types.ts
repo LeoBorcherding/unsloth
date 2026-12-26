@@ -20,25 +20,41 @@ export interface RemoteCodeFinding {
   snippet?: RemoteCodeSnippetRow[];
 }
 
+export interface RemoteCodeSource {
+  source: string;
+  files: string[];
+}
+
 export interface UnsafeFile {
   path: string;
   level: string;
 }
 
+export type RemoteCodeBlockCause =
+  | "unsafe_files"
+  | "critical_findings"
+  | "unscanned_weights"
+  | "managed_refused"
+  | "not_on_source"
+  | "unscannable";
+
 export interface RemoteCodeScan {
+  blockCause: RemoteCodeBlockCause | null;
+  blockSource: string;
+  blockTarget: string | null;
   requiresTrustRemoteCode: boolean;
   approvable: boolean;
   maxSeverity: RemoteCodeSeverity | null;
   fingerprint: string | null;
   findings: RemoteCodeFinding[];
   findingsSummary: string;
+  codeSources: RemoteCodeSource[];
   modelName: string;
   createdByScan: boolean;
-  // Every repo the scan first cached (a LoRA scan pulls adapter and base); a decline purges each.
   scanCreatedRepos: string[];
-  unsafeFiles: UnsafeFile[]; // non-empty => hard block
+  unsafeFiles: UnsafeFile[];
   securityBlocked: boolean;
-  // Same commit + fingerprint already approved by this user: skip the dialog.
+  // This user already approved this commit and fingerprint.
   alreadyApproved: boolean;
   provider: string | null;
 }

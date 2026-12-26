@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The HTTP download worker overlaps independent files and still writes the same bytes; Xet stays serial."""
-
 from __future__ import annotations
 
 import ast
@@ -55,7 +53,11 @@ def test_every_snapshot_download_call_uses_the_transport_budget():
     seen = 0
     for node in ast.walk(tree):
         values = []
-        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "snapshot_download":
+        # _pinned_snapshot_download forwards its keywords to snapshot_download unchanged.
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) in (
+            "snapshot_download",
+            "_pinned_snapshot_download",
+        ):
             values = [kw.value for kw in node.keywords if kw.arg == "max_workers"]
             if not values:
                 # The dataset path passes a kwargs dict; checked below.

@@ -373,8 +373,7 @@ test("a ComfyUI PNG imports its prompt, seed, steps, CFG, size and checkpoint", 
   );
 });
 
-// Written by Pillow the way ComfyUI's WebP save nodes do (comfy_api/latest/_ui.py
-// _create_webp_metadata): IFD0 Model = `prompt:{graph}`, Make = `workflow:{...}`, no Exif IFD.
+// As ComfyUI's WebP save writes it: IFD0 Model is the prompt, Make the workflow, no Exif IFD.
 const COMFY_WEBP_B64 =
   "UklGRvACAABXRUJQVlA4WAoAAAAIAAAABwAABwAAVlA4TBEAAAAvB8ABAAdQniKXov+BiOh/AABFWElGuAIAAE1NAC" +
   "oAAAAIAAIBDwACAAAAFwAAACYBEAACAAACeQAAAD4AAAAAd29ya2Zsb3c6eyJub2RlcyI6IFtdfQAAcHJvbXB0Onsi" +
@@ -406,8 +405,6 @@ test("a ComfyUI WebP imports its graph from EXIF Model, with sampler and schedul
   });
 });
 
-// ComfyUI's Flux dev example: SamplerCustomAdvanced, guidance on FluxGuidance, size on
-// EmptySD3LatentImage, model through ModelSamplingFlux.
 const COMFY_FLUX_PROMPT = JSON.stringify({
   "13": {
     class_type: "SamplerCustomAdvanced",
@@ -679,6 +676,7 @@ test("a newer recipe loads what this build knows and names what it does not", ()
   assert.equal(newerRecipeSchema(recipe), true);
   // Every key today's recipe writes is known, so a current image reports nothing.
   assert.deepEqual(unknownRecipeKeys(JSON.parse(RECIPE)), []);
+  assert.deepEqual(unknownRecipeKeys({ prompt: "p", generation_seconds: 1.25, generation_count: 2 }), []);
   assert.equal(
     new Set([...APPLIED_RECIPE_KEYS, ...INFO_RECIPE_KEYS, ...PENDING_RECIPE_KEYS]).size,
     APPLIED_RECIPE_KEYS.length + INFO_RECIPE_KEYS.length + PENDING_RECIPE_KEYS.length,

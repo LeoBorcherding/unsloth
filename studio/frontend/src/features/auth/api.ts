@@ -5,7 +5,9 @@ import { accountTransitionPending } from "@/lib/account-transition";
 import { apiUrl, getApiPort, isTauri } from "@/lib/api-base";
 import {
   clearAuthTokens,
+  ensureAuthSessionMark,
   getAuthToken,
+  getAuthSessionMark,
   getRefreshToken,
   mustChangePassword,
   setMustChangePassword,
@@ -20,7 +22,6 @@ type RefreshResponse = {
 
 type AuthFetchOptions = {
   retryNetworkErrors?: boolean;
-  /** Synchronous policy check run immediately before any retry sends bytes. */
   beforeRetry?: () => void;
 };
 
@@ -29,12 +30,12 @@ let refreshInflight: Promise<RefreshOutcome> | null = null;
 let refreshInflightToken: string | null = null;
 let logoutGeneration = 0;
 
-// Sums to 10.5s, just past the launcher's 10s HEALTH_PROBE_TIMEOUT. Guarded by
-// `the_frontend_retry_ladder_outlives_one_probe_budget` in src-tauri/src/commands.rs.
+// Sums past the launcher's 10s HEALTH_PROBE_TIMEOUT; a commands.rs test guards it.
 const TAURI_FETCH_RETRY_DELAYS_MS = [250, 750, 1500, 3000, 5000] as const;
-// Retrying a committed POST duplicates it, so non-idempotent methods keep a shorter ladder.
+// Retrying a committed POST duplicates it.
 const TAURI_FETCH_RETRY_DELAYS_UNSAFE_MS = [250, 750, 1500] as const;
 const IDEMPOTENT_METHODS = new Set(["GET", "HEAD", "OPTIONS", "PUT", "DELETE"]);
+const BROWSER_READ_DELAYS_MS = [250, 750] as const;
 
 function retryDelaysFor(
   input: RequestInfo | URL,
@@ -46,6 +47,12 @@ function retryDelaysFor(
       ? input.method
       : "GET")
   ).toUpperCase();
+  if (!isTauri) {
+    // This POST is a read, so it may be retried.
+    const read = method === "GET" || method === "HEAD" || method === "OPTIONS" ||
+      (method === "POST" && input === apiUrl("/api/chat/sidebar/rows"));
+    return read ? BROWSER_READ_DELAYS_MS : [];
+  }
   return IDEMPOTENT_METHODS.has(method)
     ? TAURI_FETCH_RETRY_DELAYS_MS
     : TAURI_FETCH_RETRY_DELAYS_UNSAFE_MS;
@@ -74,7 +81,7 @@ function clearAuthTokensIfCurrent(refreshToken: string | null): void {
   if (!refreshToken || getRefreshToken() === refreshToken) clearAuthTokens();
 }
 
-async function fetchWithTauriNetworkRetry(
+async function fetchWithNetworkRetry(
   input: RequestInfo | URL,
   init?: RequestInit,
   retryNetworkErrors = true,
@@ -86,16 +93,19 @@ async function fetchWithTauriNetworkRetry(
       return await fetch(input, init);
     } catch (error) {
       if (
-        !isTauri ||
         !retryNetworkErrors ||
         !(error instanceof TypeError) ||
         attempt >= delays.length
       ) {
         throw error;
       }
-      // Ask the native side once on the first failure: fetch cannot tell refused from silent.
       if (attempt === 0 && (await nativeBackendIsGone())) throw error;
+      const signal = init?.signal ??
+        (typeof Request !== "undefined" && input instanceof Request ? input.signal : null);
+      signal?.throwIfAborted();
       await wait(delays[attempt]);
+      signal?.throwIfAborted();
+      if (!isTauri && accountTransitionPending()) throw error;
       beforeRetry?.();
     }
   }
@@ -114,6 +124,16 @@ async function isPasswordChangeRequiredResponse(
   }
 }
 
+// Key names must match query-draft.ts.
+function rememberOpenQueryChat(): void {
+  try {
+    const nonce = new URLSearchParams(window.location.search).get("new");
+    if (nonce?.startsWith("query-")) window.sessionStorage.setItem("chat-query-resume", nonce);
+  } catch {
+    // Only the reopen is lost.
+  }
+}
+
 async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
   if (isRedirecting) return;
   isRedirecting = true;
@@ -126,7 +146,7 @@ async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
         requires_password_change: boolean;
         login_mode?: "single" | "multi";
       };
-      // Public status describes the owner. A managed session carries its own requirement.
+      // Public status describes the owner, not a managed session.
       const requiresChange =
         data.login_mode === "multi"
           ? passwordChangeRequired || mustChangePassword()
@@ -144,18 +164,15 @@ async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
     isRedirecting = false;
     return;
   }
+  rememberOpenQueryChat();
   window.location.href = target;
 }
 
-/** Copy shown when the backend really is unreachable and the launcher agrees. */
 export const BACKEND_NOT_RUNNING_MESSAGE =
   "Unsloth isn't running -- please relaunch it.";
-/** Copy shown when the webview could not reach the backend but the launcher says it is up. */
 export const BACKEND_NOT_ANSWERING_MESSAGE =
   "Unsloth is running but did not answer in time. It may still be starting up. Please try again in a moment.";
 
-/** `check_backend_present` and NOT `check_health`: the latter reports a probe that ran out of budget exactly as a refused connection. */
-// The port is carried WITH the promise: `setApiBase` can move it inside the 10s budget.
 let nativeHealthInflight: { port: number; probe: Promise<boolean> } | null = null;
 
 async function nativeBackendIsAlive(): Promise<boolean> {
@@ -166,7 +183,6 @@ async function nativeBackendIsAlive(): Promise<boolean> {
   if (port === null) {
     return false;
   }
-  // Single flight: one 10s probe rather than one per panel. Not cached beyond the call.
   if (nativeHealthInflight !== null && nativeHealthInflight.port === port) {
     return nativeHealthInflight.probe;
   }
@@ -185,17 +201,15 @@ async function nativeBackendIsAlive(): Promise<boolean> {
   try {
     return await probe;
   } finally {
-    // Identity, not the port: a probe for a newer port owns the slot now.
+    // Compare identity: a newer port's probe may own the slot.
     if (nativeHealthInflight === inflight) {
       nativeHealthInflight = null;
     }
   }
 }
 
-/** `check_backend_is_gone` and NOT `check_backend_present`: presence reports a backend of ours that has not bound its port yet as absent. */
 let nativeGoneInflight: { port: number; probe: Promise<boolean> } | null = null;
 
-/** True only on positive proof; every failure mode (browser, no port, old shell) returns false. */
 async function nativeBackendIsGone(): Promise<boolean> {
   if (!isTauri) {
     return false;
@@ -204,7 +218,6 @@ async function nativeBackendIsGone(): Promise<boolean> {
   if (port === null) {
     return false;
   }
-  // Single flight, like the presence probe: a hub losing the backend fails every panel at once.
   if (nativeGoneInflight !== null && nativeGoneInflight.port === port) {
     return nativeGoneInflight.probe;
   }
@@ -230,21 +243,14 @@ async function nativeBackendIsGone(): Promise<boolean> {
 }
 
 async function asTransportFailure(err: unknown): Promise<unknown> {
-  // TypeError means the request never reached the backend; Tauri asks the launcher first.
   if (!(err instanceof TypeError)) return err;
-  if (
-    !isTauri &&
-    typeof navigator !== "undefined" &&
-    navigator.onLine === false
-  ) {
-    return Object.assign(
-      new Error(
-        "You appear to be offline. Check your network connection and try again.",
-      ),
-      { unslothTransportFailure: true },
-    );
+  if (!isTauri) {
+    const message = typeof navigator !== "undefined" && navigator.onLine === false
+      ? "You appear to be offline. Check your network connection and try again."
+      : "The connection to Unsloth was interrupted. Check your connection and try again.";
+    return Object.assign(new Error(message), { unslothTransportFailure: true });
   }
-  // A failed webview fetch does not prove the backend died; relaunching would kill its work.
+  // A failed webview fetch doesn't prove the backend died, and relaunching would kill its work.
   if (await nativeBackendIsAlive()) {
     return Object.assign(new Error(BACKEND_NOT_ANSWERING_MESSAGE), {
       unslothTransportFailure: true,
@@ -267,9 +273,9 @@ async function retryWithCurrentToken(
   addBrowserTimezoneHeaders(retryHeaders);
   const token = getAuthToken();
   if (token) retryHeaders.set("Authorization", `Bearer ${token}`);
-  // Retries are tagged like the first attempt; an untagged TypeError reads as a rejection.
+  // Tag retry errors too; an untagged TypeError reads as a rejection.
   try {
-    return await fetchWithTauriNetworkRetry(
+    return await fetchWithNetworkRetry(
       input,
       { ...init, headers: retryHeaders },
       retryNetworkErrors,
@@ -294,15 +300,17 @@ async function retryWithTauriAutoAuth(
   return null;
 }
 
-/** "rejected": the server refused the token or the user signed out. "unavailable": no answer yet. */
 export type RefreshOutcome = "ok" | "rejected" | "unavailable";
 
-// Never abort an in-flight POST: if the server already rotated the pair, dropping its answer loses the new token.
+// Never abort an in-flight POST: the server may already have rotated the pair.
 const REFRESH_MAX_ATTEMPTS = 3;
 const REFRESH_BUDGET_MS = 8000;
+const REFRESH_LOCK_WAIT_MS = 8000;
 const REFRESH_RETRY_DEFAULT_MS = 1000;
 const REFRESH_RETRY_MIN_MS = 250;
 const REFRESH_RETRY_MAX_MS = 5000;
+const REFRESH_PEER_WAIT_MS = 3000;
+const REFRESH_PEER_POLL_MS = 100;
 
 function refreshRetryDelay(response: Response): number {
   const header = response.headers.get("Retry-After")?.trim();
@@ -316,7 +324,31 @@ function refreshRetryDelay(response: Response): number {
   );
 }
 
-async function runRefresh(refreshToken: string): Promise<RefreshOutcome> {
+async function peerRotated(
+  refreshToken: string,
+  startGeneration: number,
+  sessionMark: string,
+): Promise<boolean> {
+  const deadline = Date.now() + REFRESH_PEER_WAIT_MS;
+  for (;;) {
+    if (
+      startGeneration !== logoutGeneration ||
+      accountTransitionPending() ||
+      getAuthSessionMark() !== sessionMark
+    )
+      return false;
+    const current = getRefreshToken();
+    if (current !== refreshToken) return current !== null;
+    if (Date.now() >= deadline) return false;
+    await wait(REFRESH_PEER_POLL_MS);
+  }
+}
+
+async function runRefresh(
+  refreshToken: string,
+  preserveSessionMark = false,
+  peerSessionMark?: string,
+): Promise<RefreshOutcome> {
   const startGeneration = logoutGeneration;
   const startedAt = Date.now();
   const superseded = (): RefreshOutcome | null => {
@@ -327,7 +359,7 @@ async function runRefresh(refreshToken: string): Promise<RefreshOutcome> {
   for (let attempt = 1; ; attempt++) {
     let response: Response;
     try {
-      response = await fetchWithTauriNetworkRetry(apiUrl("/api/auth/refresh"), {
+      response = await fetchWithNetworkRetry(apiUrl("/api/auth/refresh"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refresh_token: refreshToken }),
@@ -335,8 +367,12 @@ async function runRefresh(refreshToken: string): Promise<RefreshOutcome> {
     } catch {
       return "unavailable";
     }
-    // Only a 401 rejects the token; a 5xx, 429 or proxy error says nothing about the session.
     if (response.status === 401) {
+      if (
+        peerSessionMark !== undefined &&
+        (await peerRotated(refreshToken, startGeneration, peerSessionMark))
+      )
+        return "ok";
       clearAuthTokensIfCurrent(refreshToken);
       return "rejected";
     }
@@ -348,8 +384,15 @@ async function runRefresh(refreshToken: string): Promise<RefreshOutcome> {
         return "unavailable";
       }
       const stale = superseded();
+      // The server re-rotates a just-spent token; a peer's pair may land first.
+      if (
+        stale === "unavailable" &&
+        peerSessionMark !== undefined &&
+        (await peerRotated(refreshToken, startGeneration, peerSessionMark))
+      )
+        return "ok";
       if (stale) return stale;
-      storeAuthTokens(payload.access_token, payload.refresh_token);
+      storeAuthTokens(payload.access_token, payload.refresh_token, preserveSessionMark);
       setMustChangePassword(payload.must_change_password ?? false);
       return "ok";
     }
@@ -376,7 +419,37 @@ export async function refreshSessionOutcome(): Promise<RefreshOutcome> {
     return refreshInflight;
   }
 
-  const promise = runRefresh(refreshToken);
+  const generation = logoutGeneration;
+  const locks = typeof window !== "undefined" ? window.navigator?.locks : undefined;
+  // Without a mark, a peer's backfill looks like logout and sign-in.
+  const sessionMark = locks ? ensureAuthSessionMark() : getAuthSessionMark();
+  if (getRefreshToken() !== refreshToken) return "unavailable";
+  const promise = locks
+    ? (async (): Promise<RefreshOutcome> => {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), REFRESH_LOCK_WAIT_MS);
+        try {
+          return await locks.request(
+            "unsloth-auth-refresh",
+            { signal: controller.signal },
+            async (): Promise<RefreshOutcome> => {
+              clearTimeout(timer);
+              if (generation !== logoutGeneration) return "rejected";
+              const current = getRefreshToken();
+              if (!current) return "rejected";
+              if (accountTransitionPending() || getAuthSessionMark() !== sessionMark)
+                return "unavailable";
+              if (current !== refreshToken) return "ok";
+              return runRefresh(current, true);
+            },
+          );
+        } catch {
+          return "unavailable";
+        } finally {
+          clearTimeout(timer);
+        }
+      })()
+    : runRefresh(refreshToken, false, sessionMark ?? undefined);
   refreshInflight = promise;
   refreshInflightToken = refreshToken;
   try {
@@ -398,8 +471,7 @@ export async function authFetch(
   init?: RequestInit,
   options?: AuthFetchOptions,
 ): Promise<Response> {
-  // Another tab is mid-switch: a request now would carry this account's content under the
-  // next account's credentials.
+  // Mid-switch, a request would mix one account's content with another's token.
   if (accountTransitionPending())
     throw new Error("Another tab is switching accounts; this tab will reload.");
   const resolvedInput = typeof input === "string" ? apiUrl(input) : input;
@@ -412,7 +484,7 @@ export async function authFetch(
 
   let response: Response;
   try {
-    response = await fetchWithTauriNetworkRetry(
+    response = await fetchWithNetworkRetry(
       resolvedInput,
       {
         ...init,
@@ -488,7 +560,7 @@ async function postLogout(
   accessToken: string | null,
 ): Promise<Response | null> {
   try {
-    return await fetchWithTauriNetworkRetry(apiUrl("/api/auth/logout"), {
+    return await fetchWithNetworkRetry(apiUrl("/api/auth/logout"), {
       method: "POST",
       headers: accessToken
         ? { Authorization: `Bearer ${accessToken}` }
@@ -500,7 +572,7 @@ async function postLogout(
 }
 
 export async function logout(): Promise<void> {
-  // An expired access token 401s before revoke runs, so rotate via the refresh token and retry.
+  // An expired token 401s before revoke, so refresh and retry.
   try {
     let response = await postLogout(getAuthToken());
     if (response && response.status === 401 && getRefreshToken()) {

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Guards that both Train start paths still call the transformers-upgrade gate.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -25,7 +23,7 @@ test("both training start paths consult the transformers-upgrade gate", () => {
 });
 
 test("the upgrade dialog is raised before the custom-code dialog", () => {
-  // Same order as chat: installing changes what the load runs, so upgrade consent comes first.
+  // Installing changes what the load runs, so upgrade consent comes first.
   for (const file of START_PATHS) {
     const source = readText(file);
     const upgradeAt = source.indexOf("confirmTrainingTransformersUpgrade(");
@@ -43,7 +41,6 @@ test("the upgrade dialog is raised before the custom-code dialog", () => {
 });
 
 test("both gates on a start path inspect the same copy of the model", () => {
-  // One resolver per start path so both gates judge the same pinned snapshot.
   for (const [file, resolver] of [
     [
       "../src/features/training/lib/start-fresh-training-run.ts",
@@ -64,7 +61,6 @@ test("both gates on a start path inspect the same copy of the model", () => {
 });
 
 test("the resume gate names the run it precedes", () => {
-  // Without the run id the check cannot tell the install would strand a 4-bit checkpoint.
   const source = readText(
     "../src/features/training/lib/resume-training-run.ts",
   );
@@ -80,7 +76,6 @@ test("the gate reaches the install through the shared consent dialog", () => {
 });
 
 test("the Configure preview re-asks the check after an install", () => {
-  // The store counts completed installs and the hook keys its cache on that count.
   const store = readText(
     "../src/features/transformers-upgrade/stores/transformers-upgrade-dialog-store.ts",
   );
@@ -100,7 +95,7 @@ test("the Configure preview re-asks the check after an install", () => {
 });
 
 test("the consent dialog offers the custom-code way out before an install fails", () => {
-  // The custom-code fallback must be offered up front, or a QLoRA run has no path to 4-bit.
+  // Without an upfront custom-code fallback, a QLoRA run has no path to 4-bit.
   const dialog = readText(
     "../src/features/transformers-upgrade/components/transformers-upgrade-dialog.tsx",
   );
@@ -113,11 +108,34 @@ test("the consent dialog offers the custom-code way out before an install fails"
     /phase === "error" && trustRemoteCodeFallback/,
     "the custom-code fallback must not wait for an install to fail first",
   );
+  assert.match(
+    dialog,
+    /<DropdownMenuItem onSelect=\{\(\) => resolve\(true\)\}>\s*Continue with custom code/,
+    "beside Update, custom code lives under Other and only resolves the dialog",
+  );
+  assert.doesNotMatch(
+    dialog,
+    /trustRemoteCode\s*=/,
+    "the dialog must never grant trust itself",
+  );
+});
+
+test("chat raises the remote-code scan after the upgrade dialog", () => {
+  for (const file of [
+    "../src/features/chat/shared-composer.tsx",
+    "../src/features/chat/hooks/use-chat-model-runtime.ts",
+  ]) {
+    const source = readText(file);
+    const upgradeAt = source.indexOf("confirmTransformersUpgradeIfNeeded({");
+    const scanAt = source.indexOf("confirmRemoteCodeIfNeeded({", upgradeAt);
+    assert.ok(
+      upgradeAt >= 0 && scanAt > upgradeAt,
+      `${file} must scan custom code after the upgrade dialog`,
+    );
+  }
 });
 
 test("both start paths carry the upgrade gate's custom-code verdict forward", () => {
-  // The upgrade check's trust-remote-code answer must travel, since the scan fallback uses a
-  // stored flag that is false on a fresh run.
   for (const file of START_PATHS) {
     const source = readText(file);
     assert.ok(

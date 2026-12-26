@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""In-process Laya runtime behind ``POST /v1/systemone``: one checkpoint resident at a time."""
-
 from __future__ import annotations
 
 import dataclasses
+import functools
 import gc
 import importlib.util
 import logging
@@ -22,11 +21,11 @@ logger = logging.getLogger(__name__)
 
 LOAD_WAIT_S = 20.0
 RUN_WAIT_S = 30.0
-# Bounded: each waiter holds a shared threadpool worker, so an unbounded queue stalls every sync route.
+# Bounded: each waiter holds a shared threadpool worker and could stall every sync route.
 MAX_PENDING = 8
 FAILURE_BACKOFF_S = 60.0
 _REQUIRED_DIRS = ("encoder", "tokenizer")
-# laya 0.3.5 ships inside Studio (see vendor/README.md), so the Decision API never installs anything.
+# laya 0.3.5 is vendored (vendor/README.md), so the Decision API never installs anything.
 _VENDORED_LAYA = Path(__file__).resolve().parent.parent.parent / "vendor" / "laya"
 
 _state_lock = threading.Lock()
@@ -37,28 +36,31 @@ _loaded: Checkpoint | None = None
 _device_name: str | None = None
 _loader: threading.Thread | None = None
 _loading: Checkpoint | None = None
-# A llama.cpp or MLX engine load that holds (or is taking) the GPU claim, until its agent is published or dropped.
+# A llama.cpp or MLX load holding or taking the GPU claim, until its agent is published or dropped.
 _gpu_load = False
 _failure: tuple[Checkpoint, str, float] | None = None
 _import_lock = threading.Lock()
-# Bumped whenever the resident agent changes, so a stale idle timer never acts on a newer one.
+# Bumped when the resident agent changes, so a stale idle timer never acts on a newer one.
 _generation = 0
-# Bumped by every unload from outside a load, so a load that finishes after one never publishes.
+# Bumped by unloads from outside a load, so a load finishing afterwards never publishes.
 _unloads = 0
 _last_used = 0.0
 _idle_timer: threading.Timer | None = None
 _fallback_reason: str | None = None
-# A Clef a training run unloaded, reloading once the run ends; an unload cancels it instead of waiting.
+# A training-unloaded Clef awaiting reload after the run; an unload cancels it without waiting.
 _reloading: Checkpoint | None = None
-# Why the reload's load was stopped ("training" or "gpu"), recorded when it happens: a short run can be over by the join.
+# Why the reload's load was stopped ("training" or "gpu"), saved at once: a short run can end before the join.
 _reload_stopped_by: str | None = None
-# The unload generation the running load started for: an unload during its Hub lookup still stops the worker.
+# Load's starting unload generation: an unload during its Hub lookup still stops the worker.
 _load_generation = threading.local()
 TRAINING_POLL_S = 2.0
-# A llama.cpp decision server unloads after this long without a request.
 IDLE_UNLOAD_S = 300.0
 # Binaries (path, mtime) whose server answered without a "decisions" output.
 _incapable: set[tuple[str, int]] = set()
+# (binary key, llama.cpp form of a Laya export) the build refused to load.
+_unloadable: set[tuple[tuple[str, int], Checkpoint]] = set()
+_LAYA_OPTION_TOKENS = 48
+_LOAD_REFUSALS = ("unknown model architecture", "error loading model vocabulary")
 
 
 class Unavailable(Exception):
@@ -138,16 +140,14 @@ def _is_mlx(checkpoint) -> bool:
 
 
 def _arbitrated(served) -> bool:
-    """A llama.cpp server or an MLX engine model: the GPU arbiter can end it, and it unloads when idle."""
     return getattr(served, "backend", None) in (LLAMA_CPP, MLX)
 
 
 def _engine_available() -> bool:
-    """Apple Silicon with an unsloth-zoo that serves every decision family, and the GPU as where decoders run."""
     try:
         from utils.hardware import hardware
 
-        # Only a finished detection, as clef_unsupported_reason(wait = False): a settings read never waits on it.
+        # Reads only a finished hardware detection, so a settings read never waits on it.
         if not hardware.DETECTION_COMPLETE.is_set() or hardware.DEVICE != hardware.DeviceType.MLX:
             return False
         if not _native_gpu():
@@ -158,13 +158,22 @@ def _engine_available() -> bool:
     return True
 
 
+def _zoo_serves(family: str) -> bool:
+    # An unsloth-zoo older than this catalog lacks d1 / mlx_vlm: those use llama.cpp or are unavailable.
+    families = getattr(sys.modules.get("unsloth_zoo.mlx.decision"), "FAMILIES", None)
+    return families is None or family in families
+
+
 def _mlx_target(checkpoint: Checkpoint) -> Checkpoint | None:
-    """What unsloth-zoo's MLX engine serves in process on Apple Silicon: a merged Clef's own folder, or the source repo of a GGUF entry."""
     if not _engine_available():
         return None
     if _is_mlx(checkpoint):
-        # Only a catalog entry is its own MLX form; a target has none further.
-        return checkpoint if CHECKPOINTS.get(checkpoint.name) == checkpoint else None
+        return (
+            checkpoint
+            if (checkpoint.is_local or CHECKPOINTS.get(checkpoint.name) == checkpoint)
+            and _zoo_serves(_mlx_family(checkpoint))
+            else None
+        )
     if checkpoint.layout == "clef":
         if checkpoint.is_local:
             from utils.models.model_config import clef_folder_kind
@@ -172,7 +181,11 @@ def _mlx_target(checkpoint: Checkpoint) -> Checkpoint | None:
                 return None
         return dataclasses.replace(checkpoint, backend = MLX)
     companion = MLX_COMPANIONS.get(checkpoint.name)
-    if companion is None or CHECKPOINTS.get(checkpoint.name) != checkpoint:
+    if (
+        companion is None
+        or CHECKPOINTS.get(checkpoint.name) != checkpoint
+        or not _zoo_serves(companion.family)
+    ):
         return None
     return dataclasses.replace(
         checkpoint,
@@ -184,8 +197,16 @@ def _mlx_target(checkpoint: Checkpoint) -> Checkpoint | None:
 
 
 def _mlx_reads(checkpoint: Checkpoint, media: str) -> bool:
-    """Whether the MLX form of an entry reads `media` ("images" or "audio"): a Clef with that tower and its processor, on an unsloth-zoo that reads it."""
-    if checkpoint.layout != "clef" or _mlx_target(checkpoint) is None:
+    if _mlx_target(checkpoint) is None:
+        return False
+    if checkpoint.layout == GGUF:
+        companion = MLX_COMPANIONS.get(checkpoint.name)
+        return (
+            companion is not None
+            and companion.family == "d1"
+            and (media == "images" or checkpoint.audio)
+        )
+    if checkpoint.layout != "clef":
         return False
     try:
         from unsloth_zoo.mlx.decision import ClefModel
@@ -204,12 +225,12 @@ def _mlx_reads(checkpoint: Checkpoint, media: str) -> bool:
         return False
     if not isinstance(config, dict):
         return False
-    # Qwen3-Omni keeps its towers under the thinker, Phi-4-multimodal under `embd_layer`; Nemotron Omni hears through a sound tower.
+    # Towers: Qwen3-Omni under thinker, Phi-4-mm in embd_layer, Nemotron Omni sound, LFM3-Omni audio encoder.
     parts = (config, config.get("thinker_config"), config.get("embd_layer"))
     towers = (
         ("vision_config", "image_embd_layer")
         if media == "images"
-        else ("audio_config", "sound_config", "audio_embd_layer")
+        else ("audio_config", "audio_encoder_config", "sound_config", "audio_embd_layer")
     )
     return any(
         isinstance(part, dict) and part.get(tower) is not None for part in parts for tower in towers
@@ -227,11 +248,18 @@ def _mlx_repos(companion) -> tuple:
 
 
 def _mlx_family(checkpoint: Checkpoint) -> str:
-    return "clef" if checkpoint.layout == "clef" else MLX_COMPANIONS[checkpoint.name].family
+    if checkpoint.layout != "clef":
+        return MLX_COMPANIONS[checkpoint.name].family
+    from utils.models.model_config import is_d1_folder
+    return (
+        "d1"
+        if checkpoint.is_local and is_d1_folder(Path(checkpoint.source).expanduser())
+        else "clef"
+    )
 
 
 def _wants_gpu(checkpoint) -> bool:
-    """Whether loading this takes the GPU through the arbiter; an MLX encoder sits beside a chat model, as Laya does."""
+    """Whether loading takes the GPU via the arbiter; an MLX Laya encoder instead sits beside a chat model."""
     if _is_mlx(checkpoint):
         return _mlx_family(checkpoint) != "laya"
     return _is_native(checkpoint) and _native_gpu()
@@ -260,7 +288,7 @@ def _repo_dir(repo, local_only: bool) -> Path:
             return None
         return folder if all((folder / name).is_file() for name in repo.files) else None
 
-    # A settings download fetches the repo's main, which serves where the pinned revision is not complete.
+    # A settings download fetches main, which serves if the pinned revision is incomplete.
     folder = fetch(repo.revision, True) or fetch(None, True)
     if folder is None and not (local_only or hf_env_offline()):
         folder = fetch(repo.revision, False)
@@ -278,7 +306,7 @@ def _repo_cached(repo) -> bool:
 
 
 def _mlx_dirs(checkpoint: Checkpoint, local_only: bool) -> tuple[Path, Path | None]:
-    """(model folder, base folder) of an MLX target."""
+    """Returns (model folder, base folder or None)."""
     if checkpoint.layout == "clef":
         return _clef_dir(checkpoint, local_only), None
     folders = [_repo_dir(repo, local_only) for repo in _mlx_repos(MLX_COMPANIONS[checkpoint.name])]
@@ -292,7 +320,7 @@ def _mlx_choice(
     preference: str,
     seen: bool = False,
 ) -> Checkpoint | None:
-    """Auto on Apple Silicon prefers MLX unless only llama.cpp is at hand or MLX cannot read the images (`unread`); `seen` = it can."""
+    """Auto prefers MLX unless only llama.cpp is at hand or MLX can't read the images (`unread`); `seen`: it can."""
     from .native_worker import request_gap
 
     if preference != "auto" or unread or request_gap(questions or {}) is not None:
@@ -303,10 +331,10 @@ def _mlx_choice(
         return target
     native = _native_target(checkpoint)
     if seen and native is not None and not _native_reads_images(native):
-        # Without a vision projector the llama.cpp form would refuse the images MLX reads.
+        # Without a vision projector llama.cpp would refuse the images MLX reads.
         return target
     if native is not None and _native_unavailable(checkpoint, native) is None:
-        # A resident llama.cpp server keeps answering, and a downloaded GGUF serves before the MLX form is fetched.
+        # A resident llama.cpp server keeps answering; a cached GGUF serves before MLX is fetched.
         if _loaded == native and _agent is not None:
             return None
         if not native.is_local and is_cached(native) and not is_cached(target):
@@ -314,16 +342,20 @@ def _mlx_choice(
     return target
 
 
+def _local_folder(checkpoint: Checkpoint) -> Path:
+    root = Path(checkpoint.source).expanduser()
+    return root / checkpoint.subfolder if checkpoint.subfolder else root
+
+
 def _native_target(checkpoint: Checkpoint) -> Checkpoint | None:
-    """The llama.cpp form of an entry: ggml-org's GGUF for a stock Clef, a current export for a folder, a GGUF entry itself."""
     if checkpoint.layout == GGUF:
-        return checkpoint
-    if checkpoint.layout != "clef" or _is_native(checkpoint):
+        return None if _is_mlx(checkpoint) else checkpoint
+    if _is_native(checkpoint):
         return None
     if checkpoint.is_local:
         from .gguf_export_contract import served_files
 
-        files = served_files(Path(checkpoint.source).expanduser(), "clef")
+        files = served_files(_local_folder(checkpoint), checkpoint.layout)
         if files is None:
             return None
         return dataclasses.replace(
@@ -357,7 +389,7 @@ def _native_files(checkpoint: Checkpoint, local_only: bool) -> tuple[Path, Path 
     if checkpoint.is_local:
         from .gguf_export_contract import served_files
 
-        files = served_files(Path(checkpoint.source).expanduser(), "clef")
+        files = served_files(_local_folder(checkpoint), checkpoint.layout)
         if files is None:
             raise FileNotFoundError(f"No current GGUF export in {checkpoint.source}")
         return files[1], files[2]
@@ -379,7 +411,7 @@ def _native_files(checkpoint: Checkpoint, local_only: bool) -> tuple[Path, Path 
                 local_files_only = local_only or hf_env_offline(),
             )
         except Exception:
-            # Settings downloads fetch the repo's main: the same blob there is the pinned file.
+            # Settings downloads fetch main: the same blob there is the pinned file.
             sha256 = companion.sha256[index] if index < len(companion.sha256) else None
             if (path := _cached_blob(cache, companion.repo, name, sha256)) is None:
                 raise
@@ -388,7 +420,6 @@ def _native_files(checkpoint: Checkpoint, local_only: bool) -> tuple[Path, Path 
 
 
 def _cached_blob(cache, repo: str, name: str, sha256: str | None) -> Path | None:
-    """``name`` in any cached snapshot of ``repo`` whose blob is ``sha256``, else None."""
     if not sha256:
         return None
     if cache is None:
@@ -427,6 +458,8 @@ def _native_unavailable(checkpoint: Checkpoint, native: Checkpoint | None) -> st
         return "llama-server is not installed."
     if _binary_key(binary) in _incapable:
         return "This llama.cpp build cannot serve decision models; update llama.cpp in Unsloth."
+    if (_binary_key(binary), native) in _unloadable:
+        return "This llama.cpp build cannot load this GGUF export."
     return None
 
 
@@ -438,13 +471,7 @@ def select(
     state_images: bool = False,
     audio = None,
 ) -> tuple[Checkpoint, str | None]:
-    """(what serves this request, why Auto did not pick llama.cpp); raises for what nothing here can serve.
-
-    Auto takes llama.cpp when the entry has a GGUF and Studio's llama-server serves decisions, else PyTorch;
-    on Apple Silicon it answers through unsloth-zoo's MLX engine first.
-    Images are read by llama.cpp, and by MLX for a Clef. Audio is heard only by MLX, for a Clef with an audio tower.
-    Laya is always served by PyTorch, a GGUF entry otherwise by llama.cpp.
-    """
+    """Returns (what serves the request, why Auto did not pick llama.cpp); raises if nothing here can serve it."""
     from utils.systemone_settings import get_backend
 
     from .native_worker import request_gap
@@ -452,7 +479,7 @@ def select(
     # Only route-checked images reach MLX: state images would be decoded unvalidated in this process.
     unread = bool(state_images or (images and not _mlx_reads_images(checkpoint)))
     if audio:
-        # No other runtime hears, so nothing else may answer as if the clips were not sent.
+        # No other runtime hears, so none may answer as if the clips were not sent.
         if not _mlx_reads(checkpoint, "audio"):
             raise Unavailable(
                 400,
@@ -481,15 +508,17 @@ def select(
     )
     if mlx is not None:
         return mlx, None
+    images = images or state_images
     if checkpoint.layout == GGUF:
         return _select_gguf(checkpoint, questions, preference or get_backend()), None
+    preference = preference or get_backend()
     if checkpoint.layout != "clef":
         if images:
             raise Unavailable(
                 400, "api_usage_error", "Images need a Clef model; Laya reads text only."
             )
-        return checkpoint, None
-    preference = preference or get_backend()
+        if preference != LLAMA_CPP or _native_target(checkpoint) is None:
+            return checkpoint, None
     if preference == "pytorch":
         if images:
             raise Unavailable(
@@ -526,7 +555,7 @@ def select(
 
 
 def _select_mlx(checkpoint: Checkpoint, unread) -> Checkpoint:
-    """The MLX runtime answers through the engine or not at all, whatever llama.cpp has loaded or downloaded."""
+    """A chosen MLX runtime never falls back to llama.cpp, even if that is loaded or downloaded."""
     if unread:
         raise Unavailable(
             400,
@@ -564,7 +593,7 @@ def _select_gguf(checkpoint: Checkpoint, questions, preference: str) -> Checkpoi
 
 
 def _gpu_taken() -> bool:
-    """A chat, image or video model is resident on the GPU (a decision server does not count)."""
+    """Whether a chat, image or video model is resident on the GPU; a decision server does not count."""
     from core.inference import gpu_arbiter
     return any(owner != gpu_arbiter.DECISIONS for owner in gpu_arbiter.residents())
 
@@ -602,7 +631,6 @@ def _gpu_load_in_flight() -> bool:
 
 
 def _auto_keeps_pytorch(checkpoint: Checkpoint, native: Checkpoint) -> str | None:
-    """Why Auto answers text on PyTorch although llama.cpp could: as before llama.cpp existed here."""
     from .catalog import clef_unsupported_reason
 
     if _loaded == native and _agent is not None:
@@ -617,7 +645,7 @@ def _auto_keeps_pytorch(checkpoint: Checkpoint, native: Checkpoint) -> str | Non
 
 
 def effective_backend(checkpoint) -> tuple[str | None, str | None]:
-    """(backend a text request would use, Auto's reason for PyTorch) for the settings page."""
+    """Returns (backend for a text request, Auto's reason for PyTorch)."""
     if not isinstance(checkpoint, Checkpoint):
         return None, None
     try:
@@ -628,12 +656,10 @@ def effective_backend(checkpoint) -> tuple[str | None, str | None]:
 
 
 def mlx_available() -> bool:
-    """Whether the MLX runtime can be chosen here."""
     return _engine_available()
 
 
 def mlx_ready(checkpoint) -> bool:
-    """Whether the MLX engine could serve this entry here under the runtime setting."""
     from utils.systemone_settings import get_backend
     return (
         isinstance(checkpoint, Checkpoint)
@@ -642,9 +668,12 @@ def mlx_ready(checkpoint) -> bool:
     )
 
 
+def has_native_form(checkpoint) -> bool:
+    return isinstance(checkpoint, Checkpoint) and _native_target(checkpoint) is not None
+
+
 def native_ready(checkpoint) -> bool:
-    """Whether llama.cpp could serve this Clef or GGUF entry here under the runtime setting."""
-    if not isinstance(checkpoint, Checkpoint) or checkpoint.layout == "laya":
+    if not has_native_form(checkpoint):
         return False
     from utils.systemone_settings import get_backend
 
@@ -653,7 +682,11 @@ def native_ready(checkpoint) -> bool:
 
 
 def input_modalities(checkpoint) -> list[str]:
-    """What this entry reads here: images too when llama.cpp serves it with a vision projector, or MLX a Clef that has its tower; audio when MLX serves a Clef that hears."""
+    from core.systemone.catalog import Connection
+
+    if isinstance(checkpoint, Connection):
+        from utils.systemone_settings import connection_input_modalities
+        return connection_input_modalities(checkpoint.name)
     if mlx_ready(checkpoint):
         media = [
             kind
@@ -670,7 +703,7 @@ def input_modalities(checkpoint) -> list[str]:
 def _native_reads_images(native: Checkpoint) -> bool:
     if native.is_local:
         from .gguf_export_contract import served_files
-        files = served_files(Path(native.source).expanduser(), "clef")
+        files = served_files(_local_folder(native), native.layout)
         return files is not None and files[2] is not None
     return bool(GGUF_COMPANIONS[native.name].mmproj)
 
@@ -689,7 +722,7 @@ def _clef_complete(folder: Path) -> bool:
     if kind is None:
         return False
     if kind == "adapter":
-        # The base LLM the adapters sit on is fetched by the loader, like any Unsloth LoRA.
+        # The loader fetches an adapter's base LLM, like any Unsloth LoRA.
         return (folder / "adapter_model.safetensors").is_file()
     index = folder / "model.safetensors.index.json"
     if not index.is_file():
@@ -748,7 +781,7 @@ def _checkpoint_dir(checkpoint: Checkpoint, *, local_only: bool = False) -> Path
             )
         )
     folder = root / checkpoint.subfolder if checkpoint.subfolder else root
-    # Without these, laya falls back to downloading the base encoder from the Hub on every load.
+    # Without these, laya downloads the base encoder from the Hub on every load.
     missing = [name for name in _REQUIRED_DIRS if not (folder / name).is_dir()]
     if missing:
         raise FileNotFoundError(
@@ -758,7 +791,7 @@ def _checkpoint_dir(checkpoint: Checkpoint, *, local_only: bool = False) -> Path
 
 
 def _laya():
-    """Loads the vendored laya by file path, so a venv-installed laya cannot replace this copy."""
+    """Loads vendored laya by file path, so a venv-installed laya cannot replace it."""
     if (module := sys.modules.get("laya")) is not None:
         return module
     with _import_lock:
@@ -791,7 +824,7 @@ def _utf8_open(
     closefd = True,
     opener = None,
 ):
-    """Defaults text mode to UTF-8 (laya bare open uses the locale); vendored files stay byte-identical."""
+    """laya's bare open uses the locale; default UTF-8 here keeps vendored files byte-identical."""
     if encoding is None and "b" not in mode:
         encoding = "utf-8"
     return open(
@@ -830,7 +863,7 @@ def is_cached(checkpoint: Checkpoint) -> bool:
 
 
 def _mlx_plan(checkpoint: Checkpoint) -> dict[str, Any]:
-    # One repo per plan, the base first; the settings page asks again once that download is done.
+    # One repo per plan, base first; the settings page asks again after that download.
     cached = is_cached(checkpoint)
     repos = _mlx_repos(MLX_COMPANIONS[checkpoint.name])
     repo = repos[-1] if cached else next((r for r in repos if not _repo_cached(r)), repos[-1])
@@ -851,7 +884,7 @@ def download_plan(checkpoint: Checkpoint, preference: str | None = None) -> dict
         except Unavailable as exc:
             from utils.systemone_settings import get_backend
 
-            # The MLX runtime has no other form to fall back to, so nothing is offered for download.
+            # The MLX runtime has no fallback form, so nothing is offered for download.
             if (preference or get_backend()) == MLX:
                 return {
                     "repo": None,
@@ -897,14 +930,14 @@ def download_plan(checkpoint: Checkpoint, preference: str | None = None) -> dict
 
 def _release_memory() -> None:
     gc.collect()
-    # MLX keeps freed buffers in its allocator cache until told otherwise; mlx below 0.24.1 names it mx.metal.clear_cache.
+    # MLX caches freed buffers; mlx below 0.24.1 only has mx.metal.clear_cache.
     if (mx := sys.modules.get("mlx.core")) is not None:
         clear = getattr(mx, "clear_cache", None) or getattr(
             getattr(mx, "metal", None), "clear_cache", None
         )
         if clear is not None:
             clear()
-    # Torch's allocator too; only already-initialised backends, so a CPU-only Studio never opens a device context.
+    # Only initialised backends, so a CPU-only Studio never opens a device context.
     if (torch := sys.modules.get("torch")) is not None:
         try:
             if torch.cuda.is_initialized():
@@ -918,7 +951,6 @@ def _release_memory() -> None:
 
 
 def _close(agent, release_gpu: bool = True) -> None:
-    # A Clef agent is a worker process; ending it returns its GPU memory.
     if agent is not None and hasattr(agent, "close"):
         agent.close()
     if release_gpu and _arbitrated(agent) and getattr(agent, "gpu", False):
@@ -953,8 +985,6 @@ def _evict(external: bool = False) -> None:
 
 
 class _MLXAgent:
-    """The part of ``laya.Agent`` this module drives, over the unsloth-zoo MLX decision model."""
-
     device = "mlx"
 
     def __init__(
@@ -981,7 +1011,7 @@ class _MLXAgent:
             k: clamp_temperature(v) for k, v in self.cfg.get("temperature_by_options", {}).items()
         }
         self._to_internal = laya.agent.Agent._to_internal
-        # An unsloth-zoo without compute_dtype casts the whole model instead, so it stays fp32.
+        # An unsloth-zoo without compute_dtype casts the whole model, so it stays fp32.
         mixed = "compute_dtype" in inspect.signature(load_decision_model).parameters
         self.dtype = mx.float16 if fp16_checkpoint and mixed and not _fp32_forced() else mx.float32
         self.model = load_decision_model(folder, **({"compute_dtype": self.dtype} if mixed else {}))
@@ -991,8 +1021,6 @@ _ENGINE_TOKENS = 16384
 
 
 class _EngineAgent:
-    """An unsloth-zoo MLX decision model that builds its own prompts from the request."""
-
     device = backend = MLX
 
     def __init__(self, folder: Path, family: str, base: Path | None):
@@ -1000,7 +1028,7 @@ class _EngineAgent:
 
         self.gpu = family != "laya"
         self.model = load_decision_model(folder, family = family, base_model = base)
-        # An encoder reads one question at a time, and its window is the encoder's (Julia-1: 8192).
+        # An encoder reads one question at a time, within its own window.
         self.positions = None
         encoder = folder / "encoder" / "config.json"
         if family == "laya" and encoder.is_file():
@@ -1010,7 +1038,7 @@ class _EngineAgent:
             )
 
     def close(self) -> None:
-        # A request that still holds this agent must not keep the weights on the GPU another owner now has.
+        # A request still holding this agent must not keep weights on a GPU another owner now has.
         self.model = None
         _release_memory()
 
@@ -1030,11 +1058,15 @@ class _EngineAgent:
         }
         import json
 
-        # The engine has no length limit of its own. This bounds its memory by the request as sent: each family lays the
-        # state and questions out its own way, so what the model reads can differ from this count by the layout's overhead.
+        # The engine has no length limit: this approximately bounds memory, ignoring layout overhead.
         text = state if isinstance(state, str) else json.dumps(state, ensure_ascii = False)
         text += json.dumps(questions, ensure_ascii = False)
-        tokenizer = getattr(self.model, "tokenizer", None)
+        processor = getattr(self.model, "processor", None)
+        tokenizer = (
+            getattr(self.model, "tokenizer", None)
+            or getattr(processor, "tokenizer", None)
+            or (processor if hasattr(processor, "encode") else None)
+        )
         if tokenizer is not None:
             ids = tokenizer.encode(text, add_special_tokens = False)
             if len(getattr(ids, "ids", ids)) > _ENGINE_TOKENS:
@@ -1044,7 +1076,7 @@ class _EngineAgent:
                     f"State and questions are longer than {_ENGINE_TOKENS} tokens. Shorten them.",
                 )
             if self.positions:
-                # [cls] question [sep] options (with the question, at most max_head) [sep] state [sep], as unsloth-zoo lays it out.
+                # unsloth-zoo layout: [cls] question [sep] options [sep] state [sep]; question plus options ≤ max_head.
                 state_text = (
                     state if isinstance(state, str) else json.dumps(state, ensure_ascii = False)
                 )
@@ -1057,7 +1089,7 @@ class _EngineAgent:
                         f"The state is longer than the {limit} tokens this model reads beside a question. Shorten it.",
                     )
         try:
-            # Only what was sent is passed, so an unsloth-zoo that takes less still answers text.
+            # Only sent media is passed, so an unsloth-zoo that takes less still answers text.
             media = (images, audio) if audio else (images,) if images else ()
             return self.model.answer(state, questions, *media)
         except DecisionUnsupportedError as exc:
@@ -1070,7 +1102,7 @@ def _load_mlx(checkpoint: Checkpoint):
     global _gpu_load
     from core.inference import gpu_arbiter
 
-    # Fetched before the eviction, so a failed download leaves the resident model serving.
+    # Fetch before eviction, so a failed download leaves the resident model serving.
     folder, base = _mlx_dirs(checkpoint, local_only = False)
     _evict()
     gpu = _wants_gpu(checkpoint)
@@ -1119,9 +1151,9 @@ def _load_checkpoint(checkpoint: Checkpoint):
         return agent, "cuda"
     _laya()
 
-    # Evict only once the new checkpoint is on disk, so a long or failed download leaves the resident model serving.
+    # Evict only once the new checkpoint is on disk, so a failed download leaves the resident model serving.
     _evict()
-    # While training holds the GPU, a GPU model loads on CPU, as dictation does; see _misplaced.
+    # While training holds the GPU, a GPU model loads on CPU; see _misplaced.
     for_training = _training_active() and preferred_device() == "gpu"
     device = "cpu" if for_training else _device()
     if device in ("cuda", "xpu"):
@@ -1166,14 +1198,129 @@ def _build_laya(
     return agent, str(agent.device.type)
 
 
+def _is_laya_export(checkpoint: Checkpoint) -> bool:
+    return checkpoint.layout == "laya" and _is_native(checkpoint)
+
+
+def _stock_laya(checkpoint) -> bool:
+    return checkpoint.layout == "laya" and not checkpoint.is_local
+
+
+def _laya_config(checkpoint: Checkpoint) -> dict[str, Any]:
+    import json
+    config = _local_folder(checkpoint) / "rl_agent_config.json"
+    return json.loads(config.read_text(encoding = "utf-8"))
+
+
+@functools.lru_cache(maxsize = 4)
+def _export_counter(checkpoint: Checkpoint):
+    """Returns (token count function, head_max_len) without torch."""
+    import json
+
+    from tokenizers import Tokenizer
+
+    folder = _local_folder(checkpoint) / "tokenizer"
+    mask = json.loads((folder / "tokenizer_config.json").read_text(encoding = "utf-8"))["mask_token"]
+    tokenizer = Tokenizer.from_file(str(folder / "tokenizer.json"))
+    if not hasattr(tokenizer, "encode"):
+        # tokenizers 1.x encodes only through the compiled tokenizer.
+        tokenizer = tokenizer.compile()
+
+    def count(text: str) -> int:
+        return len(tokenizer.encode(text.replace(mask, " "), add_special_tokens = False).ids)
+
+    return count, int(_laya_config(checkpoint).get("head_max_len", 192))
+
+
+def _export_criterion(value) -> str:
+    import json
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii = False, separators = (", ", ": "), default = str)
+
+
+def _export_options(question: dict[str, Any]) -> list[str]:
+    kind, criteria = question["type"], question.get("criteria")
+    if kind == "choice":
+        return [
+            key if value in (None, "") else f"{key}: {_export_criterion(value)}"
+            for key, value in criteria.items()
+        ]
+    if kind == "score":
+        return [f"level {i}: {_export_criterion(c)}" for i, c in enumerate(criteria)]
+    criteria = criteria or {}
+    no, yes = criteria.get("false"), criteria.get("true")
+    return [
+        f"false: {_export_criterion(no)}"
+        if no not in (None, "")
+        else "false: no, the statement does not hold",
+        f"true: {_export_criterion(yes)}"
+        if yes not in (None, "")
+        else "true: yes, the statement holds",
+    ]
+
+
+def _cut_problem(sizes: list[int], head: int, head_max_len: int) -> str | None:
+    """Mirrors build_sequence: past the option budget each option keeps its share; instructions get what is left."""
+    budget = head_max_len - 16
+    if sum(sizes) > budget and max(sizes) > max(4, budget // len(sizes)):
+        return f"options would be cut short to fit Laya's {budget}-token option budget. Use fewer or shorter criteria"
+    if head > max(8, head_max_len - sum(sizes)):
+        return (
+            f"instructions would be cut short to fit beside its options in Laya's {head_max_len}-token "
+            "question budget. Use shorter instructions or fewer criteria"
+        )
+    return None
+
+
+@functools.lru_cache(maxsize = 256)
+def _export_cut(checkpoint: Checkpoint, name: str, key: str) -> str | None:
+    import json
+
+    question = json.loads(key)
+    count, head_max_len = _export_counter(checkpoint)
+    sizes = [
+        1 + min(_LAYA_OPTION_TOKENS, count(f" {option}")) for option in _export_options(question)
+    ]
+    # Must match native_worker._wire_questions and laya's _to_internal.
+    instructions = question.get("instructions")
+    if instructions in (None, ""):
+        instructions = name
+    elif not isinstance(instructions, str):
+        instructions = json.dumps(instructions)
+    return _cut_problem(sizes, count(f"{question['type']} question: {instructions}"), head_max_len)
+
+
+def _refuse_cut_questions(checkpoint: Checkpoint, questions: dict[str, dict[str, Any]]) -> None:
+    """llama.cpp silently cuts what does not fit Laya's question budget, so refuse it here."""
+    import json
+
+    try:
+        _export_counter(checkpoint)
+    except Exception as exc:
+        raise Unavailable(
+            503, "model_unavailable", f"Could not read the tokenizer of {checkpoint.name}: {exc}"
+        ) from None
+    for name, question in questions.items():
+        key = json.dumps(question, ensure_ascii = False)
+        if (problem := _export_cut(checkpoint, str(name), key)) is not None:
+            raise Unavailable(422, "invalid_request_error", f"Question {name!r} {problem}.")
+
+
 def _load_native(checkpoint: Checkpoint):
     global _gpu_load
     from core.inference import gpu_arbiter
     from utils.systemone_settings import get_native_ctx
 
-    from .native_worker import NativeClefAgent, NativeError, NativeIncapable, resolve_binary
+    from .native_worker import (
+        NativeClefAgent,
+        NativeError,
+        NativeIncapable,
+        NativeLoadError,
+        resolve_binary,
+    )
 
-    # Fetched (pinned revision) before the eviction, so a failed download leaves the resident model serving.
+    # Fetch the pinned revision before eviction: a failed download keeps the resident model serving.
     model, mmproj = _native_files(checkpoint, local_only = False)
     _evict()
     gpu = _native_gpu()
@@ -1191,7 +1338,9 @@ def _load_native(checkpoint: Checkpoint):
             checkpoint.name,
             gpu = gpu,
             clef_answers = checkpoint.layout == "clef",
-            ctx = get_native_ctx(),
+            ctx = min(get_native_ctx(), int(_laya_config(checkpoint).get("max_len", 512)))
+            if checkpoint.layout == "laya"
+            else get_native_ctx(),
             cancelled = lambda: (gpu and _training_active()) or _unloaded(),
         )
         if gpu and _training_active():
@@ -1200,8 +1349,15 @@ def _load_native(checkpoint: Checkpoint):
                 f"{checkpoint.name} needs the GPU, which a training run took while it loaded."
             )
     except BaseException as exc:
-        if isinstance(exc, NativeIncapable) and (binary := resolve_binary()):
-            _incapable.add(_binary_key(binary))
+        if isinstance(exc, NativeError) and (binary := resolve_binary()):
+            if isinstance(exc, NativeIncapable):
+                _incapable.add(_binary_key(binary))
+            elif (
+                isinstance(exc, NativeLoadError)
+                and _is_laya_export(checkpoint)
+                and any(refusal in str(exc) for refusal in _LOAD_REFUSALS)
+            ):
+                _unloadable.add((_binary_key(binary), checkpoint))
         if gpu:
             gpu_arbiter.release(gpu_arbiter.DECISIONS)
         raise
@@ -1220,7 +1376,7 @@ def _load_laya(
     embedding_dtype = None,
     **kwargs,
 ):
-    """Builds the vocab embedding with skip_init in the serving dtype, avoiding a huge random init."""
+    """skip_init on the vocab embedding avoids a huge random init."""
     laya = _laya()
     hook = getattr(laya, "agent", None)
     if not hasattr(hook, "build_model"):
@@ -1244,20 +1400,22 @@ def _build_model(
     original,
     embedding_dtype = None,
 ):
-    """laya.common.build_model, with the vocabulary embedding allocated but not initialised."""
+    """laya.common.build_model, with the vocabulary embedding left uninitialised."""
     import os
 
     import torch
     from transformers import AutoConfig, AutoModel
+    from utils.torch_native_fallback import install as _keep_torch_bmm_working
 
+    _keep_torch_bmm_working()
     if not encoder_dir or not os.path.exists(encoder_dir):
         return original(cfg, encoder_dir = encoder_dir)
     config = AutoConfig.from_pretrained(encoder_dir)
     vocab_size, pad_token_id = config.vocab_size, getattr(config, "pad_token_id", None)
-    # ModernBERT reads pad_token_id only for this embedding; others keep it (RoBERTa's position ids).
+    # ModernBERT reads pad_token_id only for this embedding; others also need it (RoBERTa's position ids).
     if config.model_type != "modernbert" or vocab_size <= 1:
         return original(cfg, encoder_dir = encoder_dir)
-    # One-row placeholder: row 0 stands in for pad, so the check can tell config sized the embedding.
+    # One-row placeholder, so the check can tell config sized the embedding.
     placeholder_pad = None if pad_token_id is None else 0
     config.vocab_size, config.pad_token_id = 1, placeholder_pad
     try:
@@ -1293,7 +1451,6 @@ def _build_model(
 
 
 def _stored_fp16(folder: Path) -> bool:
-    """Whether the checkpoint's weights are saved as float16, as all three published Laya checkpoints are."""
     import json
     import math
     import struct
@@ -1324,6 +1481,9 @@ def _precision(device, fp16_checkpoint: bool):
     if _fp32_forced():
         return None, None
     if device.type == "cuda":
+        from utils.rocm_blas_env import protect_torch_matmuls
+
+        protect_torch_matmuls(torch)
         if fp16_checkpoint:
             return torch.float16, torch.float16
         from core.inference.rocm_bf16 import is_rocm_torch, rocm_bf16_supported
@@ -1331,11 +1491,11 @@ def _precision(device, fp16_checkpoint: bool):
         if is_rocm_torch(torch):
             bf16 = rocm_bf16_supported(torch, device.index)
         else:
-            # By capability: pre-Ampere NVIDIA reports is_bf16_supported() through slow emulation.
+            # By capability: pre-Ampere NVIDIA reports bf16 support through slow emulation.
             bf16 = torch.cuda.get_device_capability(device)[0] >= 8
         dtype = torch.bfloat16 if bf16 else torch.float16
         return dtype, dtype
-    # CPU only where the ISA has native fp16/bf16 (AVX512-FP16 / AMX); measured on x86 only.
+    # CPU low precision only with native ISA support (AVX512-FP16 / AMX), x86 only.
     if device.type == "cpu" and platform.machine().lower() in ("x86_64", "amd64"):
         mkldnn = getattr(torch.ops, "mkldnn", None)
         try:
@@ -1353,7 +1513,7 @@ def _fp32_output(module, args, output):
 
 
 def _cast_matmul_weights(model, dtype) -> None:
-    """Casts only Linear and Embedding weights; norms stay fp32 as CPU layer_norm rejects low precision."""
+    """Norms stay fp32: CPU layer_norm rejects low precision."""
     import torch.nn as nn
     for module in model.modules():
         if isinstance(module, (nn.Linear, nn.Embedding)):
@@ -1368,14 +1528,13 @@ def _cast_matmul_weights(model, dtype) -> None:
 
 
 def _place(agent, device, fp16_checkpoint: bool) -> None:
-    """Move a CPU-built laya agent to ``device`` in the precision :func:`_precision` picks for it."""
     import torch
 
     agent.__dict__["_unsloth_fp16_checkpoint"] = fp16_checkpoint
     # Captured graphs point at the current weights; a move or recast replaces them.
     agent.__dict__.pop("_unsloth_graphs", None)
     weights, compute = _precision(device, fp16_checkpoint)
-    # Cast on the CPU side of the move: before moving to an accelerator, after coming back from one.
+    # Cast on CPU: before moving to an accelerator, after coming back from one.
     if device.type == "cpu":
         agent.model.to(device)
     if weights is None:
@@ -1386,7 +1545,6 @@ def _place(agent, device, fp16_checkpoint: bool) -> None:
         try:
             agent.model.to(device)
         except (RuntimeError, torch.cuda.OutOfMemoryError):
-            # Same fallback as laya's own loader: a device that cannot hold the model leaves it on CPU.
             logger.warning("Laya could not be placed on %s; running it on CPU", device)
             _place(agent, torch.device("cpu"), fp16_checkpoint)
             _release_memory()
@@ -1395,7 +1553,7 @@ def _place(agent, device, fp16_checkpoint: bool) -> None:
 
 
 def _hub_download_active(checkpoint: Checkpoint) -> bool:
-    # A Hub download job writing the same repo would share blobs with our snapshot_download.
+    # A Hub download job on the same repo would share blobs with our snapshot_download.
     if checkpoint.is_local:
         return False
     try:
@@ -1409,7 +1567,6 @@ def _hub_download_active(checkpoint: Checkpoint) -> bool:
 
 
 def _sources(checkpoint: Checkpoint) -> tuple[str, ...]:
-    """The repos a load reads: an MLX adapter's base as well as its own."""
     if _is_mlx(checkpoint) and checkpoint.layout == GGUF:
         return tuple(repo.repo for repo in _mlx_repos(MLX_COMPANIONS[checkpoint.name]))
     return (checkpoint.source,)
@@ -1462,7 +1619,7 @@ def _load(checkpoint: Checkpoint, unloads: int | None = None) -> None:
         generation = _generation
     if stale:
         logger.info("System One dropped %s: it was unloaded while it loaded", checkpoint.name)
-        # _loading stays set until its memory is back, so no other load claims the GPU first.
+        # _loading stays set until memory is freed, so no other load claims the GPU first.
         try:
             _close(agent)
             del agent
@@ -1497,7 +1654,6 @@ def _schedule_idle_unload(generation: int, delay: float | None = None) -> None:
 def _idle_unload(generation: int) -> None:
     global _agent, _loaded, _device_name, _generation, _unloads
     if not _run_lock.acquire(blocking = False):
-        # A decision is running; look again once the idle window could have passed.
         _schedule_idle_unload(generation)
         return
     try:
@@ -1517,7 +1673,7 @@ def _idle_unload(generation: int) -> None:
 
 
 def evict_for_gpu() -> None:
-    """GPU arbiter evictor: ends an idle llama.cpp server or MLX engine model; refuses while it loads or decides."""
+    """GPU arbiter evictor; raises GpuOwnerBusyError while the model loads or decides."""
     global _agent, _loaded, _device_name, _generation, _unloads
     from core.inference.gpu_arbiter import DECISIONS, GpuOwnerBusyError
 
@@ -1558,31 +1714,33 @@ def evict_idle_worker() -> None:
 
 
 def _holds_gpu() -> bool:
-    # A worker that fell back to CPU still holds its CUDA or XPU context until it ends.
+    # A worker that fell back to CPU still holds its CUDA or XPU context.
     return _device_name not in (None, "cpu") or isinstance(_agent, LayaWorker)
 
 
 def _misplaced() -> bool:
-    # The resident model follows the same rule: off the GPU while training holds it, back on it after.
     if getattr(_agent, "_unsloth_for_training", False):
         return not _training_active()
     return _holds_gpu() and _training_active()
 
 
 def _clef_blocked_by_training(checkpoint: Checkpoint) -> None:
-    if checkpoint.layout == "laya":
+    if checkpoint.layout == "laya" and not _is_laya_export(checkpoint):
         return
     from .catalog import clef_unsupported_reason
 
     native = _arbitrated(checkpoint)
-    # llama.cpp also serves Clef on CPU, Metal or Vulkan, and MLX on Apple Silicon; the PyTorch worker needs CUDA or ROCm.
+    # llama.cpp and MLX serve Clef without CUDA or ROCm; the PyTorch worker needs one.
     if not native and (reason := clef_unsupported_reason()) is not None:
         raise Unavailable(400, "api_usage_error", reason)
     if (_is_native(checkpoint) and not _native_gpu()) or not _training_active():
         return
-    # Clef has no CPU fallback: it waits for the GPU instead of taking it from the run.
-    # Only a resident on the GPU: a llama.cpp server on CPU keeps serving during the run.
-    if _loaded is not None and _loaded.layout != "laya" and _device_name not in (None, "cpu"):
+    # Clef waits for the GPU; only a GPU resident is evicted, so CPU servers keep serving.
+    if (
+        _loaded is not None
+        and (_loaded.layout != "laya" or _is_laya_export(_loaded))
+        and _device_name not in (None, "cpu")
+    ):
         _evict(external = True)
     raise Unavailable(
         503,
@@ -1621,7 +1779,7 @@ def _ensure_loading(checkpoint: Checkpoint, unloads: int | None = None) -> threa
             if _loader is not None and _loader.is_alive():
                 return _loader
             raise Unavailable(503, "model_loading", f"{checkpoint.name} is loading", retry_after = 5)
-        # Claimed before the registry probe, so a Hub download admitted from now on sees this load.
+        # Claimed before the registry probe, so later Hub downloads see this load.
         _loading = checkpoint
         if unloads is None:
             unloads = _unloads
@@ -1653,7 +1811,7 @@ def _agent_for(checkpoint: Checkpoint, wait: float):
     loader = _ensure_loading(checkpoint)
     if loader is not None:
         loader.join(wait)
-        # An unload while this waited (a settings change) wins over a load of the old checkpoint.
+        # An unload during this wait (settings change) wins over loading the old checkpoint.
         if loader.is_alive() or _unloads != unloads or _ensure_loading(checkpoint) is not None:
             raise Unavailable(
                 503, "model_loading", f"{checkpoint.name} is still loading", retry_after = 5
@@ -1661,14 +1819,21 @@ def _agent_for(checkpoint: Checkpoint, wait: float):
     return _agent
 
 
-def _to_laya(question: dict[str, Any]) -> dict[str, Any]:
-    out = {"type": question["type"], "instructions": question.get("instructions") or ""}
+def _to_laya(question: dict[str, Any], name = "") -> dict[str, Any]:
+    import json
+
+    instructions = question.get("instructions")
+    if instructions in (None, ""):
+        instructions = str(name)
+    elif not isinstance(instructions, str):
+        instructions = json.dumps(instructions, ensure_ascii = False)
+    out = {"type": question["type"], "instructions": instructions}
     if question.get("criteria") is not None:
         out["criteria"] = question["criteria"]
     return out
 
 
-# Long states tokenized in growing prefixes; margin keeps kept tokens clear of the cut (prefix tokenization differs).
+# Long states are tokenized by growing prefixes; margin keeps kept tokens off the cut, where they can differ.
 _PREFIX_MARGIN = 64
 _HEAD_CACHE_SIZE = 1024
 
@@ -1700,23 +1865,14 @@ def _head(agent, question: dict[str, Any], max_len: int, head_max_len: int):
         internal = agent._to_internal(question)
         tok = agent.tok
         options = [" " + o.replace(tok.mask_token, " ") for o in render_options(internal)]
-        sizes = [1 + min(48, len(tok(o, add_special_tokens = False)["input_ids"])) for o in options]
-        # build_sequence's rule: past this budget, each option keeps only its share of it.
-        budget = head_max_len - 16
-        share = max(4, budget // len(sizes))
-        if sum(sizes) > budget and max(sizes) > share:
-            raise ValueError(
-                f"options would be cut short to fit Laya's {budget}-token option budget. "
-                "Use fewer or shorter criteria"
-            )
+        sizes = [
+            1 + min(_LAYA_OPTION_TOKENS, len(tok(o, add_special_tokens = False)["input_ids"]))
+            for o in options
+        ]
         ins = str(internal["ins"]).replace(tok.mask_token, " ")
         head = tok(f"{internal['t']} question: {ins}", add_special_tokens = False)["input_ids"]
-        if len(head) > max(8, head_max_len - sum(sizes)):
-            raise ValueError(
-                f"instructions would be cut short to fit beside its options in Laya's "
-                f"{head_max_len}-token question budget. Use shorter instructions or fewer "
-                "criteria"
-            )
+        if (problem := _cut_problem(sizes, len(head), head_max_len)) is not None:
+            raise ValueError(problem)
         ids, markers = build_sequence(tok, "", internal, max_len, head_max_len)
         if len(markers) != len(sizes):
             raise ValueError(
@@ -1807,11 +1963,11 @@ def _forward(agent, items: list[dict[str, Any]]):
                     logits = _mlx_logits(agent, batch)
             return logits, int(batch["attention_mask"].sum())
         except RuntimeError as exc:
-            # MLX reports exhausted memory as "[malloc] Unable to allocate ..." or "Insufficient Memory".
+            # MLX reports OOM as "[malloc] Unable to allocate ..." or "Insufficient Memory".
             reason = str(exc).lower()
             if "memory" not in reason and "allocate" not in reason:
                 raise
-        # Past the handler, so the traceback no longer keeps the MLX arrays alive while the CPU copy loads.
+        # Outside the handler, so the traceback no longer keeps MLX arrays alive during the CPU load.
         logger.warning("Laya ran out of GPU memory; moving it to CPU")
         agent.model = None
         _release_memory()
@@ -1824,7 +1980,7 @@ def _forward(agent, items: list[dict[str, Any]]):
             )
             _place(cpu, cpu_device, fp16_checkpoint)
         except Exception:
-            # Callers hold _run_lock, so drop the half-moved agent here; the next request loads it again.
+            # Callers hold _run_lock, so drop the half-moved agent here.
             _agent = _loaded = _device_name = None
             raise
         agent.model, agent.device, agent.dtype = cpu.model, cpu.device, cpu.dtype
@@ -1832,7 +1988,7 @@ def _forward(agent, items: list[dict[str, Any]]):
     try:
         logits = _run_model(agent, batch)
     except (RuntimeError, torch.cuda.OutOfMemoryError) as exc:
-        # Same fallback as laya's Agent.predict: a GPU that runs out of memory moves the model to CPU.
+        # A GPU that runs out of memory moves the model to CPU.
         reason = str(exc).lower()
         if agent.device.type == "cpu" or ("memory" not in reason and "cuda" not in reason):
             raise
@@ -1842,7 +1998,7 @@ def _forward(agent, items: list[dict[str, Any]]):
         _release_memory()
         logits = _run_model(agent, batch)
     if agent.dtype == torch.float16 and not bool(torch.isfinite(logits).all()):
-        # fp16 activations overflowed; the fp16 weights widen to fp32 exactly, so rerun at full precision.
+        # fp16 overflowed; fp16 weights widen to fp32 exactly, so rerun.
         logger.warning("Laya overflowed in float16; continuing in float32")
         # The graphs read the fp16 weights that .float() is about to replace.
         agent.__dict__.pop("_unsloth_graphs", None)
@@ -1853,9 +2009,7 @@ def _forward(agent, items: list[dict[str, Any]]):
 
 
 def _chunks(batch, budget: int):
-    """``batch`` as consecutive row slices of at most ``budget`` padded tokens, each trimmed to its longest row.
-
-    ``budget=None`` keeps the whole batch."""
+    """Row slices of at most ``budget`` padded tokens, trimmed to longest row; None: no split."""
     rows, tokens = batch["input_ids"].shape
     step = rows if budget is None else max(1, budget // tokens)
     if rows <= step:
@@ -1870,7 +2024,6 @@ def _chunks(batch, budget: int):
 
 
 def _mlx_logits(agent, batch):
-    """One MLX request, forwarded in chunks and concatenated on the host."""
     import numpy as np
     return np.concatenate(
         [agent.model.logits(part) for part in _chunks(batch, _chunk_budget("mlx"))]
@@ -1883,12 +2036,12 @@ def _run_model(agent, batch):
     if not _marker_head(agent.model):
         return _run_chunk(agent, batch)
     budget = _chunk_budget(agent.device)
-    # cat copies, so no result is a view into a CUDA graph's output buffer, which its next replay overwrites.
+    # cat copies, so no result views a CUDA graph output buffer that the next replay overwrites.
     return torch.cat([_run_chunk(agent, part) for part in _chunks(batch, budget)])
 
 
 def _chunk_budget(device):
-    """Padded tokens per forward, or None for one pass; CPUs never split, as forward overhead dominates."""
+    """Padded tokens per forward, or None for one pass; CPUs never split due to forward overhead."""
     kind = getattr(device, "type", device)
     budget = _CHUNK_TOKENS.get(kind)
     if kind != "cuda" or budget is None:
@@ -1914,7 +2067,7 @@ def _run_chunk(agent, batch):
         fast
         and device.type == "cuda"
         and os.environ.get("UNSLOTH_SYSTEMONE_CUDA_GRAPHS", "") != "0"
-        # ROCm reports "cuda" too; as in diffusion_cuda_graph.py, graphs are CUDA only.
+        # ROCm reports "cuda" too; graphs are CUDA only.
         and not torch.version.hip
     ):
         graphs = agent.__dict__.get("_unsloth_graphs")
@@ -1927,7 +2080,7 @@ def _run_chunk(agent, batch):
     with torch.inference_mode(), _autocast(agent):
         args = [batch[name].to(device) for name in _INPUTS]
         if fast:
-            # No padding in the batch: no mask, so SDPA may pick its fastest kernel.
+            # No padding means no mask, so SDPA may pick its fastest kernel.
             return _decision_logits(
                 agent.model, *args, padded = not bool(batch["attention_mask"].all())
             )
@@ -1936,13 +2089,13 @@ def _run_chunk(agent, batch):
 
 
 _INPUTS = ("input_ids", "attention_mask", "marker_pos", "marker_mask", "qtype")
-# Smallest padded rows x tokens per forward; a larger request runs as several (see _chunk_budget). None: one forward.
+# Minimum padded rows x tokens per forward before splitting (see _chunk_budget). None: never split.
 _CHUNK_TOKENS = {"cuda": 16384, "mlx": 8192, "cpu": None}
-# Activation bytes per padded token of the worst request (B200 fp16 41 KiB, gfx1151 137 KiB), with headroom.
+# Activation bytes per padded token of the worst request, with headroom.
 _TOKEN_BYTES = {"cuda": 48 << 10, "hip": 160 << 10}
-# Share of the GPU's total memory one Decision API forward may take before the request is split.
+# Share of total GPU memory one forward may take before the request is split.
 _GPU_SHARE = 0.05
-# Padded rows x tokens above which a batch runs eagerly (B200: graphs win up to 8 x 1024, lose at 16 x 512).
+# Padded rows x tokens above which a batch runs eagerly instead of through graphs.
 _GRAPH_TOKENS = 8192
 
 
@@ -1958,7 +2111,7 @@ def _autocast(agent, cache_enabled = True):
 
 
 def _collate(items: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
-    """laya's ``collate_items`` for one request (same tensors), filled with numpy instead of per-row copies."""
+    """Must build the same tensors as laya's collate_items."""
     import numpy as np
     import torch
 
@@ -1985,7 +2138,7 @@ def _collate(items: list[dict[str, Any]], pad_id: int) -> dict[str, Any]:
 
 
 def _marker_head(model) -> bool:
-    """Whether :func:`_decision_logits` can stand in for ``model(...)``: laya's pre-norm ReLU head and GELU scorer."""
+    """Whether _decision_logits can stand in for model(...): laya's pre-norm ReLU head and GELU scorer."""
     import os
 
     import torch.nn as nn
@@ -2032,7 +2185,7 @@ def _head_layer(
     mask,
     markers = None,
 ):
-    """Eval-mode pre-norm encoder layer; with markers, only those rows, as keys still span every token."""
+    """Eval-mode pre-norm encoder layer; with markers, only those rows are computed, keys span all tokens."""
     import torch
     import torch.nn.functional as F
 
@@ -2075,7 +2228,7 @@ def _decision_logits(
     *,
     padded = True,
 ):
-    """Computes only the logits the scorer reads: the last head layer runs at the option markers alone."""
+    """The last head layer runs at the option markers alone, the only logits the scorer reads."""
     import torch.nn.functional as F
 
     h = model.encoder(input_ids = input_ids, attention_mask = attention_mask).last_hidden_state
@@ -2096,13 +2249,7 @@ def _decision_logits(
 
 
 class _CUDAGraphs:
-    """One captured :func:`_decision_logits` per padded (rows, tokens, options) bucket, sharing one memory pool.
-
-    A short request is bound by kernel launches (about 2.5 ms of GPU work in a 12 ms forward); replaying a
-    graph launches it all at once. Past ``_GRAPH_TOKENS`` padded tokens the GPU is the bottleneck and
-    padding up to a bucket costs more than launches save, so those batches run eagerly. Callers hold
-    ``_run_lock``, so one replay runs at a time and each output is read before the next overwrites it.
-    """
+    """Callers hold _run_lock and read each output before the next replay overwrites it."""
 
     ROWS = (1, 2, 4, 8, 16)
     TOKENS = (64, 128, 256, 512, 1024)
@@ -2121,7 +2268,7 @@ class _CUDAGraphs:
         self.broken = False
         self.pool = torch.cuda.graph_pool_handle()
         self.pool_bytes = 0
-        # One warm-up stream: the allocator caches blocks per stream, so a new stream per capture would strand them.
+        # The allocator caches blocks per stream, so a new stream per capture would strand them.
         self.stream = torch.cuda.Stream(agent.device)
         free, _ = torch.cuda.mem_get_info(agent.device)
         self.max_pool_bytes = min(1 << 30, free // 10)
@@ -2159,7 +2306,7 @@ class _CUDAGraphs:
         return graph, static, logits
 
     def run(self, batch):
-        """Logits for ``batch`` from a graph replay, or None to run it eagerly."""
+        """Returns None when the batch must run eagerly."""
         import torch
 
         rows, tokens = batch["input_ids"].shape
@@ -2188,7 +2335,7 @@ class _CUDAGraphs:
             self.graphs[key] = entry
             self.pool_bytes += max(0, torch.cuda.memory_reserved(self.agent.device) - before)
             if self.pool_bytes > self.max_pool_bytes:
-                # Over budget: the pool is only released with every graph in it, so drop them all and stay eager.
+                # The pool is only released with every graph in it, so drop them all.
                 logger.warning("Laya CUDA graphs need more memory than allowed; running eagerly")
                 self.graphs.clear()
                 self.broken = True
@@ -2273,31 +2420,35 @@ def _route(
     from utils.hardware import hardware
 
     if checkpoint.layout != "laya" and hardware.is_apple_silicon():
-        # A request, unlike a settings read, waits for device detection, so the first one already knows of MLX.
+        # Wait for device detection, so the first request already knows of MLX.
         hardware.get_device()
     state_images = _state_has_images(state)
     target, reason = select(checkpoint, images, questions, state_images = state_images, audio = audio)
-    if checkpoint.layout != "laya":
+    if not _stock_laya(checkpoint):
         _fallback_reason = reason
     try:
+        if _is_laya_export(target):
+            _refuse_cut_questions(target, questions)
         return _decide(target, state, questions, images, audio)
     except NativeContextOverflow as exc:
-        # Auto answers on PyTorch only what its longer window can hold; at equal windows it would refuse too.
+        # Auto answers on PyTorch only what its longer window can hold, from a download already made.
         from .catalog import clef_unsupported_reason
 
         if (
             get_backend() != "auto"
             or checkpoint.layout == GGUF
             or images
+            or state_images
             or exc.limit >= MAX_LENGTH
             or clef_unsupported_reason() is not None
+            or not is_cached(checkpoint)
         ):
             raise Unavailable(422, "invalid_request_error", str(exc)) from None
         _fallback_reason = "The request is longer than the llama.cpp context."
         return _decide(checkpoint, state, questions, None)
     except Unavailable:
-        # A llama-server that turned out not to serve decisions: Auto answers this request on PyTorch.
-        if not _is_native(target) or get_backend() != "auto" or images:
+        # This llama-server turned out not to serve decisions: Auto retries the request on PyTorch.
+        if not _is_native(target) or get_backend() != "auto" or images or state_images:
             raise
         retry, reason = select(checkpoint, images, questions, state_images = state_images)
         if retry == target:
@@ -2307,7 +2458,7 @@ def _route(
 
 
 def _state_has_images(state) -> bool:
-    """Image parts of a chat-message state, which llama.cpp reads; they keep a request off the MLX engine (as unsloth-zoo scans them)."""
+    """llama.cpp reads image parts of chat messages; they keep a request off the MLX engine."""
     messages = state.get("messages") if isinstance(state, dict) else state
     for message in messages if isinstance(messages, list) else []:
         content = message.get("content") if isinstance(message, dict) else None
@@ -2349,7 +2500,7 @@ def _decide(
             }
         if checkpoint.layout == "clef":
             return _decide_clef(checkpoint, agent, state, questions)
-        laya_questions = {name: _to_laya(q) for name, q in questions.items()}
+        laya_questions = {name: _to_laya(q, name) for name, q in questions.items()}
         try:
             if isinstance(agent, LayaWorker):
                 result, truncated = agent.predict(state, laya_questions)
@@ -2378,7 +2529,6 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
     except ValueError as exc:
         raise Unavailable(422, "invalid_request_error", str(exc)) from None
     except ClefWorkerError as exc:
-        # A dead or hung worker is dropped, so the next request starts a fresh one.
         threading.Thread(target = _evict_agent, args = (agent,), daemon = True).start()
         raise Unavailable(503, "model_unavailable", str(exc), retry_after = 5) from None
     return {
@@ -2392,12 +2542,11 @@ def _decide_clef(checkpoint: Checkpoint, agent, state, questions) -> dict[str, A
 def _decide_native(checkpoint: Checkpoint, agent, state, questions, images) -> dict[str, Any]:
     from .native_worker import NativeContextOverflow, NativeError
     try:
-        result = agent.decide(state, questions, images)
+        result = agent.decide(state, questions, images, _state_has_images(state))
     except NativeContextOverflow:
         raise
     except NativeError as exc:
         if exc.retire:
-            # A crashed or misbehaving server is retired; the next request starts a fresh one.
             threading.Thread(target = _evict_agent, args = (agent,), daemon = True).start()
         raise Unavailable(
             exc.status, exc.error_type, str(exc), retry_after = 5 if exc.retire else None
@@ -2473,7 +2622,7 @@ def _clef_preempted() -> bool:
     if _training_active():
         reason = "training"
     elif _reloading is not None and _gpu_taken():
-        # A reload nobody asked for yields to a chat, image or video model that claims the GPU meanwhile.
+        # A reload nobody asked for yields to a model that claims the GPU meanwhile.
         reason = "gpu"
     else:
         return False
@@ -2503,7 +2652,7 @@ def _reload_after_training(checkpoint: Checkpoint, unloads: int) -> None:
                 _reloading = None
         training = _reload_stopped_by == "training" or _training_active()
         if training or _reload_stopped_by == "gpu" or _gpu_taken():
-            # Another run, or a chat, image or video model, took the GPU while this loaded: not a failure to report.
+            # Another run or model took the GPU while this loaded: not a failure to report.
             with _state_lock:
                 if _failure is not None and _failure[0] == checkpoint:
                     _failure = None
@@ -2531,7 +2680,6 @@ def _reload_after_training(checkpoint: Checkpoint, unloads: int) -> None:
 
 
 def shutdown() -> None:
-    """Studio shutdown: end a llama.cpp decision server, Laya or Clef worker (in-process models go with the process)."""
     global _agent, _loaded, _device_name, _generation, _unloads
     from .clef_runtime import ClefAgent
 

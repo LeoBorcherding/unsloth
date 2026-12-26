@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A null seed means "let the server draw one", so every layer must test `!== undefined`.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -29,8 +27,7 @@ import {
   sanitizeThreadScopedSettings,
 } from "../src/features/chat/utils/thread-scoped-settings.ts";
 
-// Dynamic: preset-policy imports ../types/runtime extensionless, and a static import would
-// resolve before registerBundlerResolver's hook is live.
+// A static import would resolve before registerBundlerResolver's hook is live.
 const { applyPresetParams, getPresetOwnedParams, isSamePresetConfig } =
   await import("../src/features/chat/presets/preset-policy.ts");
 
@@ -170,14 +167,13 @@ test("the panel offers the seed only where the backend reads it", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
   assert.match(sheet, /const showSeed = modelReadsSamplingSeed\(/);
   // type="number" reports unparsable input as "", which would silently clear the pin.
-  const field = slice(sheet, "{showSeed ? (", 'aria-label="Seed"');
+  const field = slice(sheet, "{showSeed ? (", 'aria-label={t("runSettings.sampling.seed")}');
   const props = field
     .split("\n")
     .map((line) => line.trim())
     .filter((line) => !line.startsWith("//"));
   assert.ok(props.includes('type="text"'));
   assert.ok(!props.includes('type="number"'));
-  // isGguf also caps Max Tokens, so it must stay separate from the seed gate.
   assert.doesNotMatch(sheet, /const isGguf = modelReadsSamplingSeed\(/);
 });
 
@@ -206,7 +202,7 @@ test("an over-long entry clamps rather than becoming another number", () => {
 
 test("typing is not rewritten before the entry is finished", () => {
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
-  const field = slice(sheet, "{showSeed ? (", "placeholder=\"Random\"");
+  const field = slice(sheet, "{showSeed ? (", 'placeholder={t("runSettings.sampling.seedPlaceholder")}');
   assert.match(field, /value=\{\s*seedDraft \?\?/);
   assert.match(field, /onChange=\{\(e\) =>\s*setSeedDraft\(/);
   assert.match(field, /if \(seedDraft === null\) return;/);
@@ -214,7 +210,7 @@ test("typing is not rewritten before the entry is finished", () => {
 });
 
 test("an abandoned entry does not outlive the box it was typed into", () => {
-  // Removing a focused element fires no blur, so a draft must be reset on model switch or removal.
+  // Removing a focused element fires no blur, so the draft needs an explicit reset.
   const sheet = readText("../src/features/chat/chat-settings-sheet.tsx");
   const reset = slice(sheet, "useEffect(() => {\n    setSeedDraft(null);", ");");
   assert.match(reset, /\[currentCheckpoint, showSeed\]/);
@@ -280,7 +276,6 @@ test("a cleared seed is not read as a missing key", () => {
   assert.match(helper, /values\.find\(\(value\) => value !== undefined\)/);
 });
 
-// Compile-time check that every summary minting site sets the capability flags.
 type RequiredKeys<T> = {
   [K in keyof T]-?: object extends Pick<T, K> ? never : K;
 }[keyof T];
@@ -312,7 +307,8 @@ test("a models[] row states every flag the seed gate reads", () => {
 test("saving a preset takes the seed being typed, not the one before it", () => {
   const panel = readText("../src/features/chat/chat-settings-sheet.tsx");
   // React has not re-rendered by onClick after blur, so Save must read the committed seed.
-  assert.match(panel, /params: toPresetParams\(paramsWithCommittedSeed\)/);
+  assert.match(panel, /const saved = seedDraft === null \? live : \{ \.\.\.live, seed: committedSeed \};/);
+  assert.match(panel, /params: toPresetParams\(saved\)/);
   const unsaved = slice(panel, "const hasUnsavedPresetChanges", "const presetSaveState");
   assert.match(unsaved, /isSamePresetConfig\(\s*activePresetDefinition\.params,\s*paramsWithCommittedSeed,/);
   assert.match(unsaved, /committedSeed !== \(params\.seed \?\? null\)/);

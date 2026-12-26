@@ -1,7 +1,6 @@
 #!/usr/bin/env pwsh
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Run: pwsh -NoProfile -File tests/studio/test_early_python_process_image.ps1
 
 $ErrorActionPreference = "Stop"
 $root = (Resolve-Path ([System.IO.Path]::Combine($PSScriptRoot, "..", ".."))).Path
@@ -20,7 +19,7 @@ foreach ($name in @(
     "Invoke-StudioEarlyPythonScript", "Invoke-StudioEarlyPython", "Get-StudioEarlyPython",
     "New-StudioChildScriptDirectory", "Test-StudioChildScriptDirectoryElevated",
     "Get-StudioPythonProcessImageTable", "Get-StudioWmiProcessImageRows", "Get-StudioProcessImagePath",
-    # Off Windows these are never called, so a missing one would only fail on Windows CI.
+    # Off Windows these are never called, so a missing one fails only on Windows CI.
     "Invoke-StudioSystem32ToolBounded", "Get-StudioSystem32Tool", "Test-StudioPathUnderAdminRoot",
     "Test-StudioSddlRightsAreWrite", "Test-StudioSddlPrincipalIsAdminOnly",
     "Test-StudioSddlWritableByNonAdmin", "Test-StudioDirectoryIsAdminOnly", "Test-StudioInterpreterFileIsAdminOnly",
@@ -32,16 +31,17 @@ foreach ($name in @(
     if ($fn.Count -lt 1) { throw "expected $name in install.ps1, found none" }
     Invoke-Expression $fn[0].Extent.Text
 }
-# A standard user: an elevated run declines this probe, and hosted Windows runners are elevated.
+# Elevated runs decline this probe, and hosted Windows runners are elevated.
 function Get-ElevationState { return "false" }
 
 if ($env:OS -eq "Windows_NT") { function Test-StudioChildScriptDirectoryElevated { return $false } }
 
 function Get-Process { param($Id, $ErrorAction) throw "no such process" }
 $realWmiRows = ${function:Get-StudioWmiProcessImageRows}
-Check "a WMI query that never returns is abandoned at the deadline" (
-    (Measure-Command { $rows = @(& $realWmiRows -Query { Start-Sleep -Seconds 60 } -TimeoutSeconds 2) }).TotalSeconds -lt 20 -and
-    $rows.Count -eq 0)
+# PowerShell 5.1 jobs start a new powershell.exe, hence the slack up to 45 s.
+$wmiSeconds = (Measure-Command { $rows = @(& $realWmiRows -Query { Start-Sleep -Seconds 60 } -TimeoutSeconds 2) }).TotalSeconds
+Check ("a WMI query that never returns is abandoned at the deadline ({0:N1} s)" -f $wmiSeconds) ($wmiSeconds -lt 45)
+Check "the abandoned WMI query yields no rows" ($rows.Count -eq 0)
 Check "control: a WMI query that answers returns its rows" (
     @(& $realWmiRows -Query { [pscustomobject]@{ ProcessId = 9; ExecutablePath = "C:\x.exe" } }).ExecutablePath -eq "C:\x.exe")
 function Get-StudioWmiProcessImageRows { return @() }
@@ -59,8 +59,7 @@ $script:StudioEarlyPythonProbed = $false
 $script:StudioEarlyPython = $null
 $exe = Get-StudioEarlyPython
 if (-not $exe) {
-    # "No interpreter" also looks like a broken extraction, so tell the two apart; the
-    # UNSLOTH_EARLY_PYTHON_PROBE=0 opt-out is checked first.
+    # "No interpreter" also looks like a broken extraction.
     if ("$($env:UNSLOTH_EARLY_PYTHON_PROBE)".Trim() -eq "0") {
         Write-Host "  SKIP  UNSLOTH_EARLY_PYTHON_PROBE=0, so this rung is switched off by request" -ForegroundColor Yellow
         exit 0
@@ -101,7 +100,6 @@ Write-Host "  interpreter: $exe"
 $out = Invoke-StudioEarlyPythonScript -Exe $exe -Script "import sys;sys.stdout.write('ok')"
 Check "the runner returns the child's stdout" ($out -eq "ok")
 
-# The 5.1 branch quotes by hand: a space, and a trailing backslash that could escape its quote.
 $probeArgs = @("a b", "c\")
 $echo = Invoke-StudioEarlyPythonScript -Exe $exe `
     -Script "import sys;sys.stdout.write('|'.join(sys.argv[1:]))" -ScriptArgs $probeArgs
@@ -229,7 +227,7 @@ $probeFn = $ast.FindAll({ param($n)
 }, $true)[0]
 $probeText = $probeFn.Extent.Text
 
-# ctypes defaults restype to int, which truncates a HANDLE and closes the wrong one.
+# ctypes defaults restype to int, which truncates a HANDLE.
 Check "the probe declares OpenProcess's return type" (
     $probeText -match "OpenProcess\.restype\s*=\s*wintypes\.HANDLE")
 Check "the probe declares CloseHandle's argument type" (

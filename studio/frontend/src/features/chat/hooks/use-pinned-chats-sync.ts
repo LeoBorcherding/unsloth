@@ -9,30 +9,29 @@ import {
   AUTH_TOKEN_KEY,
   hasAuthToken,
 } from "@/features/auth";
+import { isBackendDownForDesktopUpdate } from "@/lib/desktop-update-activity";
 import {
   PIN_JOURNAL_PREFIX,
   discardUnboundPinEdits,
 } from "../stores/pinned-chats-store";
 
-// Loaded on mount, not at startup: the sync runtime would push the eager bundle over budget.
+// Lazy import: the sync runtime would push the eager bundle over budget.
 let runtime: Promise<typeof import("../sync-pinned-chats")> | undefined;
 const loadRuntime = () =>
   (runtime ??= import("../sync-pinned-chats").catch((error: unknown) => {
-    // Browsers refetch a failed dynamic import, so the next focus/online/poll retries it.
     runtime = undefined;
     throw error;
   }));
 
-/** Keep pins current across clients, and discard in-flight work at session boundaries. */
 export function usePinnedChatsSync(): void {
   useEffect(() => {
     let sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
     const refresh = () => {
+      if (isBackendDownForDesktopUpdate()) return;
       if (hasAuthToken() && document.visibilityState === "visible") {
         void loadRuntime()
           .then((sync) => {
             const refreshed = sync.refreshPinnedChats();
-            // Its synchronous scope() may have just backfilled the mark of a pre-mark session.
             sessionMark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
             return refreshed;
           })
@@ -41,7 +40,7 @@ export function usePinnedChatsSync(): void {
       }
     };
     const reconcileSession = () => {
-      // Synchronous, so a runtime that fails to load cannot carry edits into the next session.
+      // Synchronous, so a failed runtime load cannot carry edits into the next session.
       discardUnboundPinEdits();
       void loadRuntime()
         .then((sync) => sync.resetPinnedChats({ clearPending: true }))

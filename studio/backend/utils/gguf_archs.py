@@ -1,27 +1,29 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Speech-architecture verdict, single definition; a leaf, so importing it does not pull in PyYAML."""
-
 from __future__ import annotations
 
 from typing import Optional
 
-# Architectures no Unsloth runtime can decode; all Hub spellings of CSM are listed.
 SPEECH_GGUF_ARCHS = frozenset({"llama-csm", "csm", "csm-tts", "mimi"})
 
-# The Mimi vocoder GGUF puts a sentence in general.architecture; match the flag.
+FOREIGN_ASR_GGUF_ARCHS = frozenset({"parakeet"})
+
 _VOCODER_MARKERS = ("--model-vocoder", "cannot be used as llm")
 
 
 def is_speech_gguf_architecture(architecture: Optional[str]) -> bool:
-    """None and empty are not speech, but unknown: every caller fails open on an unknown architecture."""
+    """Callers fail open on an unknown arch."""
     if not architecture:
         return False
     normalized = architecture.strip().lower()
     if normalized in SPEECH_GGUF_ARCHS:
         return True
     return any(marker in normalized for marker in _VOCODER_MARKERS)
+
+
+def is_foreign_asr_gguf_architecture(architecture: Optional[str]) -> bool:
+    return bool(architecture) and architecture.strip().lower() in FOREIGN_ASR_GGUF_ARCHS
 
 
 DIFFUSION_IMAGE_GGUF_ARCHS = frozenset(
@@ -38,25 +40,25 @@ DIFFUSION_IMAGE_GGUF_ARCHS = frozenset(
         "moss_image",
     }
 )
-# Archs that alone name the family. Not "flux" / "qwen_image": several DiTs ship under those (#14474).
+# flux and qwen_image don't name a family: several DiTs ship under them (#14474).
 FAMILY_NAMING_DIFFUSION_GGUF_ARCHS = frozenset({"krea2", "moss_image"})
-# Recognised, but no Studio page can run them.
 UNSUPPORTED_DIFFUSION_GGUF_ARCHS = frozenset(
     {"sd1", "sd3", "sdxl", "aura", "hidream", "cosmos", "hyvid"}
 )
-# Shared by several families, so the header alone does not say whether Images can run the file
-# (Z-Image's DiT is a Lumina2 derivative and declares "lumina2").
 AMBIGUOUS_DIFFUSION_GGUF_ARCHS = frozenset({"lumina2"})
-# Not architectures: placeholders gguf-connector writes for its diffusion GGUFs.
 PLACEHOLDER_DIFFUSION_GGUF_ARCHS = frozenset({"pig", "cow"})
 VIDEO_GGUF_ARCHS = frozenset({"ltxv", "wan"})
 
+# llama.cpp never builds a drafter head without its target model (#20647).
+DRAFTER_ONLY_GGUF_ARCHS = frozenset({"dflash", "eagle3", "gemma4-assistant"})
 
-# ``general.architecture`` of every GGUF audio.cpp writes. Only audiocpp_server reads these (speech,
-# music, transcription); llama.cpp has no such architecture.
+
+def is_drafter_only_gguf_architecture(architecture: Optional[str]) -> bool:
+    return bool(architecture) and architecture.strip().lower() in DRAFTER_ONLY_GGUF_ARCHS
+
+
 AUDIO_CPP_GGUF_ARCHITECTURE = "audiocpp"
 
 
 def is_audio_cpp_gguf_architecture(architecture: Optional[str]) -> bool:
-    """Whether ``general.architecture`` names a GGUF only audio.cpp runs. Case- and space-insensitive."""
     return bool(architecture) and architecture.strip().lower() == AUDIO_CPP_GGUF_ARCHITECTURE

@@ -21,8 +21,7 @@ export function isPalette(value: unknown): value is Palette {
   return isColorThemeId(value);
 }
 
-// Persist a literal from an allow-list, not the argument, so synced values are not flagged as
-// sensitive data flowing into storage.
+// Allow-listed literals keep synced values from being flagged as sensitive.
 const STORED_THEME: Record<Theme, Theme> = {
   light: "light",
   dark: "dark",
@@ -56,7 +55,6 @@ function readStoredPalette(): Palette {
   return isPalette(stored) ? stored : "standard";
 }
 
-// In-memory source of truth so a choice survives blocked localStorage.
 let currentTheme: Theme = readStoredTheme();
 let currentPalette: Palette = readStoredPalette();
 
@@ -70,23 +68,65 @@ function resolveTheme(theme: Theme): ResolvedTheme {
   return theme;
 }
 
+export function syncBrowserThemeColor(): void {
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) return;
+  const background = getComputedStyle(document.documentElement)
+    .getPropertyValue("--background")
+    .trim();
+  if (background && meta.content !== background) meta.content = background;
+}
+
+export const THEME_SWITCHING_CLASS = "theme-switching";
+
+// Mirrors the two index.css reduced-motion blocks.
+function reducedMotionActive(el: HTMLElement): boolean {
+  if (el.classList.contains("force-reduced-motion")) return true;
+  if (el.classList.contains("force-motion")) return false;
+  return (
+    window.matchMedia?.("(prefers-reduced-motion: reduce)").matches === true
+  );
+}
+
+// Only reduced motion needs this (0.01ms `all` transitions); otherwise the extra restyle costs WebKit more.
+export function withoutTransitions(change: () => void): void {
+  const el = document.documentElement;
+  if (!reducedMotionActive(el)) {
+    change();
+    return;
+  }
+  el.classList.add(THEME_SWITCHING_CLASS);
+  change();
+  void window.getComputedStyle(document.body ?? el).color;
+  window.setTimeout(() => el.classList.remove(THEME_SWITCHING_CLASS), 0);
+}
+
 function applyToDocument(resolved: ResolvedTheme) {
   if (typeof document === "undefined") return;
   const el = document.documentElement;
-  el.classList.toggle("dark", resolved === "dark");
-  el.classList.toggle("light", resolved === "light");
-  el.style.colorScheme = resolved;
+  if (
+    el.classList.contains("dark") === (resolved === "dark") &&
+    el.classList.contains("light") === (resolved === "light")
+  ) {
+    el.style.colorScheme = resolved;
+    return;
+  }
+  withoutTransitions(() => {
+    el.classList.toggle("dark", resolved === "dark");
+    el.classList.toggle("light", resolved === "light");
+    el.style.colorScheme = resolved;
+  });
 }
 
 function applyPaletteToDocument(palette: Palette) {
   if (typeof document === "undefined") return;
   const el = document.documentElement;
-  // Standard is the base :root/.dark palette and uses no attribute.
-  if (palette === "standard") {
-    el.removeAttribute("data-palette");
-  } else {
-    el.setAttribute("data-palette", palette);
-  }
+  const next = palette === "standard" ? null : palette;
+  if (el.getAttribute("data-palette") === next) return;
+  withoutTransitions(() => {
+    if (next === null) el.removeAttribute("data-palette");
+    else el.setAttribute("data-palette", next);
+  });
 }
 
 const listeners = new Set<() => void>();
@@ -96,7 +136,6 @@ function subscribe(cb: () => void) {
     return () => listeners.delete(cb);
   }
   const mq = window.matchMedia("(prefers-color-scheme: dark)");
-  // Keep the in-memory choice; re-reading blocked storage would clobber it.
   const onSchemeChange = () => {
     applyToDocument(resolveTheme(currentTheme));
     cb();
@@ -114,7 +153,6 @@ function subscribe(cb: () => void) {
       cb();
     }
   };
-  // Take over the DOM class after the index.html bootstrap painted the first frame.
   applyToDocument(resolveTheme(currentTheme));
   applyPaletteToDocument(currentPalette);
   mq.addEventListener("change", onSchemeChange);
@@ -134,7 +172,7 @@ function getServerSnapshot(): Theme {
   return "system";
 }
 
-// Under "system" the theme string never changes when the OS flips, so snapshot the resolved mode.
+// A "system" OS flip keeps the theme string, so snapshot the resolved mode.
 function getResolvedSnapshot(): ResolvedTheme {
   return resolveTheme(currentTheme);
 }
@@ -143,11 +181,9 @@ function getResolvedServerSnapshot(): ResolvedTheme {
   return "light";
 }
 
-/** Every writer goes through here so the DOM class, storage and subscribers stay in sync. */
 export function setTheme(next: Theme): void {
   if (typeof window === "undefined") return;
   currentTheme = next;
-  // Persist "system" explicitly so a reload keeps following the OS.
   try {
     window.localStorage.setItem(STORAGE_KEY, STORED_THEME[next]);
   } catch {
@@ -179,10 +215,6 @@ function getPaletteServerSnapshot(): Palette {
   return "standard";
 }
 
-export function getPalette(): Palette {
-  return currentPalette;
-}
-
 export function setPalette(next: Palette): void {
   if (typeof window === "undefined") return;
   currentPalette = next;
@@ -205,4 +237,8 @@ export function usePalette(): {
     getPaletteServerSnapshot,
   );
   return { palette, setPalette };
+}
+
+export function getPalette(): Palette {
+  return currentPalette;
 }

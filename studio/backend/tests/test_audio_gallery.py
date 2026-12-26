@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the disk-backed audio gallery: WAV + JSON-sidecar round-trips,
-listing order, safe id handling, orphan-pair skipping, and delete/clear."""
-
 from __future__ import annotations
 
 import asyncio
@@ -284,8 +281,7 @@ def test_save_leaves_no_orphan_wav_when_sidecar_publish_fails(monkeypatch):
 
 
 def test_a_nonnumeric_cap_disables_pruning(monkeypatch):
-    """The documented contract: "off" means off. Restoring the default for a value the
-    operator did set would delete recordings they had asked to keep."""
+    """A non-numeric cap must not restore the default, which would delete kept clips."""
     from core.inference import audio_gallery
 
     monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "off")
@@ -983,8 +979,7 @@ def test_a_group_delete_takes_only_that_runs_clips():
 
 
 def test_a_group_delete_spares_the_runs_archived_clips():
-    # A stem restored from the archive leaves its siblings archived; deleting the run on the
-    # Separate page, which lists only active clips, must not take them.
+    # Deleting a run spares archived siblings of a restored stem, which Separate does not list.
     stems = [
         gallery.save(_wav(), _meta(workflow = "separate", group_id = "g1", role = r))
         for r in ("vocals", "drums", "bass")

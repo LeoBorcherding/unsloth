@@ -16,7 +16,7 @@ let hit: FakeElement | null = null;
 
 Object.assign(globalThis, {
   HTMLElement: FakeElement,
-  // devicePixelRatio 2, so a physical drop position is twice the CSS position.
+  // devicePixelRatio 2: physical drop positions are twice CSS positions.
   window: { devicePixelRatio: 2, location: { protocol: "http:" } },
   document: {
     elementFromPoint: () => hit,
@@ -35,6 +35,7 @@ const { setAppliedInterfaceZoom } = await import(
 );
 
 const IMAGE_DROPZONE = readSrc("components/image-dropzone.tsx");
+const IMAGE_SLOT_DRAG = readSrc("components/image-slot-drag.ts");
 const USE_NATIVE_DROP = readSrc("features/native-intents/use-native-drop.ts");
 
 const asElement = (value: FakeElement) => value as unknown as HTMLElement;
@@ -139,7 +140,6 @@ for (const userAgent of [
   });
 }
 
-// Exercises the default zoom argument, which other cases bypass.
 test("the default zoom comes from the applied interface scale", () => {
   Object.defineProperty(globalThis, "navigator", {
     value: { userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X)" },
@@ -195,7 +195,8 @@ test("the shared image picker owns native drops and ignores stale reads", async 
   assert.match(IMAGE_DROPZONE, /readNativeAttachmentFile\(intent\.path\.token\)/);
   // A read outliving the picker would land on whoever holds onChange now.
   assert.match(IMAGE_DROPZONE, /if \(!mounted\.current \|\| claimed !== selection\.current\) return;/);
-  assert.match(IMAGE_DROPZONE, /NATIVE_IMAGE_EXTS\.includes\(/);
+  assert.match(IMAGE_DROPZONE, /classifyNativeImageDrop\(path\)/);
+  assert.match(IMAGE_SLOT_DRAG, /NATIVE_IMAGE_EXTS\.includes\(/);
   // Index-keyed reference slots keep the picker mounted when one is removed.
   assert.match(IMAGE_DROPZONE, /if \(seen\.current === value\) return;\s*seen\.current = value;\s*selection\.current \+= 1;/);
 });
@@ -208,7 +209,7 @@ test("the picker's droppable formats are ones the native path policy admits", as
       .sort();
 
   const admitted = listed(rust, /IMAGE_ATTACHMENT_EXTS:\s*&\[&str\]\s*=\s*&\[([^\]]+)\]/);
-  const droppable = listed(IMAGE_DROPZONE, /NATIVE_IMAGE_EXTS\s*=\s*\[([^\]]+)\]/);
+  const droppable = listed(IMAGE_SLOT_DRAG, /NATIVE_IMAGE_EXTS\s*=\s*\[([^\]]+)\]/);
   assert.ok(droppable.length > 0);
   assert.deepEqual(droppable.filter((ext) => !admitted.includes(ext)), []);
 });

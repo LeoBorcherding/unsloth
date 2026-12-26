@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regression tests for preserving the eval split on the Whisper and audio-VLM paths."""
-
 from __future__ import annotations
 
 import sys
@@ -18,6 +16,11 @@ import types  # noqa: E402
 from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
+
+try:  # noqa: E402
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
 
 
 _STUBBED: list[str] = []
@@ -76,7 +79,6 @@ def _texts(dataset):
 
 
 def test_whisper_uses_the_uploaded_eval_split(audio_trainer, tmp_path, monkeypatch):
-    """eval_split is None for a local upload, so nothing used to reach Whisper."""
     audio_trainer._audio_type = "whisper"
     seen = {}
 
@@ -145,7 +147,7 @@ class _FakeWhisperTokenizer:
 
 
 class _FakeAudioDataset:
-    """Dataset stand-in: real Audio() casting needs torchcodec, absent on CPU runners."""
+    """Real Audio() casting needs torchcodec, absent on CPU runners."""
 
     def __init__(
         self,
@@ -162,8 +164,7 @@ class _FakeAudioDataset:
         return base + list(getattr(self, "_phantom_columns", []))
 
     def cast_column(self, column, feature):
-        """Like cast_column: for a decode_example feature (Audio) the name is not
-        validated, so a missing column is silently ADDED as all-null."""
+        """Real cast_column silently adds a missing Audio column as all-null."""
         if column not in self.column_names:
             phantom = _FakeAudioDataset(self._texts, with_audio = False)
             phantom._phantom_columns = list(getattr(self, "_phantom_columns", [])) + [column]
@@ -372,8 +373,7 @@ def test_whisper_cancel_during_eval_preprocessing_leaves_no_eval(audio_trainer):
 def test_audio_vlm_eval_split_with_a_different_audio_column_is_refused(
     audio_trainer, tmp_path, monkeypatch
 ):
-    """audio_vlm_collate_fn reads one recorded audio column for BOTH splits, so an eval split
-    must never redefine it."""
+    """audio_vlm_collate_fn reads one audio column for both splits; eval must not redefine it."""
     audio_trainer._audio_type = None
     audio_trainer.is_audio_vlm = True
     columns = iter(["audio", "speech"])
@@ -429,10 +429,9 @@ def _drive_whisper_branch(
     eval_rows,
     eval_steps = 0.25,
 ):
-    """Drive the real Whisper _train_worker branch; only train() is stubbed, so the asserted
-    args and eval dataset are genuine transformers objects."""
     transformers = pytest.importorskip("transformers")
     torch = pytest.importorskip("torch")
+    use_muon_stand_in(monkeypatch)
 
     monkeypatch.setattr(transformers.Seq2SeqTrainer, "train", lambda self, **kw: None)
     monkeypatch.setattr(tmod, "_drop_hf_stdout_callbacks", lambda trainer: None)
@@ -518,7 +517,6 @@ def test_whisper_trainer_branch_omits_eval_for_an_empty_split(audio_trainer, tmp
 def test_whisper_trainer_branch_refuses_an_unusable_cadence(
     audio_trainer, tmp_path, monkeypatch, bad
 ):
-    """inf raised inside Seq2SeqTrainingArguments, NaN and 0 never ran, True ran every step."""
     trainer = _drive_whisper_branch(
         audio_trainer,
         tmp_path,
@@ -549,8 +547,6 @@ def test_whisper_trainer_branch_normalises_a_numeric_string_cadence(
 
 
 def test_whisper_carve_out_is_skipped_when_the_cadence_is_unusable(audio_trainer, monkeypatch):
-    """The 6% carve-out keys off eval_split, not the cadence, so it used to feature-extract rows
-    for an evaluation the trainer branch then refuses."""
     seen = {}
 
     def fake(
@@ -626,8 +622,6 @@ def test_whisper_cancel_does_not_warn_about_the_eval_file(audio_trainer):
 
 
 def test_cast_column_really_does_not_validate_the_column_name():
-    """Pins the datasets behaviour the explicit column check exists for, so _FakeAudioDataset
-    cannot drift from it."""
     datasets = pytest.importorskip("datasets")
 
     ds = datasets.Dataset.from_dict({"path": ["/a.wav"], "text": ["x"]})

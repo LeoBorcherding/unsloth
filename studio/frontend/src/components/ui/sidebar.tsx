@@ -8,6 +8,12 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { Slot } from "radix-ui"
 
 import { cn } from "@/lib/utils"
+import {
+  hasTrackedSurface,
+  MODAL_SURFACE,
+  SIDEBAR_SURFACE,
+  useSurfaceRef,
+} from "@/lib/surface-registry"
 // Deep import: the feature barrel pulls in SettingsDialog and closes an import cycle.
 import { useShortcut } from "@/features/settings/hooks/use-shortcut"
 import { Button } from "@/components/ui/button"
@@ -56,7 +62,6 @@ type SidebarContextProps = {
   pinned: boolean
   setPinned: (value: boolean) => void
   togglePinned: () => void
-  /** The unpinned sidebar is held out over the content, from the window edge. */
   peeking: boolean
   setPeeking: (value: boolean) => void
 }
@@ -94,7 +99,7 @@ function SidebarProvider({
   setPinned?: (value: boolean) => void
   togglePinned?: () => void
 }) {
-  // The shell decision, not the viewport: a narrowed desktop window keeps the desktop sidebar.
+  // Shell decision, not viewport: a narrowed desktop window keeps the desktop sidebar.
   const isMobile = useIsMobileShell()
   const [openMobile, setOpenMobile] = React.useState(false)
   const {
@@ -114,7 +119,6 @@ function SidebarProvider({
 
   const [_open, _setOpen] = React.useState(defaultOpen)
 
-  // Pin mode drives open entirely from `pinned`; otherwise controlled/uncontrolled.
   const open = hasPinMode ? !!pinnedProp : (openProp ?? _open)
 
   const setOpen = React.useCallback(
@@ -141,10 +145,10 @@ function SidebarProvider({
     return setOpen((open) => !open)
   }, [isMobile, setOpen, setOpenMobile, hasPinMode, togglePinnedProp])
 
-  // Not behind an open dialog (Settings leaves the app un-hidden); the mobile drawer is itself one.
+  // The toggle shortcut is not claimed behind an open dialog; the open mobile drawer, itself a dialog, is exempt.
   useShortcut("toggleSidebar", toggleSidebar, {
     claims: () =>
-      (isMobile && openMobile) || document.querySelector(OPEN_DIALOG_SELECTOR) === null,
+      (isMobile && openMobile) || !hasTrackedSurface(MODAL_SURFACE, OPEN_DIALOG_SELECTOR),
   })
 
   const pinned = pinnedProp ?? false
@@ -153,7 +157,7 @@ function SidebarProvider({
 
   const [peeking, setPeekingState] = React.useState(false)
   const retractRef = React.useRef<number | undefined>(undefined)
-  // Deferred so the handoff from the edge strip to the panel cannot flicker.
+  // Retract is delayed so the edge-strip-to-panel handoff cannot flicker.
   const setPeeking = React.useCallback((next: boolean) => {
     window.clearTimeout(retractRef.current)
     if (next) {
@@ -167,7 +171,6 @@ function SidebarProvider({
     if (pinned || isMobile) setPeekingState(false)
   }, [pinned, isMobile])
 
-  // Held out counts as expanded: the panel is on screen.
   const state = open || peeking ? "expanded" : "collapsed"
 
   const contextValue = React.useMemo<SidebarContextProps>(
@@ -195,8 +198,7 @@ function SidebarProvider({
         data-slot="sidebar-wrapper"
         style={
           {
-            // Under PANEL_RESIZE_SCOPED_VARS_ENABLED the var moves to [data-slot="sidebar"]: this
-            // wrapper is an ancestor of the thread, so declaring it here would restyle the thread.
+            // Under PANEL_RESIZE_SCOPED_VARS_ENABLED, setting the var here would restyle the thread.
             ...(PANEL_RESIZE_SCOPED_VARS_ENABLED
               ? null
               : { "--sidebar-width": `${width * widthScale}px` }),
@@ -205,9 +207,7 @@ function SidebarProvider({
           } as React.CSSProperties
         }
         className={cn(
-          // `has-[>...]`, not `has-[...]`: on an ancestor of the thread a descendant :has() is
-          // re-checked by walking the whole thread on every mutation (Chromium). The child
-          // combinator matches the same elements, since Sidebar is a direct child of this wrapper.
+          // Keep `has-[>...]`: a descendant :has() here walks the whole thread on each mutation (Chromium).
           "group/sidebar-wrapper has-[>[data-variant=inset]]:bg-sidebar flex min-h-svh w-full",
           className
         )}
@@ -237,11 +237,14 @@ function Sidebar({
   const { isMobile, state, openMobile, setOpenMobile, hasPinMode, pinned, peeking, setPeeking } =
     useSidebar()
   const { width, scale: widthScale } = useSidebarWidth()
-  // Only a sidebar that collapses to nothing has an edge to be held out from.
+  // Only the "none" sidebar puts props on this element.
+  const surfaceRef = useSurfaceRef<HTMLDivElement>(
+    SIDEBAR_SURFACE,
+    collapsible === "none" ? props.ref : undefined,
+  )
   const holdsOut = hasPinMode && !pinned && collapseToZero
   const heldOut = holdsOut && peeking
 
-  // Scoped home for --sidebar-width: every consumer is inside it and the thread is not.
   const scopedWidthStyle = (
     PANEL_RESIZE_SCOPED_VARS_ENABLED ? { "--sidebar-width": `${width * widthScale}px` } : {}
   ) as React.CSSProperties
@@ -256,6 +259,7 @@ function Sidebar({
           className
         )}
         {...props}
+        ref={surfaceRef}
       >
         {children}
       </div>
@@ -266,6 +270,7 @@ function Sidebar({
     return (
       <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
         <SheetContent
+          ref={surfaceRef}
           dir={dir}
           data-sidebar="sidebar"
           data-slot="sidebar"
@@ -291,7 +296,7 @@ function Sidebar({
         hasPinMode && !pinned && (collapseToZero ? "w-0" : "w-(--sidebar-width-icon)"),
       )}
       data-state={state}
-      // "zero" rather than "icon": the icon-rail rules made a w-0 sidebar flash on its way out.
+      // "zero", not "icon": icon-rail rules made a w-0 sidebar flash on its way out.
       data-collapsible={
         state === "collapsed"
           ? hasPinMode && collapseToZero
@@ -302,8 +307,8 @@ function Sidebar({
       data-variant={variant}
       data-side={side}
       data-slot="sidebar"
+      ref={surfaceRef}
       style={scopedWidthStyle}
-      // Held out, it is on screen and must answer the pointer again.
       aria-hidden={(holdsOut && !heldOut) || undefined}
       inert={(holdsOut && !heldOut) || undefined}
     >
@@ -335,10 +340,10 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         data-held-out={heldOut || undefined}
-        // Hover spans panel and edge; only leaving both retracts it.
+        data-native-cover={heldOut ? "" : undefined}
         onPointerEnter={holdsOut ? () => setPeeking(true) : undefined}
         onPointerLeave={holdsOut ? () => setPeeking(false) : undefined}
-        // Without this the strip's blur retracts the panel around the focus that just landed in it.
+        // Without this the strip's blur retracts the panel around newly landed focus.
         onFocus={holdsOut ? () => setPeeking(true) : undefined}
         onBlur={holdsOut ? () => setPeeking(false) : undefined}
         className={cn(
@@ -349,9 +354,8 @@ function Sidebar({
                   ? "w-(--sidebar-width)"
                   : collapseToZero
                     ? cn(
-                        // Parked off-screen at full width: a transform does not reflow contents.
+                        // Full width off-screen: a transform does not reflow contents.
                         "w-(--sidebar-width)",
-                        // Transition only when held out, so collapsing a pinned one is instant.
                         heldOut
                           ? "z-[45] translate-x-0 transition-transform duration-200 ease-out"
                           : "-translate-x-full pointer-events-none",
@@ -410,7 +414,7 @@ function SidebarResizeHandle({
   const t = useT()
 
   return (
-    <div ref={ref} className="contents">
+    <div ref={ref} className="contents" data-native-rail="">
       <PanelResizeHandle
         edge={side === "right" ? "left" : "right"}
         open={open}
@@ -429,11 +433,9 @@ function SidebarResizeHandle({
         cssVar="--sidebar-width"
         // The custom titlebar renders outside the wrapper and cannot inherit it.
         rootVar="--studio-sidebar-live-width"
-        // Used only under PANEL_RESIZE_SCOPED_VARS_ENABLED; the rail is inside the sidebar slot.
         scopedTarget={() =>
           ref.current?.closest<HTMLElement>('[data-slot="sidebar"]') ?? null
         }
-        // Empty without a custom titlebar: nothing reads the property there.
         rootVarTargets={() =>
           Array.from(
             document.querySelectorAll<HTMLElement>("[data-titlebar-live-width-scope]"),
@@ -451,7 +453,7 @@ function SidebarResizeHandle({
         dragHint={t("shell.resize.drag")}
         shortcut="ModB"
         dataSlot="sidebar-resize-handle"
-        className={className}
+        className={cn("-me-1 after:me-1 after:pointer-events-none", className)}
       />
     </div>
   )
@@ -715,9 +717,7 @@ function SidebarMenuButton({
   asChild?: boolean
   isActive?: boolean
   tooltip?: string | React.ComponentProps<typeof TooltipContent>
-  /** Show the tooltip while expanded and enabled, not only on the collapsed rail. */
   alwaysTooltip?: boolean
-  /** The tooltip holds a control, so the pointer must be able to move onto it. */
   interactiveTooltip?: boolean
 } & VariantProps<typeof sidebarMenuButtonVariants>) {
   const Comp = asChild ? Slot.Root : "button"
@@ -746,7 +746,7 @@ function SidebarMenuButton({
     }
   }
 
-  // A disabled <button> fires no pointer events; wrap it so the tooltip explaining why is reachable.
+  // A disabled <button> fires no pointer events; the span keeps its tooltip reachable.
   const trigger = isDisabled ? (
     <span tabIndex={0} className="flex w-full">
       {button}
@@ -761,7 +761,6 @@ function SidebarMenuButton({
       <TooltipContent
         side="right"
         align="center"
-        // Enabled items show the tooltip only when collapsed; disabled and alwaysTooltip rows always.
         hidden={isMobile || (!isDisabled && !alwaysTooltip && state !== "collapsed")}
         {...tooltip}
       />
@@ -770,34 +769,6 @@ function SidebarMenuButton({
 }
 
 const sidebarMenuPeerActiveClass = String.raw`[:where(.peer\/menu-button):where([data-state=active],[data-active]:not([data-active=false]))~&]:text-sidebar-accent-foreground`
-
-function SidebarMenuAction({
-  className,
-  asChild = false,
-  showOnHover = false,
-  ...props
-}: React.ComponentProps<"button"> & {
-  asChild?: boolean
-  showOnHover?: boolean
-}) {
-  const Comp = asChild ? Slot.Root : "button"
-
-  return (
-    <Comp
-      data-slot="sidebar-menu-action"
-      data-sidebar="menu-action"
-      className={cn(
-        "text-sidebar-foreground ring-sidebar-ring hover:bg-sidebar-accent hover:text-sidebar-accent-foreground peer-hover/menu-button:text-sidebar-accent-foreground absolute top-1.5 right-1 aspect-square w-5 rounded-full p-0 peer-data-[size=default]/menu-button:top-2 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 focus-visible:ring-1 [&>svg]:size-4 flex items-center justify-center outline-hidden transition-transform group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 md:after:hidden [&>svg]:shrink-0",
-        showOnHover && [
-          sidebarMenuPeerActiveClass,
-          "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 data-open:opacity-100 md:opacity-0",
-        ],
-        className
-      )}
-      {...props}
-    />
-  )
-}
 
 function SidebarMenuBadge({
   className,
@@ -919,7 +890,6 @@ export {
   SidebarInput,
   SidebarInset,
   SidebarMenu,
-  SidebarMenuAction,
   SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,

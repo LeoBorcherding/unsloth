@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The /v1/models servability cache is keyed on the catalog stamp; residency is never cached."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -23,7 +21,6 @@ def _catalog(n = 3):
 
 @pytest.fixture
 def _stub(monkeypatch):
-    """Count servability resolutions and make residency observable."""
     counts = {"servable": 0, "resident": 0}
 
     def _servable(info):
@@ -89,7 +86,7 @@ def test_unservable_entries_are_dropped(monkeypatch):
 
 
 def test_a_managed_account_scans_the_shared_catalog_object(monkeypatch):
-    """Filtering first handed a fresh list to the scan, so every managed poll rescanned."""
+    """Filtering first gave the scan a fresh list, so every managed poll rescanned."""
     import asyncio
 
     from hub.services.models import account_access
@@ -110,3 +107,16 @@ def test_a_managed_account_scans_the_shared_catalog_object(monkeypatch):
     monkeypatch.setattr(inf, "_servable_catalog_rows", lambda rows, at: seen.append(rows) or [])
     asyncio.run(inf._openai_catalog_objects())
     assert seen[0] is catalog
+
+
+def test_scan_detects_hardware_before_judging_servability(_stub, monkeypatch):
+    from utils.hardware import hardware as hw
+
+    order = []
+    monkeypatch.setattr(hw, "ensure_hardware_detected", lambda: order.append("detect"))
+    monkeypatch.setattr(
+        "core.inference.local_model_resolver.local_servable_model",
+        lambda info: order.append("scan") or (True, ()),
+    )
+    inf._servable_catalog_rows(_catalog(1), 111.0)
+    assert order == ["detect", "scan"]

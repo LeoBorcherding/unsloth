@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An int8 read-back keys its compile cache like the runtime quantize; fp8 read-backs still install the dispatcher."""
-
 from __future__ import annotations
 
 import sys
@@ -108,7 +106,7 @@ def test_an_fp8_or_unknown_read_back_still_installs_the_dispatcher(tmp_path, mon
     import core.inference.prequant_safetensors as PS
 
     calls = []
-    monkeypatch.setattr(P, "_install_fp8_unit_scale", lambda: calls.append(1))
+    monkeypatch.setattr(P, "_install_fp8_unit_scale", lambda **_: calls.append(1))
     monkeypatch.setattr(PS, "is_safetensors_checkpoint", lambda path: True)
     fp8 = type("Float8Tensor", (), {})()
     int8 = type("Int8Tensor", (), {})()

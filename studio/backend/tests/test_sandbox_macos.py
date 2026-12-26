@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for the macOS Seatbelt profile generator, asserting on the profile TEXT."""
-
 from __future__ import annotations
 
 import os
@@ -10,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -42,7 +41,6 @@ def profile(monkeypatch) -> str:
 
 @pytest.fixture
 def launchable(monkeypatch):
-    """Only the availability gate is stubbed; everything else runs for real."""
     monkeypatch.setattr(backend, "available", lambda: (True, "stubbed for this test"))
 
 
@@ -104,7 +102,6 @@ def test_every_rule_is_a_balanced_s_expression(profile):
 
 
 def test_login_keychain_mach_service_is_absent(profile):
-    """com.apple.SecurityServer would make the login Keychain readable through Security.framework."""
     assert "com.apple.SecurityServer" not in profile
     assert "com.apple.SecurityServer" not in backend._MACH_SERVICES
     assert 'com.apple.trustd"' in profile
@@ -149,12 +146,14 @@ def test_optional_literals_are_allowed_even_though_they_do_not_exist(profile):
     for path in backend._OPTIONAL_READ_LITERALS:
         assert path in literals, f"{path} lost its unconditional read allowance"
     assert {"/private/etc/gitconfig", "/private/etc/gitattributes"} <= literals
+    # xcode-select reads this link before /usr/bin/swift, clang or git can run.
+    assert "/private/var/select/developer_dir" in literals
     absent = [path for path in backend._OPTIONAL_READ_LITERALS if not os.path.exists(path)]
     assert absent, "no optional literal is absent here, so this test proved nothing"
 
 
 def test_optional_read_literals_never_follow_a_symlink(tmp_path):
-    """Read literals must not resolve: an /etc/gitconfig symlinked at ~/dotfiles would put a home path in the read set."""
+    """Resolving a symlinked /etc/gitconfig would put a home path in the read set."""
     target = tmp_path / "secret"
     target.write_text("")
     link = tmp_path / "link"
@@ -192,7 +191,7 @@ def test_workdir_and_private_tmp_are_the_only_writable_subpaths(profile):
 
 
 def test_no_read_root_reaches_the_users_home(profile):
-    """Asserted against the tables, not the profile text: the read roots are existence-filtered and mostly vanish on a non-macOS host."""
+    """Check the tables: read roots are existence-filtered and mostly vanish off macOS."""
     home = str(Path.home())
     assert f'(subpath "{home}")' not in profile
     assert "/Users/" not in profile
@@ -232,18 +231,143 @@ def test_ip_egress_is_unrestricted_but_unix_sockets_are_not(profile):
 
 
 def test_process_substitution_descriptors_are_readable(profile):
-    """bash process substitution hands the child /dev/fd/63, so narrowing the rule to 0, 1 and 2 fails a command that works everywhere else."""
+    """bash process substitution passes /dev/fd/63, so the rule cannot be limited to 0, 1 and 2."""
     assert '(allow file-read* (regex #"^/dev/fd/[0-9]+$"))' in profile
     assert '(allow file-write* (regex #"^/dev/fd/[0-9]+$"))' in profile
 
 
-def test_pip_gets_a_writable_target_inside_the_workdir():
+def test_pip_gets_a_writable_prefix_inside_the_workdir():
     env = backend._sandbox_environment(
         {"PATH": "/usr/bin", "PYTHONPATH": "/shim"}, _WORKDIR, _PRIVATE_TMP
     )
     packages = f"{_WORKDIR}/{backend.SESSION_PACKAGES_RELPATH}"
-    assert env["PIP_TARGET"] == packages
-    assert env["PYTHONPATH"].split(os.pathsep) == ["/shim", packages]
+    assert env["PIP_PREFIX"] == packages
+    assert "PIP_TARGET" not in env
+    pythonpath = env["PYTHONPATH"].split(os.pathsep)
+    assert pythonpath[0] == "/shim"
+    assert pythonpath[-1] == packages
+    assert all(entry.startswith(packages) for entry in pythonpath[1:])
+
+
+def _console_script_wheel(directory: Path, name: str) -> None:
+    info = f"{name}-1.0.dist-info"
+    files = {
+        f"shared/{name}.py": "def main():\n    print('ok')\n",
+        f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\n",
+        f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        f"{info}/entry_points.txt": f"[console_scripts]\n{name} = shared.{name}:main\n",
+    }
+    with zipfile.ZipFile(directory / f"{name}-1.0-py3-none-any.whl", "w") as wheel:
+        for path, text in files.items():
+            wheel.writestr(path, text)
+        wheel.writestr(
+            f"{info}/RECORD", "".join(f"{path},,\n" for path in [*files, f"{info}/RECORD"])
+        )
+
+
+def test_a_second_pip_install_keeps_its_commands_and_namespace_modules(tmp_path):
+    if subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output = True).returncode:
+        pytest.skip(
+            reason = "pip is not installed in this interpreter, so there is no install to run"
+        )
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    for name in ("alpha", "beta"):
+        _console_script_wheel(wheels, name)
+    workdir = tmp_path / "session"
+    private_tmp = tmp_path / "tmp"
+    workdir.mkdir()
+    private_tmp.mkdir()
+    env = backend._sandbox_environment(
+        {"PATH": os.environ["PATH"], "PIP_DISABLE_PIP_VERSION_CHECK": "1"},
+        str(workdir),
+        str(private_tmp),
+    )
+    for name in ("alpha", "beta"):
+        installed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--find-links",
+                str(wheels),
+                name,
+            ],
+            env = env,
+            capture_output = True,
+            text = True,
+        )
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+
+    bin_dir = workdir / backend.SESSION_PACKAGES_RELPATH / "bin"
+    assert (bin_dir / "alpha").exists()
+    assert (bin_dir / "beta").exists()
+    imported = subprocess.run(
+        [sys.executable, "-c", "import shared.alpha, shared.beta"],
+        env = env,
+        capture_output = True,
+        text = True,
+    )
+    assert imported.returncode == 0, imported.stderr
+
+
+def test_reinstalling_another_version_leaves_one_version_installed(tmp_path):
+    if subprocess.run([sys.executable, "-m", "pip", "--version"], capture_output = True).returncode:
+        pytest.skip(
+            reason = "pip is not installed in this interpreter, so there is no install to run"
+        )
+    wheels = tmp_path / "wheels"
+    wheels.mkdir()
+    for version in ("1.0", "2.0"):
+        info = f"vpkg-{version}.dist-info"
+        files = {
+            "vpkg.py": f"VERSION = {version!r}\n",
+            f"{info}/METADATA": f"Metadata-Version: 2.1\nName: vpkg\nVersion: {version}\n",
+            f"{info}/WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+        }
+        with zipfile.ZipFile(wheels / f"vpkg-{version}-py3-none-any.whl", "w") as wheel:
+            for path, text in files.items():
+                wheel.writestr(path, text)
+            wheel.writestr(
+                f"{info}/RECORD", "".join(f"{p},,\n" for p in [*files, f"{info}/RECORD"])
+            )
+    workdir = tmp_path / "session"
+    workdir.mkdir()
+    shim = Path(backend.__file__).with_name("sandbox_site")
+    env = backend._sandbox_environment(
+        {
+            "PATH": os.environ["PATH"],
+            "PYTHONPATH": str(shim),
+            "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        },
+        str(workdir),
+        str(tmp_path),
+    )
+    probe = "import vpkg, importlib.metadata as m; print(vpkg.VERSION, m.version('vpkg'))"
+    for version in ("1.0", "2.0", "1.0"):
+        installed = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-index",
+                "--find-links",
+                str(wheels),
+                f"vpkg=={version}",
+            ],
+            env = env,
+            capture_output = True,
+            text = True,
+        )
+        assert installed.returncode == 0, installed.stdout + installed.stderr
+        seen = subprocess.run(
+            [sys.executable, "-c", probe], env = env, capture_output = True, text = True
+        )
+        assert seen.stdout.split() == [version, version], seen.stdout + seen.stderr
+    assert len(list(workdir.glob(f"{backend.SESSION_PACKAGES_RELPATH}/**/vpkg-*.dist-info"))) == 1
 
 
 def test_openmp_can_write_its_registration_segment(profile):
@@ -259,6 +383,18 @@ def test_sysctl_and_shm_rules_survive(profile):
         assert f'(sysctl-name "{name}")' in sysctl
     assert "(allow ipc-posix-sem)" in profile
     assert "^/torch_[0-9]+_[0-9]+_[0-9]+$" in profile
+
+
+def test_a_uv_minor_version_link_is_readable_when_no_prefix_names_it(tmp_path, monkeypatch):
+    patch = tmp_path / "cpython-3.13.18-macos-aarch64-none"
+    (patch / "bin").mkdir(parents = True)
+    linked = tmp_path / "cpython-3.13-macos-aarch64-none"
+    linked.symlink_to(patch)
+    for name in ("prefix", "exec_prefix", "base_prefix", "base_exec_prefix"):
+        monkeypatch.setattr(sys, name, str(patch))
+    monkeypatch.setattr(sys, "_base_executable", str(linked / "bin" / "python3.13"))
+    assert str(linked / "bin") in backend.runtime_read_paths()
+    assert str(linked / "bin") not in backend.runtime_read_paths(str(patch))
 
 
 def test_runtime_read_paths_cover_the_interpreter_and_the_site_shim():
@@ -351,8 +487,72 @@ def test_prepare_refuses_the_filesystem_root_as_a_workdir(launchable):
         backend.prepare(plan)
 
 
+def _swapped_for_a_link(workdir: Path, target: Path) -> None:
+    workdir.rename(workdir.with_name("moved-away"))
+    workdir.symlink_to(target)
+
+
+def test_prepare_refuses_a_workdir_that_is_a_link(tmp_path, launchable):
+    state = tmp_path / "auth"
+    state.mkdir()
+    workdir = tmp_path / "session"
+    workdir.mkdir()
+    _swapped_for_a_link(workdir, state)
+    plan = ToolLaunchPlan(argv = ("/bin/echo",), workdir = str(workdir), env = {})
+    with pytest.raises(WorkdirUnsafeError, match = "symbolic link"):
+        backend.prepare(plan)
+
+
+def test_prepare_refuses_a_workdir_replaced_by_a_link_after_its_check(
+    tmp_path, launchable, monkeypatch
+):
+    state = tmp_path / "auth"
+    state.mkdir()
+    workdir = tmp_path / "session"
+    workdir.mkdir()
+    built = []
+    real_build = backend.build_profile
+
+    def swap_during_the_scan(path):
+        _swapped_for_a_link(workdir, state)
+        return ()
+
+    def build(**kwargs):
+        built.append(real_build(**kwargs))
+        return built[-1]
+
+    monkeypatch.setattr(backend, "scan_workdir_for_host_channels", swap_during_the_scan)
+    monkeypatch.setattr(backend, "build_profile", build)
+    plan = ToolLaunchPlan(argv = ("/bin/echo",), workdir = str(workdir), env = {})
+    with pytest.raises(WorkdirUnsafeError, match = "was replaced"):
+        backend.prepare(plan)
+    assert (
+        built and str(state) in built[0]
+    ), "the swap was not in the profile, so nothing was refused"
+    private_tmp = re.search(r'\(subpath "([^"]*us-seatbelt-[^"]*)"\)', built[0])[1]
+    assert not os.path.exists(private_tmp)
+
+
+def test_a_link_target_seatbelt_cannot_name_fails_the_call_rather_than_de_isolating_it(
+    tmp_path, launchable, monkeypatch
+):
+    """Plain SandboxUnavailableError reads as a vanished backend, which `auto` answers with no OS sandbox."""
+    unnameable = tmp_path / "a\nb"
+    unnameable.mkdir()
+    workdir = tmp_path / "session"
+    workdir.mkdir()
+
+    def swap_during_the_scan(path):
+        _swapped_for_a_link(workdir, unnameable)
+        return ()
+
+    monkeypatch.setattr(backend, "scan_workdir_for_host_channels", swap_during_the_scan)
+    plan = ToolLaunchPlan(argv = ("/bin/echo",), workdir = str(workdir), env = {})
+    with pytest.raises(WorkdirUnsafeError, match = "control characters"):
+        backend.prepare(plan)
+
+
 def test_prepare_refuses_when_the_launcher_is_missing(tmp_path):
-    """No stub here: argv[0] must never become a sandbox-exec that is not there."""
     if os.path.exists(backend.SANDBOX_EXEC):
         pytest.skip("this host has a real /usr/bin/sandbox-exec, so the gate cannot be observed")
     workdir = tmp_path / "session"
@@ -417,7 +617,7 @@ def test_profile_compiles_under_sandbox_exec(tmp_path):
 
 @_darwin_only
 def test_a_child_spawns_promptly_under_an_unlimited_fd_limit(tmp_path):
-    """Before /dev/fd was listable, this spawn spun forever at 100% CPU, unkillable by its parent's timeout."""
+    """Without a listable /dev/fd, this spawn spins forever, unkillable by the parent's timeout."""
     import resource
     import signal
 
@@ -471,7 +671,6 @@ def test_a_child_spawns_promptly_under_an_unlimited_fd_limit(tmp_path):
 
 @_darwin_only
 def test_home_is_unreadable_inside_the_sandbox(tmp_path):
-    """The file is created and proven readable on the host first: a read that fails for an unrelated reason proves nothing."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     canary = Path(os.path.expanduser("~")) / ".unsloth-seatbelt-canary"
@@ -568,7 +767,6 @@ def test_a_runtime_under_the_workdir_is_denied_write_after_the_allowance(tmp_pat
 
 
 def test_no_write_denial_is_emitted_when_the_runtime_is_outside_the_workdir(tmp_path, monkeypatch):
-    """The negative control: the rule above must not fire for an ordinary layout, where denying anything under the workdir would take away the one writable place."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     monkeypatch.setattr(sys, "prefix", "/usr")
@@ -772,7 +970,6 @@ def test_a_runtime_origin_is_excluded_under_either_workdir_spelling(tmp_path, mo
 
 
 def test_an_interpreter_symlinked_out_of_the_workdir_fails_the_call(tmp_path, monkeypatch):
-    """The Linux twin's guard, on this backend."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     outside = tmp_path / "elsewhere"
@@ -823,7 +1020,6 @@ def test_a_path_that_cannot_be_encoded_is_refused_rather_than_carried():
 
 
 def test_studio_state_under_an_optional_read_root_is_denied(monkeypatch, tmp_path):
-    """A Homebrew-prefixed Studio home is inside a recursive read root."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "Cellar" / "unsloth-studio"
@@ -838,7 +1034,7 @@ def test_studio_state_under_an_optional_read_root_is_denied(monkeypatch, tmp_pat
 
 
 def test_a_studio_home_that_does_not_exist_yet_is_still_denied(monkeypatch, tmp_path):
-    """Measured on macos-15/26: with no Studio home the probe raised 'no paths survived' and never isolated."""
+    """With no Studio home on macOS, the probe can raise 'no paths survived' and never isolate."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "not-created-yet" / "studio"
@@ -851,7 +1047,6 @@ def test_a_studio_home_that_does_not_exist_yet_is_still_denied(monkeypatch, tmp_
 
 
 def test_the_runtime_inside_a_custom_studio_home_is_restored(monkeypatch, tmp_path):
-    """A blanket deny would break a custom-home install: the managed venv lives under the Studio root, so the interpreter itself would stop being readable."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -869,7 +1064,6 @@ def test_the_runtime_inside_a_custom_studio_home_is_restored(monkeypatch, tmp_pa
 
 
 def test_the_studio_state_deny_keeps_path_traversal_working(monkeypatch, tmp_path):
-    """The workdir lives under the Studio root on a default install."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -890,7 +1084,7 @@ def test_the_studio_state_deny_keeps_path_traversal_working(monkeypatch, tmp_pat
 def test_the_workdir_under_the_studio_home_is_restored_for_the_operation_the_deny_names(
     monkeypatch, tmp_path
 ):
-    """Measured on macos-15: a later (allow file-read* ...) loses to (deny file-read-data ...), so every Python call in the default workdir failed with Operation not permitted."""
+    """On macOS 15, a later (allow file-read* ...) loses to (deny file-read-data ...)."""
     from core.inference import sandbox_macos
 
     state = tmp_path / "studio"
@@ -908,7 +1102,7 @@ def test_the_workdir_under_the_studio_home_is_restored_for_the_operation_the_den
 
 
 def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):
-    """The approval gate treats registered model folders as read-silent, so a read from one never prompts."""
+    """The approval gate never prompts for reads from registered model folders."""
     from core.inference import os_sandbox, sandbox_macos
 
     library = tmp_path / "models"
@@ -932,7 +1126,6 @@ def test_a_registered_model_folder_is_readable(monkeypatch, tmp_path):
 
 @_darwin_only
 def test_a_hard_link_to_a_readable_file_cannot_be_created_in_the_workdir(tmp_path, monkeypatch):
-    """The workdir is writable and the model folders are readable, both on one volume."""
     workdir = tmp_path / "session"
     workdir.mkdir()
     library = tmp_path / "library"
@@ -970,7 +1163,7 @@ def test_a_hard_link_to_a_readable_file_cannot_be_created_in_the_workdir(tmp_pat
 def test_a_workdir_spelled_differently_from_the_studio_home_is_still_readable(
     monkeypatch, tmp_path
 ):
-    """The deny rules are emitted in every spelling a path has, so the restore list has to be built the same way."""
+    """Deny rules cover every spelling of a path, so the restore list must too."""
     real_home = tmp_path / "private" / "studio-home"
     workdir = real_home / "sandbox" / "_default"
     workdir.mkdir(parents = True)

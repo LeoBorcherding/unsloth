@@ -10,10 +10,13 @@ const INPUT_EVENTS = [
   "touchstart",
   "touchmove",
 ] as const;
+const SCROLL_EVENTS: ReadonlySet<string> = new Set(["wheel", "scroll", "touchmove"]);
 let lastInputAt = Number.NEGATIVE_INFINITY;
+let lastNonScrollInputAt = Number.NEGATIVE_INFINITY;
 let watchingInput = false;
-const noteInput = (): void => {
+const noteInput = (event?: Event): void => {
   lastInputAt = performance.now();
+  if (!(event && SCROLL_EVENTS.has(event.type))) lastNonScrollInputAt = lastInputAt;
 };
 const watchInput = (): void => {
   if (watchingInput || typeof document === "undefined") return;
@@ -28,11 +31,13 @@ export const inputQuietIn = (): number => {
   return INPUT_QUIET_MS - (performance.now() - lastInputAt);
 };
 
-/**
- * Run `callback` once the main thread is idle, or after `timeout` at the latest; returns a
- * canceller. Falls back to setTimeout without requestIdleCallback (Safari, the WebKitGTK webview
- * the desktop app embeds on Linux), and runs synchronously with no window.
- */
+/** Ignores wheel and touch scrolling, unlike inputQuietIn. */
+export const nonScrollInputQuietIn = (): number => {
+  watchInput();
+  return INPUT_QUIET_MS - (performance.now() - lastNonScrollInputAt);
+};
+
+/** Runs synchronously when there is no window. */
 export function scheduleIdleTask(
   callback: () => void,
   timeout = 250,

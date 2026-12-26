@@ -13,7 +13,7 @@ import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
 
-// Sonner's setPointerCapture blocks text selection; swallow pointerdown on toast text only.
+// Sonner's setPointerCapture blocks selecting toast text.
 const handleToastPointerDownCapture = (
   event: React.PointerEvent<HTMLDivElement>,
 ) => {
@@ -28,15 +28,61 @@ const handleToastPointerDownCapture = (
   event.stopPropagation();
 };
 
+function markMultilineToasts(scope: HTMLElement): () => void {
+  const sized = new ResizeObserver((entries) => {
+    for (const { target } of entries) {
+      const toast = target.closest("[data-sonner-toast]");
+      const text = target.querySelector("[data-title], [data-description]");
+      if (!(toast && text)) continue;
+      const line = Number.parseFloat(getComputedStyle(text).lineHeight);
+      toast.toggleAttribute(
+        "data-multiline",
+        target.getBoundingClientRect().height > line * 1.5,
+      );
+    }
+  });
+  const observed = new Set<Element>();
+  const watch = () => {
+    for (const content of observed) {
+      if (!scope.contains(content)) {
+        sized.unobserve(content);
+        observed.delete(content);
+      }
+    }
+    for (const content of scope.querySelectorAll("[data-sonner-toast] [data-content]")) {
+      if (!observed.has(content)) {
+        sized.observe(content);
+        observed.add(content);
+      }
+    }
+  };
+  watch();
+  const added = new MutationObserver(watch);
+  added.observe(scope, { childList: true, subtree: true });
+  return () => {
+    added.disconnect();
+    sized.disconnect();
+    observed.clear();
+  };
+}
+
+function toasterScope(element: HTMLDivElement | null) {
+  if (!element) return undefined;
+  const releaseInsets = cornerInsetScope(element);
+  const releaseLines = markMultilineToasts(element);
+  return () => {
+    releaseInsets?.();
+    releaseLines();
+  };
+}
+
 const Toaster = ({ ...props }: ToasterProps) => {
-  // Use the resolved mode so data-sonner-theme matches the class on <html>.
   const { resolved } = useTheme();
 
   return (
-    // display:contents adds no box; only carries the selection-fix handler.
     // biome-ignore lint/a11y/noStaticElementInteractions: capture-only guard, not interactive
     <div
-      ref={cornerInsetScope}
+      ref={toasterScope}
       style={{ display: "contents" }}
       onPointerDownCapture={handleToastPointerDownCapture}
     >
@@ -80,11 +126,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
             "--normal-bg": "var(--popover)",
             "--normal-text": "var(--popover-foreground)",
             "--normal-border": "transparent",
-            // Just above the compact-box tier; at --radius-xl a two-line toast reads as a capsule.
             "--border-radius": "calc(var(--radius-lg) + 2px)",
-            // Pin the close button inside the toast's top-right corner.
-            // Sonner defaults to the left/outside edge, so keep the horizontal
-            // override here and the top offset in index.css.
             "--toast-close-button-start": "auto",
             "--toast-close-button-end": "12px",
             "--toast-close-button-transform": "none",
@@ -93,8 +135,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
         swipeDirections={[]}
         toastOptions={{
           classNames: {
-            // an open modal dialog sets pointer-events:none on body, which toasts would otherwise inherit.
-            toast: "cn-toast pointer-events-auto",
+            // Modals set pointer-events:none on body; toasts must not inherit.
+            toast: "cn-toast modal-pe-live pointer-events-auto glass-card",
             description: "!text-muted-foreground",
           },
         }}

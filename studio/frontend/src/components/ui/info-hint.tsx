@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { type ReactNode, useState } from "react";
+import { useT } from "@/i18n";
+import { type ReactNode, type RefObject, memo, useEffect, useRef, useState } from "react";
 
 import {
   Tooltip,
@@ -11,30 +12,57 @@ import {
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
-/** Small "i" affordance that reveals a styled tooltip on hover/focus. The
- *  standard inline help control across the settings UI. */
-export function InfoHint({
+// WebKit re-checks :has() styles document-wide per keystroke, so the hint marks itself.
+const FIELD_ROW = ":is(.diffusion-surface, .hint-on-hover) *";
+
+function useNearFocus(hint: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    const el = hint.current;
+    const rows = [el?.parentElement, el?.parentElement?.parentElement].filter(
+      (row): row is HTMLElement => row?.matches(FIELD_ROW) ?? false,
+    );
+    if (!el || rows.length === 0) return;
+    const sync = () => {
+      const near = rows.some((row) => row.querySelector(":focus-visible") !== null);
+      if (near !== el.hasAttribute("data-near-focus")) el.toggleAttribute("data-near-focus", near);
+    };
+    const later = () => queueMicrotask(sync);
+    const top = rows[rows.length - 1];
+    const events = ["focusin", "focusout", "keydown", "pointerdown"] as const;
+    for (const type of events) top.addEventListener(type, later);
+    sync();
+    return () => {
+      for (const type of events) top.removeEventListener(type, later);
+    };
+  }, [hint]);
+}
+
+export const InfoHint = memo(function InfoHint({
   children,
   side = "top",
   hoverOnly = false,
 }: {
   children: ReactNode;
   side?: "top" | "right" | "bottom" | "left";
-  /** Hover only, so a click cannot leave it open; pair it with sr-only text. */
+  /** Hover only so a click cannot leave it open; pair with sr-only text. */
   hoverOnly?: boolean;
 }) {
+  const t = useT();
   const [hovered, setHovered] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  useNearFocus(button);
   return (
     <Tooltip
       {...(hoverOnly ? { open: hovered, onOpenChange: () => {} } : {})}
     >
       <TooltipTrigger asChild>
         <button
+          ref={button}
           onPointerEnter={hoverOnly ? () => setHovered(true) : undefined}
           onPointerLeave={hoverOnly ? () => setHovered(false) : undefined}
           type="button"
           data-slot="info-hint"
-          aria-label="More info"
+          aria-label={t("chatExtras.infoHint.moreInfo")}
           className="inline-flex size-3 shrink-0 cursor-help items-center justify-center rounded-full text-muted-foreground/70 transition-colors hover:text-[#383835] dark:hover:text-[#e8e8e8] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
           <HugeiconsIcon
@@ -55,4 +83,4 @@ export function InfoHint({
       </TooltipContent>
     </Tooltip>
   );
-}
+});

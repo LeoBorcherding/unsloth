@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderSession, sandboxSessionIdFor } from "@/components/assistant-ui/sandbox-files";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
@@ -8,13 +9,17 @@ import {
 } from "../api/chat-api";
 import type { ProjectRecord } from "../types";
 import {
+  type CreateChatProjectOptions,
   createStoredChatProject,
   deleteStoredChatProject,
   isExpectedBackgroundChatStorageError,
   listStoredChatProjects,
+  listStoredChatThreads,
   moveStoredChatItemToProject,
   updateStoredChatProject,
 } from "../utils/chat-history-storage";
+import { useBookmarkedTurnsStore } from "../stores/bookmarked-turns-store";
+import { reportMovedFiles } from "../utils/moved-files-toast";
 import { offerToDeleteKeptSandboxes } from "../utils/offer-kept-sandbox-files";
 import type { SidebarItem } from "./use-chat-sidebar-items";
 import { readFullListProjectActivity } from "./use-sidebar-row-pages";
@@ -46,6 +51,15 @@ function subscribeToProjects(onStoreChange: () => void): () => void {
 
 function getProjectsSnapshot(): ProjectRecord[] {
   return cachedProjects;
+}
+
+export function projectFolder(projectId: string): { folder?: number; sessionId: string } {
+  const folder = cachedProjects.find(({ id }) => id === projectId)?.folder;
+  return { folder, sessionId: folderSession({ sessionId: sandboxSessionIdFor(undefined, projectId) ?? "", folder }) };
+}
+
+export function unmarkedFolder(sessionId: string): number | undefined {
+  return cachedProjects.find(({ id }) => sandboxSessionIdFor(undefined, id) === sessionId)?.unmarkedFolder;
 }
 
 function publishProjects(projects: ProjectRecord[]): void {
@@ -88,6 +102,7 @@ function loadProjects(
         nextProjects = Array.isArray(next) ? await withChatActivity(next) : [];
       } catch (error) {
         if (!isExpectedBackgroundChatStorageError(error)) throw error;
+        if (!projectsLoaded && !projectsRefreshPending) throw error;
         nextProjects = null;
       }
     } while (projectsRefreshPending);
@@ -102,10 +117,20 @@ function loadProjects(
   return request;
 }
 
+export function refreshChatProjects(): void {
+  void loadProjects(true, true).catch(() => undefined);
+}
+
+function retryProjects(): void {
+  window.dispatchEvent(new Event(CHAT_PROJECTS_UPDATED_EVENT));
+}
+
 export function useChatProjects(): {
   projects: ProjectRecord[];
   isLoading: boolean;
   hasLoaded: boolean;
+  loadFailed: boolean;
+  retryProjects: () => void;
 } {
   const projects = useSyncExternalStore(
     subscribeToProjects,
@@ -114,6 +139,7 @@ export function useChatProjects(): {
   );
   const [isLoading, setIsLoading] = useState(!projectsLoaded);
   const [hasLoaded, setHasLoaded] = useState(projectsLoaded);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -123,6 +149,10 @@ export function useChatProjects(): {
       if (!cancelled && !projectsLoaded) setIsLoading(true);
       try {
         await loadProjects(force, followUpIfPending);
+        if (!cancelled) setLoadFailed(false);
+      } catch (error) {
+        if (!cancelled) setLoadFailed(true);
+        if (!isExpectedBackgroundChatStorageError(error)) console.warn("Could not load projects", error);
       } finally {
         if (!cancelled) {
           setHasLoaded(true);
@@ -136,9 +166,6 @@ export function useChatProjects(): {
       lastProjectsUpdateEvent = event;
       void refresh(true, followUpIfPending);
     };
-    // Cached rows render immediately, then one shared request reconciles changes made by another
-    // browser tab or API client.
-    // one function per consumer: a shared reference is one DOM listener the first unmount would remove
     const onActivity = () => onChatActivity();
     void refresh(
       projectsLoaded && Date.now() - projectsLoadedAt > MOUNT_REVALIDATE_AFTER_MS,
@@ -152,15 +179,14 @@ export function useChatProjects(): {
     };
   }, []);
 
-  return { projects, isLoading, hasLoaded };
+  return { projects, isLoading, hasLoaded, loadFailed: loadFailed && !projectsLoaded, retryProjects };
 }
 
-/** Newest chat or own last edit: `updatedAt` alone moves only on a rename or instructions change. */
+/** Latest of chat activity or the project's own edit; updatedAt moves only on rename or instructions change. */
 export function projectActivityAt(project: ProjectRecord): number {
   return Math.max(project.lastActivityAt ?? 0, project.updatedAt);
 }
 
-/** Most recently used first, the order the sidebar shows. */
 export function sortProjectsByActivity(projects: readonly ProjectRecord[]): ProjectRecord[] {
   return [...projects].sort((a, b) => projectActivityAt(b) - projectActivityAt(a));
 }
@@ -169,38 +195,26 @@ export async function createChatProject(
   name: string,
   nativePathLease?: string,
   id?: string,
+  options?: CreateChatProjectOptions,
 ): Promise<ProjectRecord> {
-  return createStoredChatProject(name, nativePathLease, id);
-}
-
-export async function renameChatProject(
-  projectId: string,
-  name: string,
-): Promise<void> {
-  const trimmed = name.trim();
-  if (!trimmed) throw new Error("Project name is required.");
-  await updateStoredChatProject(projectId, { name: trimmed });
-}
-
-export async function updateChatProjectInstructions(
-  projectId: string,
-  instructions: string,
-): Promise<void> {
-  await updateStoredChatProject(projectId, { instructions: instructions.trim() });
+  return createStoredChatProject(name, nativePathLease, id, options);
 }
 
 export async function deleteChatProject(
   projectId: string,
   args: { deleteFiles?: boolean } = {},
 ): Promise<void> {
+  // A failed lookup only leaves stale bookmarks; it must not block the delete.
+  const members = await listStoredChatThreads({ projectId }).catch(() => []);
   const kept = await deleteStoredChatProject(projectId, args);
+  useBookmarkedTurnsStore.getState().forgetThreads(members.map((thread) => thread.id));
   // Member chats went with the project, so offer to delete their kept sandboxes.
   offerToDeleteKeptSandboxes(kept);
 }
 
 export async function moveChatItemToProject(
-  item: SidebarItem,
+  item: Pick<SidebarItem, "type" | "id">,
   projectId: string | null,
 ): Promise<void> {
-  await moveStoredChatItemToProject(item, projectId);
+  reportMovedFiles(await moveStoredChatItemToProject(item, projectId));
 }

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CUDA 12 cuDNN for sd.cpp, named via GGML_CUDA_CUDNN_LIB, installed with --target outside the
-venv; never loaded into this process"""
+"""cuDNN for CUDA 12 sd.cpp builds, installed outside the venv; never loaded into this process."""
 
 from __future__ import annotations
 
@@ -12,7 +11,6 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
@@ -20,6 +18,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from loggers import get_logger
+from utils import binary_scan
+from utils.staging_dir import make_staging_dir
 
 logger = get_logger(__name__)
 
@@ -31,11 +31,27 @@ CUDNN_MIN_CC = (8, 0)
 
 _CUDNN_BUILD_MARKER = b"GGML_CUDA_CUDNN_LIB"
 _CUDART_MARKERS = {12: b"libcudart.so.12\x00", 13: b"libcudart.so.13\x00"}
+# sd.cpp files whose markers share one cached read; binary_scan matches these names.
+SD_CPP_FILE_GLOBS = (
+    "sd",
+    "sd.exe",
+    "sd-cli",
+    "sd-cli.exe",
+    "sd-server",
+    "sd-server.exe",
+    "stable-diffusion.dll",
+    "libstable-diffusion.so*",
+    "libstable-diffusion*.dylib",
+)
+_SCAN_NEEDLES = (_CUDNN_BUILD_MARKER, *_CUDART_MARKERS.values())
+_SCAN_FAMILY = "sd_cpp_cudnn"
+binary_scan.register(SD_CPP_FILE_GLOBS, *_SCAN_NEEDLES)
+binary_scan.register(_SCAN_FAMILY, *_SCAN_NEEDLES)
 
 
 @dataclass(frozen = True)
 class CudnnRuntime:
-    """Exact pins, never a floor: another cuDNN release can pick other SDPA engines, and only this one was measured."""
+    """Exact pins, never a floor: another cuDNN release can pick other SDPA engines."""
 
     cuda_major: int
     cudnn_package: str
@@ -59,7 +75,7 @@ class CudnnRuntime:
         ]
 
 
-# cuDNN's runtime-compiled engines find NVRTC via RUNPATH ($ORIGIN/../../cuda_nvrtc/lib); cuBLAS is the prebuilt's own.
+# cuDNN's runtime-compiled engines find NVRTC via RUNPATH ($ORIGIN/../../cuda_nvrtc/lib).
 CUDNN_RUNTIMES: dict[int, CudnnRuntime] = {
     12: CudnnRuntime(12, "nvidia-cudnn-cu12", "9.27.0.42", "nvidia-cuda-nvrtc-cu12", "12.8.93"),
 }
@@ -74,10 +90,8 @@ _LOCK_TIMEOUT_S = _INSTALL_TIMEOUT_S + _VERIFY_TIMEOUT_S + 120
 _PYPI_PROBE_URL = "https://pypi.org/simple/nvidia-cudnn-cu12/"
 _CANCELLED = "cancelled"
 
-_SCAN_MEMO: dict[tuple[str, int, int], tuple[bool, Optional[int]]] = {}
-_SCAN_LOCK = threading.Lock()
 _INSTALL_LOCK = threading.Lock()
-# Never retry a 0.85 GB download that just failed in this process.
+# Never retry a download that just failed in this process.
 _FAILED: dict[int, str] = {}
 
 StatusCb = Optional[Callable[[str], None]]
@@ -101,53 +115,98 @@ def install_enabled(environ: Optional[dict] = None) -> bool:
 
 
 def _scan_file(path: Path) -> tuple[bool, Optional[int]]:
-    try:
-        st = path.stat()
-    except OSError:
+    """(cuDNN build marker, CUDA major a libcudart string names); one cached read per file version."""
+    found = binary_scan.contains_each_or_none(path, _SCAN_NEEDLES, family = _SCAN_FAMILY)
+    if found is None:
         return False, None
-    key = (str(path.resolve()), st.st_size, st.st_mtime_ns)
-    with _SCAN_LOCK:
-        if key in _SCAN_MEMO:
-            return _SCAN_MEMO[key]
-    needles = [_CUDNN_BUILD_MARKER, *_CUDART_MARKERS.values()]
-    overlap = max(len(n) for n in needles)
-    found: set[bytes] = set()
+    hits = dict(zip(_SCAN_NEEDLES, found))
+    major = next((m for m, n in _CUDART_MARKERS.items() if hits[n]), None)
+    return hits[_CUDNN_BUILD_MARKER], major
+
+
+def _elf_needed(path: Path) -> Optional[list[str]]:
+    """DT_NEEDED names of a 64-bit little-endian ELF; None if not one, or unreadable."""
+    names = binary_scan.derived(
+        path, "elf_needed", _parse_elf_needed, keep = lambda v: v is not _UNREADABLE
+    )
+    return list(names) if isinstance(names, tuple) else None
+
+
+# A read error is retried on the next call; "not an ELF" is an answer and is kept.
+_UNREADABLE = object()
+
+
+def _parse_elf_needed(path) -> Optional[tuple[str, ...]]:
+    path = Path(path)
+    import struct
     try:
         with path.open("rb") as fh:
-            tail = b""
-            while True:
-                chunk = fh.read(8 << 20)
-                if not chunk:
-                    break
-                window = tail + chunk
-                for needle in needles:
-                    if needle not in found and needle in window:
-                        found.add(needle)
-                tail = window[-overlap:]
+            ident = fh.read(64)
+            if len(ident) < 64 or ident[:4] != b"\x7fELF" or ident[4] != 2 or ident[5] != 1:
+                return None
+            shoff = struct.unpack_from("<Q", ident, 0x28)[0]
+            shentsize, shnum = struct.unpack_from("<HH", ident, 0x3A)
+            if not shoff or shentsize < 64 or not shnum:
+                return None
+            fh.seek(shoff)
+            table = fh.read(shentsize * shnum)
+            sections = [
+                struct.unpack_from("<IIQQQQIIQQ", table, i * shentsize) for i in range(shnum)
+            ]
+            names: list[str] = []
+            for _name, sh_type, _fl, _addr, off, size, link, _info, _al, entsize in sections:
+                if sh_type != 6 or link >= shnum:  # SHT_DYNAMIC; sh_link is its string table
+                    continue
+                _n, _t, _f, _a, str_off, str_size, *_rest = sections[link]
+                fh.seek(str_off)
+                strtab = fh.read(str_size)
+                fh.seek(off)
+                dyn = fh.read(size)
+                step = entsize or 16
+                for j in range(0, len(dyn) - 15, step):
+                    tag, val = struct.unpack_from("<qQ", dyn, j)
+                    if tag == 0:
+                        break
+                    if tag == 1 and val < len(strtab):  # DT_NEEDED
+                        names.append(
+                            strtab[val : strtab.index(b"\x00", val)].decode("utf-8", "replace")
+                        )
+            return tuple(names)
     except OSError:
-        return False, None
-    major = next((m for m, n in _CUDART_MARKERS.items() if n in found), None)
-    result = (_CUDNN_BUILD_MARKER in found, major)
-    with _SCAN_LOCK:
-        _SCAN_MEMO[key] = result
-    return result
+        return _UNREADABLE
+    except (ValueError, struct.error):
+        return None
+
+
+def _linked_cudart_major(path: Path) -> Optional[int]:
+    """The CUDA major from the DT_NEEDED libcudart, not one a fallback string merely names."""
+    needed = _elf_needed(path) or []
+    for major, marker in _CUDART_MARKERS.items():
+        if marker.rstrip(b"\x00").decode() in needed:
+            return major
+    return None
 
 
 def binary_cudnn_build(binary: Optional[str]) -> tuple[bool, Optional[int]]:
-    """(built with cuDNN attention, linked CUDA major); ggml may be static or a ``libggml*.so`` beside the binary."""
+    """(built with cuDNN attention, CUDA major); DT_NEEDED wins, as a string scan can read CUDA 13 as 12."""
     if not binary:
         return False, None
     path = Path(binary)
     carries, major = _scan_file(path)
-    if carries and major is not None:
+    linked = _linked_cudart_major(path)
+    major = linked if linked is not None else major
+    if carries and linked is not None:
         return carries, major
     try:
-        siblings = sorted(path.resolve().parent.glob("libggml*.so*"))
+        siblings = binary_scan.glob_dir(path.resolve().parent, "libggml*.so*")
     except OSError:
         siblings = []
     for lib in siblings:
         lib_carries, lib_major = _scan_file(lib)
+        lib_linked = _linked_cudart_major(lib)
         carries = carries or lib_carries
+        if lib_linked is not None and linked is None:
+            linked = major = lib_linked
         major = major or lib_major
     if major is None:
         for m in _CUDART_MARKERS:
@@ -173,10 +232,6 @@ def _verified_library(directory: Path, runtime: CudnnRuntime) -> Optional[str]:
     if not lib.is_file() or not (directory / _NVRTC_RELPATH).is_file():
         return None
     return str(lib)
-
-
-def installed_library(runtime: CudnnRuntime, root: Optional[Path] = None) -> Optional[str]:
-    return _verified_library((root or managed_root()) / runtime.dirname, runtime)
 
 
 def _uv_executable() -> Optional[str]:
@@ -382,6 +437,8 @@ def ensure_library(
             found = _verified_library(dest, runtime)
             if found:
                 return found, None
+            if lock is not None:
+                _remove_stale_staging(root)
             try:
                 reason = _install_locked(runtime, root, dest, status_cb, cancel_event)
             except InstallCancelled:
@@ -400,6 +457,13 @@ def ensure_library(
                     lock.release()
                 except Exception:  # noqa: BLE001
                     pass
+
+
+def _remove_stale_staging(root: Path) -> None:
+    """Call only while holding the lock file: then no other install is using a staging dir."""
+    for path in root.glob(".staging-*"):
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors = True)
 
 
 def _install_locked(
@@ -421,7 +485,7 @@ def _install_locked(
     config = _installer_config(uv)
     if not (config.get("mirror") or config.get("unprobed")) and not _reachable(_PYPI_PROBE_URL):
         return _Refused("pypi.org is not reachable")
-    staging = Path(tempfile.mkdtemp(prefix = ".staging-", dir = str(root)))
+    staging = make_staging_dir(root, ".staging-")
     try:
         before = _venv_snapshot()
         msg = f"Installing {', '.join(runtime.requirements())} for sd.cpp cuDNN attention"
@@ -556,7 +620,7 @@ def plan_cudnn_attention(
     root: Optional[Path] = None,
     cancel_event: Optional[threading.Event] = None,
 ) -> CudnnAttention:
-    """Inert (state None, no env) unless Linux, a cuDNN-attention build, a known cc >= 8.0 and a tested CUDA major."""
+    """Inert unless Linux, a cuDNN-attention build, a known cc >= 8.0 and a tested CUDA major."""
     platform = sys.platform if platform is None else platform
     environ = os.environ if environ is None else environ
     if not platform.startswith("linux") or not binary or cuda_cc is None:

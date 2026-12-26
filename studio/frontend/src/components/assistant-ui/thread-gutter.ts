@@ -4,7 +4,7 @@
 export const THREAD_GUTTER_SHIFT_ATTRIBUTE = "data-gutter-shift";
 export const THREAD_GUTTER_SHIFT_PROPERTY = "--thread-gutter-shift";
 
-/** The column moves without resizing, so no ResizeObserver fires. */
+/** Moving without resizing fires no ResizeObserver. */
 export const THREAD_GUTTER_CHANGE_EVENT = "unsloth:thread-gutter-change";
 
 export function threadGutterShift(
@@ -17,7 +17,7 @@ export function threadGutterShift(
 
 let misplacedCache: boolean | null = null;
 
-/** WebKit reserves a flex scroller's both-edges left gutter on the right. */
+/** WebKit misplaces a flex scroller's left gutter. */
 export function bothEdgesGutterMisplaced(doc: Document = document): boolean {
   if (misplacedCache !== null) {
     return misplacedCache;
@@ -34,11 +34,17 @@ export function bothEdgesGutterMisplaced(doc: Document = document): boolean {
   const leftGap =
     content.getBoundingClientRect().left - probe.getBoundingClientRect().left;
   probe.remove();
-  // Unknown until a classic scroll bar shows.
+  // Cache only once a scrollbar shows.
   if (scrollbar > 0) {
     misplacedCache = leftGap < 0.5;
   }
   return misplacedCache ?? false;
+}
+
+const gutterSyncs = new WeakMap<HTMLElement, () => void>();
+
+export function syncThreadGutter(viewport: HTMLElement): void {
+  gutterSyncs.get(viewport)?.();
 }
 
 export function watchThreadGutter(viewport: HTMLElement): () => void {
@@ -74,9 +80,11 @@ export function watchThreadGutter(viewport: HTMLElement): () => void {
   };
   const observer = new ResizeObserver(sync);
   observer.observe(viewport);
+  gutterSyncs.set(viewport, sync);
   sync();
   return () => {
     observer.disconnect();
+    gutterSyncs.delete(viewport);
     viewport.removeAttribute(THREAD_GUTTER_SHIFT_ATTRIBUTE);
     viewport.style.removeProperty(THREAD_GUTTER_SHIFT_PROPERTY);
   };

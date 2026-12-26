@@ -13,15 +13,19 @@ type Status = Pick<
   | "message"
   | "preparation"
   | "download_progress"
+  | "model_load_stage"
+  | "model_load_progress"
 >;
+
+const QUANTIZATION_NOTE =
+  "Downloaded files are reused; 4-bit conversion runs in memory each time.";
 
 const PHASE_MESSAGE =
   /^(?:Loading base model\.\.\.|Training\.\.\.|Preparing \(.*\)\.\.\.)$/;
 const TERMINAL_STATUSES = new Set(["completed", "stopped", "error"]);
-// Older backends only carry the preparation counts in the status text.
+// Older backends put the counts only in the status text.
 const LEGACY_PREPARING = /Preparing \(([^()]+?) (\d+)\/(\d+)\)/;
 
-// The heading renders this as-is: "stopped" -> "Stopped".
 function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
@@ -32,7 +36,7 @@ function backendNote(message: string | null | undefined): string | null {
 
 export function diffusionTrainingProgress(status: Status | null) {
   const running = status?.active === true || status?.status === "running";
-  // A stopped / failed run can still report active while its worker exits; not a restart.
+  // A stopped or failed run can report active while its worker exits.
   const terminal = TERMINAL_STATUSES.has(status?.status ?? "");
   const preparing =
     running &&
@@ -57,7 +61,7 @@ export function diffusionTrainingProgress(status: Status | null) {
         Number.isFinite(total) &&
         (done as number) >= 0 &&
         (total as number) > 0;
-      // MiniMax-H3 encodes every caption in one go (n/n) and only then caches latents; that is not done yet.
+      // MiniMax-H3 reaches n/n on captions before caching latents.
       const finished =
         known &&
         (done as number) >= (total as number) &&
@@ -76,6 +80,30 @@ export function diffusionTrainingProgress(status: Status | null) {
         percent: known
           ? Math.min(100, ((done as number) / (total as number)) * 100)
           : null,
+      };
+    }
+    const load = status?.model_load_progress;
+    const stage = status?.model_load_stage;
+    // A retained tensor count is stale while a download is shown.
+    const downloading = status?.download_progress != null;
+    const measured = status?.in_model_load && !downloading && load &&
+      Number.isFinite(load.done) && Number.isFinite(load.total) &&
+      load.done >= 0 && load.total > 0 && load.done <= load.total;
+    if (status?.in_model_load && !downloading && (measured || stage)) {
+      return {
+        preparing: true,
+        title: stage === "quantizing" ? "Loading model and converting to 4-bit"
+          : stage === "conditioning" ? "Loading text encoders and image encoder"
+          : "Loading training model weights",
+        detail: note ?? (measured
+          ? stage === "quantizing"
+            ? `${load.done.toLocaleString()} of ${load.total.toLocaleString()} ${load.unit === "tensors" ? "weight tensors" : load.unit} processed. ${QUANTIZATION_NOTE}`
+            : `${load.label} · ${load.done.toLocaleString()} / ${load.total.toLocaleString()} ${load.unit} loaded.`
+          : stage === "quantizing"
+            ? QUANTIZATION_NOTE
+            : "Waiting for the model loader to report progress. Training has not started yet."),
+        count: measured ? `${Math.floor(load.done / load.total * 100)}%` : null,
+        percent: measured ? load.done / load.total * 100 : null,
       };
     }
     return {

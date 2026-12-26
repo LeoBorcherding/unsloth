@@ -87,10 +87,7 @@ export function matchSourceSize(
   return { width: w, height: h };
 }
 
-/**
- * Scaled as a pair to keep the aspect ratio. Transform clamps only the offending side, since
- * img2img treats the size as a fit-within box and growing it changes the output.
- */
+/** img2img clamps only the offending side; growing its fit box changes output. */
 export function restorableSize(
   width: number,
   height: number,
@@ -116,4 +113,13 @@ export function restorableSize(
   );
   const scale = upTo > downTo ? 1 : Math.min(Math.max(1, upTo), downTo);
   return fitSize(width * scale, height * scale, limits);
+}
+
+// An X/Y grid's width/height are grid pixels; recipes use cell size.
+export function xyGridCellSize(image: {
+  xy_grid?: { cell_width?: number; cell_height?: number } | null;
+}): { width: number; height: number } | null {
+  const w = image.xy_grid?.cell_width;
+  const h = image.xy_grid?.cell_height;
+  return w && h && w > 0 && h > 0 ? { width: w, height: h } : null;
 }

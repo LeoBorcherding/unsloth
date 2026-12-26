@@ -33,7 +33,6 @@ import {
   clearReasoningRound,
   foldIsActive,
   reasoningTailCapped,
-  reasoningTailFlexBox,
   resolveReasoningGroupDuration,
   resolveReasoningOpen,
   setReasoningRoundOpen,
@@ -57,6 +56,7 @@ import { toolRunIsExempt } from "@/components/assistant-ui/tool-fold-exemptions"
 import { useDetachThreadFromBottom } from "@/components/assistant-ui/use-intent-aware-autoscroll";
 import { useCollapseScrollLock } from "@/hooks/use-collapse-scroll-lock";
 import { formatWorkedFor } from "@/lib/format-worked-for";
+import { inputPointerHeld } from "@/lib/input-pointer-state";
 import { cn } from "@/lib/utils";
 import {
   type ReasoningGroupComponent,
@@ -64,10 +64,11 @@ import {
   useAui,
   useAuiState,
 } from "@assistant-ui/react";
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { useCopyFeedback } from "@/hooks/use-copy-feedback";
 import { type VariantProps, cva } from "class-variance-authority";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { Copy01Icon } from "@/lib/copy-icon";
+import { ArrowExpand01Icon, ArrowShrink01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { IconActionButton } from "./icon-action-button";
 import {
@@ -136,8 +137,7 @@ function ReasoningRoot({
 }: ReasoningRootProps) {
   const collapsibleRef = useRef<HTMLDivElement>(null);
   const [uncontrolledOpen, setUncontrolledOpen] = useState(defaultOpen);
-  // The grid transition starts only after React commits `0fr`, so the lock needs the backstop
-  // margin on this path; tool-group and tool-fallback keep the plain duration.
+  // The grid transition starts after React commits 0fr, so add the backstop margin.
   const lockScroll = useCollapseScrollLock(
     collapsibleRef,
     GRID_COLLAPSE_REASONING_ENABLED
@@ -150,7 +150,7 @@ function ReasoningRoot({
 
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      // Native scroll anchoring can move the focused header when a long transcript opens below it.
+      // Stops native scroll anchoring moving the header as a long transcript opens.
       lockScroll();
       if (!isControlled) {
         setUncontrolledOpen(open);
@@ -209,7 +209,7 @@ function ReasoningTrigger({
       )}
       {...props}
     >
-      {/* No overflow clipping: it cuts the descenders off "Thinking" and "Worked". */}
+      {/* No overflow clipping: it cuts off descenders. */}
       <span
         data-slot="reasoning-trigger-label"
         className="aui-reasoning-trigger-label-wrapper relative inline-block whitespace-nowrap leading-none"
@@ -270,8 +270,7 @@ function ReasoningContent({
         closeDurationMs={ANIMATION_DURATION}
         className={cn(
           shared,
-          // `1fr` tracks content every frame, so streaming into an open pane needs no measured height.
-          // Reduced motion still applies: index.css forces transition-duration on every element.
+          // Reduced motion still applies: index.css forces transition-duration.
           "duration-(--animation-duration)",
           className,
         )}
@@ -351,13 +350,11 @@ function ReasoningCopyButton({
   startIndex,
   endIndex,
 }: { startIndex: number; endIndex: number }) {
-  const [copied, setCopied] = useState(false);
-  const resetRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  const { copied, copy } = useCopyFeedback(COPY_RESET_MS);
   const aui = useAui();
 
-  // Read on click: as a selector it joined all the reasoning on every store write.
-  const handleCopy = useCallback(async () => {
+  // Read on click: a selector would join all reasoning on every store write.
+  const handleCopy = useCallback(() => {
     const reasoningText = aui
       .message()
       .getState()
@@ -365,12 +362,8 @@ function ReasoningCopyButton({
       .filter((p) => p.type === "reasoning")
       .map((p) => ("text" in p ? (p as { text: string }).text : ""))
       .join("\n");
-    if (await copyToClipboard(reasoningText)) {
-      setCopied(true);
-      if (resetRef.current) clearTimeout(resetRef.current);
-      resetRef.current = setTimeout(() => setCopied(false), COPY_RESET_MS);
-    }
-  }, [aui, startIndex, endIndex]);
+    void copy(reasoningText);
+  }, [aui, copy, startIndex, endIndex]);
 
   return (
     <IconActionButton
@@ -405,7 +398,7 @@ function useReasoningTranscriptMode({
   }>({ messageId, active: wantsWindow });
   useEffect(() => {
     if (!session.anchor) return;
-    // Captured only on first mount; reopening must not replay the threshold reading position.
+    // First mount only: reopening must not replay the threshold reading position.
     const timer = setTimeout(
       () => setSession((current) => ({ ...current, anchor: undefined })),
       0,
@@ -504,105 +497,95 @@ function ReasoningBody({
   );
 }
 
-function useTailFlexBox(capped: boolean, streaming: boolean): boolean {
-  const [flexBox, setFlexBox] = useState(capped);
-  const next = reasoningTailFlexBox({ capped, streaming, previous: flexBox });
-  if (next !== flexBox) {
-    setFlexBox(next);
-  }
-  return next;
-}
+const READER_SCROLL_EVENTS = ["wheel", "touchmove", "keydown"] as const;
 
-// A fixed box (#11703): the newest lines while streaming, the start once finished. Clipped, not an inner
-// scroller, which split the reading anchor across two containers (#11704).
 function ReasoningTail({
-  cappable,
+  capped,
   expanded,
   streaming,
-  onExpandedChange,
+  onOverflowChange,
   children,
 }: {
-  streaming: boolean;
-  cappable: boolean;
+  capped: boolean;
+  /** Uncapped, but keeps the capped spacing so nothing shifts. */
   expanded: boolean;
-  onExpandedChange: (expanded: boolean) => void;
+  streaming: boolean;
+  onOverflowChange: (overflowing: boolean) => void;
   children: ReactNode;
 }) {
   const boxRef = useRef<HTMLDivElement>(null);
-  const capped = cappable && !expanded;
-  // Sticky while expanded: an unbounded box cannot measure its cap, and a trace only grows.
-  const [overflowing, setOverflowing] = useState(false);
+  const following = useRef(true);
+  const overflowing = useRef(false);
+  const onOverflowRef = useRef(onOverflowChange);
+  onOverflowRef.current = onOverflowChange;
   useLayoutEffect(() => {
     const box = boxRef.current;
-    const content = box?.firstElementChild as HTMLElement | null | undefined;
-    if (!cappable) {
-      setOverflowing(false);
+    const content = box?.firstElementChild;
+    if (!(capped && box && content)) {
+      box?.removeAttribute("data-more-below");
+      box?.removeAttribute("data-more-above");
       return;
     }
-    if (!capped || !box || !content) return;
-    const check = () => setOverflowing(content.offsetHeight > box.clientHeight);
-    const observer = new ResizeObserver(check);
+    if (streaming) following.current = true;
+    const below = () => box.scrollHeight - box.scrollTop - box.clientHeight;
+    // Attributes, not state: a scroll must not re-render the trace.
+    const markEdges = () => {
+      box.toggleAttribute("data-more-below", below() > 1);
+      box.toggleAttribute("data-more-above", box.scrollTop > 0);
+      const now = box.scrollHeight > box.clientHeight + 1;
+      if (now !== overflowing.current) {
+        overflowing.current = now;
+        onOverflowRef.current(now);
+      }
+    };
+    const onResize = () => {
+      if (streaming && following.current) box.scrollTop = box.scrollHeight;
+      markEdges();
+    };
+    // Only reader scrolls stop the follow: rows mounting above shift scrollTop too.
+    let readerAt = Number.NEGATIVE_INFINITY;
+    const onReader = () => {
+      readerAt = performance.now();
+    };
+    let pressedHere = false;
+    const onPress = () => {
+      pressedHere = true;
+      onReader();
+    };
+    const onScroll = () => {
+      const atBottom = below() < 24;
+      pressedHere &&= inputPointerHeld();
+      if (atBottom || pressedHere || performance.now() - readerAt < 250) following.current = atBottom;
+      markEdges();
+    };
+    const observer = new ResizeObserver(onResize);
     observer.observe(content);
     observer.observe(box);
-    check();
-    return () => observer.disconnect();
-  }, [cappable, capped]);
-  const clipped = capped && overflowing;
-  const flexBox = useTailFlexBox(capped, streaming);
+    box.addEventListener("scroll", onScroll, { passive: true });
+    for (const type of READER_SCROLL_EVENTS) box.addEventListener(type, onReader, { passive: true });
+    box.addEventListener("pointerdown", onPress, { passive: true });
+    onResize();
+    return () => {
+      observer.disconnect();
+      box.removeEventListener("scroll", onScroll);
+      for (const type of READER_SCROLL_EVENTS) box.removeEventListener(type, onReader);
+      box.removeEventListener("pointerdown", onPress);
+    };
+  }, [capped, streaming]);
   return (
-    <>
-      <div
-        ref={boxRef}
-        data-slot="reasoning-tail"
-        data-capped={capped ? "" : undefined}
-        data-overflowing={clipped ? "" : undefined}
-        onFocus={(event) => {
-          // Clipped lines cannot scroll into view: a link focused in them expands the trace.
-          const target = event.target.getBoundingClientRect();
-          const box = event.currentTarget.getBoundingClientRect();
-          if (
-            clipped &&
-            (streaming ? target.top < box.top : target.bottom > box.bottom)
-          )
-            onExpandedChange(true);
-        }}
-        className={cn(
-          // The child rule stays on too: it is inert outside a flex box and toggling it restyles every row.
-          cappable && "[&>*]:shrink-0",
-          cappable && flexBox && "flex flex-col",
-          // A mask paints only inside its box: bleed into the side padding so list markers survive.
-          capped &&
-            "-mx-[calc(1.25rem*var(--ui-space-scale,1))] min-w-0 max-h-[min(18rem,40vh)] overflow-hidden px-[calc(1.25rem*var(--ui-space-scale,1))] supports-[overflow:clip]:overflow-x-visible supports-[overflow:clip]:overflow-y-clip",
-          capped && (streaming ? "justify-end" : "justify-start"),
-          clipped &&
-            (streaming
-              ? "[mask-image:linear-gradient(to_bottom,transparent,black_3rem)]"
-              : "[mask-image:linear-gradient(to_top,transparent,black_3rem)]"),
-        )}
-      >
-        {children}
-      </div>
-      {cappable && overflowing && (
-        <button
-          type="button"
-          data-slot="reasoning-show-full"
-          aria-expanded={expanded}
-          onClick={() => onExpandedChange(!expanded)}
-          className="mt-2 inline-flex cursor-pointer items-center gap-1.5 font-medium text-muted-foreground text-xs transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-        >
-          {expanded ? "Collapse thinking" : "Expand thinking"}
-          <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            aria-hidden={true}
-            className={cn(
-              "size-3.5 shrink-0 transition-transform duration-200 ease-out",
-              // Below the trace, so Collapse points up at what it folds away; -180, not 180, turns a quarter.
-              expanded ? "-rotate-180" : "-rotate-90",
-            )}
-          />
-        </button>
+    <div
+      ref={boxRef}
+      data-slot="reasoning-tail"
+      data-capped={capped ? "" : undefined}
+      className={cn(
+        // Mask bleeds into side padding for list markers; expanded keeps the box so nothing rewraps.
+        (capped || expanded) &&
+          "-ml-[calc(1.25rem*var(--ui-space-scale,1))] -mr-[calc(0.5rem*var(--ui-space-scale,1))] mt-2 min-w-0 overflow-x-hidden overflow-y-auto pl-[calc(1.25rem*var(--ui-space-scale,1))] pr-[calc(0.5rem*var(--ui-space-scale,1))] pb-3 [scrollbar-gutter:stable] [&>[data-slot=reasoning-text]]:pt-1",
+        capped && "max-h-[min(22rem,48vh)]",
       )}
-    </>
+    >
+      {children}
+    </div>
   );
 }
 
@@ -625,13 +608,12 @@ const ReasoningGroupImpl: ReasoningGroupComponent = (props) => {
   return <ReasoningGroupBlock {...props} foldTurn={foldToolActivity} />;
 };
 
-// Full --border: at 60% the line was nearly invisible on both themes.
-function ReasoningEndRule() {
+function ReasoningEndRule({ capped }: { capped: boolean }) {
   return (
     <div
       data-slot="reasoning-end-rule"
       aria-hidden={true}
-      className="mt-4 border-border border-t"
+      className={cn(capped ? "mt-2" : "mt-6", "mb-2 border-border border-t")}
     />
   );
 }
@@ -682,7 +664,7 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
     (message) => endsFoldedSpan(message.parts, endIndex),
     [endIndex],
   );
-  // Hidden, not unmounted, so the text keeps streaming in while the lead is closed.
+  // Hidden, not unmounted, so text keeps streaming in while the lead is closed.
   return (
     <div
       ref={reasoningContentRef}
@@ -699,7 +681,7 @@ const FoldedReasoningRound: ReasoningGroupComponent = ({
       >
         {children}
       </ReasoningBody>
-      {closesTrace && <ReasoningEndRule />}
+      {closesTrace && <ReasoningEndRule capped={false} />}
     </div>
   );
 };
@@ -710,7 +692,6 @@ const ReasoningGroupBlock = ({
   endIndex,
   foldTurn,
 }: ComponentProps<ReasoningGroupComponent> & { foldTurn: boolean }) => {
-  // The lead of a folded span: its first Thinking block.
   const foldLead = useMessageMemo(
     (message) =>
       foldTurn && leadReasoningEnd(message.parts, endIndex) === endIndex,
@@ -736,8 +717,6 @@ const ReasoningGroupBlock = ({
     if (!groupHasReasoning) {
       return false;
     }
-    // The lead of a folded span keeps working through later thinking and blank text too,
-    // until the answer.
     for (let i = endIndex + 1; i < len; i += 1) {
       const part = parts[i];
       if (part?.type === "tool-call") continue;
@@ -794,6 +773,7 @@ const ReasoningGroupBlock = ({
   // null until toggled by hand, then it outranks the setting for the round.
   const [override, setOverride] = useState<boolean | null>(null);
   const [tailExpanded, setTailExpanded] = useState(false);
+  const [tailOverflowing, setTailOverflowing] = useState(false);
   const [duration, setDuration] = useState<number>(0);
   const startTimeRef = useRef<number | null>(null);
 
@@ -809,7 +789,7 @@ const ReasoningGroupBlock = ({
     }
   }, [isReasoningStreaming]);
 
-  // Reset per round: regenerate reuses this instance. Adjusted during render so no stale open paints.
+  // Adjusted during render so no stale open paints; regenerate reuses this instance.
   const [wasStreaming, setWasStreaming] = useState(isReasoningStreaming);
   if (wasStreaming !== isReasoningStreaming) {
     setWasStreaming(isReasoningStreaming);
@@ -819,7 +799,6 @@ const ReasoningGroupBlock = ({
     }
   }
 
-  // Changing the setting hands every block back to it, including those already on screen.
   const [lastVisibility, setLastVisibility] = useState(visibility);
   if (lastVisibility !== visibility) {
     setLastVisibility(visibility);
@@ -833,17 +812,16 @@ const ReasoningGroupBlock = ({
     override,
   });
 
-  // Fold mode keeps its rounds inline: the lead's box could not hold the rounds folded after it.
-  // A closing block keeps the cap it had while open: a hand close must not re-cap a full trace.
+  // A closing block keeps its cap: a hand close must not re-cap a full trace.
   const cappedNow = !foldLead && reasoningTailCapped({ visibility });
   const [closingCapped, setClosingCapped] = useState(cappedNow);
   if (isOpen && closingCapped !== cappedNow) {
     setClosingCapped(cappedNow);
   }
   const capped = isOpen ? cappedNow : closingCapped;
+  const showExpand = isOpen && capped && (tailOverflowing || tailExpanded);
 
-  // Publish the lead's open state for everything folded under it, and count the tool calls for
-  // its header. A layout effect, so the folded parts settle before the frame the user sees.
+  // Layout effect, so folded parts settle before the frame the user sees.
   const roundKey = reasoningRoundKey(messageId, endIndex);
   const toolConfirmations = useChatRuntimeStore((s) => s.toolConfirmations);
   const foldedToolCount = useMessageMemo(
@@ -855,12 +833,12 @@ const ReasoningGroupBlock = ({
         : 0,
     [foldLead, endIndex, toolConfirmations],
   );
-  // Copy reaches the rounds folded in here too: they have no Copy of their own.
+  // Folded rounds have no Copy of their own, so the lead's Copy includes them.
   const copyEndIndex = useMessageMemo(
     (message) => (foldLead ? foldEnd(message.parts, endIndex) - 1 : endIndex),
     [foldLead, endIndex],
   );
-  // The answer follows this block directly, with nothing folded in between.
+  const hidesToolCalls = !isOpen && foldedToolCount > 0;
   const closesTrace = useMessageMemo(
     (message) =>
       foldLead
@@ -874,16 +852,19 @@ const ReasoningGroupBlock = ({
   }, [foldLead, isOpen, roundKey]);
   useLayoutEffect(() => () => clearReasoningRound(roundKey), [roundKey]);
 
-  // Detach from bottom on a manual open, or the viewport pins the bottom and shoves the header up.
   const detachFromBottom = useDetachThreadFromBottom();
+  const messageRunning = useAuiState(
+    ({ message }) => message.status?.type === "running",
+  );
+  const detachIfComplete = useCallback(() => {
+    if (!messageRunning) detachFromBottom();
+  }, [detachFromBottom, messageRunning]);
   const handleOpenChange = useCallback(
     (open: boolean) => {
-      if (open) {
-        detachFromBottom();
-      }
+      if (open) detachIfComplete();
       setOverride(open);
     },
-    [detachFromBottom],
+    [detachIfComplete],
   );
 
   return (
@@ -894,16 +875,35 @@ const ReasoningGroupBlock = ({
       >
         <ReasoningTrigger
           className="min-w-0"
+          data-chat-part-start={hidesToolCalls ? endIndex + 1 : undefined}
+          data-chat-part-end={hidesToolCalls ? copyEndIndex : undefined}
           active={isReasoningStreaming}
           duration={persistedDuration ?? duration}
           foldedToolCount={isOpen ? 0 : foldedToolCount}
         />
-        {isOpen && !isReasoningStreaming && (
-          <span className="ml-auto flex items-center leading-none">
-            <ReasoningCopyButton
-              startIndex={startIndex}
-              endIndex={copyEndIndex}
-            />
+        {isOpen && (showExpand || !isReasoningStreaming) && (
+          <span className="ml-auto flex items-center gap-1 leading-none">
+            {showExpand && (
+              <IconActionButton
+                label={tailExpanded ? "Collapse thinking" : "Expand thinking"}
+                aria-expanded={tailExpanded}
+                onClick={() => {
+                  if (!tailExpanded) detachIfComplete();
+                  setTailExpanded(!tailExpanded);
+                }}
+              >
+                <HugeiconsIcon
+                  icon={tailExpanded ? ArrowShrink01Icon : ArrowExpand01Icon}
+                  className="size-3"
+                />
+              </IconActionButton>
+            )}
+            {!isReasoningStreaming && (
+              <ReasoningCopyButton
+                startIndex={startIndex}
+                endIndex={copyEndIndex}
+              />
+            )}
           </span>
         )}
       </div>
@@ -913,13 +913,10 @@ const ReasoningGroupBlock = ({
         ref={reasoningContentRef}
       >
         <ReasoningTail
-          cappable={capped}
-          expanded={tailExpanded}
+          capped={capped && !tailExpanded}
+          expanded={capped && tailExpanded}
           streaming={isReasoningStreaming}
-          onExpandedChange={(expanded) => {
-            setTailExpanded(expanded);
-            if (expanded) handleOpenChange(true);
-          }}
+          onOverflowChange={setTailOverflowing}
         >
           <ReasoningBody
             transcript={transcript}
@@ -934,7 +931,7 @@ const ReasoningGroupBlock = ({
             {children}
           </ReasoningBody>
         </ReasoningTail>
-        {closesTrace && <ReasoningEndRule />}
+        {closesTrace && <ReasoningEndRule capped={capped} />}
       </ReasoningContent>
     </ReasoningRoot>
   );

@@ -16,6 +16,7 @@ export type UploadLimitSettings = {
   defaultUploadSizeMb: number;
   minUploadSizeMb: number;
   maxAllowedUploadSizeMb: number;
+  audioInputMaxBytes?: number | null;
 };
 
 type ApiUploadLimitSettings = {
@@ -31,6 +32,8 @@ type ApiUploadLimitSettings = {
   min_upload_size_mb: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   max_allowed_upload_size_mb: number;
+  // biome-ignore lint/style/useNamingConvention: API schema
+  audio_input_max_bytes?: number | null;
 };
 
 let cachedUploadLimit: UploadLimitSettings | null = null;
@@ -68,6 +71,7 @@ function fromApi(settings: ApiUploadLimitSettings): UploadLimitSettings {
     defaultUploadSizeMb: settings.default_upload_size_mb,
     minUploadSizeMb: settings.min_upload_size_mb,
     maxAllowedUploadSizeMb: settings.max_allowed_upload_size_mb,
+    audioInputMaxBytes: settings.audio_input_max_bytes,
   };
 }
 
@@ -87,7 +91,6 @@ async function fetchUploadLimitSettings(): Promise<UploadLimitSettings> {
   return fromApi(await res.json());
 }
 
-/** `force` refetches: the limit can change from another tab or process. */
 export async function loadUploadLimitSettings({ force = false } = {}) {
   if (cachedUploadLimit && !force) {
     return cachedUploadLimit;

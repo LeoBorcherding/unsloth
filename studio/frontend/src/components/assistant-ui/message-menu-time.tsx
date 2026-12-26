@@ -10,7 +10,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useLocale, useT } from "@/i18n";
-import { formatMessageDate } from "@/lib/format-message-date";
+import {
+  formatFullMessageDate,
+  formatMessageDate,
+} from "@/lib/format-message-date";
 import { messageTimestamp } from "@/lib/message-timestamp";
 import type { FC } from "react";
 
@@ -45,9 +48,7 @@ export const MessageMenuTime: FC<{ onShowDetails: () => void }> = ({
               })}
             </time>
           )}
-          {/* Right after the time. Shown while this row is hovered, or when reached by keyboard.
-              Visibility, not an opacity fade: the fade's compositing layer, clipped by the menu's
-              rounded scroller, was left on screen in the desktop app's WebKit after the pointer left. */}
+          {/* An opacity fade's layer stuck on screen in desktop WebKit. */}
           <span className="invisible flex size-7 shrink-0 items-center justify-center rounded-full group-hover/menu-time:visible group-hover/menu-time:bg-accent group-hover/menu-time:text-accent-foreground group-focus/menu-time:visible group-focus/menu-time:bg-accent group-focus/menu-time:text-accent-foreground">
             <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-icon" />
           </span>
@@ -55,7 +56,7 @@ export const MessageMenuTime: FC<{ onShowDetails: () => void }> = ({
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
         {date
-          ? `${date.toLocaleString(locale, { dateStyle: "full", timeStyle: "short" })} · See response details`
+          ? `${formatFullMessageDate(date.getTime(), locale)} · See response details`
           : "See response details"}
       </TooltipContent>
     </Tooltip>

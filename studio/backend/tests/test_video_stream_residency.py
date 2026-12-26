@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Per-request residency of a block-streamed Wan denoiser (video_stream_residency)."""
-
 from __future__ import annotations
 
 import ast
@@ -30,12 +28,19 @@ def _applies(**kw):
     return vr.applies(family, **args)
 
 
-def test_applies_only_to_block_streamed_single_dit_wan_and_hunyuanvideo_on_cuda(monkeypatch):
+def test_applies_only_to_block_streamed_single_dit_wan_hunyuanvideo_and_ltx_on_cuda(monkeypatch):
     assert _applies()
     assert _applies(offload_policy = "streaming")
     assert _applies(device = "cuda")
     assert not _applies(family = "wan2.2-t2v-a14b", is_moe = True)
-    assert not _applies(family = "ltx-2")
+    assert _applies(family = "ltx-2")
+    assert _applies(family = "ltx-2", offload_policy = "streaming")
+    assert not _applies(family = "ltx-2-custom")
+    assert not _applies(family = "ltx-2", is_moe = True)
+    assert _applies(family = "ltx-2.5")
+    assert _applies(family = "ltx-2.5", offload_policy = "streaming")
+    assert not _applies(family = "ltx-2.5", offload_policy = "model")
+    assert not _applies(family = "ltx-2.5-custom")
     assert _applies(family = "hunyuanvideo-1.5")
     assert _applies(family = "hunyuanvideo-1.5-720p", offload_policy = "streaming")
     assert not _applies(family = "minimax-h3")
@@ -79,7 +84,6 @@ def test_skipped_without_a_floor_or_a_denoiser():
 
 
 def test_video_request_path_fits_the_residency_before_the_vram_check():
-    """The generate preflight re-fits the resident set, gated by applies(), before it reads free memory."""
     src = (Path(__file__).resolve().parents[1] / "core" / "inference" / "video.py").read_text(
         encoding = "utf-8"
     )
@@ -178,7 +182,6 @@ def _fit(pipe, monkeypatch, room):
 
 
 def test_base_group_offload_uploads_the_top_level_group_every_call():
-    """What the residency removes: without it the top-level group is back on the host after every call."""
     torch, net, pipe, x, ref = _streamed_net()
     for _ in range(2):
         assert torch.equal(net(x.cuda()).cpu(), ref)
@@ -289,7 +292,6 @@ def test_measured_peak_widens_the_next_request(monkeypatch):
 
 
 def test_vram_budget_caps_the_resident_prefix(monkeypatch):
-    """The user's VRAM Budget keeps its share of the card free when the residency is re-fit per request."""
     torch, net, pipe, x, ref = _streamed_net()
     from utils import vram_budget_settings
 
@@ -322,7 +324,6 @@ _DROP = "replay measured within 1% of the eager step on this device (102.1 vs 10
 
 def test_a_dropped_graph_keys_the_request_on_the_eager_step():
     optims = ("compile", "cuda_graph")
-    # the speed check dropped the only graph for the load: steps run eager from here on
     dropped = _graph_handle(
         declined = _DROP, _slower = _DROP, capture_error = {"type": "Refused", "msg": _DROP}
     )
@@ -451,7 +452,7 @@ def test_every_capture_is_counted_live_before_its_generation_moves():
     ],
 )
 def test_a_per_key_drop_keeps_the_graph_key(reason):
-    # a probe OOM, or an unpaid replay on a resident placement, drops one key only: another shape can still capture
+    # A probe OOM or unpaid replay on a resident placement drops one key; other shapes can still capture.
     per_key = _graph_handle(_slower = reason, capture_error = {"type": "Refused", "msg": reason})
     assert per_key.placement._declined is None  # the placement still records
     pipe = types.SimpleNamespace(_unsloth_cuda_graphs = (per_key,))

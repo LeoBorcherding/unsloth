@@ -3,6 +3,8 @@
 
 "use client";
 
+import { CodeXmlIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import type { HighlightResult } from "@streamdown/code";
 import {
   memo,
@@ -14,9 +16,11 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
 
+import { isWebKitGTK } from "@/components/ui/theme-view-transition";
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { FENCE_HEIGHT_PROPERTY } from "./code-block-containment-mode";
 import { type FenceMode, resolveFenceMode } from "./code-fence-mode";
@@ -41,11 +45,15 @@ import {
   advanceHighlightProgress,
   EMPTY_HIGHLIGHT_PROGRESS,
   EMPTY_HIGHLIGHT_COUNTS,
+  highlightLineCount,
   HIGHLIGHT_BATCH_TOKENS,
   type HighlightProgress,
   needsHighlightBatches,
   retainHighlightProgress,
 } from "./fence-highlight-progress";
+import { parkOffscreenScroller, useOffscreenCodeScroller } from "./offscreen-code-scroller";
+import { unslothDarkTheme, unslothLightTheme } from "./code-themes";
+import { installTokenClasses, tokenClassesFor } from "./fence-token-classes";
 import {
   EMPTY_LINE_WINDOW,
   HYSTERESIS_VIEWPORTS,
@@ -61,20 +69,56 @@ import {
   WINDOW_CAP_LINES,
 } from "./code-fence-window";
 import { planPrintTokenization } from "./code-fence-print";
+import { ROW_DISTANT_ATTRIBUTE } from "./distant-rows";
 import { createFenceSpeculator } from "./fence-speculation";
 import { highlightWorkerState, streamActive } from "./use-reasoning-highlight";
-import { inputQuietIn, scheduleQuietIdleTask } from "@/lib/schedule-idle-task";
+import {
+  inputQuietIn,
+  nonScrollInputQuietIn,
+  scheduleIdleTask,
+  scheduleQuietIdleTask,
+} from "@/lib/schedule-idle-task";
 import { inputPointerHeld } from "@/lib/input-pointer-state";
 import {
+  languageDisplayName,
   MAX_CACHED_CHARACTERS,
   MAX_FENCES,
   normalizeLanguage,
 } from "./code-plugin";
 
-/* One-way: a fence renders as a plain shell until it first nears the viewport, then stays highlighted. */
+// WebKitGTK only: it restyles all retained spans when panels open; line windows can slow Chromium scrolling.
+const WINDOW_SETTLED_FENCES = typeof navigator !== "undefined"
+  && isWebKitGTK(navigator.platform, navigator.userAgent);
 
-/* One viewport of lookahead. The percentage resolves against the root's HEIGHT in all engines
- * (spec says width, w3c/IntersectionObserver#391); pf9462_parity.py guards it. */
+// Line windows assume one row per source line, so wrapped code disables them.
+const wrapListeners = new Set<() => void>();
+let wrapObserver: MutationObserver | null = null;
+const subscribeCodeWrap = (listener: () => void): (() => void) => {
+  wrapListeners.add(listener);
+  if (wrapObserver === null && typeof MutationObserver !== "undefined") {
+    wrapObserver = new MutationObserver(() => {
+      for (const notify of wrapListeners) notify();
+    });
+    wrapObserver.observe(document.documentElement, {
+      attributes: true, subtree: true, attributeFilter: ["data-code-wrap", "data-wrap"],
+    });
+  }
+  return () => {
+    wrapListeners.delete(listener);
+    if (wrapListeners.size === 0) {
+      wrapObserver?.disconnect();
+      wrapObserver = null;
+    }
+  };
+};
+const codeWrapOn = (node: Element | null): boolean => {
+  const own = node?.closest("[data-wrap]")?.getAttribute("data-wrap");
+  return own ? own === "on" : document.documentElement.hasAttribute("data-code-wrap");
+};
+const useCodeWrap = (node: RefObject<Element | null>): boolean =>
+  useSyncExternalStore(subscribeCodeWrap, () => codeWrapOn(node.current), () => false);
+
+/* rootMargin percentage resolves against root HEIGHT, not width as specced (w3c/IntersectionObserver#391). */
 const REACH_MARGIN = "100% 0px";
 
 export { type FenceMode, resolveFenceMode, SHIP_DEFAULT } from "./code-fence-mode";
@@ -93,7 +137,7 @@ const readBuildFlag = (): string => {
   }
 };
 
-// Streamdown trims trailing newlines before rendering, so the shell must too or heights differ.
+// Streamdown trims trailing newlines, so the shell must too or heights differ.
 export const trimmedLength = (text: string): number => {
   let end = text.length;
   while (end > 0 && text[end - 1] === "\n") end -= 1;
@@ -103,7 +147,6 @@ export const trimmedLength = (text: string): number => {
 export const trimTrailingNewlines = (text: string): string =>
   text.slice(0, trimmedLength(text));
 
-/* An empty fence is one line tall in streamdown, so the shell must render one line box too. */
 const shellBody = (source: string): string => {
   const trimmed = trimTrailingNewlines(source);
   return trimmed === "" ? "\n" : trimmed;
@@ -126,6 +169,16 @@ function PlainFenceText({ source }: { source: string }) {
   ))}</>;
 }
 
+function CodeBlockLanguage({ language }: { language: string | null }) {
+  if (!language) return null;
+  return (
+    <span className="ml-1 flex items-center gap-1.5" data-code-block-language="">
+      <HugeiconsIcon icon={CodeXmlIcon} strokeWidth={1.75} className="size-3.5 shrink-0" />
+      {languageDisplayName(language)}
+    </span>
+  );
+}
+
 function FenceShell({
   language,
   source,
@@ -140,6 +193,7 @@ function FenceShell({
       className="my-4 flex w-full flex-col gap-2 rounded-lg border border-border bg-sidebar p-2"
       data-language={language ?? undefined}
       data-streamdown="code-block"
+      data-chat-snippet={/\S/.test(source) ? "" : undefined}
       data-unsloth-fence-deferred={plain ? undefined : "true"}
     >
       <div
@@ -147,12 +201,13 @@ function FenceShell({
         data-language={language ?? undefined}
         data-streamdown="code-block-header"
       >
-        <span className="ml-1 font-mono lowercase">{language}</span>
+        <CodeBlockLanguage language={language} />
       </div>
       <div
         className="overflow-x-auto rounded-md border border-border bg-background p-4 text-sm"
         data-language={language ?? undefined}
         data-streamdown="code-block-body"
+        ref={parkOffscreenScroller}
       >
         <pre>
           <code>{plain ? <PlainFenceText source={source} /> : shellBody(source)}</code>
@@ -162,19 +217,17 @@ function FenceShell({
   );
 }
 
-// Read once at module scope: a state write from an effect would cascade a render per fence.
 const CAN_OBSERVE =
   typeof IntersectionObserver !== "undefined" &&
   typeof globalThis !== "undefined";
 
-/* Fences not yet reached, so a discontinuous scroll or a print can latch them all without a render. */
 type FenceGate = {
   node: HTMLElement;
   near: HTMLElement | null;
   outer: HTMLElement | null;
   language: string | null;
   chars: number;
-  warm: (tokens: boolean) => void;
+  warm: (tokens: boolean, inView?: boolean) => void;
   speculate: (settle: (seeded: boolean) => void) => (() => void) | null;
   latch: () => void;
   /** A no-op state write that gives React sync work to do (see latchNow). */
@@ -200,19 +253,22 @@ const gateOpen = (gate: FenceGate): boolean =>
   inBand(gate.node, gate.near)
   && (gate.near === gate.outer || inBand(gate.near as HTMLElement, gate.outer));
 
-/*
- * Upgrade inside this task so the browser never paints the plain shell. All three steps are needed:
- * warm(true) so render is a cache hit, flushSync(latch), and flushSync(poke) nested in an outer
- * flushSync so React runs the pending passive effect at discrete priority.
- */
+const gateInView = (gate: FenceGate): boolean =>
+  inBand(gate.node, gate.near, 0)
+  && (gate.near === gate.outer || inBand(gate.near as HTMLElement, gate.outer, 0));
+
+const LATCH_INLINE_MS = 8;
+
+/* All of warm(true), flushSync(latch) and nested flushSync(poke) are needed to avoid painting the shell. */
 const latchNow = (arrived: readonly FenceGate[]): void => {
   if (arrived.length === 0) return;
+  const started = performance.now();
   for (const gate of arrived) {
     pendingReaches.get(gate)?.();
     pendingReaches.delete(gate);
     unreached.delete(gate);
     fenceSpeculator.remove(gate);
-    gate.warm(true);
+    gate.warm(true, performance.now() - started < LATCH_INLINE_MS && gateInView(gate));
   }
   flushSync(() => {
     flushSync(() => {
@@ -224,10 +280,7 @@ const latchNow = (arrived: readonly FenceGate[]): void => {
   });
 };
 
-/*
- * A jump (scrollbar drag, Ctrl+End, anchor) can outrun the lookahead with no render, and IO records
- * arrive after paint. Scroll events fire before paint in the same frame; one capturing listener.
- */
+/* A jump can outrun the lookahead; scroll events fire before paint, IntersectionObserver records after. */
 const lastScrollTop = new WeakMap<EventTarget, number>();
 let scrollWatched = false;
 
@@ -244,7 +297,6 @@ const onScroll = (event: Event): void => {
   const height = element ? element.clientHeight : window.innerHeight;
   const before = lastScrollTop.get(target);
   lastScrollTop.set(target, top);
-  // An unseen scroller has no previous position, so its first event counts as a jump.
   if (before !== undefined && Math.abs(top - before) <= height) return;
   const arrived: FenceGate[] = [];
   for (const gate of unreached) {
@@ -266,34 +318,11 @@ const unwatchScrolling = (): void => {
   document.removeEventListener("scroll", onScroll, { capture: true });
 };
 
-/*
- * PRINT, the one gesture that puts every deferred fence on the page at once.
- * Colour is all deferral costs a printed page, since the shell holds a live text node, but a page
- * that lost the colour on fences the reader never scrolled past is a defect they keep. Nor does the
- * printed window match the reader's: a print lays out at PAPER width while the scroll offset
- * carries across as raw pixels, so the page lands several fences away (matching paper to window
- * removes the difference, which is why chasing the window is the wrong fix). The whole document is
- * on the page, so every fence is revealed (highlighting capped by PRINT_TOKENIZE_CHARS).
- * An earlier attempt latched every fence from `beforeprint` with `flushSync` and 53 of 56 still
- * printed on streamdown's raw fallback, because the swap alone renders UNHIGHLIGHTED while the
- * passive effect waits on a grammar. `latchNow` closes both halves and `warmGrammars` keeps a
- * loading grammar from being what is missing at snapshot.
- * BOTH DOORS: `beforeprint` covers Ctrl+P and the print menu; headless `page.pdf()` and DevTools
- * print emulation change the media query without firing it.
- * A PRINT UPGRADES THE DOCUMENT THAT WAS PRINTED, AND NOTHING ELSE. This was a module-global
- * `printed` folded into every future fence's `reached`, so one Ctrl+P turned the default off for
- * the tab's life, including threads never on the printed page. So a print latches what is on the
- * page WHEN IT HAPPENS and a fence mounted afterwards defers again. Still one way only: reverting
- * on `afterprint` would be the bidirectional edge this design avoids.
- */
+/* Print latches only fences mounted at that moment; later ones must defer again. */
 const upgradeEverythingForPrint = (): void => {
   latchNow([...unreached]);
 };
 
-/*
- * Warm one fence per grammar on real text at idle, so latchNow never meets a loading grammar.
- * Loads all start at once; only tokenizations yield. Warms are capped at MAX_HIGHLIGHT_CHARS.
- */
 const grammarsWarmed = new Set<string>();
 const grammarsLoaded = new Set<string>();
 let warmScheduled = false;
@@ -301,7 +330,6 @@ let warmScheduled = false;
 export const grammarWarmed = (language: string | null): boolean =>
   grammarsWarmed.has(normalizeLanguage(language ?? "text"));
 
-// Keyed the way `highlight` keys it, or `py` and `Python` are two keys for one grammar.
 const grammarOf = (gate: FenceGate): string =>
   normalizeLanguage(gate.language ?? "text");
 
@@ -317,8 +345,7 @@ const warmGrammars = (): void => {
     scheduleGrammarWarm();
     return;
   }
-  // EVERY GRAMMAR STARTS LOADING IN THE FIRST TASK. A load is cheap and asynchronous, and it is
-  // what `latchNow` needs already present; only the tokenizations below are worth yielding for.
+  // Start every grammar load at once: latchNow needs grammars already present.
   for (const gate of unreached) {
     const language = grammarOf(gate);
     if (grammarsLoaded.has(language)) continue;
@@ -328,14 +355,12 @@ const warmGrammars = (): void => {
   for (const gate of unreached) {
     const language = grammarOf(gate);
     if (grammarsWarmed.has(language)) continue;
-    // Empty or over-cap fences do not mark the grammar warmed, so a later fence still warms it.
     if (gate.chars === 0 || gate.chars > MAX_HIGHLIGHT_CHARS) continue;
     if (warmMustWait()) {
       scheduleGrammarWarm();
       return;
     }
     grammarsWarmed.add(language);
-    // True: real text is what takes the one-off tokenizer cost off the scroll.
     gate.warm(true);
     scheduleGrammarWarm();
     return;
@@ -359,6 +384,7 @@ const scheduleGrammarWarm = (): void => {
 
 const rankGates = (gates: readonly FenceGate[]): number[] => {
   const boxes = new Map<HTMLElement | null, DOMRect>();
+  const rows = new Map<Element, DOMRect>();
   return gates.map((gate) => {
     let box = boxes.get(gate.outer);
     if (box === undefined) {
@@ -367,7 +393,14 @@ const rankGates = (gates: readonly FenceGate[]): number[] => {
         : new DOMRect(0, 0, window.innerWidth, window.innerHeight);
       boxes.set(gate.outer, box);
     }
-    const rect = gate.node.getBoundingClientRect();
+    // Reading a fence inside a skipped row forces that row's layout; rank by the row's box.
+    const row = gate.node.closest(`[${ROW_DISTANT_ATTRIBUTE}]`);
+    let rect = row ? rows.get(row) : undefined;
+    if (row && !rect) {
+      rect = row.getBoundingClientRect();
+      rows.set(row, rect);
+    }
+    rect ??= gate.node.getBoundingClientRect();
     if (rect.bottom < box.top) return box.top - rect.bottom;
     if (rect.top > box.bottom) return rect.top - box.bottom;
     return 0;
@@ -375,9 +408,10 @@ const rankGates = (gates: readonly FenceGate[]): number[] => {
 };
 
 const SPECULATION_IN_FLIGHT = 3;
+const SPECULATION_VIEWPORTS = 3;
 
 const fenceSpeculator = createFenceSpeculator<FenceGate>({
-  idle: (callback, timeout) => scheduleQuietIdleTask(callback, timeout),
+  idle: (callback, timeout) => scheduleIdleTask(callback, timeout),
   wait: (callback, ms) => {
     const timer = setTimeout(callback, ms);
     return () => clearTimeout(timer);
@@ -385,14 +419,27 @@ const fenceSpeculator = createFenceSpeculator<FenceGate>({
   enabled: () =>
     fenceMode() !== "off" && highlightWorkerState() !== "unavailable",
   busy: () => streamActive() || highlightWorkerState() === "stalled"
-    || inputPointerHeld() || inputQuietIn() > 0,
-  eligible: (gate) => grammarsWarmed.has(grammarOf(gate)),
+    || inputPointerHeld() || nonScrollInputQuietIn() > 0,
+  eligible: (gate) =>
+    highlightWorkerState() === "ready" || grammarsWarmed.has(grammarOf(gate)),
   rank: rankGates,
   maxChars: MAX_HIGHLIGHT_CHARS,
   budgetChars: MAX_CACHED_CHARACTERS / 2,
   budgetFences: MAX_FENCES / 2,
   maxInFlight: SPECULATION_IN_FLIGHT,
+  maxDistance: () => SPECULATION_VIEWPORTS * window.innerHeight,
 });
+
+const flagScrolledBody = (event: Event): void => {
+  const target = event.target;
+  if (!(target instanceof HTMLElement) || target.dataset.streamdown !== "code-block-body") return;
+  const scrolled = target.scrollTop > 0;
+  if (scrolled !== target.hasAttribute("data-scrolled")) target.toggleAttribute("data-scrolled", scrolled);
+};
+
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("scroll", flagScrolledBody, { capture: true, passive: true });
+}
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("beforeprint", () => {
@@ -410,22 +457,7 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   });
 }
 
-/*
- * THE NEAREST SCROLLING ANCESTOR, found rather than named.
- * This used to match two known selectors and `closest()` walks straight past anything matching
- * neither. The one that matters is the reasoning pane: while a reply streams, `reasoning.tsx` gives
- * its trace `overflow-y-auto` and `max-h-64` and pins it to the bottom, so the reader looks at an
- * arbitrarily long trace through a 256 px window nested inside the thread scroller.
- * Not a correctness fix: intermediate scrollers clip, so intersection was always computed
- * correctly. It is a LOOKAHEAD fix. `rootMargin` expands the ROOT's rectangle, so rooting at the
- * thread viewport expanded a rectangle the reader is not looking through and the one-viewport
- * warning was worth nothing inside the pane (3 of 10 with and without the margin, against 5 of 10
- * rooted at the inner scroller). Getting it wrong shows the plain shell for the frames the upgrade
- * takes.
- * `null` is deliberately still possible and deliberately NOT the default: a fence with no scrolling
- * ancestor really is clipped by the document viewport, but assuming that when a scroller exists is
- * the bug the review caught.
- */
+/* Root at the nearest scroller (e.g. reasoning pane), else rootMargin gives no lookahead inside it. */
 let scrollableNow: WeakMap<Element, boolean> | null = null;
 
 const forgetScrollable = (): void => {
@@ -454,10 +486,7 @@ const scrollerOf = (node: HTMLElement): HTMLElement | null => {
   return null;
 };
 
-/*
- * The outermost scroller too: a nested root ignores clipping above it, so the latch needs both
- * the fence vs the nearest scroller and the pane vs the outermost. One-way: can only withhold.
- */
+/* A nested root ignores clipping above it, so the outermost scroller is checked too. */
 const outermostScrollerOf = (node: HTMLElement): HTMLElement | null => {
   let found: HTMLElement | null = null;
   for (let el = node.parentElement; el !== null; el = el.parentElement) {
@@ -466,19 +495,14 @@ const outermostScrollerOf = (node: HTMLElement): HTMLElement | null => {
   return found;
 };
 
-/** Is `node` inside `scroller`'s box grown by one of its own heights, the observer's margin? */
-const inBand = (node: HTMLElement, scroller: HTMLElement | null): boolean => {
+const inBand = (node: HTMLElement, scroller: HTMLElement | null, margin = 1): boolean => {
   const bounds = scroller?.getBoundingClientRect();
   const top = bounds ? bounds.top : 0;
   const height = bounds ? bounds.height : window.innerHeight;
   const rect = node.getBoundingClientRect();
-  return rect.bottom > top - height && rect.top < top + height * 2;
+  return rect.bottom > top - height * margin && rect.top < top + height * (1 + margin);
 };
 
-/**
- * @param enabled  false on the shipped default: no state, observers or layout reads.
- * @param warm  held in a ref so an unmemoized caller cannot rebuild every observer per render.
- */
 const FENCE_HEAD_CHARS = 64;
 const JUST_STREAMED_MS = 2000;
 
@@ -520,7 +544,7 @@ export function useFenceReached(
   language: string | null,
   chars: number,
   source: string,
-  warm: (tokens: boolean) => void,
+  warm: (tokens: boolean, inView?: boolean) => void,
   speculate: (settle: (seeded: boolean) => void) => (() => void) | null,
 ): boolean {
   const speculateRef = useRef(speculate);
@@ -532,8 +556,6 @@ export function useFenceReached(
       streaming ||
       justStreamed(language, source.slice(0, FENCE_HEAD_CHARS), chars),
   );
-  // Bumped when the resolved scrolling ancestor stops being one, which rebuilds the gates below
-  // against the element that clips this fence now. Never read for anything else.
   const [generation, setGeneration] = useState(0);
   const reached = !enabled || !CAN_OBSERVE || streaming || latched;
   const warmRef = useRef(warm);
@@ -541,15 +563,14 @@ export function useFenceReached(
     warmRef.current = warm;
   }, [warm]);
 
-  /* A completing stream must not downgrade the fence back to the shell; layout effect so it never paints. */
+  /* A completing stream must not downgrade to the shell; layout effect so it never paints. */
   useLayoutEffect(() => {
     if (!enabled || latched || !streaming) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setLatched(true);
   }, [enabled, latched, streaming]);
 
-  /* THE FIRST FRAME, which the observer cannot cover: IO delivers async, so latch an already-visible
-   * fence before paint. Re-runs on rebind (`generation`). */
+  /* THE FIRST FRAME, which the observer cannot cover: IO is async, so latch visible fences before paint. */
   useLayoutEffect(() => {
     if (reached) return;
     if (deferReaches()) return;
@@ -558,7 +579,6 @@ export function useFenceReached(
     const near = scrollerOf(node);
     const outer = outermostScrollerOf(node);
     if (inBand(node, near) && (near === outer || inBand(near as HTMLElement, outer))) {
-      // The cascading render is intended: once per on-screen fence, versus painted frames of plain code.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setLatched(true);
     }
@@ -569,10 +589,9 @@ export function useFenceReached(
     if (reached) return;
     const node = host.current;
     if (!node) return;
-    // Rooted at the thread's scroller: with no root, rootMargin expands the document viewport instead.
     const near = scrollerOf(node);
     const outer = outermostScrollerOf(node);
-    // Watch the pane, not the fence, against the outer root: the fence would be clipped by the pane.
+    // Watch the pane against the outer root, since the pane would clip the fence.
     const gates: [Element, Element | null][] = near === outer
       ? [[node, near]]
       : [[node, near], [near as HTMLElement, outer]];
@@ -598,10 +617,9 @@ export function useFenceReached(
       outer,
       language,
       chars,
-      warm: (tokens) => warmRef.current(tokens),
+      warm: (tokens, inView) => warmRef.current(tokens, inView),
       speculate: (settle) => speculateRef.current(settle),
       latch: () => setLatched(true),
-      // Reuses `generation`: this fence just latched, so the bump costs one render.
       poke: () => setGeneration((n) => n + 1),
     };
     unreached.add(registered);
@@ -644,17 +662,14 @@ export const PlainFenceShell = memo(function PlainFenceShell({
   return <FenceShell language={language} plain source={source} />;
 });
 
-/*
- * Rendered here, not by streamdown, whose memo never hits (fresh result object per call), so one
- * memoized component per line. DOM must stay identical: playwright_code_block_flicker.py reads it.
- */
+/* The DOM must match streamdown's: playwright_code_block_flicker.py reads it. */
 
 export type FenceTokens = HighlightResult;
 type TokenLine = HighlightResult["tokens"][number];
 type FenceToken = TokenLine[number];
 
-/* Streamdown's class lists copied verbatim, including its unbalanced spellings: same DOM is the goal. */
-/* Differs from streamdown: raw pixel text utilities are forbidden by test_ui_font_scale_contract.py. */
+/* Class lists are copied verbatim from streamdown, unbalanced spellings included. */
+/* Raw pixel text utilities are forbidden by test_ui_font_scale_contract.py. */
 const LINE_CLASS =
   "block before:content-[counter(line)] before:inline-block before:[counter-increment:line] before:w-6 before:mr-4 before:text-ui-13 before:text-right before:text-muted-foreground/50 before:font-mono before:select-none";
 const CODE_CLASS = "[counter-increment:line_0] [counter-reset:line]";
@@ -665,11 +680,10 @@ const TOKEN_CLASS =
 const TOKEN_BG_CLASS =
   "bg-[var(--sdm-tbg)] dark:bg-[var(--shiki-dark-bg,var(--sdm-tbg))]";
 
-/* Keep `language-<info>` on body and pre: a published rendering contract streamdown also emits. */
 const joinClasses = (...parts: (string | null)[]): string =>
   parts.filter((part): part is string => Boolean(part)).join(" ");
 
-/* Split on the FIRST colon only, as streamdown does, so a `url(data:...)` value survives. */
+/* Split on the first colon only, so a `url(data:...)` value survives. */
 const parseDeclarations = (text: string): Record<string, string> => {
   const style: Record<string, string> = {};
   for (const declaration of text.split(";")) {
@@ -680,6 +694,19 @@ const parseDeclarations = (text: string): Record<string, string> => {
     if (property && value) style[property] = value;
   }
   return style;
+};
+
+installTokenClasses([unslothLightTheme, unslothDarkTheme]);
+
+const styledSpan = (
+  base: string,
+  style: Record<string, string>,
+): { className: string; style?: CSSProperties } => {
+  if (Object.keys(style).length === 0) return { className: base };
+  const classes = tokenClassesFor(style);
+  return classes === null
+    ? { className: base, style: style as CSSProperties }
+    : { className: base + classes };
 };
 
 const tokenStyle = (
@@ -701,7 +728,13 @@ const tokenStyle = (
   return { style, hasBackground };
 };
 
-/** One line of a fence; `line` is never mutated after commit, so the shallow memo holds. */
+export const lineForeground = (
+  foreground: ReturnType<typeof fenceLineForeground>,
+): { className?: string; style?: CSSProperties } =>
+  foreground
+    ? styledSpan(TOKEN_CLASS, { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark })
+    : {};
+
 export const FenceLine = memo(function FenceLine({
   line,
   windowed,
@@ -727,23 +760,17 @@ export const FenceLine = memo(function FenceLine({
   const foreground = fenceLineForeground(line);
   return (
     <span
-      className={foreground ? `${lineClass} ${TOKEN_CLASS}` : lineClass}
-      style={
-        foreground
-          ? { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark } as CSSProperties
-          : undefined
-      }
+      {...(foreground
+        ? styledSpan(`${lineClass} ${TOKEN_CLASS}`, { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark })
+        : { className: lineClass })}
     >
       {(highlighted >= line.length ? line : line.slice(0, highlighted)).map((token, index) => {
         if (foreground?.inherited[index]) return token.content;
         const { style, hasBackground } = tokenStyle(token);
         return (
           <span
-            className={
-              hasBackground ? `${TOKEN_CLASS} ${TOKEN_BG_CLASS}` : TOKEN_CLASS
-            }
+            {...styledSpan(hasBackground ? `${TOKEN_CLASS} ${TOKEN_BG_CLASS}` : TOKEN_CLASS, style)}
             key={index}
-            style={style}
             {...token.htmlAttrs}
           >
             {token.content}
@@ -754,24 +781,23 @@ export const FenceLine = memo(function FenceLine({
   );
 });
 
-const FenceTokenChunk = memo(function FenceTokenChunk({
+export const FenceTokenChunk = memo(function FenceTokenChunk({
   tokens,
   foreground,
   start,
-  highlighted,
+  highlighted = Number.POSITIVE_INFINITY,
 }: {
   tokens: readonly FenceToken[];
   foreground: ReturnType<typeof fenceLineForeground>;
   start: number;
-  highlighted: number;
+  highlighted?: number;
 }) {
   return <>{(highlighted >= tokens.length ? tokens : tokens.slice(0, highlighted)).map((token, index) => {
     if (foreground?.inherited[start + index]) return token.content;
     const { style, hasBackground } = tokenStyle(token);
     return <span
-      className={hasBackground ? `${TOKEN_CLASS} ${TOKEN_BG_CLASS}` : TOKEN_CLASS}
+      {...styledSpan(hasBackground ? `${TOKEN_CLASS} ${TOKEN_BG_CLASS}` : TOKEN_CLASS, style)}
       key={index}
-      style={style}
       {...token.htmlAttrs}
     >{token.content}</span>;
   })}{highlighted < tokens.length ? tokens.slice(highlighted).map((token) => token.content).join("") : null}</>;
@@ -787,10 +813,9 @@ const DenseFenceLine = memo(function DenseFenceLine({
   const chunks = useMemo(() => updateFenceChunks(null, line), [line]);
   const foreground = useMemo(() => fenceLineForeground(line), [line]);
   return <span
-    className={foreground ? `${LINE_CLASS} ${TOKEN_CLASS}` : LINE_CLASS}
-    style={foreground
-      ? { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark } as CSSProperties
-      : undefined}
+    {...(foreground
+      ? styledSpan(`${LINE_CLASS} ${TOKEN_CLASS}`, { "--sdm-c": foreground.light, "--shiki-dark": foreground.dark })
+      : { className: LINE_CLASS })}
   >{chunks.map((tokens, index) => <FenceTokenChunk
     key={index}
     tokens={tokens}
@@ -844,9 +869,6 @@ const FenceLines = memo(function FenceLines({
   />)}</>;
 });
 
-// One scroll listener and one frame for every windowed fence: each measurement reads layout, so a
-// listener per fence makes scrolling cost more than the rendering the window avoids. Same shape
-// `watchScrolling` uses for the reach latch, coalesced into a frame.
 const windowedFences = new Set<() => void>();
 let windowFrame = 0;
 let windowWatched = false;
@@ -938,15 +960,7 @@ const flyingDuringFrame = (
   return flying;
 };
 
-/*
- * A print puts every line on the page.
- * `upgradeEverythingForPrint` makes the same argument for a deferred fence.
- *
- * This one REVERTS where the latch does not: the tokens are already in `fence.lines`, so
- * re-windowing costs element creation only, and not reverting would let one Ctrl+P un-window every
- * huge fence for the life of the tab. Both doors, as above: `beforeprint` for Ctrl+P, the media
- * query for `page.pdf()` and devtools emulation, which do not fire it.
- */
+/* Unlike the latch, print un-windowing reverts, or one Ctrl+P would un-window fences for good. */
 let printing = false;
 
 type PrintTokenizer = { chars: number; tokenizeNow: () => boolean };
@@ -996,8 +1010,6 @@ const remeasureWindows = (): void => {
   }
 };
 
-export const fencePrinting = (): boolean => printing;
-
 const FIND_BAR_FLAG = "data-find-bar-open";
 
 const findBarOpen = (): boolean =>
@@ -1020,26 +1032,36 @@ const highlightResize = (): void => {
   highlightResizedAt = performance.now();
 };
 
-const highlightQuietIn = (): number =>
-  Math.max(inputQuietIn(), 300 - (performance.now() - highlightResizedAt));
+const highlightQuietIn = (duringScroll: boolean): number =>
+  Math.max(
+    duringScroll ? nonScrollInputQuietIn() : inputQuietIn(),
+    300 - (performance.now() - highlightResizedAt),
+  );
+
+const NO_IDLE_CALLBACK = typeof window !== "undefined"
+  && typeof (window as { requestIdleCallback?: unknown }).requestIdleCallback !== "function";
+const HIGHLIGHT_RUN_MS = 6;
 
 const highlightQueue = createFenceHighlightQueue({
-  schedule: (run) => {
+  schedule: (run, duringScroll) => {
     let frame = 0;
     let cancelIdle: (() => void) | undefined;
     const timer = setTimeout(() => {
       frame = requestAnimationFrame(() => {
-        cancelIdle = scheduleQuietIdleTask(run, 100);
+        cancelIdle = (duringScroll ? scheduleIdleTask : scheduleQuietIdleTask)(
+          run, duringScroll && NO_IDLE_CALLBACK ? 0 : 100);
       });
-    }, Math.max(0, highlightQuietIn(), inputPointerHeld() || selectionInFence(liveSelection()) ? 80 : 0));
+    }, Math.max(0, highlightQuietIn(duringScroll), inputPointerHeld() || selectionInFence(liveSelection()) ? 80 : 0));
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(frame);
       cancelIdle?.();
     };
   },
-  blocked: () => inputPointerHeld() || highlightQuietIn() > 0 || selectionInFence(liveSelection()),
+  blocked: (duringScroll) =>
+    inputPointerHeld() || highlightQuietIn(duringScroll) > 0 || selectionInFence(liveSelection()),
   commit: (run) => flushSync(run),
+  budgetMs: HIGHLIGHT_RUN_MS,
 });
 
 const watchHighlighting = (): void => {
@@ -1083,7 +1105,7 @@ export function queueFenceWork(work: () => void): () => void {
   const remove = highlightQueue.add(() => {
     finish();
     return true;
-  }, finish);
+  }, finish, true);
   cancel = () => {
     remove();
     unwatchHighlighting();
@@ -1108,6 +1130,44 @@ const visibleHighlightLine = (code: HTMLElement | null, frame: HTMLElement | nul
   return Math.max(0, Math.floor((top - line.top) / line.height));
 };
 
+const innerLineWindow = (
+  code: HTMLElement | null,
+  body: HTMLElement | null,
+): { first: number; last: number } | null => {
+  if (!code || !body || body.scrollHeight <= body.clientHeight + 1) return null;
+  const lines = code.children;
+  if (lines.length === 0) return null;
+  const view = body.getBoundingClientRect();
+  const top = view.top + body.clientTop;
+  const lineAt = (y: number): number => {
+    let low = 0;
+    let high = lines.length - 1;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (lines[middle].getBoundingClientRect().bottom <= y) low = middle + 1;
+      else high = middle;
+    }
+    return low;
+  };
+  return {
+    first: lineAt(top - body.clientHeight),
+    last: lineAt(top + 2 * body.clientHeight),
+  };
+};
+
+const pausedFences = new Set<() => void>();
+
+const lineWindowColoured = (
+  tokens: FenceTokens["tokens"],
+  progress: HighlightProgress,
+  range: { first: number; last: number },
+): boolean => {
+  for (let line = range.first; line <= range.last && line < tokens.length; line += 1) {
+    if (highlightLineCount(progress, line) < tokens[line].length) return false;
+  }
+  return true;
+};
+
 function useFenceHighlightLimit(
   tokens: FenceTokens["tokens"] | null,
   isIncomplete: boolean | undefined,
@@ -1116,6 +1176,8 @@ function useFenceHighlightLimit(
   source: string,
   code: RefObject<HTMLElement | null>,
   frame: RefObject<HTMLElement | null>,
+  surface: RefObject<HTMLElement | null>,
+  parked = false,
 ): { progress: HighlightProgress | null; staged: boolean } {
   const eligible = !(typeof window === "undefined" || windowing || isIncomplete
     || fenceMode() !== "defer"
@@ -1131,37 +1193,72 @@ function useFenceHighlightLimit(
   const [previous, setPrevious] = useState<{
     tokens: typeof tokens;
     progress: HighlightProgress | null;
-  }>(() => ({ tokens, progress: immediate ? null : tokens === null
+    parked: boolean;
+  }>(() => ({ tokens, parked, progress: immediate ? null : tokens === null
     ? EMPTY_HIGHLIGHT_PROGRESS : initialHighlightProgress(tokens) }));
   let current = previous;
   if (staged && previous.tokens !== tokens) {
-    current = { tokens, progress: immediate || tokens === null
+    current = { tokens, parked, progress: immediate || tokens === null
       ? null : retainHighlightProgress(previous.tokens, tokens, previous.progress) };
   } else if (immediate && previous.progress !== null) {
-    current = { tokens, progress: null };
+    current = { tokens, parked, progress: null };
+  }
+  // Parked lines are unmounted, so restart batches to avoid remounting every span in one commit.
+  if (parked !== current.parked) {
+    current = { tokens, parked, progress: parked && !immediate && tokens !== null
+      ? initialHighlightProgress(tokens) : current.progress };
   }
   if (current !== previous) setPrevious(current);
   const progress = immediate ? null : current.progress;
+  const [scrolled, setScrolled] = useState(0);
   useLayoutEffect(() => {
-    if (progress === null || tokens === null) return;
+    if (progress === null || tokens === null || parked) return;
+    const body = surface.current;
+    const capped = innerLineWindow(code.current, body);
+    if (capped !== null && body !== null && lineWindowColoured(tokens, progress, capped)) {
+      let frameId = 0;
+      const recheck = (): void => {
+        if (frameId !== 0) return;
+        frameId = requestAnimationFrame(() => {
+          frameId = 0;
+          const next = innerLineWindow(code.current, body);
+          if (next === null || !lineWindowColoured(tokens, progress, next)) setScrolled((n) => n + 1);
+        });
+      };
+      const resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(recheck);
+      resized?.observe(body);
+      body.addEventListener("scroll", recheck, { passive: true });
+      const finish = (): void => setPrevious({ tokens, parked, progress: null });
+      pausedFences.add(finish);
+      return () => {
+        pausedFences.delete(finish);
+        resized?.disconnect();
+        body.removeEventListener("scroll", recheck);
+        cancelAnimationFrame(frameId);
+      };
+    }
     watchHighlighting();
     const cancel = highlightQueue.add(() => {
-      const visible = progress.located ? 0 : visibleHighlightLine(code.current, frame.current);
-      setPrevious({ tokens, progress: advanceHighlightProgress(tokens, progress, visible) });
+      const inView = innerLineWindow(code.current, surface.current);
+      const next = inView !== null
+        ? advanceHighlightProgress(tokens, { ...progress, located: false }, inView.first)
+        : advanceHighlightProgress(
+          tokens,
+          progress,
+          progress.located ? 0 : visibleHighlightLine(code.current, frame.current),
+        );
+      setPrevious({ tokens, parked, progress: next });
       return true;
-    }, () => setPrevious({ tokens, progress: null }));
+    }, () => setPrevious({ tokens, parked, progress: null }), capped !== null);
     return () => {
       cancel();
       unwatchHighlighting();
     };
-  }, [tokens, progress, code, frame]);
+  }, [tokens, progress, parked, code, frame, surface, scrolled]);
   return { progress, staged };
 }
 
-/*
- * Synchronous, and inside `flushSync`, for the same reason `latchNow` is: a normally scheduled
- * update lands after the next paint, and there is no next paint before the print snapshot.
- */
+/* flushSync is required: there is no paint before the print snapshot to apply a scheduled update. */
 const setPrinting = (value: boolean): void => {
   // Record state before the window check, or tokens arriving mid-preview would window it.
   if (printing === value) return;
@@ -1170,6 +1267,9 @@ const setPrinting = (value: boolean): void => {
     cancelAnimationFrame(windowFrame);
     windowFrame = 0;
   }
+  if (value && pausedFences.size > 0) flushSync(() => {
+    for (const finish of [...pausedFences]) finish();
+  });
   if (value) highlightQueue.flush();
   if (value) tokenizeForPrint();
   if (value) highlightQueue.flush();
@@ -1187,8 +1287,8 @@ const onPointerDown = (event: PointerEvent): void => {
   pointerHeld = event.target instanceof Node ? event.target : null;
 };
 
+// Not gated on pointerHeld: touch never sets it, yet heldLastFrame may still be set.
 const releasePointer = (): void => {
-  if (pointerHeld === null) return;
   pointerHeld = null;
   if (heldLastFrame) scheduleRemeasure();
 };
@@ -1204,7 +1304,6 @@ const onSelectionChange = (): void => {
 const watchWindows = (): void => {
   if (windowWatched || typeof document === "undefined") return;
   windowWatched = true;
-  // Capturing: scroll does not bubble, so this sees the thread scroller and nested panes.
   document.addEventListener("scroll", scheduleRemeasure, {
     capture: true,
     passive: true,
@@ -1241,7 +1340,7 @@ const watchWindows = (): void => {
   findBarObserver = new MutationObserver(scheduleRemeasure);
   findBarObserver.observe(document.documentElement, {
     attributes: true,
-    attributeFilter: [FIND_BAR_FLAG],
+    attributeFilter: [FIND_BAR_FLAG, "data-code-wrap", "data-code-line-numbers"],
   });
 };
 
@@ -1270,12 +1369,6 @@ const unwatchWindows = (): void => {
   }
 };
 
-/**
- * Which lines of this fence carry token spans, or `null` for all of them.
- *
- * The geometry is read here and the decision is made in `code-fence-window.ts`, which is a
- * JSX-free module so that a test can RUN the arithmetic rather than regex this file.
- */
 type LineWindowState =
   | { measured: false }
   | { measured: true; window: LineWindow | null; pins: LinePins | null };
@@ -1437,6 +1530,7 @@ function useLineWindow(
       setState({ measured: true, window: null, pins: null });
       return;
     }
+    if (!node.isConnected) return;
     let known = geometry.current;
     if (
       known === null
@@ -1541,14 +1635,118 @@ function useLineWindow(
 const NO_WINDOW = { window: null, pins: null, measured: false } as const;
 const EMPTY_WINDOW = { window: EMPTY_LINE_WINDOW, pins: null, measured: false } as const;
 
-/**
- * A fence's body, highlighted, with the spans bounded to what is on screen.
- *
- * Falls back to the plain shell whenever there are no tokens to render, which is the window
- * between a fence appearing and its grammar chunk arriving. That is the same markup the deferred
- * shell uses and the same markup streamdown's own unhighlighted fallback uses, so the fence does
- * not change shape when the colours land.
- */
+const READER_SCROLL_EVENTS = ["wheel", "touchmove", "keydown", "pointerdown"] as const;
+type BodyScroll = { top: number; atBottom: boolean; at: number };
+const bodyScrolls = new Map<string, BodyScroll>();
+const BODY_SCROLLS_KEPT = 16;
+
+const rememberBodyScroll = (key: string, body: HTMLElement): void => {
+  if (body.scrollHeight <= body.clientHeight) return;
+  bodyScrolls.delete(key);
+  bodyScrolls.set(key, {
+    top: body.scrollTop,
+    atBottom: body.scrollHeight - body.scrollTop - body.clientHeight < 24,
+    at: performance.now(),
+  });
+  if (bodyScrolls.size > BODY_SCROLLS_KEPT) bodyScrolls.delete(bodyScrolls.keys().next().value as string);
+};
+
+const takeBodyScroll = (key: string): BodyScroll | undefined => {
+  const saved = bodyScrolls.get(key);
+  bodyScrolls.delete(key);
+  return saved !== undefined && performance.now() - saved.at < JUST_STREAMED_MS ? saved : undefined;
+};
+
+function usePinnedWhileStreaming(
+  surface: RefObject<HTMLElement | null>,
+  isIncomplete: boolean | undefined,
+  tokens: FenceTokens["tokens"] | null,
+  language: string | null,
+  source: string,
+): void {
+  const following = useRef(true);
+  const mounted = tokens !== null && tokens.length > 0;
+  const key = `${language ?? ""}\n${source.slice(0, 200)}`;
+  const keyRef = useRef(key);
+  keyRef.current = key;
+  const streamedRef = useRef(isIncomplete === true);
+  if (isIncomplete) streamedRef.current = true;
+  useLayoutEffect(() => {
+    const body = surface.current;
+    if (!(mounted && body)) return;
+    const saved = streamedRef.current ? undefined : takeBodyScroll(keyRef.current);
+    if (saved) {
+      following.current = saved.atBottom;
+      body.scrollTop = saved.atBottom ? body.scrollHeight : saved.top;
+    }
+    // Only the reader's own scroll stops the follow: lines settling above shift scrollTop too.
+    let readerAt = Number.NEGATIVE_INFINITY;
+    const onReader = (): void => {
+      readerAt = performance.now();
+    };
+    const onScroll = (): void => {
+      const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 24;
+      if (atBottom || performance.now() - readerAt < 250) following.current = atBottom;
+    };
+    body.addEventListener("scroll", onScroll, { passive: true });
+    for (const type of READER_SCROLL_EVENTS) body.addEventListener(type, onReader, { passive: true });
+    return () => {
+      if (streamedRef.current) rememberBodyScroll(keyRef.current, body);
+      body.removeEventListener("scroll", onScroll);
+      for (const type of READER_SCROLL_EVENTS) body.removeEventListener(type, onReader);
+    };
+  }, [surface, mounted]);
+  useLayoutEffect(() => {
+    const body = surface.current;
+    if (!(isIncomplete && following.current && body)) return;
+    if (body.scrollHeight > body.clientHeight) body.scrollTop = body.scrollHeight;
+  }, [surface, isIncomplete, tokens]);
+}
+
+// Plain text matches height only without wrapping or line-number gutters.
+function useOffscreenFenceText(
+  frame: RefObject<HTMLElement | null>,
+  enabled: boolean,
+): boolean {
+  const [plain, setPlain] = useState(false);
+  useLayoutEffect(() => {
+    const node = frame.current;
+    if (!enabled || !node || typeof IntersectionObserver === "undefined") {
+      setPlain(false);
+      return;
+    }
+    let near = true;
+    const update = () => {
+      if (!node.isConnected && !printing && !findBarOpen()) return;
+      const selection = liveSelection();
+      // Never replace selection boundary nodes, or the browser loses the selection.
+      const selected = selection !== null && (node.contains(selection.anchorNode)
+        || node.contains(selection.focusNode));
+      if (selected || inputPointerHeld()) {
+        // heldLastFrame makes pointer release or selection change retry.
+        heldLastFrame = true;
+        return;
+      }
+      setPlain(!near && !printing && !findBarOpen()
+        && !document.documentElement.hasAttribute("data-code-wrap")
+        && !document.documentElement.hasAttribute("data-code-line-numbers"));
+    };
+    const observer = new IntersectionObserver(([entry]) => {
+      near = entry.isIntersecting;
+      update();
+    }, { root: node.closest(".aui-thread-viewport"), rootMargin: "1000px 0px" });
+    observer.observe(node);
+    windowedFences.add(update);
+    watchWindows();
+    return () => {
+      observer.disconnect();
+      windowedFences.delete(update);
+      unwatchWindows();
+    };
+  }, [enabled, frame]);
+  return plain && enabled;
+}
+
 export const FenceBody = memo(function FenceBody({
   isIncomplete,
   language,
@@ -1566,8 +1764,11 @@ export const FenceBody = memo(function FenceBody({
   const surface = useRef<HTMLDivElement | null>(null);
   const wrapper = useRef<HTMLDivElement | null>(null);
   const frame = useRef<HTMLDivElement | null>(null);
+  const codeWrap = useCodeWrap(frame);
   const tokens = result?.tokens ?? null;
-  const highlight = useFenceHighlightLimit(tokens, isIncomplete, windowing, language, source, code, frame);
+  // Under the cap, batched highlighting stays on so dense lines render in quiet-work batches.
+  windowing ||= WINDOW_SETTLED_FENCES && !isIncomplete && !codeWrap
+    && (tokens?.length ?? 0) > WINDOW_CAP_LINES;
   const { window: lineWindow, pins, measured } = useLineWindow(
     code,
     surface,
@@ -1577,6 +1778,15 @@ export const FenceBody = memo(function FenceBody({
     windowing,
     !isIncomplete,
   );
+  const offscreenPlain = useOffscreenFenceText(
+    frame,
+    WINDOW_SETTLED_FENCES && !!tokens?.length && !isIncomplete,
+  );
+  const highlight = useFenceHighlightLimit(
+    tokens, isIncomplete, windowing, language, source, code, frame, surface, offscreenPlain,
+  );
+  usePinnedWhileStreaming(surface, isIncomplete, tokens, language, source);
+  useOffscreenCodeScroller(surface, !!tokens?.length);
   const languageClass = language === null ? null : `language-${language}`;
 
   const rootStyle = useMemo(() => {
@@ -1588,7 +1798,6 @@ export const FenceBody = memo(function FenceBody({
     return style;
   }, [result]);
 
-  // The shell is one line tall for an empty body, where an empty <code> is nothing at all.
   if (!tokens || tokens.length === 0) {
     return <FenceShell language={language} source={source} />;
   }
@@ -1599,8 +1808,8 @@ export const FenceBody = memo(function FenceBody({
       data-incomplete={isIncomplete || undefined}
       data-language={language ?? undefined}
       data-streamdown="code-block"
+      data-chat-snippet={/\S/.test(source) ? "" : undefined}
       ref={frame}
-      // Reproduced from streamdown so the computed cascade matches what the flicker probe reads.
       style={{ containIntrinsicSize: "auto 200px", contentVisibility: "auto" }}
     >
       <div
@@ -1608,7 +1817,7 @@ export const FenceBody = memo(function FenceBody({
         data-language={language ?? undefined}
         data-streamdown="code-block-header"
       >
-        <span className="ml-1 font-mono lowercase">{language}</span>
+        <CodeBlockLanguage language={language} />
       </div>
       <div
         data-unsloth-fence-paint={
@@ -1616,7 +1825,8 @@ export const FenceBody = memo(function FenceBody({
             ? "true"
             : undefined
         }
-        data-unsloth-fence-windowed={lineWindow === null || !measured ? undefined : "true"}
+        data-unsloth-fence-offscreen={offscreenPlain || undefined}
+        data-unsloth-fence-windowed={offscreenPlain || lineWindow === null || !measured ? undefined : "true"}
         ref={wrapper}
       >
         <div
@@ -1630,7 +1840,7 @@ export const FenceBody = memo(function FenceBody({
         >
           <pre className={joinClasses(languageClass, PRE_CLASS)} style={rootStyle}>
             <code className={CODE_CLASS} ref={code}>
-              {windowing ? tokens.map((line, index) => (
+              {offscreenPlain ? <PlainFenceText source={source} /> : windowing ? tokens.map((line, index) => (
                 <FenceLine
                   key={index}
                   line={line}

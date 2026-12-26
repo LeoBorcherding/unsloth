@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A mounted ASGI app built on its first request instead of at import. Its lifespan runs inside the
-parent app's lifespan: entered at startup when the app is already built or wanted then, otherwise
-by the first request, always in one host task (anyio task groups must exit in the task that entered
-them) and exited at the parent's shutdown. Concurrent first requests share one build."""
+"""Builds a mounted ASGI app on first request; its lifespan enters and exits in one host task, as anyio needs."""
 
 from __future__ import annotations
 
@@ -17,7 +14,7 @@ import anyio.to_thread
 
 
 def combine_lifespans(*lifespans: Callable[[Any], Any]) -> Callable[[Any], Any]:
-    """Enter lifespans in order, exit in reverse, merge the dicts they yield (later wins)."""
+    """Enters lifespans in order, exits in reverse; later yielded dict keys win."""
 
     @asynccontextmanager
     async def combined(app: Any) -> AsyncIterator[dict]:
@@ -59,7 +56,6 @@ class LazyLifespanApp:
         return self._built is not None
 
     def build(self) -> Any:
-        """The inner app, built once whatever thread or event loop asks first."""
         built = self._built
         if built is not None:
             return built
@@ -91,7 +87,7 @@ class LazyLifespanApp:
                 cycle.ready.set()
                 await cycle.stopping.wait()
         except Exception as exc:
-            # A failure while shutting down propagates like the eager lifespan's did.
+            # Shutdown failures must propagate, as with an eager lifespan.
             if entered:
                 raise
             cycle.error = exc
@@ -107,8 +103,7 @@ class LazyLifespanApp:
     @asynccontextmanager
     async def lifespan(self, app: Any) -> AsyncIterator[None]:
         cycle = _Cycle()
-        # Built already (an earlier lifespan cycle) or on at startup: build and start it now, as an
-        # eagerly built app would, so startup still fails if it cannot.
+        # If already built or wanted at startup, build and start now, so startup still fails if it cannot.
         start_now = self._built is not None or await anyio.to_thread.run_sync(self._startup_wants)
         if start_now and self._built is None:
             await anyio.to_thread.run_sync(self.build)
@@ -128,8 +123,7 @@ class LazyLifespanApp:
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         cycle = self._cycle
         if scope["type"] == "lifespan" or cycle is None or cycle.stopping.is_set():
-            # No parent lifespan running: hand the request to the app as it stands, unstarted,
-            # which is what an eagerly built app sees too.
+            # No parent lifespan: the request passes on unstarted, as an eager build would.
             app = self._built
             if app is None:
                 app = await anyio.to_thread.run_sync(self.build)

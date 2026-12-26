@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 import type { DrafterCapability } from "../src/features/training/types/api.ts";
 import type { TrainingConfigState } from "../src/features/training/types/config.ts";
@@ -87,11 +87,8 @@ test("a capability check still pending or for another model does not drop a tick
 test("settings the request cannot carry leave the payload exactly as without the feature", () => {
   const off = buildTrainingStartPayload(config(), null);
   const cases: Partial<TrainingConfigState>[] = [
-    // Settings edited but the box unticked.
     { ...ON, drafterEnabled: false, drafterCapability: capability() },
-    // Ticked, but the backend said this model cannot train one.
     { ...ON, drafterCapability: capability({ supported: false, reason: "x" }) },
-    // Run types without a drafter phase.
     { ...ON, drafterCapability: capability(), trainingMethod: "cpt" },
     { ...ON, drafterCapability: capability(), isEmbeddingModel: true },
   ];
@@ -109,7 +106,6 @@ test("settings the request cannot carry leave the payload exactly as without the
     { device_backend: "mlx" } as never,
   );
   assert.equal(Object.hasOwn(mlx, "drafter"), false);
-  // Image / audio fine-tunes have no drafter phase; the same models on a text dataset do.
   for (const patch of [
     { isVisionModel: true, isDatasetImage: true },
     { isAudioModel: true, isDatasetAudio: true },
@@ -130,6 +126,56 @@ test("settings the request cannot carry leave the payload exactly as without the
     null,
   );
   assert.equal(Object.hasOwn(text, "drafter"), true);
+});
+
+// A saved or imported drafter on CPU must not reach a start the backend refuses.
+test("a saved or imported drafter is not sent on the CPU backend", () => {
+  const cpu = { device_backend: "cpu" } as never;
+  const saved = migrateTrainingConfig(
+    partializeTrainingConfig(
+      config({ ...ON, drafterCapability: capability() }) as never,
+    ),
+    TRAINING_CONFIG_PERSISTENCE_VERSION,
+  ) as unknown as TrainingConfigState;
+  const imported = drafterStateFrom(
+    parseYamlConfig(serializeConfigToYaml(config({ ...ON }), false)).training
+      ?.drafter,
+  );
+  for (const restored of [config(saved), config({ ...imported })]) {
+    assert.equal(restored.drafterEnabled, true);
+    const payload = buildTrainingStartPayload(restored, null, cpu);
+    assert.equal(Object.hasOwn(payload, "drafter"), false);
+    const cuda = buildTrainingStartPayload(restored, null, {
+      device_backend: "cuda",
+    } as never);
+    assert.equal(Object.hasOwn(cuda, "drafter"), true);
+  }
+});
+
+// /api/system may be pending or failed at Start, so the health verdict alone must suffice.
+test("the CPU verdict drops a saved drafter without system info, and only there", () => {
+  const saved = config({ ...ON, drafterCapability: capability() });
+  const cpu = buildTrainingStartPayload(saved, null, null, true);
+  assert.equal(Object.hasOwn(cpu, "drafter"), false);
+  const gpu = buildTrainingStartPayload(saved, null, null, false);
+  assert.equal(Object.hasOwn(gpu, "drafter"), true);
+  assert.equal(gpu.drafter?.enabled, true);
+});
+
+test("Start and the API example pass the CPU verdict the drafter section reads", () => {
+  const start = readSrc("features/training/lib/start-fresh-training-run.ts");
+  assert.match(
+    start,
+    /buildTrainingStartPayload\(\s*attempt\.config,\s*hfToken,\s*getCachedSystemInfo\(\),\s*usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\),\s*\)/,
+  );
+  assert.match(
+    readSrc("features/studio/training-api-button.tsx"),
+    /usePlatformStore\.getState\(\)\.isCpuTrainingHost\(\)/,
+  );
+  assert.match(
+    readSrc("features/studio/sections/drafter-section.tsx"),
+    /usePlatformStore\(\(state\) => state\.isCpuTrainingHost\(\)\)/,
+  );
 });
 
 test("an enabled drafter on a supported model adds only the drafter block", () => {
@@ -166,7 +212,7 @@ test("half-typed fields are clamped into the backend's bounds", () => {
 });
 
 test("persisted state from before drafter training migrates to the feature off", () => {
-  assert.equal(TRAINING_CONFIG_PERSISTENCE_VERSION, 24);
+  assert.equal(TRAINING_CONFIG_PERSISTENCE_VERSION, 25);
   const migrated = migrateTrainingConfig(
     { selectedModel: MODEL, trainingMethod: "lora" },
     22,

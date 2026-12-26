@@ -127,7 +127,6 @@ test("a deferred verdict does not clear a reason the UI is explaining", () => {
 });
 
 test("an ordinary provisional reply is still not treated as deferred", () => {
-  // Taking a warm-window chat_only would send a GPU host to /chat.
   assert.equal(
     resolveVerdict({ chat_only: true, hardware_detecting: true }, GPU_HOST).chatOnly,
     false,
@@ -142,7 +141,6 @@ test("an actively detecting reply is not deferred", () => {
   );
 });
 
-// The bounded hardware re-read runs at most once per page load, or each navigation repeats it.
 test("the bounded hardware wait is spent at most once per page load", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
@@ -185,7 +183,6 @@ test("the latch is claimed after the wait, not during it", async () => {
   );
 });
 
-// Falling back to the browser platform mislabels WSL/SSH remote hosts as local.
 test("a provisional forced refresh keeps the server-reported platform", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
@@ -200,13 +197,12 @@ test("a provisional forced refresh keeps the server-reported platform", async ()
   );
   assert.match(
     ENV,
-    /fetched: data\.device_type !== undefined \|\| keepPlatform/,
+    /fetched: \(data\.device_type !== undefined && !isDetectionDeferred\(data\)\) \|\| keepPlatform/,
     "fetched drops to false, so the authoritative platform is not treated as held",
   );
 });
 
-// Under the kill switch only a first-use operation detects, so the sidebar must poll.
-test("a deferred verdict is recorded so the sidebar can poll out of it", async () => {
+test("a deferred verdict is recorded without starting a background recovery poll", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
     ENV,
@@ -215,12 +211,11 @@ test("a deferred verdict is recorded so the sidebar can poll out of it", async (
   );
   assert.match(
     APP_SIDEBAR,
-    /chatOnlyReason !== "mlx_unavailable" && !detectionDeferred/,
-    "the recovery poll still ignores a deferred verdict, so it never recovers",
+    /if \(detectionDeferred\) return;/,
+    "the sidebar polls a probe that has deliberately not started",
   );
 });
 
-// /api/health answers a rejected token with the unauthed body, so a stale token holds /login.
 test("a rejected token stops the wait instead of polling it out", async () => {
   const { readFile } = await import("node:fs/promises");
   const loopStart = ENV.indexOf("while (res.ok && Date.now() < deadline)");
@@ -239,12 +234,11 @@ test("a rejected token stops the wait instead of polling it out", async () => {
   );
 });
 
-// Spending the latch on a refused token leaves the route guard on defaults until refresh.
 test("a rejected token does not consume the once-per-load window", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
     ENV,
-    /if \(spendWait && !tokenRejected\) hardwareWaitSpent = true;/,
+    /if \(spendWait && !tokenRejected && !detectionDeferred\) hardwareWaitSpent = true;/,
     "the latch is claimed even when the break came from a rejected token, so the " +
       "first accepted token in this page load skips its window",
   );
@@ -255,7 +249,6 @@ test("a rejected token does not consume the once-per-load window", async () => {
   );
 });
 
-// chatOnly is seeded from the user agent, so Macs read true before /api/health answers.
 test("the store exposes an unknown state, not just chat-only", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
@@ -265,22 +258,20 @@ test("the store exposes an unknown state, not just chat-only", async () => {
   );
   assert.match(
     ENV,
-    // verdictStale: the stored verdict came from a backend a repair or restart has replaced.
-    /return \(!state\.fetched \|\| state\.verdictStale\) && !state\.detectionDeferred;/,
+    /return !state\.fetched \|\| state\.verdictStale \|\| state\.detectionDeferred;/,
     "the selector is not derived from `fetched`, the flag that already means " +
       "'a server-reported verdict is stored'",
   );
 });
 
-// Under the torch-warm kill switch `fetched` never flips, so unknown would spin forever.
-test("a deferred verdict counts as settled, not as still checking", async () => {
+test("a deferred verdict stays unknown without leaving navigation pending", async () => {
   const { readFile } = await import("node:fs/promises");
   const selector = /capabilitiesUnknown: \(\) => \{([\s\S]*?)\n  \},/.exec(ENV);
   assert.ok(selector, "capabilitiesUnknown is no longer a block the deferred case can live in");
   assert.match(
     selector[1],
     /detectionDeferred/,
-    "a deferred reply leaves the tabs spinning with nothing left to wait for",
+    "the selector lost the distinction between an unmeasured and unsupported host",
   );
 });
 
@@ -291,7 +282,7 @@ test("the sidebar gates Train and Video on a measured verdict", async () => {
     /const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;/,
     "the rows still read chatOnly directly, so the UA guess disables them",
   );
-  // chatOnly is an object entry ending in a comma; the class excludes chatOnlyMeasured.
+  // The class after chatOnly excludes chatOnlyMeasured.
   for (const pattern of [/disabled: chatOnly[,;\s]/, /if \(chatOnly\) return;/]) {
     assert.ok(
       !pattern.test(APP_SIDEBAR),
@@ -299,13 +290,12 @@ test("the sidebar gates Train and Video on a measured verdict", async () => {
     );
   }
   assert.equal(
-    APP_SIDEBAR.match(/pending: capabilitiesUnknown,/g)?.length,
+    APP_SIDEBAR.match(/pending: capabilitiesUnknown && !detectionDeferred,/g)?.length,
     2,
     "Train and Video do not both mark themselves pending while the verdict is out",
   );
 });
 
-// beforeLoad redirects are one-way, so a pre-measurement bounce strands the host on /chat.
 test("the route guard waits out an unknown verdict on Train and Video", async () => {
   const { readFile } = await import("node:fs/promises");
   const src = await readSrcAsync("app/routes/__root.tsx");
@@ -316,10 +306,9 @@ test("the route guard waits out an unknown verdict on Train and Video", async ()
   }
   assert.match(
     src,
-    /!\(unmeasured && waitsOutUnknownVerdict\(location\.pathname\)\)/,
+    /!\(unmeasured && \(detectionDeferred \|\| waitsOutUnknownVerdict\(location\.pathname\)\)\)/,
     "the redirect does not consult the unknown state",
   );
-  // Child routes count too, or /studio/anything bounces while /studio does not.
   assert.match(
     src,
     /pathname === base \|\| pathname\.startsWith\(`\$\{base\}\/`\)/,
@@ -340,7 +329,6 @@ test("the Video page gates on the backend's own capability answer", async () => 
     /if \(!hardware\.loaded\)/,
     "the page renders its generator before the verdict has landed",
   );
-  // Video does not use MLX, so it must not wait on the training verdict during MLX self-heal.
   assert.ok(
     !/usePlatformStore/.test(src),
     "the Video gate waits on the training verdict again",
@@ -366,12 +354,10 @@ test("the Video hint names the reason the host has no video device", () => {
     /Apple Silicon/,
     "an Intel Mac is not told what video actually needs",
   );
-  // torch's only macOS backend is MPS, which needs Apple Silicon, so no GPU is a fix.
   assert.ok(
     !/gpu|graphics|coming soon/i.test(videoNavHint(true, "intel_mac") ?? ""),
     "an Intel Mac is pointed at graphics hardware that cannot run video",
   );
-  // Rosetta has Apple Silicon underneath: the fix is a native arm64 install, not new hardware.
   assert.match(videoNavHint(true, "rosetta") ?? "", /arm64/, "a Rosetta host is not told the fix");
 });
 
@@ -390,7 +376,7 @@ test("the Video row is disabled exactly when the hint has something to say", asy
   const { readFile } = await import("node:fs/promises");
   assert.match(
     APP_SIDEBAR,
-    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn\)/,
+    /const videoDisabledHint = videoNavHint\(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining\)/,
     "the Video hint no longer comes from the shared derivation",
   );
   assert.match(
@@ -398,7 +384,6 @@ test("the Video row is disabled exactly when the hint has something to say", asy
     /const videoDisabled = videoDisabledHint !== undefined/,
     "the Video row's disabled state is no longer derived from its hint",
   );
-  // The train row keeps `disabled: chatOnlyMeasured`, so match inside the video row only.
   const videoRow = APP_SIDEBAR.slice(APP_SIDEBAR.indexOf("    video: {"));
   const videoBody = videoRow.slice(0, videoRow.indexOf("},"));
   assert.match(
@@ -414,7 +399,6 @@ test("the Video row is disabled exactly when the hint has something to say", asy
   assert.ok(!/coming soon/.test(APP_SIDEBAR), "the Video row still promises macOS support that has shipped");
 });
 
-// A failed probe used to stay unloaded forever, spinning the Video gate.
 test("a failed hardware probe is retried, not left unloaded", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(
@@ -429,7 +413,6 @@ test("a failed hardware probe is retried, not left unloaded", async () => {
   );
 });
 
-// A probe resolving between render and subscribe would otherwise never call setInfo.
 test("a cache filled between render and subscribe still reaches the component", async () => {
   const { readFile } = await import("node:fs/promises");
   assert.match(

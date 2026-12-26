@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Rows from GET /api/inference/audio/catalog. Relative imports only, so node --test and the
-// catalog check load it directly.
+// Relative imports only, for node --test.
 
 import type { ModelOption } from "../model-picker/components/model-selector/types.ts";
 import {
   AUDIO_CPP_MODELS,
   AUDIO_CPP_REPO,
   AUDIO_CPP_UNOFFERED_FOLDERS,
+  SEPARATION_GOAL_LABELS,
+  type SeparationGoal,
   audioCppDisplayName,
   isAudioCppFolderId,
 } from "./audio-cpp-catalog.ts";
@@ -28,11 +29,14 @@ export interface AudioCatalogRow {
   display_name: string;
   family: string | null;
   task: string;
+  separation_goal?: SeparationGoal | null;
   workflows: readonly string[];
   description: string | null;
   languages: readonly string[] | null;
   status: AudioCatalogStatus | null;
   size_bytes: number | null;
+  estimated_resident_gb?: number | null;
+  smallest_estimated_resident_gb?: number | null;
   downloaded: boolean;
   unsupported_reason: string | null;
 }
@@ -44,7 +48,6 @@ export interface AudioCatalogResponse {
   models: AudioCatalogRow[];
 }
 
-/** Same shape as page-models.ts declares; kept structural so neither file imports the other. */
 export interface PageCatalogEntry {
   workflows: readonly string[];
   supported: boolean;
@@ -65,8 +68,7 @@ export function catalogById(
   return map;
 }
 
-/** A More row has no Hub pipeline tag, so a catalog ASR pick names its own: the page then loads
- *  it as speech-to-text instead of speech. */
+/** Without an ASR tag, More picks load as speech, not speech-to-text. */
 export function withCatalogPipelineTag<
   M extends { pipelineTag?: string | null },
 >(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {
@@ -95,9 +97,7 @@ const SEED_FOLDERS = new Set(
 );
 const SEED_IDS = new Set(AUDIO_CPP_MODELS.map((m) => m.id.toLowerCase()));
 
-/** Supported rows the bundled seed does not list: new umbrella folders and Community repos.
- *  With `runtimeSpecs` the backend judged each row against the installed runtime's own specs,
- *  so its verdict wins; without them the static unoffered list still applies. */
+/** With runtimeSpecs the backend's verdict wins over the static unoffered list. */
 export function catalogMoreRows(
   rows: readonly AudioCatalogRow[],
   runtimeSpecs = false,
@@ -118,12 +118,12 @@ export function catalogMoreRows(
     );
 }
 
-/** A "More models" row; the picker reads `sizeBytes` for its size column. */
-export function catalogModelOption(
-  row: AudioCatalogRow,
-): ModelOption & { sizeBytes: number | null } {
-  // Named by folder like the seed rows, and a Community repo by its full id: two repos can
-  // share one spec display name, or one repo name.
+export function catalogModelOption(row: AudioCatalogRow): ModelOption & {
+  sizeBytes: number | null;
+  estimatedResidentGb: number | null;
+  smallestResidentGb: number | null;
+} {
+  // Folder or full id: two repos can share a display or repo name.
   const name = row.folder || row.id;
   const about = audioRowDescription(row);
   return {
@@ -135,6 +135,8 @@ export function catalogModelOption(
         ? [row.display_name, about].filter(Boolean).join(" · ")
         : about,
     sizeBytes: row.size_bytes,
+    estimatedResidentGb: row.estimated_resident_gb ?? null,
+    smallestResidentGb: row.smallest_estimated_resident_gb ?? null,
   };
 }
 
@@ -174,11 +176,11 @@ function languageName(code: string): string {
   return code.toUpperCase();
 }
 
-/** One line for the row tooltip, e.g. "Text to Speech, Clone · English, Chinese +3 · Experimental". */
 export function audioRowDescription(row: AudioCatalogRow): string {
   const parts: string[] = [];
   const pages = row.workflows.map((w) => WORKFLOW_LABELS[w]).filter(Boolean);
   if (pages.length > 0) parts.push(pages.join(", "));
+  if (row.separation_goal) parts.push(SEPARATION_GOAL_LABELS[row.separation_goal]);
   const codes = (row.languages ?? []).filter(
     (code) => code && code.toLowerCase() !== "auto",
   );
@@ -191,8 +193,7 @@ export function audioRowDescription(row: AudioCatalogRow): string {
   return parts.join(" · ");
 }
 
-/** Nightly check verdicts for the umbrella repo's folders. A folder in neither list is only a
- *  warning (the backend catalog lists it); a stale UNOFFERED entry is a failure. */
+/** A folder in neither list only warns; a stale UNOFFERED entry fails. */
 export function umbrellaFolderFindings(
   folders: ReadonlySet<string>,
   seedFolders: ReadonlySet<string> = SEED_FOLDERS,
@@ -231,9 +232,6 @@ const STATIC_SNAPSHOT: AudioCatalogSnapshot = {
   runtimeSpecs: false,
 };
 
-/** A module-level cache for `useSyncExternalStore`, refetched after `ttlMs` (the server's own
- *  TTL). A failed fetch keeps the last answer, which starts as the static seed, and retries
- *  after `retryMs`. */
 export function createAudioCatalogStore(
   fetchCatalog: () => Promise<AudioCatalogResponse>,
   { ttlMs = 300_000, retryMs = 30_000, now = () => Date.now() } = {},
@@ -261,7 +259,7 @@ export function createAudioCatalogStore(
             source: response.source,
             runtimeSpecs: response.runtime_specs === true,
           };
-          // Saved or cached answers are degraded: re-ask as soon as the backend's 30 s TTL lapses.
+          // Non-hub answers are degraded, so they are re-asked sooner.
           nextFetchAt = now() + (response.source === "hub" ? ttlMs : retryMs);
           for (const listener of listeners) listener();
         })

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { defineContainmentFlag } from "./containment-flag.ts";
+
+export const MESSAGE_ROW_CONTAINMENT = defineContainmentFlag({
+  attribute: "data-message-row-containment",
+  global: "__UNSLOTH_MESSAGE_ROW_CONTAINMENT__",
+});
+
+export const MESSAGE_ROW_CONTAINMENT_ATTRIBUTE = MESSAGE_ROW_CONTAINMENT.attribute;
+export const MESSAGE_ROW_CONTAINMENT_ON = MESSAGE_ROW_CONTAINMENT.on;

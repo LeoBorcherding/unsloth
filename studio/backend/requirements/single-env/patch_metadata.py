@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.metadata as im
 import re
+import sys
 from pathlib import Path
 
 TARGETS = (
@@ -25,7 +26,20 @@ PATCHES: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"^Requires-Dist: pyarrow<20,>=19\.0\.1$", re.MULTILINE),
         "Requires-Dist: pyarrow>=21.0.0",
     ),
+    (
+        re.compile(r"^Requires-Dist: mcp<2,>=1\.26\.0$", re.MULTILINE),
+        "Requires-Dist: mcp<3,>=2.3",
+    ),
+    (
+        re.compile(r"^Requires-Dist: pillow<13,>=12\.1\.1$", re.MULTILINE),
+        "Requires-Dist: pillow<14,>=12.1.1",
+    ),
 )
+
+if sys.platform == "win32":
+    # Not installed (overrides-win32.txt), so it would count as missing in every update.
+    TARGETS += ("mcp",)
+    PATCHES += ((re.compile(r"^Requires-Dist: pywin32\b.*\n?", re.MULTILINE), ""),)
 
 
 def metadata_path(dist_name: str) -> Path | None:

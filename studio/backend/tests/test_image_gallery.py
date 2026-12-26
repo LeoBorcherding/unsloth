@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Unit tests for the disk-backed image gallery: PNG-embedded recipe round-trips,
-listing order, safe id handling, and delete/clear."""
-
 from __future__ import annotations
 
 import base64
@@ -59,6 +56,18 @@ def test_save_embeds_recipe_and_round_trips():
     listed = gallery.list_images()
     assert len(listed) == 1
     assert listed[0]["prompt"] == "a sloth" and listed[0]["seed"] == 7
+
+
+def test_generation_time_round_trips_and_old_images_remain_readable():
+    from models.inference import GalleryImage
+
+    gallery.save(_img(), _meta(prompt = "new", generation_seconds = 1.25, generation_count = 2))
+    gallery.save(_img(), _meta(prompt = "old"))
+    images = {image["prompt"]: GalleryImage(**image) for image in gallery.list_images()}
+    assert images["new"].generation_seconds == 1.25
+    assert images["new"].generation_count == 2
+    assert images["old"].generation_seconds is None
+    assert images["old"].generation_count is None
 
 
 def test_listing_reads_the_recipe_without_decoding_pixels(monkeypatch):
@@ -633,8 +642,7 @@ def _recipe_keys_written() -> set[str]:
 
 
 def test_every_recipe_key_is_known_to_the_image_import():
-    # Adding a setting to the recipe without teaching "Load settings from an image" about it would
-    # make the import report a current image's own setting as unsupported.
+    # A recipe setting the image import does not know is reported as unsupported.
     import re
     from pathlib import Path
 
@@ -749,9 +757,13 @@ def test_save_many_encodes_the_batch_concurrently(monkeypatch):
     barrier = threading.Barrier(4, timeout = 10)
     encode = gallery._png_bytes
 
-    def _encode(image, meta):
+    def _encode(
+        image,
+        meta,
+        threads = None,
+    ):
         barrier.wait()  # breaks (and fails the save) unless all four encodes run at once
-        return encode(image, meta)
+        return encode(image, meta, threads)
 
     monkeypatch.setattr(gallery, "_png_bytes", _encode)
     records = list(gallery.save_many((im, _meta(batch_index = i)) for i, im in enumerate(_batch())))
@@ -762,10 +774,14 @@ def test_save_many_keeps_the_images_before_a_failed_encode(monkeypatch):
     _many_cpus(monkeypatch)
     encode = gallery._png_bytes
 
-    def _encode(image, meta):
+    def _encode(
+        image,
+        meta,
+        threads = None,
+    ):
         if meta["batch_index"] == 2:
             raise OSError("disk full")
-        return encode(image, meta)
+        return encode(image, meta, threads)
 
     monkeypatch.setattr(gallery, "_png_bytes", _encode)
     saved = []

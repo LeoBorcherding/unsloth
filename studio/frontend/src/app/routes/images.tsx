@@ -3,13 +3,14 @@
 
 import { createRoute } from "@tanstack/react-router";
 import { requireAuth } from "../auth-guards";
+import { loadImagesPage, preloadPage } from "../media-page-loaders";
 import { Route as rootRoute } from "./__root";
 
 export const Route = createRoute({
   getParentRoute: () => rootRoute,
   path: "/images",
-  staticData: { title: "Images" },
-  // ?model= (+ ?quant= exact filename, ?ggufQuant= label), loaded then cleared by the page.
+  staticData: { titleKey: "shell.navigation.images" },
+  // ?quant= is an exact filename, ?ggufQuant= a label.
   validateSearch: (
     search: Record<string, unknown>,
   ): { model?: string; quant?: string; ggufQuant?: string; item?: string } => ({
@@ -20,6 +21,9 @@ export const Route = createRoute({
       : {}),
     ...(typeof search.item === "string" ? { item: search.item } : {}),
   }),
-  beforeLoad: () => requireAuth(),
+  beforeLoad: () => {
+    preloadPage(loadImagesPage);
+    return requireAuth();
+  },
   component: () => null,
 });

@@ -3,7 +3,8 @@
 
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Delete02Icon, ImageCropIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
+import { TrashIcon } from "@/lib/hugeicons-derived";
+import { ImageCropIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 
 import { Button } from "@/components/ui/button";
@@ -18,17 +19,21 @@ import {
   useNativeDropTarget,
 } from "@/features/native-intents";
 import { useImageCrop } from "@/hooks/use-image-crop";
+import {
+  IMAGE_SLOT_DRAG_TYPE,
+  classifyNativeImageDrop,
+  draggedImageSlot,
+  endImageSlotDrag,
+  startImageSlotDrag,
+} from "@/components/image-slot-drag";
 import { GALLERY_ITEM_DRAG_TYPE } from "@/hooks/use-strip-reorder";
 import { MAX_UPLOAD_IMAGE_SIDE, fitImageDataUrl } from "@/lib/image-fit";
 import { cn } from "@/lib/utils";
 import { toast } from "@/lib/toast";
 
-const NATIVE_IMAGE_EXTS = ["jpg", "jpeg", "png", "webp", "gif"];
-
 type GalleryImageSource = (id: string) => Promise<Blob | null>;
 let gallerySource: GalleryImageSource | null = null;
 
-/** Lets every ImageDropzone on the page accept a tile dragged from this page's gallery strip. */
 export function useGalleryImageDropSource(source: GalleryImageSource) {
   useEffect(() => {
     gallerySource = source;
@@ -42,7 +47,10 @@ function isGalleryDrag(event: React.DragEvent): boolean {
   return gallerySource !== null && event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE);
 }
 
-/** Shared image picker that returns a data URL. */
+function isSlotDrag(event: React.DragEvent): boolean {
+  return draggedImageSlot() !== null && event.dataTransfer.types.includes(IMAGE_SLOT_DRAG_TYPE);
+}
+
 export function ImageDropzone({
   value,
   onChange,
@@ -63,9 +71,8 @@ export function ImageDropzone({
 }) {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const [dragging, setDragging] = useState(false);
-  // Only the newest selection may update the shared field.
   const selection = useRef(0);
-  // `onChange` is shared, so a read outliving this picker would land on whoever holds it.
+  // onChange is shared, so a read outliving this picker would land on whoever holds it.
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -73,7 +80,7 @@ export function ImageDropzone({
       mounted.current = false;
     };
   }, []);
-  // Slots are keyed by index; a `value` this picker did not set invalidates a read in flight.
+  // Slots are keyed by index; a value set elsewhere invalidates a read in flight.
   const seen = useRef(value);
   useEffect(() => {
     if (seen.current === value) return;
@@ -125,14 +132,26 @@ export function ImageDropzone({
     [readFile],
   );
 
-  // Tauri suppresses the webview drop event, so desktop drops arrive as paths
-  // that the native side registers and reads for this picker.
+  // Tauri suppresses the webview drop event, so desktop drops arrive as native paths.
   const readNativePath = useCallback(
     async (path: string | undefined) => {
+      const kind = classifyNativeImageDrop(path);
+      const slotImage = kind === "none" || kind === "in-app" ? draggedImageSlot() : null;
+      if (slotImage !== null) {
+        selection.current += 1;
+        onChange(slotImage);
+        return;
+      }
       if (!path) return;
-      if (!NATIVE_IMAGE_EXTS.includes(path.split(".").pop()?.toLowerCase() ?? "")) {
-        toast.error("Drop a JPEG, PNG, WebP or GIF image", {
-          description: "Other image formats can still be chosen with the picker.",
+      if (kind === "in-app") {
+        toast.error("Can't drop this image here", {
+          description: "Click to pick the image file instead.",
+        });
+        return;
+      }
+      if (kind === "unsupported") {
+        toast.error("This image type can't be dropped here", {
+          description: "Drop a JPEG, PNG, WebP or GIF, or click to choose other formats.",
         });
         return;
       }
@@ -173,11 +192,20 @@ export function ImageDropzone({
     return (
       <div
         data-reload-snapshot-sensitive
+        draggable={true}
+        onDragStart={(e) => {
+          if (!e.currentTarget.contains(e.target as Node)) return;
+          startImageSlotDrag(value);
+          e.dataTransfer.effectAllowed = "copy";
+          e.dataTransfer.setData(IMAGE_SLOT_DRAG_TYPE, "");
+        }}
+        onDragEnd={() => endImageSlotDrag()}
         className={cn("relative overflow-hidden rounded-lg border border-border", className)}
       >
-        {/* Checkerboard behind the preview, so a transparent upload shows its alpha. */}
+        {/* Not draggable, or the OS would read the drag as a dropped file. */}
         <img
           src={value}
+          draggable={false}
           alt="Source"
           className="max-h-44 w-full object-contain bg-muted/30"
           style={{
@@ -220,7 +248,7 @@ export function ImageDropzone({
                 if (inputRef.current) inputRef.current.value = "";
               }}
             >
-              <HugeiconsIcon icon={Delete02Icon} className="size-3.5" />
+              <HugeiconsIcon icon={TrashIcon} className="size-3.5" />
             </Button>
           </TooltipTrigger>
           <TooltipContent>Remove</TooltipContent>
@@ -237,13 +265,19 @@ export function ImageDropzone({
       onDragOver={(e) => {
         e.preventDefault();
         // The strip offers copy or move; without this the cursor reads as a move.
-        if (isGalleryDrag(e)) e.dataTransfer.dropEffect = "copy";
+        if (isGalleryDrag(e) || isSlotDrag(e)) e.dataTransfer.dropEffect = "copy";
         setDragging(true);
       }}
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => {
         e.preventDefault();
         setDragging(false);
+        const slotImage = isSlotDrag(e) ? draggedImageSlot() : null;
+        if (slotImage) {
+          selection.current += 1;
+          onChange(slotImage);
+          return;
+        }
         const galleryId = isGalleryDrag(e) ? e.dataTransfer.getData(GALLERY_ITEM_DRAG_TYPE) : "";
         if (galleryId) void readGalleryItem(galleryId);
         else readFile(e.dataTransfer.files?.[0]);

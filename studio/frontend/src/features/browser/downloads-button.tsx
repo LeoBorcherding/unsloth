@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { useTimeFormat, withTimeFormat } from "@/lib/time-format";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,15 +16,15 @@ import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { TrashIcon } from "@/lib/hugeicons-derived";
 import {
   Alert02Icon,
   CheckmarkCircle02Icon,
-  Delete02Icon,
   Download01Icon,
-  Folder01Icon,
   MoreHorizontalIcon,
   ArrowUpRight01Icon,
 } from "@hugeicons/core-free-icons";
+import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useEffect, useRef, useState } from "react";
@@ -35,14 +36,11 @@ import { nativeDownloadsExist } from "./native-downloads";
 import { useBrowserStore } from "./store";
 
 const RECENT_COUNT = 8;
-// Long enough to read and reach for Open; hovering keeps it up.
 const COMPLETE_SHOWN_MS = 6000;
 
 const ROUND_ACTION =
   "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-[color-mix(in_oklab,var(--foreground)_7%,transparent)] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 data-[state=open]:bg-[color-mix(in_oklab,var(--foreground)_8%,transparent)]";
 
-/** Desktop downloads missing from disk, by native id. Checked as the list opens, on window focus, and
- *  after an action fails, as the Downloads page does. */
 function useMissing(downloads: DownloadItem[], enabled: boolean) {
   const [missing, setMissing] = useState<ReadonlySet<string>>(() => new Set());
   const [checks, setChecks] = useState(0);
@@ -88,12 +86,12 @@ function DownloadRow({
 }: {
   item: DownloadItem;
   missing: boolean;
-  /** After Open or Show in folder fails, so the row can learn the file is gone. */
   onFailed: () => void;
   onDone: () => void;
 }) {
   const t = useT();
   const locale = useLocale();
+  useTimeFormat();
   const failed = (key: "browser.downloads.openFailed" | "browser.pages.revealFailed") => (name: string) => {
     toast.error(t(key, { name }));
     onFailed();
@@ -101,7 +99,8 @@ function DownloadRow({
   const target: Target = { ...item, keptId: item.id };
   const open = missing ? undefined : openTarget(target, failed("browser.downloads.openFailed"));
   const reveal = missing ? undefined : revealTarget(target, failed("browser.pages.revealFailed"));
-  const time = new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(item.downloadedAt);
+  const timeOptions = withTimeFormat({ timeStyle: "short" }, locale);
+  const time = new Intl.DateTimeFormat(locale, timeOptions).format(item.downloadedAt);
   const status = t(missing ? "browser.downloads.missing" : "browser.downloads.downloaded");
   const revealLabel = t(revealLabelKey());
   const run = (action: (() => void) | undefined) => () => {
@@ -165,7 +164,7 @@ function DownloadRow({
             </DropdownMenuItem>
           ) : null}
           <DropdownMenuItem onSelect={() => useBrowserHistoryStore.getState().removeDownload(item.id)}>
-            <HugeiconsIcon icon={Delete02Icon} strokeWidth={1.75} className="size-4" />
+            <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
             {t("browser.pages.removeFromHistory")}
           </DropdownMenuItem>
         </DropdownMenuContent>
@@ -278,7 +277,6 @@ function FinishedNotice({ finished, onDone }: { finished: FinishedDownload; onDo
   );
 }
 
-/** The download glyph while a file downloads: its arrow inside a spinning ring, the tray bar below. */
 function DownloadingIcon() {
   return (
     <svg
@@ -305,10 +303,7 @@ function DownloadingIcon() {
   );
 }
 
-/** Toolbar Downloads button: a ring while files download, a notice when one finishes, recent downloads on click. */
-/** `visible`: false while its panel stays mounted off screen, so results go to a toast instead.
- *  `idleHidden`: file tabs keep their own save button, so the glyph shows only while a download runs
- *  or its result is up. It stays registered meanwhile, so a quick save still finds it. */
+/** visible=false: the panel is off screen, so toast; idleHidden hides an idle glyph but stays registered. */
 export function DownloadsButton({
   className,
   visible = true,
@@ -324,7 +319,7 @@ export function DownloadsButton({
   );
   const [hovered, setHovered] = useState(false);
   const anchorRef = useRef<HTMLSpanElement>(null);
-  // Only finishes after mount pop the notice. An open list shows recorded ones itself; the rest still need it.
+  // Only finishes after mount pop the notice; an open list already shows recorded ones.
   const [seen, setSeen] = useState(finishedSequence);
   if (finishedSequence !== seen) {
     setSeen(finishedSequence);
@@ -334,7 +329,7 @@ export function DownloadsButton({
     }
   }
 
-  // Off screen its popover, portaled out of the panel, would stay up over the next page.
+  // Off screen, the portaled popover would stay up over the next page.
   if (!visible && mode !== "closed") {
     setMode("closed");
     setHovered(false);
@@ -348,7 +343,6 @@ export function DownloadsButton({
     useDownloadActivity.getState().dismissFinished();
   };
 
-  // Hovering holds the notice; leaving starts the countdown again.
   useEffect(() => {
     if (mode !== "finished" || hovered) return;
     const timer = window.setTimeout(() => {
@@ -382,7 +376,7 @@ export function DownloadsButton({
                 {active ? (
                   <DownloadingIcon />
                 ) : (
-                  <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4.5" />
+                  <HugeiconsIcon icon={Download01Icon} strokeWidth={1.75} className="size-4" />
                 )}
               </button>
             </TooltipTrigger>
@@ -396,8 +390,7 @@ export function DownloadsButton({
         align="end"
         sideOffset={8}
         onOpenAutoFocus={(event) => mode === "finished" && event.preventDefault()}
-        // The button is only the anchor: a press on it would dismiss here, then its click reopen.
-        // Pointer only: focus arriving by keyboard still closes, so Enter reopens with autofocus.
+        // A press on the anchor must not dismiss then reopen; pointer only, so keyboard Enter still reopens.
         onPointerDownOutside={(event) => {
           if (anchorRef.current?.contains(event.target as Node)) event.preventDefault();
         }}

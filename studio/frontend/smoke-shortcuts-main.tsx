@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Harness for tests/studio/playwright_keyboard_shortcuts.py; real registry and listener.
-
 /* eslint-disable no-restricted-imports -- a harness entry point, not app code. */
 import { useChatNavigationStore } from "@/features/chat/stores/chat-navigation-store";
 import {
@@ -14,6 +12,7 @@ import * as shortcutStore from "@/features/settings/stores/keyboard-shortcuts-st
 /* eslint-enable no-restricted-imports */
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
+import { trustSurfaceRegistry, useSurfaceRef } from "@/lib/surface-registry";
 
 const SELECTION_ACTION_GRACE_MS = 750;
 
@@ -42,7 +41,7 @@ const record = (action: string, detail?: string) => fired.push({ action, detail 
 const latchRef = { current: null as { id: string; at: number } | null };
 const activeChat = { current: "chat-A" as string | null };
 
-// Selection chords clear the selection, so a per-action latch keeps repeats off the open chat.
+// Selection chords clear the selection; a latch keeps repeats off the open chat.
 const stampLatch = (id: string, run: () => void) => {
   latchRef.current = { id, at: Date.now() };
   run();
@@ -60,7 +59,6 @@ const withActiveChat = (run: (item: string) => void) => {
   run(activeChat.current);
 };
 
-/** Hand-registered actions; the node suite pins the app's own call sites by source text. */
 const NAMED_IDS = new Set<registry.ShortcutId>([
   "archiveChat",
   "togglePinChat",
@@ -95,6 +93,7 @@ function GenericRow({ id }: { id: registry.ShortcutId }) {
 }
 
 function Harness() {
+  const composerRef = useSurfaceRef<HTMLTextAreaElement>(COMPOSER_INPUT_SELECTOR);
   const [selectionCount, setSelectionCount] = useState(0);
   const [toolPending, setToolPending] = useState(true);
 
@@ -175,6 +174,7 @@ function Harness() {
       </a>
       <input id="smoke-input" aria-label="plain field" />
       <textarea
+        ref={composerRef}
         id="smoke-composer"
         aria-label="composer"
         className="aui-composer-input"
@@ -212,4 +212,7 @@ window.__shortcutsSmoke = {
   },
 };
 
-createRoot(document.getElementById("root") as HTMLElement).render(<Harness />);
+// Register surfaces as main.tsx does.
+const rootElement = document.getElementById("root") as HTMLElement;
+trustSurfaceRegistry(rootElement);
+createRoot(rootElement).render(<Harness />);

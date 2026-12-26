@@ -4,9 +4,11 @@
 export const FLOATING_PANEL_POSITION_KEYS = {
   liveMonitor: "unsloth_live_monitor_position",
   apiMonitor: "unsloth_api_monitor_position",
+  liveMonitorWidth: "unsloth_live_monitor_width",
+  liveMonitorScale: "unsloth_live_monitor_scale",
 } as const;
 
-/** User's drop spot in its constraints box; a null axis stays anchored to the far edge. */
+/** The user's drop spot; a null axis stays anchored to the far edge. */
 export type PanelIntent = { left: number | null; top: number | null };
 
 function axis(value: unknown): number | null | undefined {
@@ -41,7 +43,7 @@ export function placeAxis(intent: number | null, max: number): number {
   return intent === null ? max : Math.max(0, Math.min(max, intent));
 }
 
-/** Minimized Windows Desktop resizes the page to 0x0 (tao); laying out against it parks panels top-left. */
+/** A minimized Windows Desktop reports a 0x0 page. */
 export function isDegenerateBox(box: { width: number; height: number }): boolean {
   return !(box.width > 0 && box.height > 0);
 }
@@ -84,7 +86,7 @@ export function liftAboveObstacle(
   if (!obstacle) return null;
   const overlapsX =
     panel.left < obstacle.right && panel.left + panel.width > obstacle.left;
-  // Not only on collision: a card the composer lifted would leave the panel below it, over the composer.
+  // Not only on collision: a panel under a lifted card would cover the composer.
   const reaches = panel.top + panel.height > obstacle.top - gap;
   return overlapsX && reaches ? obstacle.top - gap - panel.height : null;
 }
@@ -101,4 +103,43 @@ export function snapsToAnchor(
     Math.abs(drop.left - a.left) <= threshold &&
     Math.abs(drop.top - a.top) <= threshold;
   return near(rest) || near(max);
+}
+
+function clampWidth(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+export interface PanelResizeOptions {
+  minWidth: number;
+  maxWidth: number;
+  defaultWidth: () => number;
+  storageKey: string;
+}
+
+export interface ResizeEdges {
+  x: -1 | 0 | 1;
+  y: -1 | 0 | 1;
+}
+
+export function readPanelWidth(
+  options: PanelResizeOptions | undefined,
+): number | null {
+  if (!options) return null;
+  try {
+    const value = Number(localStorage.getItem(options.storageKey));
+    return Number.isFinite(value) && value > 0
+      ? clampWidth(value, options.minWidth, options.maxWidth)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resizedWidth(
+  session: { width: number; edges: ResizeEdges },
+  dx: number,
+  bounds: { min: number; max: number },
+): number {
+  const next = session.width + session.edges.x * dx;
+  return clampWidth(next, bounds.min, Math.max(bounds.min, bounds.max));
 }

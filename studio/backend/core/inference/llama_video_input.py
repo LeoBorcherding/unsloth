@@ -1,19 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Rework GGUF chat videos before llama-server samples their frames."""
-
 from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import logging
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
@@ -24,27 +26,44 @@ logger = logging.getLogger(__name__)
 MAX_FRAME_PIXELS = 640 * 360
 # llama-server's --video-fps default; higher rates only add bytes mtmd drops.
 MAX_FRAME_RATE = 4
-# fps starts half an interval in, so clips under ~0.5s give NO frames at 1 fps; one whole second leaves user-rate headroom.
+# fps starts half an interval in, so clips under ~0.5s give no frames at 1 fps.
 MIN_SAMPLED_SECONDS = 1.0
 _PROBE_TIMEOUT_S = 30
 _SHRINK_TIMEOUT_S = 300
+_SHRUNK_CACHE: dict = {}
+_SHRUNK_CACHE_LOCK = threading.Lock()
+_SHRUNK_CACHE_MAX_CHARS = 32 * 1024 * 1024
 
 
-def _run(argv: list[str], timeout: float) -> subprocess.CompletedProcess:
+def video_tools(ffmpeg_dir: Optional[str] = None) -> Optional[tuple[str, str]]:
+    names = ("ffmpeg.exe", "ffprobe.exe") if sys.platform == "win32" else ("ffmpeg", "ffprobe")
+    if ffmpeg_dir:
+        found = [shutil.which(name, path = ffmpeg_dir) for name in names]
+    else:
+        found = [shutil.which(name) for name in names]
+    return (found[0], found[1]) if found[0] and found[1] else None
+
+
+def _run(
+    argv: list[str],
+    timeout: float,
+    env: Optional[Mapping[str, str]] = None,
+) -> subprocess.CompletedProcess:
     return subprocess.run(
         argv,
         stdin = subprocess.DEVNULL,
         capture_output = True,
         timeout = timeout,
-        env = child_env_without_native_path_secret(),
+        env = child_env_without_native_path_secret(env),
         **windows_hidden_subprocess_kwargs(),
     )
 
 
 def _frame_geometry(
-    ffprobe: str, clip: Path
+    ffprobe: str,
+    clip: Path,
+    env: Optional[Mapping[str, str]] = None,
 ) -> tuple[Optional[int], Optional[float], Optional[float]]:
-    """Any field is None when ffprobe cannot answer; the caller then leaves the clip alone."""
     result = _run(
         [
             ffprobe,
@@ -64,10 +83,10 @@ def _frame_geometry(
             str(clip),
         ],
         _PROBE_TIMEOUT_S,
+        env = env,
     )
     if result.returncode != 0:
         return None, None, None
-    # A build answering -of json with a non-object must fall back, not raise AttributeError past except.
     payload = json.loads(result.stdout or b"{}")
     if not isinstance(payload, dict):
         return None, None, None
@@ -85,14 +104,16 @@ def _frame_geometry(
         except (TypeError, ValueError):
             duration = None
     if duration is None:
-        duration = _packet_duration(ffprobe, clip)
+        duration = _packet_duration(ffprobe, clip, env = env)
     return area, _frame_rate(streams[0].get("avg_frame_rate")), duration
 
 
-def _packet_duration(ffprobe: str, clip: Path) -> Optional[float]:
-    """Duration from packet timestamps, for containers that carry none: a raw
-    elementary stream has no `format.duration`, so the sub-second floor never fired
-    on one. Bounded to twice the floor, past which a clip is long enough anyway."""
+def _packet_duration(
+    ffprobe: str,
+    clip: Path,
+    env: Optional[Mapping[str, str]] = None,
+) -> Optional[float]:
+    """Duration from packet timestamps: a raw elementary stream has no format.duration."""
     result = _run(
         [
             ffprobe,
@@ -111,6 +132,7 @@ def _packet_duration(ffprobe: str, clip: Path) -> Optional[float]:
             str(clip),
         ],
         _PROBE_TIMEOUT_S,
+        env = env,
     )
     if result.returncode != 0:
         return None
@@ -130,13 +152,12 @@ def _packet_duration(ffprobe: str, clip: Path) -> Optional[float]:
         try:
             end = max(end, float(packet.get("pts_time")) + span)
         except (TypeError, ValueError):
-            # Annex B has no timestamps, only durations, so summing is the only option for a raw stream.
+            # Annex B has no timestamps, only durations, so durations are summed.
             continue
     return (end or total) or None
 
 
 def _frame_rate(value: object) -> Optional[float]:
-    """ffprobe's `num/den` rate as a float; None when it is absent or 0/0."""
     if not isinstance(value, str) or "/" not in value:
         return None
     numerator, _, denominator = value.partition("/")
@@ -154,9 +175,7 @@ def _scale_filter(max_pixels: int) -> str:
 
 
 def _rate_ceiling(sampled_fps: Optional[float]) -> float:
-    """The highest rate worth encoding. A user asking for more than MAX_FRAME_RATE
-    raises it: the server samples AFTER this transcode and can only duplicate what
-    was dropped here."""
+    """The server samples after this transcode and can only duplicate frames dropped here."""
     if sampled_fps is not None and sampled_fps > MAX_FRAME_RATE:
         return float(sampled_fps)
     return float(MAX_FRAME_RATE)
@@ -169,7 +188,7 @@ def _filter_chain(
     oversized: bool,
     sampled_fps: Optional[float] = None,
 ) -> str:
-    """Pad, then rate cap, then scale; order matters since the cap also emits nothing on tiny clips, leaving tpad no frame; cap only goes down."""
+    """Pad before the rate cap: the cap emits nothing on tiny clips, leaving tpad no frame."""
     ceiling = _rate_ceiling(sampled_fps)
     chain = []
     if duration is not None and 0 < duration < MIN_SAMPLED_SECONDS:
@@ -186,39 +205,77 @@ def shrink_video_for_llama(
     max_bytes: int,
     max_pixels: int = MAX_FRAME_PIXELS,
     sampled_fps: Optional[float] = None,
+    ffmpeg_dir: Optional[str] = None,
+    env: Optional[Mapping[str, str]] = None,
 ) -> str:
-    """Make a clip cheap and safe for llama-server to sample, as bare base64.
-
-    ``sampled_fps`` raises the rate ceiling. Keeps only video and the timing of every
-    real frame. Missing tools, failures and an over-``max_bytes`` result pass through.
-    """
     from utils.media_playlist import refuse_playlist
 
     try:
-        raw = base64.b64decode(video_b64)
+        raw = base64.b64decode(video_b64, validate = True)
     except (binascii.Error, ValueError):
-        return video_b64
+        # llama-server decodes malformed base64 its own way, so forward the bytes checked here.
+        cleaned = re.sub(r"[^A-Za-z0-9+/]", "", video_b64)
+        try:
+            raw = base64.b64decode(cleaned + "=" * (-len(cleaned) % 4))
+        except (binascii.Error, ValueError):
+            raise ValueError("The video is not valid base64.") from None
+        video_b64 = base64.b64encode(raw).decode("ascii")
     # Before the tool check: without ffmpeg the clip still reaches llama-server's own FFmpeg.
     refuse_playlist(raw)
-    ffmpeg = shutil.which("ffmpeg")
-    ffprobe = shutil.which("ffprobe")
-    if not ffmpeg or not ffprobe:
+    tools = video_tools(ffmpeg_dir)
+    if tools is None:
         return video_b64
+    key = (
+        hashlib.sha256(raw).digest(),
+        max_bytes,
+        max_pixels,
+        sampled_fps,
+        tools,
+    )
+    raw_len = len(raw)
+    with _SHRUNK_CACHE_LOCK:
+        cached = _SHRUNK_CACHE.get(raw_len)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    # The helper must hold the only reference so it can free the upload before ffmpeg runs.
+    held = [raw]
+    del raw
+    shrunk_b64 = _shrink_uncached(held, video_b64, tools, max_bytes, max_pixels, sampled_fps, env)
+    if shrunk_b64 is not video_b64 and len(shrunk_b64) <= _SHRUNK_CACHE_MAX_CHARS:
+        with _SHRUNK_CACHE_LOCK:
+            _SHRUNK_CACHE.clear()
+            _SHRUNK_CACHE[raw_len] = (key, shrunk_b64)
+    return shrunk_b64
+
+
+def _shrink_uncached(
+    held: list[bytes],
+    video_b64: str,
+    tools: tuple[str, str],
+    max_bytes: int,
+    max_pixels: int,
+    sampled_fps: Optional[float],
+    env: Optional[Mapping[str, str]],
+) -> str:
+    ffmpeg, ffprobe = tools
+    raw = held.pop()
     try:
         with tempfile.TemporaryDirectory(prefix = "unsloth-video-") as tmp:
             source = Path(tmp) / "clip"
             source.write_bytes(raw)
-            area, rate, duration = _frame_geometry(ffprobe, source)
+            area, rate, duration = _frame_geometry(ffprobe, source, env = env)
             if area is None:
                 return video_b64
             oversized = area > max_pixels
             too_short = duration is not None and 0 < duration < MIN_SAMPLED_SECONDS
-            if not oversized and not too_short:
-                return video_b64
-            # Keeping the decoded copy alive just to log its length costs 64 MiB.
             raw_bytes = len(raw)
+            if not oversized and not too_short and raw_bytes <= max_bytes:
+                return video_b64
             del raw
             shrunk = Path(tmp) / "shrunk.mkv"
+            # ffmpeg refuses an empty -vf.
+            chain = _filter_chain(max_pixels, rate, duration, oversized, sampled_fps)
+            filters = ["-vf", chain] if chain else []
             result = _run(
                 [
                     ffmpeg,
@@ -235,11 +292,15 @@ def shrink_video_for_llama(
                     "-an",
                     "-sn",
                     "-dn",
-                    "-vf",
-                    _filter_chain(max_pixels, rate, duration, oversized, sampled_fps),
+                    *filters,
                     "-c:v",
                     "mpeg4",
-                    # mpeg4 is widely supported but can outgrow low-bitrate sources; -fs caps output at the upload limit.
+                    # Random muxer UIDs change llama-server's media hash on every replay, losing its KV cache.
+                    "-fflags",
+                    "+bitexact",
+                    "-flags:v",
+                    "+bitexact",
+                    # mpeg4 can outgrow low-bitrate sources, so -fs caps the output.
                     "-q:v",
                     "5",
                     "-fs",
@@ -249,6 +310,7 @@ def shrink_video_for_llama(
                     str(shrunk),
                 ],
                 _SHRINK_TIMEOUT_S,
+                env = env,
             )
             if result.returncode != 0 or not shrunk.is_file() or shrunk.stat().st_size == 0:
                 logger.warning(

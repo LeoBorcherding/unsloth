@@ -26,12 +26,10 @@ export interface AudioModelContext {
   convertMode?: ConvertMode;
   audioMusic?: boolean;
   savedVoiceIds?: readonly string[] | null;
-  /** Ids of saved voices with no transcript. */
   voicesWithoutTranscript?: readonly string[];
-  /** The Speak option that picks a built-in voice: voice, voice_id or speaker. */
   voiceOption?: string | null;
-  /** Request inputs a strict model reads; null when it reads any. */
   requestInputs?: readonly string[] | null;
+  cloneDescription?: boolean;
 }
 
 export interface AudioRunPatch {
@@ -43,7 +41,6 @@ export interface AudioRunPatch {
   text?: string;
   speed?: number;
   referenceTextMode?: "required" | "optional" | "hidden";
-  /** `route` mirrors options.route so the page can tell a run reloads the model. */
   convert?: { style?: ConvertStyle; route?: string };
 }
 

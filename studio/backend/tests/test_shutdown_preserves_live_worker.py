@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""A worker that survives kill must keep its handle, so is_worker_alive() still guards the swap."""
 
 import threading
+import queue
 
 import pytest
 
@@ -10,8 +10,6 @@ from core.inference.orchestrator import InferenceOrchestrator
 
 
 class _FakeProc:
-    """A subprocess handle that dies only on the requested step (or never)."""
-
     def __init__(self, dies_on = None):
         self._alive = True
         self._dies_on = dies_on
@@ -19,6 +17,12 @@ class _FakeProc:
 
     def is_alive(self):
         return self._alive
+
+    @property
+    def exitcode(self):
+        if self._alive:
+            return None
+        return 0 if self._dies_on == "join" else -15
 
     def join(self, timeout = None):
         if self._dies_on == "join":
@@ -47,7 +51,7 @@ def _bare_inference():
             pass
 
     o._cmd_queue = _Q()
-    o._resp_queue = _Q()
+    o._resp_queue = queue.Queue()
     o._cancel_event = None
     o._drain_event = None
     o._active_cancel_lock = threading.Lock()
@@ -75,7 +79,6 @@ def _bare_export():
 
 @pytest.fixture(autouse = True)
 def _no_sleep(monkeypatch):
-    # _shutdown_subprocess sleeps 0.5s after cancelling; keep the tests instant.
     import core.inference.orchestrator as inf_mod
     monkeypatch.setattr(inf_mod.time, "sleep", lambda *_a, **_k: None)
 
@@ -175,8 +178,7 @@ class TestExportShutdownReturn:
 
 
 class TestSpawnPathsHonorFailedShutdown:
-    """A fresh-load path must not spawn a second worker over one that outlived
-    terminate/kill: the survivor still holds GPU memory and its handle would be lost."""
+    """A survivor still holds GPU memory, and spawning over it would lose its handle."""
 
     def test_export_load_checkpoint_aborts_when_worker_survives(self, monkeypatch):
         import threading
@@ -188,7 +190,7 @@ class TestSpawnPathsHonorFailedShutdown:
         o._op_lock = threading.Lock()
         o._active_op_id = None
         o._cancelled_op_ids = set()
-        o._proc = _FakeProc(dies_on = None)  # survivor
+        o._proc = _FakeProc(dies_on = None)
         o.clear_logs = lambda: None
         o._cancel_requested = False
         o._active_op_kind = None

@@ -22,6 +22,7 @@ import {
   type AttachmentVideoPart,
   selectAttachmentSource,
 } from "@/components/assistant-ui/attachment-selection";
+import { keepsOriginal, sentFile, sentText } from "@/components/assistant-ui/sent-attachment-file";
 import {
   type AttachmentSource,
   useAttachmentSource,
@@ -34,15 +35,14 @@ import {
   type AttachmentText,
   ArtifactHtmlFrame,
   attachmentAudioSrc,
-  attachmentBodyText,
   attachmentTextLanguage,
   countAttachmentTextLines,
   parseAttachmentText,
   readAttachmentText,
   truncateAttachmentPreviewText,
 } from "@/features/chat";
+import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
 import {
-  ConfirmDeleteDialog,
   addLibraryItemToProject,
   uploadLibraryFiles,
   useLibraryFavorite,
@@ -50,6 +50,7 @@ import {
 } from "@/features/library";
 import { useT } from "@/i18n";
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
+import { urlToBlob } from "@/lib/native-files";
 import { asPng } from "@/lib/copy-to-clipboard";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -64,7 +65,7 @@ import {
   useMemo,
   useState,
 } from "react";
-import { PlayIcon } from "lucide-react";
+import { PlayIcon } from "@/lib/play-icon";
 
 type TextPreviewState =
   | { status: "loading" }
@@ -73,8 +74,6 @@ type TextPreviewState =
 
 // Not .xhtml: the composer sends the backend parser's text for it, which must not render as markup.
 const WEB_PAGE_NAME = /\.html?$/i;
-
-const fetchBlob = (src: string): Promise<Blob> => fetch(src).then((response) => response.blob());
 
 const Zoomed: FC<{ scale: number; children: ReactNode }> = ({ scale, children }) => (
   <div className="size-full overflow-hidden">
@@ -131,7 +130,7 @@ const useObjectUrl = (file: File | undefined): string | undefined => {
 };
 
 const loadGalleryImage = (image: GalleryImage): Promise<Blob> =>
-  image.file ? Promise.resolve(image.file) : fetchBlob(image.image ?? "");
+  image.file ? Promise.resolve(image.file) : urlToBlob(image.image ?? "");
 
 const copyImage = (image: GalleryImage, t: ReturnType<typeof useT>): void => {
   if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) {
@@ -363,7 +362,7 @@ const SentImageDialog: FC<PropsWithChildren<{ source: AttachmentSource; src: str
       >
         {children}
       </ImageGalleryDialog>
-      <ConfirmDeleteDialog
+      <ConfirmDestructiveDialog
         open={deleting !== null}
         title={t("library.dialog.deleteTitle", { name: deleting?.name || t("imageViewer.title") })}
         description={t("library.dialog.deleteAttachment")}
@@ -457,9 +456,20 @@ const ViewButton: FC<{
   </Tooltip>
 );
 
-const AttachmentTextDialog: FC<
-  PropsWithChildren<{ source: AttachmentSource; redactFromReload?: boolean }>
-> = ({ children, source, redactFromReload = false }) => {
+type TextDialogProps = PropsWithChildren<{ source: AttachmentSource; redactFromReload?: boolean }>;
+
+const SentTextDialog: FC<TextDialogProps> = (props) => {
+  const messageId = useAuiState(({ message }) => message.id);
+  const attachmentId = useAuiState(({ attachment }) => attachment.id);
+  return <AttachmentTextDialog {...props} asFile={() => sentFile(props.source, messageId, attachmentId)} />;
+};
+
+const AttachmentTextDialog: FC<TextDialogProps & { asFile?: () => Promise<File> }> = ({
+  children,
+  source,
+  redactFromReload = false,
+  asFile = () => Promise.resolve(source.file ?? sentText(source)),
+}) => {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [opened, setOpened] = useState(false);
@@ -497,15 +507,6 @@ const AttachmentTextDialog: FC<
       truncated && "preview truncated",
     );
   }, [state.status, ready, preview, source, truncated]);
-  const { file, text: sentText } = source;
-  const load = file
-    ? () => Promise.resolve<Blob>(file)
-    : ready && !ready.label && sentText !== undefined
-      ? () =>
-          Promise.resolve(
-            new Blob([attachmentBodyText(sentText)], { type: source.contentType || "text/plain" }),
-          )
-      : undefined;
 
   let body: ReactNode;
   if (!ready) {
@@ -557,7 +558,7 @@ const AttachmentTextDialog: FC<
       media={false}
       noun="file"
       redactFromReload={redactFromReload}
-      load={load}
+      asFile={asFile}
       extra={
         <>
           <ScaleMenu
@@ -624,7 +625,7 @@ const AttachmentAudioDialog: FC<
         file
           ? () => Promise.resolve(file)
           : src || audio
-            ? () => fetchBlob(src ?? attachmentAudioSrc(audio!, source.contentType, source.name))
+            ? () => urlToBlob(src ?? attachmentAudioSrc(audio!, source.contentType, source.name))
             : undefined
       }
     >
@@ -670,7 +671,7 @@ const AttachmentVideoDialog: FC<
         file
           ? () => Promise.resolve(file)
           : src || video
-            ? () => fetchBlob(src ?? attachmentVideoSrc(video!))
+            ? () => urlToBlob(src ?? attachmentVideoSrc(video!))
             : undefined
       }
     >
@@ -751,9 +752,10 @@ const AttachmentPreviewBody: FC<PropsWithChildren<{ source: AttachmentSource; re
     return children;
   }
 
+  const TextDialog = keepsOriginal(source) ? SentTextDialog : AttachmentTextDialog;
   return (
-    <AttachmentTextDialog source={source} redactFromReload={redactFromReload}>
+    <TextDialog source={source} redactFromReload={redactFromReload}>
       {children}
-    </AttachmentTextDialog>
+    </TextDialog>
   );
 };

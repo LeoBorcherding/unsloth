@@ -1,13 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pins the argv llama-server launches with: byte-identical to before when no extra args are set."""
-
 from __future__ import annotations
 
 import pytest
 
-# Reuse the existing harness by path: the tests dir is not a package.
+# Load the existing harness by path: the tests dir is not a package.
 import importlib.util as _importlib_util
 from pathlib import Path as _Path
 
@@ -25,7 +23,6 @@ def _cmd(tmp_path, **load_kwargs):
 
 
 def _stable(cmd: list[str]) -> list[str]:
-    """Masks the per-launch port, GGUF path and API key file, leaving the rest of the argv to compare."""
     masked = list(cmd)
     for index, token in enumerate(masked):
         if index and masked[index - 1] == "--port":
@@ -51,6 +48,31 @@ def test_an_extra_arg_reaches_the_child(tmp_path):
     assert cmd[cmd.index("--top-k") + 1] == "20"
 
 
+@pytest.mark.parametrize("value", ["auto", "all"])
+def test_gpu_layer_keywords_reach_the_auto_launcher_verbatim(tmp_path, value):
+    args = ["-ngl", value]
+    cmd = _cmd(tmp_path, extra_args = args)
+
+    assert cmd[-len(args) :] == args
+
+
+@pytest.mark.parametrize("value, layers", [("auto", -1), ("all", 2147483647)])
+def test_promoted_gpu_layer_keywords_keep_manual_fit_intent(tmp_path, value, layers):
+    from core.inference.llama_server_args import parse_gpu_layers_override
+    cmd = _cmd(
+        tmp_path,
+        gpu_memory_mode = "manual",
+        gpu_layers = parse_gpu_layers_override(["-ngl", value]),
+    )
+
+    if layers < 0:
+        assert "--gpu-layers" not in cmd and "-ngl" not in cmd
+        assert cmd[cmd.index("--fit") + 1] == "on"
+    else:
+        assert cmd[cmd.index("--gpu-layers") + 1] == str(layers)
+        assert cmd[cmd.index("--fit") + 1] == "off"
+
+
 def test_extra_args_come_after_unsloths_own(tmp_path):
     cmd = _cmd(tmp_path, extra_args = ["--top-k", "20"])
     managed = [i for i, token in enumerate(cmd) if token in {"--model", "-m", "--port"}]
@@ -60,7 +82,6 @@ def test_extra_args_come_after_unsloths_own(tmp_path):
 
 
 def test_a_shadowing_value_wins_by_arriving_last(tmp_path):
-    # The backend allows this shadow, so the user's value must come last.
     cmd = _cmd(tmp_path, extra_args = ["--ctx-size", "4096"])
     positions = [i for i, token in enumerate(cmd) if token in {"--ctx-size", "-c"}]
 
@@ -69,7 +90,6 @@ def test_a_shadowing_value_wins_by_arriving_last(tmp_path):
 
 
 def test_a_multi_token_value_stays_one_argv_entry(tmp_path):
-    # A template with spaces must stay one argv token.
     template = "{% for m in messages %}{{ m.content }}{% endfor %}"
     cmd = _cmd(tmp_path, extra_args = ["--chat-template", template])
 

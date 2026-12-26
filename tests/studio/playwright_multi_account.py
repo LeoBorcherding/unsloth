@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Multi-account flow on a disposable Studio; skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
+"""Skips (exit 0) unless STUDIO_E2E_OWNER_PASSWORD is set."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page, expect, sync_playwright
@@ -22,6 +23,7 @@ BASE_URL = os.environ.get("STUDIO_E2E_URL", "http://127.0.0.1:8000").rstrip("/")
 OWNER_PASSWORD = os.environ.get("STUDIO_E2E_OWNER_PASSWORD")
 ENGINE = os.environ.get("PW_ENGINE", "chromium")
 STEP_TIMEOUT_MS = 30_000
+ART_DIR = os.environ.get("PW_ART_DIR")
 
 
 def api(
@@ -48,16 +50,55 @@ def api(
 
 
 def open_login(page: Page) -> None:
-    """After a log-out the open chat page's requests start failing with 401 and the app sends itself to
-    /login (redirectToAuth), which can abort this navigation with ERR_ABORTED. Retry that abort once;
-    anything else, or a second abort, is a real failure."""
+    """The post-logout redirect can abort this navigation; aborts and timeouts each get one retry."""
+    url = f"{BASE_URL}/login"
+    aborts = timeouts = 0
+    while True:
+        pending: dict = {}
+        on_request = lambda request: pending.__setitem__(request, request.url)
+        on_done = lambda request: pending.pop(request, None)
+        page.on("request", on_request)
+        page.on("requestfinished", on_done)
+        page.on("requestfailed", on_done)
+        try:
+            page.goto(url)
+            return
+        except PlaywrightTimeoutError:
+            timeouts += 1
+            if timeouts == 2:
+                raise
+            record_stalled_login(page, sorted(pending.values()))
+        except PlaywrightError as error:
+            aborts += 1
+            if "ERR_ABORTED" not in str(error) or aborts == 2:
+                raise
+            page.wait_for_load_state()
+            if urlsplit(page.url).path == "/login":
+                return
+        finally:
+            page.remove_listener("request", on_request)
+            page.remove_listener("requestfinished", on_done)
+            page.remove_listener("requestfailed", on_done)
+
+
+def record_stalled_login(page: Page, unfinished: list[str]) -> None:
     try:
-        page.goto(f"{BASE_URL}/login")
+        ready_state = page.evaluate("() => document.readyState")
     except PlaywrightError as error:
-        if "ERR_ABORTED" not in str(error):
-            raise
-        page.wait_for_load_state()
-        page.goto(f"{BASE_URL}/login")
+        ready_state = f"unreadable: {error}"
+    state = {"url": page.url, "ready_state": ready_state, "unfinished_requests": unfinished}
+    print(
+        f"WARN: /login did not fire load in {STEP_TIMEOUT_MS} ms, retrying once: {json.dumps(state)}"
+    )
+    if not ART_DIR:
+        return
+    os.makedirs(ART_DIR, exist_ok = True)
+    with open(os.path.join(ART_DIR, "login-load-timeout.json"), "w", encoding = "utf-8") as handle:
+        json.dump(state, handle, indent = 2)
+    try:
+        page.screenshot(path = os.path.join(ART_DIR, "login-load-timeout.png"), timeout = 10_000)
+    except PlaywrightError:
+        pass
 
 
 def login(page: Page, username: str, password: str) -> None:
@@ -143,7 +184,7 @@ def run(page: Page, context) -> None:
         assert local(page, "chat-draft:e2e") is None
         assert local(page, "theme") is not None, "the account switch cleared the theme"
         assert local(page, "unsloth_chat_permission_mode") != "full"
-        # evaluate() raises when the reload destroys the context; wait_for_function re-runs in the new one.
+        # evaluate() raises if a reload destroys the context; wait_for_function re-runs.
         try:
             second_tab.wait_for_function(
                 "() => window.oldAccountDocument === undefined", timeout = STEP_TIMEOUT_MS

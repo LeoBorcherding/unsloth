@@ -656,8 +656,6 @@ def test_write_and_match_marker(component, tmp_path):
 
 
 def test_slim_selection_fields_are_additive(component, tmp_path):
-    """The slim pairing identity rides InstallSelection additively: it never
-    enters the fingerprint, and only a slim selection writes marker fields."""
     manifest = component.ops.parse_manifest(
         manifest_for(component, [artifact(backend = "cpu", asset = "cpu.tar.gz")]), label = "m"
     )
@@ -1096,11 +1094,7 @@ def test_a_kept_install_that_changes_under_the_lock_is_re_validated(tmp_path):
 
 @pytest.mark.skipif(not hasattr(core.os, "chown"), reason = "os.chown is POSIX only")
 def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_path, monkeypatch):
-    """A non-root member of a group-shared install can hand the temp file to the
-    marker's group, but not to its owner; asking for both refuses the call before the
-    group is applied and os.replace installs the member's primary group instead. So the
-    combined call is tried first, for the root case that can honour it, and the group-only
-    call is the fallback."""
+    """A refused combined chown would leave the primary group, hence the group-only fallback."""
     marker = tmp_path / "MARKER.json"
     marker.write_text('{"a": 1}', encoding = "utf-8")
     original = marker.stat()
@@ -1119,9 +1113,6 @@ def test_a_live_marker_rewrite_keeps_the_group_when_the_owner_is_refused(tmp_pat
 
 
 def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
-    """prebuilt_core.WalkBack: the marker-only re-check may hold an install on a Mac
-    below the newest release's floor current only while the newest release is the one
-    skipped AND the host is the macOS version that skipped it."""
     mac = SimpleNamespace(is_macos = True, macos_version = (14, 7))
     assert core.macos_version_label(mac) == "14.7"
     assert core.macos_version_label(SimpleNamespace(is_macos = True, macos_version = None)) is None
@@ -1154,3 +1145,23 @@ def test_a_walk_back_is_recorded_with_the_host_version_that_decided_it():
         "walked_back_on_macos": None,
     }
     assert core.walk_back_patch({}, None) == {}
+
+
+def test_an_install_removes_what_a_killed_one_left(component, tmp_path):
+    install_dir = tmp_path / "component"
+    stale = tmp_path / ".staging" / "component.staging-ylpvo_h0"
+    other = tmp_path / ".staging" / "another.staging-ylpvo_h0"
+    for path in (stale, other):
+        path.mkdir(parents = True)
+        (path / "half.zip").write_bytes(b"x")
+
+    def no_url(bundle, asset):
+        raise RuntimeError("stop before the download")
+
+    component.namespace["asset_download_url"] = no_url
+    with pytest.raises(RuntimeError, match = "stop before the download"):
+        core.install_from_bundle(
+            component.ops, install_dir, None, None, SimpleNamespace(asset = "a.zip")
+        )
+    assert not stale.exists()
+    assert other.exists()

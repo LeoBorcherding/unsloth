@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Checks width presets on a running Studio; seeds its own thread unless CHAT_THREAD_ID is given."""
-
 import os
 import sys
 import time
@@ -13,6 +11,7 @@ from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _playwright_robust import (  # noqa: E402
+    follow_os_reduced_motion,
     install_wall_clock_watchdog,
     report_failing_step,
     step_budget_s,
@@ -39,7 +38,6 @@ def api(
     body = None,
     token = None,
 ):
-    """Call the backend from the page, so the request carries the session cookie."""
     result = page.evaluate(
         """async ([url, method, body, token]) => {
             const headers = { "Content-Type": "application/json" };
@@ -62,7 +60,7 @@ def api(
 
 
 def sign_in(page):
-    """Handles both starts: a fresh CI boot lands on /change-password, a re-run on /login."""
+    """A fresh boot lands on /change-password, a re-run on /login."""
     page.goto(f"{BASE}/change-password", wait_until = "domcontentloaded", timeout = TIMEOUT_MS)
     try:
         page.locator("#new-password").wait_for(state = "visible", timeout = 15_000)
@@ -90,7 +88,7 @@ def sign_in(page):
 
 
 def seed_thread(page, token):
-    """One user and one assistant turn; the long assistant text reaches the column cap at every viewport."""
+    """Long enough to reach the column cap at every viewport."""
     thread_id = str(uuid.uuid4())
     now = int(time.time() * 1000)
     api(
@@ -140,17 +138,23 @@ def seed_thread(page, token):
     return thread_id
 
 
+# Same order as appearance-custom-controls.tsx; test_chat_width_driver_presets.py checks it.
+CHAT_WIDTH_PRESETS = ("Standard", "Wide", "Full width")
+# (id, en label)
+CHAT_WIDTH_TAB = ("appearance", "Appearance")
+
+
 def check_widths(page):
-    """Full must preserve the space available in Wide, including narrow panes."""
     thread_url = page.url
     measurements = {}
-    for preset in ("Standard", "Wide", "Full width"):
+    for index, preset in enumerate(CHAT_WIDTH_PRESETS):
         step(f"measure the {preset!r} preset across 7 viewports")
         page.set_viewport_size({"width": 1440, "height": 900})
         page.keyboard.press("Control+,")
-        page.get_by_role("dialog").get_by_role("button", name = "Appearance", exact = True).click()
+        page.get_by_role("dialog").get_by_role("button", name = CHAT_WIDTH_TAB[1], exact = True).click()
         page.get_by_role("combobox", name = "Chat width").click()
-        page.get_by_role("option", name = preset, exact = True).click()
+        # By position, not label: option text is copy that gets renamed.
+        page.get_by_role("listbox").get_by_role("option").nth(index).click()
         page.keyboard.press("Escape")
         measurements[preset] = {}
         for width in (390, 768, 900, 1280, 1536, 1920, 2560):
@@ -185,7 +189,7 @@ def check_widths(page):
             assert full[surface] >= wide[surface] - 1, (width, surface, full, wide)
             assert wide[surface] >= standard[surface] - 1, (width, surface, wide, standard)
         assert not any(measurements[preset][width]["overflow"] for preset in measurements)
-    # The ordering above is >=, so also require the widest-viewport separation of the three presets.
+    # The ordering above is >=, so also require separation at the widest viewport.
     widest = max(measurements["Standard"])
     for surface in ("message", "composer"):
         standard = measurements["Standard"][widest][surface]
@@ -210,6 +214,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch()
         page = browser.new_page(viewport = {"width": 1440, "height": 900}, reduced_motion = "reduce")
+        follow_os_reduced_motion(page.context)
         step("sign in and seed a thread")
         token = sign_in(page)
         thread_id = os.environ.get("CHAT_THREAD_ID") or seed_thread(page, token)

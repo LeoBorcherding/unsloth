@@ -34,7 +34,6 @@ install -D -m 644 \
   "$asset_dir/unsloth-appimage-fonts.conf" \
   "$appdir/usr/etc/fonts/unsloth-appimage.conf"
 
-# Runs after all input plugins deploy their dependencies.
 host_patterns=(
   'ld-linux*.so*' 'libc.so*' 'libm.so*' 'libdl.so*' 'libpthread.so*'
   'librt.so*' 'libresolv.so*' 'libnss_*.so*' 'libutil.so*' 'libanl.so*'
@@ -55,7 +54,8 @@ for pattern in "${host_patterns[@]}"; do
   done < <(find "$appdir" \( -type f -o -type l \) -name "$pattern" -print0)
 done
 
-# $ORIGIN RUNPATHs so host objects do not inherit bundled libraries.
+# The host-mode copy must keep its RUNPATH, which from usr/bin/host reaches no bundled library.
+host_copy="$appdir/usr/bin/host/unsloth-studio"
 patched=0
 while IFS= read -r -d '' object; do
   [[ "$(head -c 4 "$object" 2>/dev/null || true)" == $'\177ELF' ]] || continue
@@ -68,7 +68,30 @@ while IFS= read -r -d '' object; do
   fi
   patchelf --set-rpath "$runpath" "$object"
   ((patched += 1))
-done < <(find "$appdir" -type f -print0)
+done < <(find "$appdir" -path "$appdir/usr/bin/host" -prune -o -type f -print0)
 
 ((patched > 0)) || { echo "AppDir contains no dynamic ELF objects" >&2; exit 1; }
+
+# Alias Ayatana to the bundled libappindicator, else the host's loads against bundled GLib (#16605).
+tray_library="$libdir/libappindicator3.so.1"
+tray_alias="$libdir/libayatana-appindicator3.so.1"
+if [[ -f "$tray_library" ]] && { [[ -L "$tray_alias" ]] || [[ ! -e "$tray_alias" ]]; }; then
+  ln -sfn "libappindicator3.so.1" "$tray_alias"
+fi
+
+[[ ! -e "$appdir/usr/bin/lib" ]] || {
+  echo "AppDir has usr/bin/lib, which the host-mode executable's RUNPATH reaches" >&2
+  exit 1
+}
+[[ -f "$appdir/usr/bin/unsloth-studio" ]] || {
+  echo "AppDir has no usr/bin/unsloth-studio to copy for host mode" >&2
+  exit 1
+}
+# gdk_refresh_rate.rs needs this dynamic symbol exported.
+readelf -W --dyn-syms "$appdir/usr/bin/unsloth-studio" |
+  awk '$NF == "gdk_monitor_get_refresh_rate" && $7 != "UND" { found = 1 } END { exit !found }' || {
+  echo "unsloth-studio does not export gdk_monitor_get_refresh_rate" >&2
+  exit 1
+}
+install -D -m 755 "$appdir/usr/bin/unsloth-studio" "$host_copy"
 printf 'Finalized AppImage runtime with %d $ORIGIN RUNPATHs: %s\n' "$patched" "$appdir"

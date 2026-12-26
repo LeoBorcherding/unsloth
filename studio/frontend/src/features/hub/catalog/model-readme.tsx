@@ -7,6 +7,7 @@ import { useOnlineStatus } from "@/features/hub/hooks/use-online-status";
 import { LruMap } from "@/features/hub/lib/lru-map";
 import { isHuggingFaceOffline } from "@/features/hub/lib/network";
 import { fingerprintToken } from "@/features/hub/lib/token-fingerprint";
+import { cjk } from "@/lib/cjk-emphasis";
 import { withLiteralUnknownTags } from "@/lib/markdown-data-images";
 import {
   type MarkdownPluginNeeds,
@@ -22,6 +23,8 @@ import {
 } from "@/components/assistant-ui/markdown-table";
 import { codePlugin } from "@/components/assistant-ui/shared-code-plugin";
 import { math as streamdownMath } from "@streamdown/math";
+// Its own: the chat renderers that also import this are not loaded before the Hub.
+import "katex/dist/katex.min.css";
 import { mermaid as streamdownMermaid } from "@/components/assistant-ui/mermaid-plugin";
 import {
   createContext,
@@ -40,7 +43,13 @@ import {
   stripChromeHeadings,
   stripFrontmatter,
 } from "../lib/hf-readme";
+import { useHubPageUrl } from "../lib/hub-page-url";
+import {
+  rehypeReadmeAnchors,
+  scrollToReadmeAnchor,
+} from "../lib/readme-anchors";
 import { rehypeReadmeUrls } from "../lib/rehype-readme-urls";
+import { badgeRowsRef } from "../lib/badge-rows";
 
 type ReadmePlugins = NonNullable<ComponentProps<typeof Streamdown>["plugins"]>;
 
@@ -151,6 +160,7 @@ const PROSE = cn(
   "[&_audio]:my-1 [&_audio]:max-w-full [&_audio]:h-9 [&_audio]:align-middle",
   "[&_video]:my-2 [&_video]:max-w-full [&_video]:rounded-lg",
   "[&_hr]:my-4 [&_hr]:border-border/40",
+  "[&_[id]]:scroll-mt-16",
 );
 
 function ReadmeLink({
@@ -165,7 +175,7 @@ function ReadmeLink({
 }: ComponentProps<"a"> & { node?: unknown }) {
   void node;
   const online = useContext(ReadmeOnlineContext);
-  const rawHref = typeof href === "string" ? href.trim() : "";
+  const rawHref = useHubPageUrl(typeof href === "string" ? href.trim() : "");
   const disabledExternal =
     !online &&
     rawHref.length > 0 &&
@@ -182,10 +192,26 @@ function ReadmeLink({
       </span>
     );
   }
+  if (rawHref.startsWith("#")) {
+    return (
+      <a
+        {...props}
+        href={rawHref}
+        className={className}
+        title={title}
+        onClick={(event) => {
+          event.preventDefault();
+          scrollToReadmeAnchor(event.currentTarget, rawHref);
+        }}
+      >
+        {children}
+      </a>
+    );
+  }
   return (
     <a
       {...props}
-      href={href}
+      href={rawHref || href}
       rel={rel ?? "noreferrer noopener"}
       target={target ?? "_blank"}
       className={className}
@@ -294,11 +320,13 @@ async function loadReadmeFromCache({
   repoId,
   kind,
   hfToken,
+  revision,
 }: {
   cacheKey: string;
   repoId: string;
   kind: "model" | "dataset";
   hfToken: string | undefined;
+  revision: string | null;
 }): Promise<ReadmeCacheEntry> {
   const cached = readmeCache.get(cacheKey);
   if (cached) {
@@ -307,7 +335,7 @@ async function loadReadmeFromCache({
     readmeCache.delete(cacheKey);
   }
 
-  const promise = fetchReadme(repoId, kind, hfToken || null).then((fetched) => {
+  const promise = fetchReadme(repoId, kind, hfToken || null, revision).then((fetched) => {
     if (fetched == null) {
       return {
         body: null,
@@ -343,7 +371,7 @@ async function loadReadmeFromCache({
 }
 
 function loadPlugins(needs: MarkdownPluginNeeds): ReadmePlugins {
-  const plugins: ReadmePlugins = { code: codePlugin };
+  const plugins: ReadmePlugins = { cjk, code: codePlugin };
   if (needs.math) plugins.math = streamdownMath;
   if (needs.mermaid) plugins.mermaid = streamdownMermaid;
   return plugins;
@@ -353,18 +381,22 @@ export function ModelReadme({
   repoId,
   kind = "model",
   subject = kind,
+  revision = null,
 }: {
   repoId: string;
   kind?: "model" | "dataset";
   subject?: ReadmeSubject;
+  /** A branch or commit to read instead of main, then master. */
+  revision?: string | null;
 }) {
   const hfToken = useHfTokenStore((s) => s.token);
   const online = useOnlineStatus();
   const tokenFingerprint = useMemo(() => fingerprintToken(hfToken), [hfToken]);
   const hfEndpoint = useHfEndpoint();
   const stateKey = useMemo(
-    () => `${hfEndpoint}::${kind}::${repoId}::${tokenFingerprint}`,
-    [hfEndpoint, kind, repoId, tokenFingerprint],
+    () =>
+      `${hfEndpoint}::${kind}::${repoId}${revision ? `@${revision}` : ""}::${tokenFingerprint}`,
+    [hfEndpoint, kind, repoId, revision, tokenFingerprint],
   );
   const [state, setState] = useState<ReadmeState>(() => {
     const cached = readResolvedReadmeCache(stateKey);
@@ -415,8 +447,12 @@ export function ModelReadme({
       withLiteralUnknownTags(
         README_ALLOWED_TAGS,
         current.baseUrl
-          ? [[rehypeReadmeUrls, { baseUrl: current.baseUrl }]]
-          : [],
+          ? [
+              rehypeReadmeAnchors,
+              [rehypeReadmeUrls, { baseUrl: current.baseUrl }],
+            ]
+          : [rehypeReadmeAnchors],
+        { dataImages: true },
       ),
     [current.baseUrl],
   );
@@ -429,6 +465,7 @@ export function ModelReadme({
       repoId,
       kind,
       hfToken,
+      revision,
     })
       .then((entry) => {
         if (canceled) return;
@@ -460,7 +497,7 @@ export function ModelReadme({
     return () => {
       canceled = true;
     };
-  }, [repoId, kind, hfToken, stateKey, online]);
+  }, [repoId, kind, hfToken, revision, stateKey, online]);
 
   useEffect(() => {
     // Runs offline too: a cached README body must still clear the preparing gate.
@@ -542,7 +579,7 @@ export function ModelReadme({
   }
 
   return (
-    <div className={cn("hub-readme-prose", PROSE)}>
+    <div ref={badgeRowsRef} className={cn("hub-readme-prose", PROSE)}>
       <ReadmeOnlineContext.Provider value={online}>
         <Streamdown
           mode="static"

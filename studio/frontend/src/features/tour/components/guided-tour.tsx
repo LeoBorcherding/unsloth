@@ -2,7 +2,9 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { ChevronLeftStandardIcon, ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { ModalDragStrip } from "@/components/tauri/modal-drag-strip";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/i18n";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import {
@@ -12,6 +14,7 @@ import {
 import { Dialog as DialogPrimitive } from "radix-ui";
 import { AnimatePresence, motion } from "motion/react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { MODAL_SURFACE, useSurfaceRef } from "@/lib/surface-registry";
 import { cssEscape, toRect } from "../lib/dom";
 import { fireConfettiFireworks } from "../lib/confetti-fireworks";
 import { computeCardPos, padded, pickPlacement } from "../lib/layout";
@@ -29,6 +32,7 @@ export function GuidedTour({
   celebrate = false,
 }: GuidedTourProps) {
   const maskId = `${useId()}-tour-mask`;
+  const t = useT();
   const [idx, setIdx] = useState(0);
   const [vw, setVw] = useState(0);
   const [vh, setVh] = useState(0);
@@ -39,6 +43,7 @@ export function GuidedTour({
     top: 12,
   });
   const cardRef = useRef<HTMLDivElement>(null);
+  const overlayRef = useSurfaceRef<HTMLDivElement>(MODAL_SURFACE);
   const closeLockRef = useRef(false);
   const rafRef = useRef<number | null>(null);
   const lastRectRef = useRef<Rect | null>(null);
@@ -239,6 +244,7 @@ export function GuidedTour({
             <>
               <DialogPrimitive.Overlay asChild>
                 <motion.div
+                  ref={overlayRef}
                   // The shared slot, so modal checks see the tour.
                   data-slot="dialog-overlay"
                   data-viewport-backdrop={true}
@@ -264,6 +270,7 @@ export function GuidedTour({
                       transition={{ type: "spring", stiffness: 260, damping: 30 }}
                     />
                   )}
+                  <ModalDragStrip />
                 </motion.div>
               </DialogPrimitive.Overlay>
 
@@ -286,10 +293,8 @@ export function GuidedTour({
                   exit={{ opacity: 0, scale: 0.99, y: 10 }}
                   transition={{ duration: 0.22, ease: [0.165, 0.84, 0.44, 1] }}
                   className={cn(
-                    // Plain rounded, no corner-squircle: at this radius superellipse(2)
-                    // hugs the corner about twice as tightly as the arc, which reads as a
-                    // boxed-in card rather than a rounded one.
-                    "relative overflow-hidden rounded-3xl",
+                    // No corner-squircle: at this radius it reads as a boxed-in card.
+                    "glass-card relative overflow-hidden rounded-3xl",
                     "bg-white/95 text-foreground ring-1 ring-[rgb(0_0_0_/_calc(0.1*var(--contrast-edge-gain,1)))] dark:bg-zinc-900/96 dark:text-zinc-100 dark:ring-[rgb(255_255_255_/_calc(0.12*var(--contrast-edge-gain,1)))]",
                     "shadow-[0_30px_120px_rgba(0,0,0,0.35)]",
                   )}
@@ -311,8 +316,7 @@ export function GuidedTour({
                     )}
                     aria-hidden={true}
                   />
-                  {/* Rounded to match the card. A square-cornered rectangle here reads as a
-                      second, boxier outline whenever it is not clipped to the card's radius. */}
+                  {/* Rounded to match the card, else it reads as a second, boxier outline. */}
                   <div className="absolute inset-x-0 top-0 h-20 rounded-t-3xl bg-gradient-to-b from-control-accent/18 via-control-accent/6 to-transparent dark:from-control-accent/24 dark:via-control-accent/12" />
                   <div className="absolute -left-14 -top-16 size-44 rounded-full bg-control-accent/20 blur-2xl dark:bg-control-accent/26" />
                   <div className="absolute -right-14 -bottom-16 size-44 rounded-full bg-cyan-300/18 blur-2xl dark:bg-cyan-300/24" />
@@ -323,16 +327,16 @@ export function GuidedTour({
                         <div className="inline-flex items-center gap-2 rounded-full bg-[rgb(0_0_0_/_calc(0.04*var(--contrast-wash-gain,1)))] px-2.5 py-1 text-ui-10 font-mono text-foreground/60 ring-1 ring-[rgb(0_0_0_/_calc(0.1*var(--contrast-edge-gain,1)))] dark:bg-[rgb(255_255_255_/_calc(0.04*var(--contrast-wash-gain,1)))] dark:text-zinc-200/75 dark:ring-[rgb(255_255_255_/_calc(0.14*var(--contrast-edge-gain,1)))]">
                           {idx + 1}/{total}
                           <span className="size-1 rounded-full bg-control-accent/70" />
-                          guided tour
+                          {t("tour.badge")}
                         </div>
                         <DialogPrimitive.Title
                           className="mt-2 text-ui-18 leading-tight"
                           style={{ fontFamily: "var(--font-serif)" }}
                         >
-                          {step?.title ?? "Quick tour"}
+                          {step?.title ?? t("tour.defaultTitle")}
                         </DialogPrimitive.Title>
                         <DialogPrimitive.Description className="mt-1.5 text-sm leading-relaxed text-foreground/70 dark:text-zinc-200/75">
-                          {step?.body ?? "Let’s get you oriented."}
+                          {step?.body ?? t("tour.defaultBody")}
                         </DialogPrimitive.Description>
                       </div>
 
@@ -341,7 +345,7 @@ export function GuidedTour({
                         size="icon-sm"
                         className="text-foreground/60 hover:text-foreground hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:text-zinc-300/70 dark:hover:text-zinc-100 dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
                         onClick={() => requestClose("skip")}
-                        aria-label="Skip tour"
+                        aria-label={t("tour.skipTour")}
                       >
                         <HugeiconsIcon icon={Cancel01Icon} className="size-4" />
                       </Button>
@@ -353,7 +357,7 @@ export function GuidedTour({
                         className="text-foreground/60 hover:text-foreground hover:bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:text-zinc-300/70 dark:hover:text-zinc-100 dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
                         onClick={() => requestClose("skip")}
                       >
-                        Skip
+                        {t("tour.skip")}
                       </Button>
 
                       <div className="flex items-center gap-2">
@@ -364,7 +368,7 @@ export function GuidedTour({
                           onClick={() => setIdx((i) => Math.max(0, i - 1))}
                         >
                           <HugeiconsIcon icon={ChevronLeftStandardIcon} className="size-4" />
-                          Back
+                          {t("tour.back")}
                         </Button>
                         {isLast ? (
                           <Button
@@ -373,7 +377,7 @@ export function GuidedTour({
                             onClick={() => requestClose("complete")}
                           >
                             <HugeiconsIcon icon={CheckmarkCircle02Icon} className="size-4" />
-                            Done
+                            {t("common.done")}
                           </Button>
                         ) : (
                           <Button
@@ -381,7 +385,7 @@ export function GuidedTour({
                             className="bg-control-accent text-control-accent-foreground hover:bg-control-accent/90"
                             onClick={() => setIdx((i) => Math.min(total - 1, i + 1))}
                           >
-                            Next
+                            {t("tour.next")}
                             <HugeiconsIcon icon={ChevronRightStandardIcon} className="size-4" />
                           </Button>
                         )}
@@ -391,7 +395,7 @@ export function GuidedTour({
 
                   <div className="h-px bg-gradient-to-r from-transparent via-black/10 to-transparent dark:via-white/14" />
                   <div className="px-5 py-3 text-ui-11 text-foreground/55 dark:text-zinc-300/65">
-                    Tip: `Esc` skips. Tour blocks clicks so you can read.
+                    {t("tour.tip")}
                   </div>
                 </motion.div>
               </DialogPrimitive.Content>

@@ -5,7 +5,7 @@ from threading import RLock
 from typing import Callable, Literal, Optional
 
 
-MediaGenerationKind = Literal["image", "video"]
+MediaGenerationKind = Literal["image", "video", "training"]
 _settings_lock = RLock()
 _MAX_PRESETS = 100
 
@@ -21,8 +21,7 @@ def _stored_settings(kind: MediaGenerationKind) -> dict:
 
 
 def _with_unknown_preserved(stored, updated):
-    """Keeps stored fields this build does not model, since a GET drops them and a write would erase
-    them."""
+    """Keeps stored fields this build does not model: a GET drops them, so a write would erase them."""
     if not isinstance(stored, dict) or not isinstance(updated, dict):
         return updated
     merged = dict(updated)

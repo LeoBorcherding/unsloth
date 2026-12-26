@@ -23,6 +23,7 @@ import {
 } from "@/features/auth";
 import { useT } from "@/i18n";
 import { apiUrl, isTauri } from "@/lib/api-base";
+import { formatApiErrorBody } from "@/lib/format-fastapi-error";
 import { toast } from "@/lib/toast";
 import { type FormEvent, useEffect, useState } from "react";
 
@@ -181,25 +182,22 @@ async function requestPasswordChange(
     }
   }
   if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as {
-      detail?: string;
-    } | null;
-    throw new Error(payload?.detail || "");
+    const payload = await response.json().catch(() => null);
+    throw new Error(formatApiErrorBody(payload) ?? "");
   }
   return (await response.json()) as Record<string, unknown>;
 }
 
-/**
- * The forced first-login flow at /change-password bounces non-forced users, so Settings needs
- * its own entry. ``initial`` sets the first desktop password, where none is known.
- */
+/** `initial` sets the first desktop password. */
 export function ChangePasswordDialog({
   initial = false,
+  forAccountCreation = false,
   onDone,
   open: controlledOpen,
   onOpenChange,
 }: {
   initial?: boolean;
+  forAccountCreation?: boolean;
   onDone?: () => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -303,8 +301,10 @@ export function ChangePasswordDialog({
       >
         <form onSubmit={submit}>
           <DialogHeader>
-            <DialogTitle>{copy.title}</DialogTitle>
-            <DialogDescription>{copy.description}</DialogDescription>
+            <DialogTitle>{forAccountCreation ? copy.submit : copy.title}</DialogTitle>
+            <DialogDescription>
+              {forAccountCreation ? t("settings.accounts.ownerPasswordDescription") : copy.description}
+            </DialogDescription>
           </DialogHeader>
           <div className="mt-4 space-y-3">
             {initial ? null : (

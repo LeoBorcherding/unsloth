@@ -6,7 +6,7 @@ page_char_start/page_char_end and source_page_index for locator highlights."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable
 
 from .parsers import Page
@@ -25,6 +25,8 @@ class Chunk:
     page_char_start: int
     page_char_end: int
     whole_document_token_count: int | None = None
+    # "image" / "video": embedded from pixels, so reembed reloads the file.
+    kind: str = "text"
 
 
 @dataclass(frozen = True, slots = True)
@@ -40,8 +42,7 @@ def _split(
     count: TokenCounter,
     token_count: int | None = None,
 ) -> list[_Piece]:
-    """Recursively split into pieces each <= max_tokens (best effort). Pieces
-    rejoin to ``text`` exactly, so offsets are a running length."""
+    """Pieces rejoin to ``text`` exactly, so offsets are a running length."""
     if token_count is None:
         token_count = count(text)
     if token_count <= max_tokens:
@@ -67,12 +68,66 @@ def _split(
     return [_Piece(part, count(part)) for j in range(0, len(text), n) if (part := text[j : j + n])]
 
 
+def _count_all(count: TokenCounter, texts: list[str]) -> list[int] | None:
+    many = getattr(count, "many", None)
+    if many is None:
+        return None
+    counts = list(many(texts))
+    if len(counts) != len(texts):
+        raise ValueError(f"token counter returned {len(counts)} counts for {len(texts)} texts")
+    return counts
+
+
+def _split_all(
+    texts: list[str],
+    token_counts: list[int],
+    seps: tuple[str, ...],
+    max_tokens: int,
+    count: TokenCounter,
+) -> list[list[_Piece]]:
+    out: list[list[_Piece] | None] = [None] * len(texts)
+    levels: dict[int, list[tuple[int, list[str]]]] = {}
+    sliced: list[tuple[int, list[str]]] = []
+    for idx, (text, token_count) in enumerate(zip(texts, token_counts)):
+        if token_count <= max_tokens:
+            out[idx] = [_Piece(text, token_count)]
+            continue
+        for i, sep in enumerate(seps):
+            parts = list(text) if sep == "" else text.split(sep)
+            if len(parts) <= 1:
+                continue
+            if sep:
+                parts = [p + sep for p in parts[:-1]] + parts[-1:]
+            levels.setdefault(i, []).append((idx, [p for p in parts if p]))
+            break
+        else:
+            n = max(1, max_tokens * 4)
+            sliced.append(
+                (idx, [part for j in range(0, len(text), n) if (part := text[j : j + n])])
+            )
+    if sliced:
+        counts = _count_all(count, [part for _, parts in sliced for part in parts])
+        k = 0
+        for idx, parts in sliced:
+            out[idx] = [_Piece(part, counts[k + j]) for j, part in enumerate(parts)]
+            k += len(parts)
+    for i, members in levels.items():
+        flat = [part for _, parts in members for part in parts]
+        children = _split_all(flat, _count_all(count, flat), seps[i + 1 :], max_tokens, count)
+        k = 0
+        for idx, parts in members:
+            pieces: list[_Piece] = []
+            for child in children[k : k + len(parts)]:
+                pieces.extend(child)
+            out[idx] = pieces
+            k += len(parts)
+    return out
+
+
 def _merge(
     pieces: list[_Piece], starts: list[int], max_tokens: int, overlap: int
 ) -> list[tuple[str, int, int]]:
-    """Greedy-merge pieces into <= max_tokens chunks with token overlap.
-    ``starts[i]`` is ``pieces[i]``'s page char offset; returns
-    ``(chunk_text, char_start, char_end)`` spans."""
+    """Returns (chunk_text, char_start, char_end); starts[i] is pieces[i]'s page offset."""
     chunks: list[tuple[str, int, int]] = []
     buf: list[_Piece] = []
     buf_starts: list[int] = []
@@ -115,11 +170,17 @@ def _merge(
 def chunk_pages(
     pages: list[Page], *, max_tokens: int, overlap: int, count: TokenCounter
 ) -> list[Chunk]:
-    """Split each page into overlapping chunks, tracking per-page char offsets."""
+    page_counts = _count_all(count, [page.text for page in pages])
+    batched = page_counts is not None
+    split = (
+        _split_all([page.text for page in pages], page_counts, SEPARATORS, max_tokens, count)
+        if batched
+        else None
+    )
     out: list[Chunk] = []
+    owed: list[tuple[int, str]] = []
     for page_index, page in enumerate(pages):
-        pieces = _split(page.text, SEPARATORS, max_tokens, count)
-        # _split preserves offsets, so a running cursor gives exact ones.
+        pieces = split[page_index] if batched else _split(page.text, SEPARATORS, max_tokens, count)
         starts: list[int] = []
         cursor = 0
         for piece in pieces:
@@ -127,9 +188,16 @@ def chunk_pages(
             cursor += len(piece.text)
         previous_end = 0
         for text, char_start, char_end in _merge(pieces, starts, max_tokens, overlap):
-            token_count = count(text)
+            token_count = -1 if batched else count(text)
             overlap_chars = min(len(text), max(0, previous_end - char_start))
             unique_text = text[overlap_chars:].lstrip("\r\n")
+            if unique_text == text:
+                whole = token_count
+            elif batched:
+                whole = -1
+                owed.append((len(out), unique_text))
+            else:
+                whole = count(unique_text)
             out.append(
                 Chunk(
                     text = text,
@@ -139,10 +207,19 @@ def chunk_pages(
                     chunk_index = len(out),
                     page_char_start = char_start,
                     page_char_end = char_end,
-                    whole_document_token_count = (
-                        token_count if unique_text == text else count(unique_text)
-                    ),
+                    whole_document_token_count = whole,
                 )
             )
             previous_end = max(previous_end, char_end)
-    return out
+    if not batched or not out:
+        return out
+    token_counts = _count_all(count, [chunk.text for chunk in out])
+    whole_counts = dict(zip((k for k, _ in owed), _count_all(count, [t for _, t in owed]) or ()))
+    return [
+        replace(
+            chunk,
+            token_count = token_counts[k],
+            whole_document_token_count = whole_counts.get(k, token_counts[k]),
+        )
+        for k, chunk in enumerate(out)
+    ]

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Shared helpers for raw-text dataset preparation."""
-
 # Annotation-only: importing datasets at module scope pulls in torch.
 from __future__ import annotations
 
@@ -32,7 +30,6 @@ class RawTextPreparationResult:
 
 
 def resolve_column_names(dataset) -> list[str]:
-    """IterableDataset.column_names can be None, so fall back to features, then a one-row probe, then []."""
     col_names = getattr(dataset, "column_names", None)
     if col_names:
         return list(col_names)
@@ -50,6 +47,15 @@ def resolve_column_names(dataset) -> list[str]:
 
 def _string_columns(dataset: Dataset) -> list[str]:
     feature_map = getattr(dataset, "features", {}) or {}
+    if not feature_map:
+        # Older datasets releases leave streamed schemas unset, so probe a prefix; training iteration starts afresh.
+        rows = list(islice(dataset, 100))
+        return [
+            col
+            for col in resolve_column_names(dataset)
+            if any(isinstance(row.get(col), str) for row in rows)
+            and all(row.get(col) is None or isinstance(row.get(col), str) for row in rows)
+        ]
     string_cols: list[str] = []
     for col in resolve_column_names(dataset):
         feature = feature_map.get(col)
@@ -60,7 +66,7 @@ def _string_columns(dataset: Dataset) -> list[str]:
 
 
 def _text_columns(dataset: Dataset, string_cols: list[str]) -> list[str]:
-    # Every column of an uploaded CSV is text; skip one pandas would have typed, like an id.
+    # Every uploaded CSV column is text; skip ones pandas would have typed, like an id.
     typed = typed_csv_columns(dataset)
     return [col for col in string_cols if col not in typed] or string_cols
 
@@ -93,13 +99,10 @@ def _drop_invalid_text_rows(
     split_scope: str,
     allow_empty: bool = False,
 ) -> tuple[Dataset, list[RawTextNotice]]:
-    # Drops rows whose 'text' is null, non-string or blank before tokenizing; also works when streaming.
-    filtered_dataset = dataset.filter(
-        lambda ex: isinstance(ex["text"], str) and bool(ex["text"].strip())
-    )
-
-    # Streaming datasets have no __len__, so skip the len()-based diagnostics.
     if not hasattr(dataset, "__len__"):
+        filtered_dataset = dataset.filter(
+            lambda ex: isinstance(ex["text"], str) and bool(ex["text"].strip())
+        )
         return filtered_dataset, [
             RawTextNotice(
                 message = (
@@ -110,11 +113,16 @@ def _drop_invalid_text_rows(
             )
         ]
 
+    filtered_dataset = dataset.filter(
+        lambda texts: [isinstance(text, str) and bool(text.strip()) for text in texts],
+        input_columns = "text",
+        batched = True,
+    )
     dropped_rows = len(dataset) - len(filtered_dataset)
     if not dropped_rows:
         return filtered_dataset, []
 
-    # An empty eval split falls through to the trainer, which warns and skips evaluation.
+    # An empty eval split makes the trainer warn and skip evaluation.
     if len(filtered_dataset) == 0 and not allow_empty:
         raise ValueError(
             f"{mode_title} training requires at least one non-blank string 'text' value "
@@ -157,7 +165,7 @@ def prepare_raw_text_dataset(
             )
 
         text_cols = _text_columns(dataset, string_cols)
-        # An eval split reuses the train split's column: per-split word counts can disagree.
+        # An eval split reuses the train column: per-split word counts can disagree.
         if text_column in string_cols:
             renamed_col = text_column
         else:
@@ -210,6 +218,13 @@ def prepare_raw_text_dataset(
                 text = ex["text"]
                 return {"text": text if text.endswith(_eos) else text + _eos}
 
-            dataset = dataset.map(_append_eos)
+            def _append_eos_batch(texts, _eos = eos_token):
+                return {"text": [text if text.endswith(_eos) else text + _eos for text in texts]}
+
+            # Map-style only: a batched streaming filter + map iterates far slower.
+            if hasattr(dataset, "__len__"):
+                dataset = dataset.map(_append_eos_batch, input_columns = "text", batched = True)
+            else:
+                dataset = dataset.map(_append_eos)
 
     return RawTextPreparationResult(dataset = dataset, notices = notices, source_column = renamed_col)

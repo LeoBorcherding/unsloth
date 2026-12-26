@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { useKeyboardShortcutsStore } from "@/features/settings";
+import { useKeyboardShortcutsStore } from "@/features/settings/stores/keyboard-shortcuts-store";
 import { isMacPlatform } from "@/features/settings/lib/keyboard-shortcuts";
 import { isTauri } from "@/lib/api-base";
 import { useEffect, useMemo, useRef } from "react";
@@ -9,7 +9,6 @@ import { type AppMenuAction, menuAccelerators } from "./app-menu-chords";
 
 export type { AppMenuAction } from "./app-menu-chords";
 
-// Only the macOS desktop app has these menus.
 export const hasAppMenus = isTauri && isMacPlatform();
 
 // Serialized, so the unmount disable never lands before the sync it follows.
@@ -24,7 +23,6 @@ function sync(
     .catch(() => undefined);
 }
 
-/** Enables only items with a handler; all disabled while `ready` is false. */
 export function useAppMenuActions(
   handlers: Record<AppMenuAction, (() => void) | null>,
   ready: boolean,

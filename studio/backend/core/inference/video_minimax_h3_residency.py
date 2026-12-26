@@ -1,26 +1,28 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keeps as much of a MiniMax-H3 denoiser on device as fits: top-level group first, then a prefix of
-its block groups; re-fitted per request; demotion is free; UNSLOTH_H3_DIT_RESIDENT=0 keeps all
-streamed."""
-
 from __future__ import annotations
 
+import logging
 import os
+import sys
 from typing import Any, Optional
 
 H3_DIT_RESIDENT_ENV = "UNSLOTH_H3_DIT_RESIDENT"
 
 # Decimal GB each H3 render phase needs on top of the resident set (B200 peaks).
 H3_STREAM_WINDOW_GB = 1.5
-#   per million pixel-frames
-H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
-#   fraction of the activations: 1-2 GB MLP buffers fragment the caching allocator (OOM at 1344x768x124 without it)
+H3_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.03
+H3_PICKER_ACTIVATION_GB_PER_MPIXEL_FRAME = 0.08
+# Fraction of the activations: large MLP buffers fragment the caching allocator and can OOM without it.
 H3_FRAGMENTATION_FRACTION = 0.5
 H3_VAE_DECODE_GB = 6.0
+H3_VAE_DECODE_BASE_GB = 5.2
+H3_VAE_DECODE_GB_PER_MPIXEL_FRAME = 0.035
 H3_PHASE_OVERHEAD_GB = 1.8
-#   top-level group: 0.81 GB int8
+# A decode into a host uint8 clip keeps one chunk on the card beside the VAEs.
+H3_VAE_SINK_DECODE_BASE_GB = 0.75
+H3_VAE_SINK_DECODE_GB_PER_MPIXEL = 0.4
 H3_TOP_LEVEL_GB = 1.0
 
 
@@ -38,16 +40,57 @@ def h3_phase_need_gb(
     height: int,
     num_frames: int,
     *,
+    reference_volume: float = 0.0,
     te_streamed_gb: float,
     fragmentation: bool = True,
     top_gb: float = 0.0,
+    activation_gb_per_mpixel_frame: Optional[float] = None,
+    sink_vae_gb: Optional[float] = None,
 ) -> float:
-    """Device GB a request needs beyond the resident set: its largest phase. ``fragmentation`` is slack only the
-    residency plan keeps; the refusal floor leaves it out so residency never refuses what the streamed tier admitted."""
-    activations = H3_ACTIVATION_GB_PER_MPIXEL_FRAME * width * height * num_frames / 1_000_000
+    """Largest phase's GB beyond the resident set; only the refusal floor passes sink_vae_gb."""
+    volume = width * height * num_frames / 1_000_000
+    per = (
+        H3_ACTIVATION_GB_PER_MPIXEL_FRAME
+        if activation_gb_per_mpixel_frame is None
+        else float(activation_gb_per_mpixel_frame)
+    )
+    activations = per * volume
     slack = H3_FRAGMENTATION_FRACTION if fragmentation else 0.0
     denoise = H3_STREAM_WINDOW_GB + top_gb + activations * (1.0 + slack)
-    return max(te_streamed_gb, denoise, H3_VAE_DECODE_GB) + H3_PHASE_OVERHEAD_GB
+    if reference_volume > 0:
+        # The refusal floor charges references only their bare activations.
+        carried = per * float(reference_volume) * (1.0 + slack)
+        denoise += carried if fragmentation else max(0.0, carried - H3_PHASE_OVERHEAD_GB)
+    from .video_minimax_h3_sol_vae import sol_decode_need_gb
+
+    decode = max(
+        H3_VAE_DECODE_GB, H3_VAE_DECODE_BASE_GB + H3_VAE_DECODE_GB_PER_MPIXEL_FRAME * volume
+    )
+    if sink_vae_gb is not None:
+        chunk = H3_VAE_SINK_DECODE_BASE_GB + H3_VAE_SINK_DECODE_GB_PER_MPIXEL * width * height / 1e6
+        decode = min(decode, float(sink_vae_gb) + chunk)
+    # The Sol VAE decode need is 0.0 unless UNSLOTH_H3_SOL_VAE=1.
+    decode = max(decode, sol_decode_need_gb(width, height, num_frames))
+    return max(te_streamed_gb, denoise, decode) + H3_PHASE_OVERHEAD_GB
+
+
+def h3_references_set_floor(
+    width: int, height: int, num_frames: int, reference_volume: float
+) -> bool:
+    """True when fewer references would lower the refusal floor."""
+
+    def floor(volume: float) -> float:
+        return h3_phase_need_gb(
+            width,
+            height,
+            num_frames,
+            reference_volume = volume,
+            te_streamed_gb = 0.0,
+            fragmentation = False,
+            top_gb = H3_TOP_LEVEL_GB,
+        )
+
+    return floor(reference_volume) > floor(0.0)
 
 
 def _tensor_bytes(tensor: Any) -> int:
@@ -92,7 +135,6 @@ def _group_hook(module: Any) -> Any:
 
 
 def h3_offload_groups(transformer: Any) -> tuple[Optional[Any], list]:
-    """(top-level group, block groups in execution order) of a block-streamed H3 denoiser; (None, []) if not streamed."""
     top_hook = _group_hook(transformer)
     top = getattr(top_hook, "group", None)
     blocks: list = []
@@ -126,36 +168,592 @@ def is_resident(group: Any) -> bool:
     return bool(getattr(group, "_unsloth_resident", False))
 
 
-def make_resident(group: Any) -> None:
-    """Onload ``group`` once and make its hooks' onload / offload no-ops, so it stays on the device."""
+# A resident group's host copy is only read on demote, so it is released and rebuilt bit-exact from the device.
+H3_RESIDENT_UNPIN_ENV = "UNSLOTH_H3_RESIDENT_UNPIN"
+_RELEASED_ATTR = "_unsloth_host_released"
+# Minimum MiB of available host RAM a rebuild leaves; the load's own reserve applies when larger.
+H3_REBUILD_KEEP_MIB = 2048
+
+
+def h3_resident_unpin_enabled() -> bool:
+    return str(os.environ.get(H3_RESIDENT_UNPIN_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _host_leaf_bytes(tensor: Any) -> int:
+    return sum(int(leaf.numel()) * int(leaf.element_size()) for leaf in _host_leaves(tensor))
+
+
+def released_host_bytes(group: Any) -> int:
+    return int(getattr(group, _RELEASED_ATTR, 0) or 0)
+
+
+def release_host_copy(group: Any, logger: Any = None) -> int:
+    if not h3_resident_unpin_enabled() or not is_resident(group) or released_host_bytes(group):
+        return 0
+    cpu = getattr(group, "cpu_param_dict", None)
+    if not isinstance(cpu, dict) or not cpu:
+        return 0
+    pinner = getattr(group, "_unsloth_background_pin", None)
+    wait = getattr(pinner, "wait", None)
+    if callable(wait):
+        try:
+            wait(group)
+        except Exception:  # noqa: BLE001 -- unknown pin state: keep the copy
+            return 0
+    tensors = _group_tensors(group)
+    if any(t not in cpu for t in tensors):
+        return 0
+    for t in tensors:
+        host = cpu[t]
+        if getattr(host, "device", None) is None or host.device.type != "cpu" or _reads(t, host):
+            return 0
+    nbytes = sum(_host_leaf_bytes(cpu[t]) for t in tensors)
+    group.cpu_param_dict = {}
+    setattr(group, _RELEASED_ATTR, max(1, nbytes))
+    # Only now: a block demoted before this still has its unpinned copy to pin.
+    if getattr(group, _PIN_DEFERRED_ATTR, False):
+        setattr(group, _PIN_DEFERRED_ATTR, False)
+    return nbytes
+
+
+def _host_copy_of(tensor: Any, pin: bool = True) -> Any:
+    import torch
+    from torch.utils._python_dispatch import is_traceable_wrapper_subclass
+
+    if is_traceable_wrapper_subclass(tensor):
+        names, ctx = tensor.__tensor_flatten__()
+        inner = {name: _host_copy_of(getattr(tensor, name), pin) for name in names}
+        return type(tensor).__tensor_unflatten__(inner, ctx, tensor.size(), tensor.stride())
+    data = tensor.detach()
+    if type(data) is torch.nn.Parameter:
+        data = data.data
+    host = data.to("cpu", copy = True)
+    if not pin or not torch.cuda.is_available():
+        return host
+    return _pin_host_tensor(host)
+
+
+def _rebuild_pin_cost(group: Any) -> int:
+    """Torch's host allocator takes a power-of-two block per pinned leaf."""
+    from .diffusion_pinned_arena import _pow2_ceil
+    return sum(
+        _pow2_ceil(int(leaf.numel()) * int(leaf.element_size()))
+        for t in _group_tensors(group)
+        for leaf in _host_leaves(t if _is_wrapper(t) else t.data)
+    )
+
+
+def rebuild_host_copy(
+    group: Any,
+    *,
+    host_yield: Any = None,
+    logger: Any = None,
+) -> int:
+    """Asks host_yield first if available RAM would run low."""
+    need = released_host_bytes(group)
+    if not need:
+        return 0
     import torch
 
-    if is_resident(group):
-        return
-    # Instance attribute: an instance override is an onload path too, except the prefetcher's own.
-    prefetcher = getattr(group, "_unsloth_prefetcher", None)
-    owns = getattr(prefetcher, "owns", None)
-    if callable(owns) and owns(group):
-        _outside_inference_mode(type(group).onload_)(group)
-    else:
-        group.onload_()
+    cost = need if _registers_host() else _rebuild_pin_cost(group)
+    if host_yield is not None:
+        try:
+            from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
+            total, available = host_ram_mib()
+            if available is not None:
+                keep = max(H3_REBUILD_KEEP_MIB, int(encoder_resident_keep_mib(total)))
+                deficit = (cost >> 20) + keep - int(available)
+                if deficit > 0:
+                    host_yield(deficit << 20)
+        except Exception as exc:  # noqa: BLE001 -- rebuild anyway
+            if logger is not None:
+                logger.warning(
+                    "video.h3_residency: host RAM check before a rebuild failed: %s", exc
+                )
+    if torch.cuda.is_available():
+        torch.cuda.current_stream().synchronize()
+    from .host_pinning import host_pinning_allowed
+
+    pin = host_pinning_allowed(getattr(group, "onload_device", None))
+    host = {}
+    with torch.no_grad():
+        for t in _group_tensors(group):
+            source = t if _is_wrapper(t) else t.data
+            host[t] = _host_copy_of(source, pin)
+    group.cpu_param_dict = host
+    setattr(group, _RELEASED_ATTR, 0)
+    return need
+
+
+def _is_wrapper(tensor: Any) -> bool:
+    from torch.utils._python_dispatch import is_traceable_wrapper_subclass
+    return is_traceable_wrapper_subclass(tensor)
+
+
+# Slabs used below this fraction are compacted: their last weights move to own pins so the slab is freed.
+H3_COMPACT_MAX_LIVE_FRACTION = 0.25
+_H3_COMPACT_MIN_SLAB = 64 << 20
+# New pinned copies exist before old slabs are freed, so an unpriced move can OOM-kill a small host.
+H3_COMPACT_PRICED_ENV = "UNSLOTH_H3_COMPACT_PRICED"
+
+
+def h3_compact_priced_enabled() -> bool:
+    return str(os.environ.get(H3_COMPACT_PRICED_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def _storage_key(leaf: Any) -> Optional[int]:
+    try:
+        if leaf.device.type != "cpu" or leaf.numel() == 0:
+            return None
+        return int(leaf.untyped_storage().data_ptr())
+    except Exception:  # noqa: BLE001 -- no storage (meta / sparse): never compacted
+        return None
+
+
+def _pin_cost(leaf: Any) -> int:
+    import torch
+
+    from .diffusion_pinned_arena import _packable, _pow2_ceil
+
+    nbytes = int(leaf.numel()) * int(leaf.element_size())
+    if _registers_host() and type(leaf) is torch.Tensor and _packable(leaf):
+        return -(-nbytes // 4096) * 4096
+    return _pow2_ceil(nbytes)
+
+
+def _repin_leaves_in(
+    src: Any,
+    keys: set,
+    depth: int = 0,
+) -> tuple[Any, int]:
+    from torch.utils._python_dispatch import is_traceable_wrapper_subclass
+
+    if depth < 4 and is_traceable_wrapper_subclass(src):
+        names, ctx = src.__tensor_flatten__()
+        inner = {}
+        moved = 0
+        for name in names:
+            inner[name], n = _repin_leaves_in(getattr(src, name), keys, depth + 1)
+            moved += n
+        if not moved:
+            return src, 0
+        return type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride()), moved
+    if _storage_key(src) not in keys:
+        return src, 0
+    return _pin_host_tensor(src), int(src.numel()) * int(src.element_size())
+
+
+def _compact_headroom_bytes(cost: int, host_yield: Any, logger: Any) -> Optional[int]:
+    """None when host RAM is unreadable (no bound)."""
+    from .diffusion_small_host import encoder_resident_keep_mib, host_ram_mib
+
+    total, available = host_ram_mib()
+    if available is None:
+        return None
+    keep = max(H3_REBUILD_KEEP_MIB, int(encoder_resident_keep_mib(total)))
+    deficit = -(-cost >> 20) + keep - int(available)
+    if deficit > 0 and host_yield is not None:
+        try:
+            host_yield(deficit << 20)
+        except Exception as exc:  # noqa: BLE001 -- price against what is available now
+            if logger is not None:
+                logger.warning(
+                    "video.h3_residency: host RAM yield before a compaction failed: %s", exc
+                )
+        _total, now = host_ram_mib()
+        if now is not None:
+            available = now
+    return max(0, int(available) - keep) << 20
+
+
+def compact_host_slabs(
+    groups: list,
+    logger: Any = None,
+    *,
+    host_yield: Any = None,
+    report: Optional[dict] = None,
+) -> int:
+    """``report["deferred"]`` counts slabs whose copies did not fit the host reserve."""
+    from .diffusion_pinned_arena import _repoint
+    from .host_pinning import host_pinning_allowed
+
+    if not all(host_pinning_allowed(getattr(g, "onload_device", None)) for g in groups):
+        if report is not None:
+            report["deferred"] = 0
+        return 0
+    priced = h3_compact_priced_enabled()
+    live: dict = {}
+    sizes: dict = {}
+    for group in groups:
+        cpu = getattr(group, "cpu_param_dict", None) or {}
+        for tensor, host in list(cpu.items()):
+            for leaf in _host_leaves(host):
+                key = _storage_key(leaf)
+                if key is None:
+                    continue
+                sizes[key] = int(leaf.untyped_storage().nbytes())
+                live.setdefault(key, []).append(
+                    (group, tensor, host, int(leaf.numel()) * int(leaf.element_size()), leaf)
+                )
+    eligible = [
+        key
+        for key, entries in live.items()
+        if sizes[key] >= _H3_COMPACT_MIN_SLAB
+        and sum(e[3] for e in entries) <= H3_COMPACT_MAX_LIVE_FRACTION * sizes[key]
+    ]
+    chosen = eligible
+    deferred = 0
+    if priced and eligible:
+        costs = {key: sum(_pin_cost(e[4]) for e in live[key]) for key in eligible}
+        room = _compact_headroom_bytes(sum(costs.values()), host_yield, logger)
+        if room is not None:
+            chosen = []
+            for key in eligible:
+                if costs[key] <= room:
+                    chosen.append(key)
+                    room -= costs[key]
+            deferred = len(eligible) - len(chosen)
+    keys = set(chosen)
+    freed = moved = 0
+    for key in chosen:
+        for group, tensor, host, _n, _leaf in live[key]:
+            cpu = group.cpu_param_dict
+            if cpu.get(tensor) is not host:
+                continue
+            if priced:
+                new, n = _repin_leaves_in(host, keys)
+            else:
+                new, n = _pin_host_tensor(host), _host_leaf_bytes(host)
+            cpu[tensor] = new
+            if _reads(tensor, host):
+                _repoint(tensor, new)
+            moved += n
+        freed += sizes[key]
+    del live
+    if report is not None:
+        report["deferred"] = deferred
+    if deferred and logger is not None:
+        logger.info(
+            "video.h3_residency: %d pinned slab(s) left for a later re-fit (their copies do not fit the host reserve)",
+            deferred,
+        )
+    if freed:
+        try:
+            from .diffusion_offload_prefetch import bump_placement_epoch
+            bump_placement_epoch()
+        except Exception:  # noqa: BLE001
+            pass
+        if logger is not None:
+            logger.info(
+                "video.h3_residency: compacted %.2f GB of pinned slabs (moved %.1f MB of other blocks' weights)",
+                freed / 1e9,
+                moved / 1e6,
+            )
+    return freed
+
+
+def _host_empty_cache() -> None:
+    try:
+        from .diffusion_memory import _host_empty_cache as empty
+        empty()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+H3_DEFER_RESIDENT_PIN_ENV = "UNSLOTH_H3_DEFER_RESIDENT_PIN"
+_PIN_DEFERRED_ATTR = "_unsloth_pin_deferred"
+
+
+def h3_defer_resident_pin_enabled() -> bool:
+    return str(os.environ.get(H3_DEFER_RESIDENT_PIN_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+# Pinning every block before releasing the resident ones would make the load the host-RAM peak.
+H3_DEFER_PARTIAL_PIN_ENV = "UNSLOTH_H3_DEFER_PARTIAL_PIN"
+# Smaller resident prefixes keep the up-front pin, unless the PC is short of RAM.
+H3_DEFER_PARTIAL_MIN_BYTES = 8_000_000_000
+# Pin-deferred blocks upload through diffusion_fast_load's bounded pinned ring.
+H3_STAGED_PROMOTE_ENV = "UNSLOTH_H3_STAGED_PROMOTE"
+
+
+def _env_on(name: str) -> bool:
+    return str(os.environ.get(name, "")).strip().lower() not in ("0", "off", "false", "no")
+
+
+def _on_rocm() -> bool:
+    """Partial deferral and staged promotion are unmeasured on AMD, which keeps the up-front pin."""
+    import torch
+
+    from .rocm_bf16 import is_rocm_torch
+
+    return is_rocm_torch(torch)
+
+
+def _defer_partial_min_bytes() -> int:
+    """On a small PC the up-front pin runs out of budget before the last blocks, which then stream unpinned."""
+    from .video_minimax_h3 import H3_RELEASED_SET_MIN_GB, h3_small_host
+
+    try:
+        small = h3_small_host()
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the up-front pin
+        small = False
+    least = H3_DEFER_PARTIAL_MIN_BYTES
+    return min(least, int(H3_RELEASED_SET_MIN_GB * 1e9)) if small else least
+
+
+def h3_deferred_prefix(
+    top_bytes: int, block_bytes: list, budget_bytes: int
+) -> Optional[tuple[int, int]]:
+    """Returns (blocks, bytes incl. top-level group) a pin deferral covers; None keeps the up-front pin."""
+    left = int(budget_bytes) - int(top_bytes)
+    if left < 0 or not block_bytes:
+        return None
+    n = 0
+    while n < len(block_bytes) and block_bytes[n] <= left:
+        left -= block_bytes[n]
+        n += 1
+    held = sum(block_bytes[:n])
+    if n < len(block_bytes) and (
+        not _env_on(H3_DEFER_PARTIAL_PIN_ENV) or held < _defer_partial_min_bytes() or _on_rocm()
+    ):
+        return None
+    return n, int(top_bytes) + held
+
+
+def h3_initial_fit_budget(deferred: Optional[int], whole: bool, read: Any) -> int:
+    """Unless the deferral is whole, free VRAM is re-read: a stale value could OOM the promotion."""
+    if deferred is not None and whole:
+        return deferred
+    now = read()
+    return now if deferred is None else min(deferred, now)
+
+
+class _HostCopies:
+    """Module-shaped view that ``fast_upload`` collects its sources from."""
+
+    def __init__(self, tensors: list) -> None:
+        self._tensors = tensors
+
+    def parameters(self) -> list:
+        return self._tensors
+
+    def buffers(self) -> list:
+        return []
+
+
+def _staged_promote(
+    groups: list,
+    device: Any,
+    logger: Any = None,
+) -> Any:
+    from contextlib import nullcontext
+
+    tensors = [
+        host
+        for group in groups
+        if getattr(group, _PIN_DEFERRED_ATTR, False) and not is_resident(group)
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+    ]
+    if not tensors or not _env_on(H3_STAGED_PROMOTE_ENV) or _on_rocm():
+        return nullcontext(0)
+    from .diffusion_fast_load import fast_upload
+
+    return fast_upload([_HostCopies(tensors)], device, logger = logger)
+
+
+def _onload_pageable(group: Any) -> bool:
+    """diffusers' stream onload, reading the pageable host copy without pinning."""
+    from contextlib import nullcontext
+
+    cpu = getattr(group, "cpu_param_dict", None)
+    process = getattr(group, "_process_tensors_from_modules", None)
+    if not isinstance(cpu, dict) or not cpu or not callable(process):
+        return False
+    import torch
+
     stream = getattr(group, "stream", None)
     if stream is not None:
         stream.synchronize()
-    if torch.cuda.is_available():
-        torch.cuda.current_stream().synchronize()
+    current = torch.cuda.current_stream() if stream is not None else None
+    with nullcontext() if stream is None else torch.cuda.stream(stream):
+        process(cpu, default_stream = current)
+    return True
+
+
+def _host_alias(tensor: Any) -> Any:
+    """diffusers' lazy copy of a torchao weight is the weight itself; swap_tensors would move it to the device too."""
+    if _is_wrapper(tensor):
+        names, ctx = tensor.__tensor_flatten__()
+        inner = {name: getattr(tensor, name) for name in names}
+        return type(tensor).__tensor_unflatten__(inner, ctx, tensor.size(), tensor.stride())
+    return tensor.detach()
+
+
+def defer_resident_block_pins(
+    residency: "H3Residency",
+    budget_bytes: int,
+    logger: Any = None,
+) -> bool:
+    """Call before the prefetch and the initial fit; the caller pins the blocks left lazy."""
+    if not h3_defer_resident_pin_enabled() or not h3_resident_unpin_enabled():
+        return False
+    if not residency.usable:
+        return False
+    prefix = h3_deferred_prefix(residency.top_bytes, residency.block_bytes, budget_bytes)
+    if prefix is None:
+        return False
+    deferred = residency.blocks[: prefix[0]]
+    for group in residency.blocks:
+        cpu = getattr(group, "cpu_param_dict", None)
+        if (
+            not getattr(group, "low_cpu_mem_usage", False)
+            or getattr(group, "stream", None) is None
+            or getattr(group, "offload_to_disk_path", None)
+            or not isinstance(cpu, dict)
+            or not cpu
+            or is_resident(group)
+        ):
+            return False
+    try:
+        aliases = [
+            {t: _host_alias(src) for t, src in group.cpu_param_dict.items() if src is t}
+            for group in deferred
+        ]
+    except Exception:  # noqa: BLE001 -- unknown wrapper: pin as the lazy path does
+        return False
+    for group, alias in zip(deferred, aliases):
+        group.cpu_param_dict.update(alias)
+        group.low_cpu_mem_usage = False
+        setattr(group, _PIN_DEFERRED_ATTR, True)
+    if logger is not None:
+        logger.info(
+            "video.h3_block_pin: %d block groups will be resident, pin deferred (%.2f GB)",
+            len(deferred),
+            sum(residency.block_bytes[: len(deferred)]) / 1e9,
+        )
+    return True
+
+
+def streamed_rest_pins_up_front(residency: "H3Residency", logger: Any = None) -> bool:
+    from .diffusion_memory import _streamed_pin_plan
+
+    rest = [
+        nbytes
+        for group, nbytes in zip(residency.blocks, residency.block_bytes)
+        if not getattr(group, _PIN_DEFERRED_ATTR, False)
+    ]
+    if not rest:
+        return False
+    from .video_minimax_h3_te import _PIN_ARENA_BYTES
+
+    # pin_streamed_block_groups stops once less than one arena of budget is left
+    need = (sum(rest) + _PIN_ARENA_BYTES) >> 20
+    return _streamed_pin_plan(need, 0, logger, device = residency.device)[0]
+
+
+def pin_deferred_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
+    _top, blocks = h3_offload_groups(transformer)
+    left = [g for g in blocks if getattr(g, _PIN_DEFERRED_ATTR, False) and not is_resident(g)]
+    if not left:
+        return 0, len(blocks)
+    for group in left:
+        group.low_cpu_mem_usage = True
+        setattr(group, _PIN_DEFERRED_ATTR, False)
+    if logger is not None:
+        logger.info(
+            "video.h3_block_pin: %d of %d pin-deferred block groups stay streamed, pinning them now",
+            len(left),
+            len(blocks),
+        )
+    return pin_streamed_block_groups(transformer, logger = logger)
+
+
+def make_resident(group: Any) -> None:
+    if is_resident(group):
+        return
+    try:
+        _promote_group(group)
+    except Exception:
+        # Roll back a partial onload: demote skips unmarked groups; owned groups must bypass the prefetcher.
+        try:
+            owns = getattr(getattr(group, "_unsloth_prefetcher", None), "owns", None)
+            if callable(owns) and owns(group):
+                _outside_inference_mode(type(group).offload_)(group)
+            else:
+                group.offload_()
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).warning(
+                "video.h3_residency: could not roll back a partially onloaded group: %s", exc
+            )
+        raise
     group._unsloth_saved_io = (group.__dict__.get("onload_"), group.__dict__.get("offload_"))
     group.onload_ = _resident_onload(group)
     group.offload_ = _noop
     group._unsloth_resident = True
 
 
-def demote(group: Any) -> None:
-    """Undo ``make_resident``: restore the streaming onload / offload and move the weights back to the host copy."""
+def _promote_group(group: Any) -> None:
+    import torch
+
+    promoted = False
+    if getattr(group, _PIN_DEFERRED_ATTR, False):
+        try:
+            promoted = _outside_inference_mode(_onload_pageable)(group)
+        except Exception:  # noqa: BLE001 -- diffusers' onload re-copies every tensor from the host copy
+            promoted = False
+    if not promoted:
+        # An instance override is an onload path too, except the prefetcher's own.
+        prefetcher = getattr(group, "_unsloth_prefetcher", None)
+        owns = getattr(prefetcher, "owns", None)
+        if callable(owns) and owns(group):
+            _outside_inference_mode(type(group).onload_)(group)
+        else:
+            group.onload_()
+    stream = getattr(group, "stream", None)
+    if stream is not None:
+        stream.synchronize()
+    if torch.cuda.is_available():
+        torch.cuda.current_stream().synchronize()
+
+
+def demote(
+    group: Any,
+    *,
+    host_yield: Any = None,
+    logger: Any = None,
+    rebuild: bool = True,
+) -> None:
+    """``rebuild=False`` (unload) drops the weights of a released group."""
     import torch
 
     if not is_resident(group):
         return
+    if released_host_bytes(group):
+        if rebuild:
+            nbytes = rebuild_host_copy(group, host_yield = host_yield, logger = logger)
+            if logger is not None:
+                logger.info(
+                    "video.h3_residency: rebuilt a demoted block's host copy from the device (%.2f GB)",
+                    nbytes / 1e9,
+                )
+        else:
+            group._unsloth_resident = False
+            return
     saved_on, saved_off = getattr(group, "_unsloth_saved_io", (None, None))
     for name, saved in (("onload_", saved_on), ("offload_", saved_off)):
         if saved is not None:
@@ -169,7 +767,8 @@ def demote(group: Any) -> None:
 
 
 class H3Residency:
-    """The resident set of one streamed H3 denoiser: the top-level group and a prefix of its block groups."""
+    # The load streamed every block when it pinned them: a block that leaves the card later takes back what it gave.
+    budgeted_pins = False
 
     def __init__(
         self,
@@ -184,6 +783,18 @@ class H3Residency:
         self.top_bytes = group_payload_bytes(self.top) if self.top is not None else 0
         self.block_bytes = [group_payload_bytes(g) for g in self.blocks]
         self.max_blocks = 0
+        # host_yield(nbytes): frees host RAM before a demoted block is rebuilt
+        self.host_yield: Any = None
+        # host_top_up(): after the load only, hands RAM a re-fit released to the conditioner's resident share
+        self.host_top_up: Any = None
+        self.released_bytes = 0
+        self.topped_bytes = 0
+        # a compaction that could not fit every slab retries at the next re-fit
+        self.compacted_bytes = 0
+        self.compact_pending = False
+        # video_minimax_h3_te.H3TeDeviceShare
+        self.te_share: Any = None
+        self.stop_check: Any = None
 
     @property
     def usable(self) -> bool:
@@ -201,13 +812,23 @@ class H3Residency:
         total = self.top_bytes if (self.top is not None and is_resident(self.top)) else 0
         return total + sum(b for g, b in zip(self.blocks, self.block_bytes) if is_resident(g))
 
+    def device_bytes(self) -> int:
+        te = getattr(self, "te_share", None)
+        return self.resident_bytes() + (te.resident_bytes() if te is not None else 0)
+
+    def te_budget(self, budget_bytes: int, top: bool, n: int) -> int:
+        """Zero unless the whole denoiser is resident: it is read every step, the conditioner once."""
+        if n < len(self.blocks) or (self.top is not None and not top):
+            return 0
+        planned = (self.top_bytes if top else 0) + sum(self.block_bytes[:n])
+        return max(0, int(budget_bytes) - planned)
+
     def plan(
         self,
         budget_bytes: int,
         *,
         cap: Optional[int] = None,
     ) -> tuple[bool, int]:
-        """(top resident, number of resident blocks) that fit ``budget_bytes``; top first, then the block prefix."""
         if budget_bytes <= 0 or self.top is None and not self.blocks:
             return False, 0
         top = self.top is not None and self.top_bytes <= budget_bytes
@@ -219,20 +840,50 @@ class H3Residency:
             n += 1
         return top, n
 
+    def planned_release_bytes(self, budget_bytes: int) -> int:
+        if not getattr(self, "released_bytes", 0) or not h3_resident_unpin_enabled():
+            return 0
+        return sum(self.block_bytes[: self.plan(budget_bytes)[1]])
+
     def apply(self, top: bool, n: int) -> None:
         """Demote first (frees the device), then promote."""
         import torch
 
         for i in range(len(self.blocks) - 1, n - 1, -1):
-            demote(self.blocks[i])
+            demote(self.blocks[i], host_yield = getattr(self, "host_yield", None), logger = self.logger)
         if self.top is not None and not top:
-            demote(self.top)
+            demote(self.top, host_yield = getattr(self, "host_yield", None), logger = self.logger)
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
         if self.top is not None and top:
             make_resident(self.top)
-        for i in range(n):
-            make_resident(self.blocks[i])
+        stop_check = getattr(self, "stop_check", None)
+        if stop_check is not None:
+            stop_check()
+        with _staged_promote(self.blocks[:n], getattr(self, "device", None), self.logger):
+            for i in range(n):
+                if stop_check is not None:
+                    stop_check()
+                make_resident(self.blocks[i])
+        # Block groups only: the top-level group keeps its own pinned copy.
+        freed = sum(release_host_copy(self.blocks[i], logger = self.logger) for i in range(n))
+        self.compacted_bytes = 0
+        if freed or getattr(self, "compact_pending", False):
+            groups = list(self.blocks) + ([self.top] if self.top is not None else [])
+            report: dict = {}
+            try:
+                self.compacted_bytes = compact_host_slabs(
+                    groups,
+                    logger = self.logger,
+                    host_yield = getattr(self, "host_yield", None),
+                    report = report,
+                )
+            except Exception as exc:  # noqa: BLE001 -- the released copies are still dropped
+                if self.logger is not None:
+                    self.logger.warning("video.h3_residency: slab compaction skipped: %s", exc)
+            self.compact_pending = bool(report.get("deferred"))
+            _host_empty_cache()
+        self.released_bytes = sum(released_host_bytes(g) for g in self.blocks)
 
     def fit(
         self,
@@ -240,35 +891,69 @@ class H3Residency:
         *,
         initial: bool = False,
     ) -> tuple[bool, int]:
-        """Re-fit the resident set to ``budget_bytes`` (the device bytes the resident set may occupy)."""
         top, n = self.plan(budget_bytes)
+        te = getattr(self, "te_share", None)
+        te_left = self.te_budget(budget_bytes, top, n) if te is not None else 0
+        te_n = te.plan(te_left) if te is not None else 0
+        if te is not None:
+            # the conditioner gives its share back before any denoiser block is promoted
+            te.shrink(te_n)
         self.apply(top, n)
+        if te is not None:
+            try:
+                te.grow(te_n)
+            except Exception as exc:  # noqa: BLE001 -- the conditioner streams as before
+                te.shrink(0)
+                if self.logger is not None:
+                    self.logger.warning("video.h3_te_resident_device: staying streamed: %s", exc)
+            te.report(te_left, force = initial)
         if initial:
             self.max_blocks = n
+        released = getattr(self, "released_bytes", 0)
+        top_up = getattr(self, "host_top_up", None)
+        # A compaction may have taken the conditioner share back, so it is re-sized.
+        compacted = getattr(self, "compacted_bytes", 0) and h3_compact_priced_enabled()
+        if (released > getattr(self, "topped_bytes", 0) or compacted) and callable(top_up):
+            try:
+                top_up()
+            except Exception as exc:  # noqa: BLE001 -- the conditioner stays mapped
+                if self.logger is not None:
+                    self.logger.warning("video.h3_residency: conditioner top-up failed: %s", exc)
+            self.topped_bytes = released
+        elif released < getattr(self, "topped_bytes", 0):
+            self.topped_bytes = released
         if self.logger is not None:
             self.logger.info(
                 "video.h3_residency: %d of %d denoiser blocks resident (+ top-level %s), %.2f GB on the device, "
-                "budget %.2f GB",
+                "budget %.2f GB, %.2f GB of resident host copies released",
                 n,
                 len(self.blocks),
                 "resident" if top else "streamed",
                 self.resident_bytes() / 1e9,
                 budget_bytes / 1e9,
+                self.released_bytes / 1e9,
             )
         return top, n
 
 
 def release_all(residency: "H3Residency", *, logger: Any = None) -> None:
-    """Return every group of ``residency`` to streaming, including one whose onload failed partway. Never raises."""
+    """Returns every group to streaming, even one whose onload failed partway. Never raises."""
     import torch
 
+    te = getattr(residency, "te_share", None)
+    if te is not None:
+        try:
+            te.shrink(0)
+        except Exception as exc:  # noqa: BLE001
+            if logger is not None:
+                logger.warning("video.h3_te_resident_device: could not release the share: %s", exc)
     groups = list(reversed(residency.blocks))
     if residency.top is not None:
         groups.append(residency.top)
     for group in groups:
         try:
             if is_resident(group):
-                demote(group)
+                demote(group, host_yield = getattr(residency, "host_yield", None), logger = logger)
             else:
                 group.offload_()
         except Exception as exc:  # noqa: BLE001
@@ -276,54 +961,6 @@ def release_all(residency: "H3Residency", *, logger: Any = None) -> None:
                 logger.warning("video.h3_residency: could not release a group: %s", exc)
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
-
-
-def h3_held_host_bytes(*modules: Any) -> dict[str, int]:
-    """Host bytes the given components hold (tensors and group-offload host copies), pinned vs pageable, de-duplicated
-    by storage; pinned bytes rounded up to a power of two as torch's host allocator reserves them."""
-    seen: set = set()
-    pinned = 0
-    pageable = 0
-
-    def _add(tensor: Any) -> None:
-        nonlocal pinned, pageable
-        flatten = getattr(tensor, "__tensor_flatten__", None)
-        if callable(flatten) and type(tensor).__name__ not in ("Tensor", "Parameter"):
-            try:
-                for name in flatten()[0]:
-                    _add(getattr(tensor, name))
-                return
-            except Exception:  # noqa: BLE001
-                pass
-        try:
-            if tensor.device.type != "cpu":
-                return
-            storage = tensor.untyped_storage()
-            key = storage.data_ptr()
-            if key in seen or storage.nbytes() == 0:
-                return
-            seen.add(key)
-            nbytes = int(storage.nbytes())
-            if tensor.is_pinned():
-                pinned += 1 << (nbytes - 1).bit_length()
-            else:
-                pageable += nbytes
-        except Exception:  # noqa: BLE001
-            return
-
-    for module in modules:
-        if module is None:
-            continue
-        try:
-            for tensor in list(module.parameters()) + list(module.buffers()):
-                _add(tensor)
-            for sub in module.modules():
-                group = getattr(_group_hook(sub), "group", None)
-                for tensor in (getattr(group, "cpu_param_dict", None) or {}).values():
-                    _add(tensor)
-        except Exception:  # noqa: BLE001
-            continue
-    return {"pinned": pinned, "pageable": pageable}
 
 
 H3_COMPILE_BELOW_HOOKS_ENV = "UNSLOTH_H3_COMPILE_BELOW_HOOKS"
@@ -336,7 +973,7 @@ def _is_original_forward(fn: Any, module: Any) -> bool:
 
 
 def compile_blocks_below_offload_hooks(transformer: Any, logger: Any = None) -> int:
-    """Compile each streamed block's forward, not _call_impl, so hook state stays out of guards; UNSLOTH_H3_COMPILE_BELOW_HOOKS=0 keeps old placement."""
+    """Compile each block's forward, not _call_impl, keeping hook state out of guards; ..._BELOW_HOOKS=0 opts out."""
     if str(os.environ.get(H3_COMPILE_BELOW_HOOKS_ENV, "")).strip().lower() in (
         "0",
         "off",
@@ -382,7 +1019,7 @@ H3_TOP_GROUP_PIN_ENV = "UNSLOTH_H3_TOP_GROUP_PIN"
 
 
 def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
-    """diffusers builds top group without a stream, so each forward uploads it from pageable memory; UNSLOTH_H3_TOP_GROUP_PIN=0 keeps diffusers' group."""
+    """diffusers' unstreamed top group uploads from pageable memory each forward; UNSLOTH_H3_TOP_GROUP_PIN=0 keeps it."""
     if str(os.environ.get(H3_TOP_GROUP_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
         return False
     from .video_minimax_h3_te import h3_te_pin_allowed
@@ -457,16 +1094,19 @@ def pin_streamed_top_level_group(transformer: Any, logger: Any = None) -> bool:
 H3_BLOCK_PIN_ENV = "UNSLOTH_H3_STREAM_BLOCK_PIN"
 
 
-def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
-    """Pin a lazily streamed denoiser's block groups in place, group by group, while the pin budget holds.
+def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
+    from .video_minimax_h3 import h3_budgeted_pins_spare_bytes
+    try:
+        return h3_budgeted_pins_spare_bytes() if len(streamed) == len(blocks) else 0
+    except Exception:  # noqa: BLE001 -- unreadable RAM keeps the usual reserve
+        return 0
 
-    The up-front plan prices a pin as extra host RAM, so 12 / 16 GB hosts stream H3 lazily: every onload re-pins
-    behind a host sync and the stream prefetch stays off. The arena re-points each weight at its slab, freeing the
-    pageable copy; the budget is re-read per group, so a surviving pageable copy stops the pin.
-    Returns (groups pinned, block groups). ``UNSLOTH_H3_STREAM_BLOCK_PIN=0`` off."""
+
+def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int, int]:
     if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in ("0", "off", "false", "no"):
         return 0, 0
-    _top, blocks = h3_offload_groups(transformer)
+    _top, groups = h3_offload_groups(transformer)
+    blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks
@@ -482,6 +1122,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
     from .diffusion_pinned_arena import pin_arena_enabled, pinned_arena_for_group_offload
     from .video_minimax_h3_te import h3_te_pin_allowed
 
+    spare = _block_pin_spare_bytes(groups, blocks)
     # Per-tensor pin_memory() keeps the pageable copy until the first offload; capped hosts pin each onload anyway.
     if not pin_arena_enabled() or _pinned_memory_capped():
         return 0, len(blocks)
@@ -494,7 +1135,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
             if any(getattr(t, "device", None) is None or t.device.type != "cpu" for t in tensors):
                 break
             if not h3_te_pin_allowed(
-                group_payload_bytes(group), getattr(group, "onload_device", None)
+                group_payload_bytes(group), getattr(group, "onload_device", None), spare
             ):
                 break
             saved = (group.low_cpu_mem_usage, group.cpu_param_dict)
@@ -522,7 +1163,7 @@ def pin_streamed_block_groups(transformer: Any, logger: Any = None) -> tuple[int
 
 
 H3_BLOCK_BACKGROUND_PIN_ENV = "UNSLOTH_H3_BACKGROUND_BLOCK_PIN"
-# Groups queued ahead of the swap: keeps 8 copy threads busy while bounding pageable sources held beside pins.
+# Groups queued ahead of the swap; bounds pageable sources held beside pins.
 _H3_PIN_LOOKAHEAD = 2
 
 
@@ -531,8 +1172,12 @@ def _host_leaves(tensor: Any) -> list:
     return [leaf for leaf in _plain_leaves(tensor) if leaf.numel() > 0]
 
 
+def _registers_host() -> bool:
+    """Linux only: on Windows a refused cudaHostRegister can stay pending and fail the next launch."""
+    return sys.platform.startswith("linux")
+
+
 def _pin_host_tensor(src: Any) -> Any:
-    """Pinned copy of ``src``; torchao wrapper subclasses are rebuilt from pinned inner tensors like ``PinnedArena.pin``."""
     import torch
     from torch.utils._python_dispatch import is_traceable_wrapper_subclass
 
@@ -543,12 +1188,19 @@ def _pin_host_tensor(src: Any) -> Any:
         names, ctx = src.__tensor_flatten__()
         inner = {name: _pin_host_tensor(getattr(src, name)) for name in names}
         return type(src).__tensor_unflatten__(inner, ctx, src.size(), src.stride())
-    if type(src) is torch.Tensor and _packable(src):
+    if _registers_host() and type(src) is torch.Tensor and _packable(src):
         try:
             return registered_host_copy(src)
         except Exception:  # noqa: BLE001 -- registration refused: the allocator's pin for this tensor
             pass
-    return src.pin_memory()
+    pinned = src.pin_memory()
+    if type(src) is torch.Tensor and (
+        pinned is src or pinned.untyped_storage().data_ptr() == src.untyped_storage().data_ptr()
+    ):
+        # pin_memory() returns an already-pinned slab view as itself, keeping the whole slab alive
+        pinned = torch.empty_like(src, pin_memory = True)
+        pinned.copy_(src)
+    return pinned
 
 
 def _reads(tensor: Any, src: Any) -> bool:
@@ -568,8 +1220,6 @@ def _h3_block_pinner_cls() -> Any:
     from .diffusion_pinned_arena import _repoint
 
     class _H3BlockPinner(_GroupPinner):
-        """Pins torchao weights too and re-reads the budget per group; refused groups are pinned per onload."""
-
         def __init__(
             self,
             module: Any,
@@ -651,7 +1301,7 @@ def _h3_block_pinner_cls() -> Any:
                     del placed
                     self.groups_pinned += 1
                     self.timeline.append((time.perf_counter() - start, self.pinned))
-                    # Done before the epoch: a capture check that sees the new epoch must also see this group ready.
+                    # Set before the epoch: a capture check that sees the new epoch must see this group ready.
                     self._done[id(group)].set()
                     _bump_placement_epoch()
             except Exception as exc:  # noqa: BLE001 -- the rest is pinned per onload
@@ -692,16 +1342,13 @@ def defer_streamed_block_pins(
     device: Any,
     logger: Any = None,
 ) -> Any:
-    """``pin_streamed_block_groups`` on Studio's background pinner: the same in-place pin, off the load path.
-
-    Each group's onload waits for its pin, so nothing reads a copy being replaced. Returns the pinner, or None for
-    the up-front pin. ``UNSLOTH_H3_BACKGROUND_BLOCK_PIN=0`` off."""
     off = ("0", "off", "false", "no")
     if str(os.environ.get(H3_BLOCK_PIN_ENV, "")).strip().lower() in off:
         return None
     if str(os.environ.get(H3_BLOCK_BACKGROUND_PIN_ENV, "")).strip().lower() in off:
         return None
-    _top, blocks = h3_offload_groups(transformer)
+    _top, groups = h3_offload_groups(transformer)
+    blocks = [g for g in groups if not getattr(g, _PIN_DEFERRED_ATTR, False)]
     lazy = [
         g
         for g in blocks
@@ -723,6 +1370,7 @@ def defer_streamed_block_pins(
     from .diffusion_pinned_arena import pin_arena_enabled
     from .video_minimax_h3_te import h3_te_pin_allowed
 
+    spare = _block_pin_spare_bytes(groups, blocks)
     if not pin_arena_enabled() or _pinned_memory_capped():
         return None
     if not _background_pin_enabled(device) or not _fast_pin_supported(device):
@@ -751,9 +1399,9 @@ def defer_streamed_block_pins(
         lazy,
         device,
         logger,
-        admit = lambda g: h3_te_pin_allowed(group_payload_bytes(g), device),
+        admit = lambda g: h3_te_pin_allowed(group_payload_bytes(g), device, spare),
     )
-    # cpu_param_dict already maps each tensor to its pageable host copy; onloads read it until the pin swaps it
+    # onloads read the pageable host copy in cpu_param_dict until the pin swaps it
     for group in lazy:
         group.low_cpu_mem_usage = False
     pending.append(pinner)
@@ -772,7 +1420,6 @@ H3_STREAM_CARRY_ENV = "UNSLOTH_H3_STREAM_CARRY"
 
 
 def h3_stream_carry_enabled() -> bool:
-    """Cross-forward carry for H3's scheduler.step-driven loop; ``UNSLOTH_H3_STREAM_CARRY=0`` off."""
     return str(os.environ.get(H3_STREAM_CARRY_ENV, "")).strip().lower() not in (
         "0",
         "off",
@@ -782,8 +1429,6 @@ def h3_stream_carry_enabled() -> bool:
 
 
 def h3_stream_prefetch_depth(block_bytes: list, default_depth: int) -> int:
-    """Groups copied ahead: as many as ``H3_STREAM_WINDOW_GB`` (reserved by the residency plan) holds next to the
-    running block, capped by ``default_depth``, at least 1."""
     largest = max(block_bytes) if block_bytes else 0
     if largest <= 0:
         return max(1, int(default_depth))
@@ -792,7 +1437,6 @@ def h3_stream_prefetch_depth(block_bytes: list, default_depth: int) -> int:
 
 
 def h3_stream_prefetch_window(top_bytes: int, block_bytes: list) -> int:
-    """Bytes the prefetcher may hold on the device: the top-level group plus two blocks, diffusers' own footprint."""
     largest = max(block_bytes) if block_bytes else 0
     return int(max(0, top_bytes) + 2 * largest)
 
@@ -802,8 +1446,7 @@ def install_h3_stream_prefetch(
     device: Any,
     logger: Any = None,
 ) -> int:
-    """Drive a block-streamed H3 denoiser's offload groups with the event-fenced prefetch (no host sync per onload).
-    Run after the top-level pin, before the residency fit; returns groups covered. ``UNSLOTH_H3_STREAM_PREFETCH=0`` off."""
+    """Run after the top-level pin, before the residency fit; returns groups covered. ..._STREAM_PREFETCH=0 is off."""
     if str(os.environ.get(H3_STREAM_PREFETCH_ENV, "")).strip().lower() in (
         "0",
         "off",
@@ -821,7 +1464,7 @@ def install_h3_stream_prefetch(
     from .diffusion_memory import _pinned_memory_capped
 
     if not _pinned_memory_capped() and any(getattr(g, "low_cpu_mem_usage", False) for g in blocks):
-        # Unpinned host copies: the prefetcher would pin a fresh copy per onload, two blocks ahead (more host RAM, no speed-up).
+        # With unpinned host copies the prefetcher would pin a fresh copy per onload.
         if logger is not None:
             logger.info(
                 "video.h3_prefetch: left to diffusers' onload (the streamed blocks have unpinned host copies)"
@@ -830,11 +1473,10 @@ def install_h3_stream_prefetch(
     depth = h3_stream_prefetch_depth([group_payload_bytes(g) for g in blocks], prefetch_depth())
 
     if _pinned_memory_capped():
-        depth = 1  # each in-flight group is pinned on the fly; diffusers' own path holds two near a ~1 GiB cap
-    # Prefetcher refuses replaced onload_: lift the outside-inference_mode wrappers (torchao int8 cannot be re-pointed inside), install, then rewrap.
+        depth = 1
+    # The prefetcher refuses a replaced onload_: lift the wrappers, install, then rewrap.
     groups = _all_offload_groups(transformer)
-    # A top-level group the H3 pin left unstreamed (kill switch, host refusal) keeps its wrapper, so the generic
-    # top-group adoption cannot pin it.
+    # An unstreamed top group keeps its wrapper, so generic adoption cannot pin it.
     kept = top if top is not None and getattr(top, "stream", None) is None else None
     lifted = [g for g in groups if g is not kept and _lift_outside_inference_wrappers(g)]
     try:
@@ -853,14 +1495,14 @@ def install_h3_stream_prefetch(
                 # owns() compares the instance onload_ with this
                 group._unsloth_prefetch_onload = group.__dict__.get("onload_")
         if prefetcher is not None:
-            # (depth + 1) x the 0.8 GB top-level group would leave no block ahead once that group streams (12 GB).
+            # On 12 GB, a depth-scaled window would leave no block ahead once the top group streams.
             prefetcher.window = h3_stream_prefetch_window(
                 group_payload_bytes(top) if top is not None else 0,
                 [group_payload_bytes(g) for g in blocks],
             )
             # a streamed top-level group runs for the whole forward, so only keeping it hides its upload
             prefetcher.keep_first = h3_stream_carry_enabled()
-            # end() puts groups copied ahead but never run back on the host copy; kick() queues copies
+            # end() re-points unused groups to the host copy; kick() queues copies
             for name in ("end", "kick"):
                 setattr(prefetcher, name, _outside_inference_mode(getattr(prefetcher, name)))
     return covered
@@ -878,7 +1520,6 @@ def _all_offload_groups(transformer: Any) -> list:
 
 
 def _lift_outside_inference_wrappers(group: Any) -> bool:
-    """Drop the instance onload_ / offload_ that only re-enter the class methods outside inference_mode."""
     attrs = getattr(group, "__dict__", {})
     if is_resident(group) or not any(name in attrs for name in ("onload_", "offload_")):
         return False
@@ -908,9 +1549,6 @@ def install_pinned_swap(
     logger: Any = None,
     label: str = "component",
 ) -> bool:
-    """Stock rotation uploads from pageable memory and copies back every park; device moves use pinned host copy; UNSLOTH_H3_VAE_PINNED_SWAP=0 keeps stock moves.
-    Where pinning is not allowed the swap keeps the module's own pageable host copy, so a park is still a re-point
-    (UNSLOTH_H3_VAE_PAGEABLE_SWAP=0 keeps stock moves there)."""
     off = ("0", "off", "false", "no")
     if str(os.environ.get(H3_VAE_PINNED_SWAP_ENV, "")).strip().lower() in off:
         return False
@@ -975,3 +1613,109 @@ def install_pinned_swap(
             sum(t.numel() * t.element_size() for t in host.values()) / 1e9,
         )
     return True
+
+
+H3_ROTATION_PARK_ENV = "UNSLOTH_H3_ROTATION_PARK"
+_PARK_ATTR = "_unsloth_h3_rotation_park"
+_COMPONENTS_MANAGER_LOGGER = "diffusers.modular_pipelines.components_manager"
+_FALLBACK_WARNING = "no combination of models to offload to cpu is found"
+
+
+def h3_rotation_park_enabled() -> bool:
+    return str(os.environ.get(H3_ROTATION_PARK_ENV, "")).strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+class _DropFallbackWarning(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            return _FALLBACK_WARNING not in record.getMessage()
+        except Exception:  # noqa: BLE001 -- an unformattable record is not ours to drop
+            return True
+
+
+class H3QuietOffloadStrategy:
+    """Hides the "offloading all models" warning: evict-all is this tier's policy."""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        inner = self.__dict__.get("inner")
+        if inner is None:
+            raise AttributeError(name)
+        return getattr(inner, name)
+
+    def __call__(self, hooks: Any, model_id: Any, model: Any, execution_device: Any) -> Any:
+        log = logging.getLogger(_COMPONENTS_MANAGER_LOGGER)
+        quiet = _DropFallbackWarning()
+        log.addFilter(quiet)
+        try:
+            return self.inner(
+                hooks = hooks, model_id = model_id, model = model, execution_device = execution_device
+            )
+        finally:
+            log.removeFilter(quiet)
+
+
+def install_h3_rotation_park(
+    pipe: Any,
+    *,
+    park: bool,
+    logger: Any = None,
+) -> bool:
+    """Streamed tiers only. park evicts when a render returns, so the next VRAM floor excludes the audio VAE."""
+    if pipe is None or not h3_rotation_park_enabled():
+        return False
+    manager = getattr(pipe, "_components_manager", None)
+    hooks = list(getattr(manager, "model_hooks", None) or ())
+    if not hooks or getattr(manager, "_auto_offload_device", None) is None:
+        return False
+    wrapped: dict[int, Any] = {}
+
+    def _quiet(strategy: Any) -> Any:
+        if strategy is None or isinstance(strategy, H3QuietOffloadStrategy):
+            return strategy
+        if id(strategy) not in wrapped:
+            wrapped[id(strategy)] = H3QuietOffloadStrategy(strategy)
+        return wrapped[id(strategy)]
+
+    for hook in hooks:
+        inner = getattr(hook, "hook", None)
+        if inner is not None and hasattr(inner, "offload_strategy"):
+            inner.offload_strategy = _quiet(inner.offload_strategy)
+    if hasattr(manager, "_offload_strategy"):
+        manager._offload_strategy = _quiet(manager._offload_strategy)
+    setattr(pipe, _PARK_ATTR, bool(park))
+    if logger is not None:
+        logger.info(
+            "video.h3_rotation: evicting every resident component is this tier's policy, so the diffusers "
+            "fallback warning is muted; %s %s (%s=0 keeps both as before)",
+            ", ".join(str(getattr(hook, "model_id", "?")) for hook in hooks),
+            "park on the host when a render returns, so the next request's VRAM floor and resident set see that "
+            "room free"
+            if park
+            else "stay until they are evicted (the conditioner's pre-hook may be skipped by a prompt-cache hit)",
+            H3_ROTATION_PARK_ENV,
+        )
+    return True
+
+
+def park_h3_rotation(pipe: Any) -> bool:
+    if pipe is None or not getattr(pipe, _PARK_ATTR, False):
+        return False
+    try:
+        manager = getattr(pipe, "_components_manager", None)
+        device = getattr(manager, "_auto_offload_device", None)
+        if manager is None or device is None:
+            return False
+        from .diffusion_prequant import _evict_rotation_hook
+
+        _evict_rotation_hook(manager, device)(None, None)
+        return True
+    except Exception:  # noqa: BLE001 -- the next render's pre-hook evicts them as before
+        return False
