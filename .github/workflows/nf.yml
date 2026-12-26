@@ -1,0 +1,33 @@
+name: nf
+on:
+  push:
+    branches: [mimir-w49]
+    paths: ["nf/**", ".github/workflows/nf.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: mimir-w49-nf
+  cancel-in-progress: true
+env:
+  CARGO_TERM_PROGRESS_WHEN: never
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+jobs:
+  two:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - run: mkdir -p /Users/runner/tmp; echo TMPDIR=/Users/runner/tmp >> $GITHUB_ENV
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir -p ~/wt; cd ~/wt; gh release download -R bytecodealliance/wasm-tools -p "*aarch64-macos.tar.gz"; tar xzf *.tar.gz --strip-components 1; echo ~/wt >> $GITHUB_PATH
+      - run: |
+          set +e; export RUST_BACKTRACE=0
+          for t in base new; do (cd nf/$t/mimir; cargo guests 2>&1 | tail -1; cargo test --locked -p mimir-cli --bin mimir --no-run 2>&1 | tail -2); done
+          for i in 1 2 3 4 5 6; do for t in base new; do (cd nf/$t/mimir
+            for n in deepseek_goal_finishes_through_the_completion_review glm_background_subagent_and_parent_work_concurrently; do cargo test --locked -p mimir-cli --bin mimir -- $n > ~/o_$t.$n.$i 2>&1; echo "$t $n alone $(grep -E '^test result' ~/o_$t.$n.$i)"; done
+            cargo test --locked -p mimir-cli --bin mimir -- native_provider_vcr_tests > ~/o_$t.group.$i 2>&1; echo "$t group $(grep -E '^test result' ~/o_$t.group.$i) $(grep -E '^test .*FAILED' ~/o_$t.group.$i | tr '\n' ' ')"); done; done
+          for t in base new; do echo "=== text $t"; grep -h -A4 'panicked at' ~/o_$t.* | cut -c1-900 | head -60; done
