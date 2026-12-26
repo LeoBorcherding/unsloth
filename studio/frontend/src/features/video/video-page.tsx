@@ -2132,6 +2132,8 @@ function VideoGenerator({
   useEffect(() => {
     const modelChanged = loadedModelKey !== prevLoadedModelRef.current;
     prevLoadedModelRef.current = loadedModelKey;
+    // Another quant with the same defaults.
+    if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;
     if (modelChanged && loadedModelKey && defaultSteps != null && defaultGuidance != null) {
       setPendingModelDefaults(null);
       const applyDefaults = shouldApplyModelDefaults(
@@ -3874,6 +3876,8 @@ function VideoGenerator({
   const handleReapply = useCallback(() => {
     const l = lastLoad.current;
     if (l) {
+      // A finished pick with unchanged defaults leaves its mark, but this is no pick.
+      if (!quantRevert.current) pickRecipeSuperseded.current = null;
       void handleLoad(l.repoId, {
         kind: l.kind,
         filename: l.filename,

@@ -185,6 +185,9 @@ test("the same model with a few-step LoRA moves only a value still at the former
     "const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;",
   );
   assert.ok(reloaded >= 0 && reloaded < seed.indexOf("pickRecipeSuperseded.current = null;"));
+  // Another quant with the same defaults runs no seed and leaves the pick's mark behind.
+  assert.ok(seed.includes("if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;"));
+  assert.ok(sliceFrom("const handleReapply", "const beginPick").includes("if (!quantRevert.current) pickRecipeSuperseded.current = null;"));
   for (const [setter, former, next] of [
     ["setSteps", "steps", "defaultSteps"],
     ["setGuidance", "guidance", "defaultGuidance"],

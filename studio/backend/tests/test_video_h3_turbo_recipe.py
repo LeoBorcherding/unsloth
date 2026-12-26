@@ -11,6 +11,7 @@ import pytest
 
 pytest.importorskip("torch")
 
+from core.inference import diffusion_lora  # noqa: E402
 from core.inference import video as vid  # noqa: E402
 from core.inference import video_lora  # noqa: E402
 from core.inference import video_minimax_h3_sampling as VS  # noqa: E402
@@ -19,6 +20,7 @@ from core.inference.video_families import detect_video_family  # noqa: E402
 
 H3 = detect_video_family("", override = "minimax-h3")
 FOUR = "minimax_h3_fl2v_turbo_4step_v1.3_768p_bf16.safetensors"
+EIGHT = "minimax_h3_fl2v_turbo_8step_v1.0_768p_bf16.safetensors"
 SPEC = f"lightx2v/Minimax-h3-Turbo:{FOUR}"
 
 
@@ -65,13 +67,19 @@ def _defaults_of(pipe):
         ("minimax_h3_fl2v_turbo_8step_v1.2_768p_bf16", 8, None),
         ("minimax_h3_fl2v_turbo_4step_v1.2_768p_bf16", 4, 6.0),
         ("minimax_h3_ref2v_turbo_4step_v0.1_bf16", 4, None),
+        ("minimax_h3_ref2v_turbo_4step_v1.0_768p_bf16", 4, None),
+        ("minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16", 8, None),
         ("minimax_h3_lightx2v_fl2v_turbo_4step_alpha8_v1.2_768p_bf16", 4, 6.0),
         ("minimax_h3_ref2v_turbo_fusion_8step_v1.0_lite_r32", 8, None),
+        ("minimax_h3_fl2v_lightx2v_turbo_4step_v1.0_768p_resized_avg_rank_31_bf16", 4, 6.0),
         ("pika_h3_flex_turbo_4step_fl2va_lite_r32", 4, 6.0),
         ("pika_h3_flex_turbo_8step_hd_ref2va", 8, None),
         ("minimax_h3_turbo_v4_step600_ema", 8, None),
         ("minimax_h3_turbo_4step_ema_ckpt850", 4, None),
         ("TaoMate-H3-FL2VA-3Step-ComfyUI-BF16", 3, None),
+        ("minimax_h3_fastvideo_vsa_datafree_1300step_4step", 4, None),
+        ("my_turbo_4step_768p", 4, None),
+        ("my-turbo-8-step", 8, None),
     ],
 )
 def test_the_recipe_a_file_name_states(name, steps, shift):
@@ -86,6 +94,10 @@ def test_the_recipe_a_file_name_states(name, steps, shift):
         "my_style_1000steps",
         "my_style_20step",
         "my_style_step_4",
+        "my-style-v2-step2500",
+        "my-style-epoch-3-step-120",
+        "my-style-v1.4-steps",
+        "my-style-v1.4step",
         "dance_3_steps",
         "minimax_h3_character_swap_v1.0",
         "pytorch_lora_weights",
@@ -128,11 +140,8 @@ def test_the_switch_and_the_sampler_setting(monkeypatch):
     assert VS.h3_sampler(False, turbo = True) == VS.H3_SAMPLER_RES_MULTISTEP
     assert VS.h3_sampler(True, turbo = True) == VS.H3_SAMPLER_EULER
     monkeypatch.setenv(turbo.H3_TURBO_RECIPE_ENV, "0")
-    assert _defaults_of(_pipe(("x", "minimax_h3_fl2v_turbo_4step_v1.0_768p.safetensors", 1.0))) == (
-        20,
-        12.0,
-        3.0,
-    )
+    # SPEC is a catalog entry, which states steps of its own.
+    assert _defaults_of(_pipe((SPEC, FOUR, 1.0))) == (20, 12.0, 3.0)
 
 
 @pytest.mark.parametrize("weight, sampler", [(1.0, "euler"), (0.0, "res_multistep")])
@@ -147,13 +156,19 @@ def test_a_render_with_the_lora_runs_euler(weight, sampler):
 
 def test_a_pdd_denoiser_keeps_its_own_schedule(monkeypatch):
     from core.inference import video_minimax_h3_pdd as pdd
+
     monkeypatch.setattr(pdd, "pipe_h3_pdd_heads", lambda _pipe: 8)
     assert turbo.h3_turbo_recipe(_pipe((SPEC, FOUR, 1.0))) is None
+    assert _defaults_of(_pipe((SPEC, FOUR, 1.0))) == (pdd.H3_PDD_DEFAULT_STEPS, 12.0, 3.0)
+
+
+def test_steps_and_shift_come_from_the_same_lora():
+    eight = next(e for e in diffusion_lora._CURATED if e.weight_name == EIGHT)
+    pipe = _pipe(("x/turbo", "minimax_h3_turbo_4step_ema.safetensors", 1.0), (eight.id, EIGHT, 1.0))
+    assert _defaults_of(pipe) == (4, 12.0, 3.0)
 
 
 def test_the_catalog_offers_both_and_their_files_carry_the_same_recipe():
-    from core.inference import diffusion_lora
-
     offered = [e for e in diffusion_lora._CURATED if "minimax-h3" in e.families]
     assert [e.recommended_steps for e in offered] == [4, 8]
     for entry in offered:
