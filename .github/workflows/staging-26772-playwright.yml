@@ -1,0 +1,114 @@
+name: "staging-26772 studio-playwright"
+on:
+  push:
+    branches: ["pr-26772-wide-ci"]
+  workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  studio-live:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: BEFORE
+            sha: f6c34e1c8f3d00135ca2609601b2b4684774e611
+          - side: AFTER
+            sha: 13b1a969d61da9d24fc41c1ac363fb479133bc65
+    # Wide enough that the two apt-capable steps can both spend their authorised worst
+    # case without the JOB timeout truncating one of them; the common path uses neither.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97  # v7.0.0
+        with:
+          python-version: '3.12'
+      # Engine first, deps only if needed. Installing them together makes playwright run
+      # its own apt-get update internally, outside the repo's retry helper and transfer
+      # caps, which test_no_workflow_installs_playwright_browsers_with_deps fails the
+      # build for. Launching the engine is the honest test of whether they are missing,
+      # exactly as studio-frontend-ci.yml does it.
+      - name: Install Playwright and its engine
+        # 33, not 20: the shared helper authorises up to 1690s of retries, and
+        # test_the_retry_budget_fits_inside_the_step_timeout fails a step whose timeout
+        # would cut the last attempt off mid-download. Same number studio-frontend-ci.yml
+        # arrived at for the same call.
+        timeout-minutes: 33
+        env:
+          # Without this apt falls back to 3 internal retries, so a stalled mirror costs
+          # roughly four times the per-URI timeout inside one attempt of the helper.
+          APT_ACQUIRE_RETRIES: '0'
+        run: |
+          pip install 'playwright<2' httpx pillow
+          python -m playwright install chromium
+          if python -c "
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              p.chromium.launch().close()
+          "; then
+            echo "::notice::chromium launches; skipping install-deps"
+          else
+            bash .github/scripts/retry-with-apt-lock.sh \
+              python -m playwright install-deps chromium
+          fi
+      # Playwright ships its own ffmpeg but never puts it on PATH, and the kit only
+      # transcodes the mp4 when `ffmpeg` resolves there, so the smoke died every run
+      # on `mp4 missing: None` -- which the `|| true` below then hid.
+      - name: Install ffmpeg
+        timeout-minutes: 30
+        env:
+          APT_ACQUIRE_RETRIES: '0'
+        run: |
+          bash .github/scripts/retry-with-apt-lock.sh \
+            sudo apt-get install -y -qq ffmpeg
+      # tests/studio/test_uv_cache_discipline.py: every installer job restores the uv cache
+      # and pairs it with a save; this never runs on main, so the save is save: 'false'.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: unslothai/unsloth
+          ref: ${{ matrix.sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify chat file names and downloads
+        env:
+          SIDE: ${{ matrix.side }}
+          EXPECTED: ${{ matrix.sha }}
+          UNSLOTH_STUDIO_HOME: ${{ runner.temp }}/studio
+          UNSLOTH_SKIP_AUTOSTART: '1'
+          UNSLOTH_LLAMA_CPP_BACKEND: cpu
+          PYTHONPATH: ${{ github.workspace }}/.github/scripts
+        run: |
+          test "$(git -C source rev-parse HEAD)" = "$EXPECTED"
+          (cd source && nice -n 19 ionice -c3 ./install.sh --local --no-torch)
+          nice -n 19 ionice -c3 python -u - <<'PY'
+          import asyncio, json, os, secrets
+          from pathlib import Path
+          from pr_ui_scenes._common import studio_session
+          from pr_ui_scenes.deep_chat_files import drive
+          from studio_test_kit.lifecycle import StudioInstall, launch_studio, stop_studio
+          target = Path("evidence")
+          target.mkdir()
+          home = Path(os.environ["UNSLOTH_STUDIO_HOME"])
+          sha = os.environ["EXPECTED"]
+          side = os.environ["SIDE"]
+          studio = StudioInstall(home, Path("source").resolve(), sha)
+          try:
+              launch_studio(studio, 8901, Path("server.log").resolve(), password_timeout_s=0)
+              session = studio_session("http://127.0.0.1:8901", home, "U1!" + secrets.token_hex(20))
+              shots, facts = asyncio.run(drive(session, target, side))
+              print(side, sha, facts)
+              (target / "facts.json").write_text(json.dumps(dict(sha=sha, side=side, facts=facts)))
+          finally:
+              stop_studio(studio)
+          PY
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: chat-files-${{ matrix.side }}
+          path: evidence/
