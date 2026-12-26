@@ -1,0 +1,14 @@
+tests/test_llama_cpp_wait_for_health.py
+tests/test_llama_cpp_wait_for_vram_settle.py
+tests/test_lora_selection_refusals_typed.py
+tests/test_moe_cache_all_moe.py
+tests/test_mtp_draft_cache_follows_kv_type.py
+tests/test_own_values_as_auto.py
+tests/test_qwen4_long_context.py
+tests/test_slot_refit_ctx_checkpoints.py
+tests/test_slot_refit_platform_matrix.py
+tests/test_spec_sidecar_fit_reserve_metal.py
+tests/test_user_load_mode_kept.py
+tests/test_vram_fit_context_length.py
+tests/test_windows_gpu_commit_prelaunch.py
+tests/test_neutral_extra_args.py

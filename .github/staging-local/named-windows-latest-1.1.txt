@@ -1,0 +1,12 @@
+tests/test_api_key_expiry_inheritance.py
+tests/test_auto_fit_target_trim.py
+tests/test_cpu_auto_context_fits_host_ram.py
+tests/test_fit_retry_gpu_mask.py
+tests/test_gemma_8gb_expert_cache.py
+tests/test_gguf_reload_inheritance.py
+tests/test_gpu_arch_gate_os_matrix_7624.py
+tests/test_inkling2_metal_flash_attn.py
+tests/test_inkling2_metal_indexed_bias_fa.py
+tests/test_launch_plan_cuda_cpu_miss.py
+tests/test_launch_plan_floor_slot_on_gpu.py
+tests/test_launch_plan_fp4_act_prec.py

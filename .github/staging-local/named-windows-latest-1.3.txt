@@ -1,0 +1,13 @@
+tests/test_launch_plan_inkling_keeps_slots.py
+tests/test_launch_plan_inkling_mapped_once.py
+tests/test_launch_plan_nemochonk_win_cache.py
+tests/test_launch_plan_real_libs.py
+tests/test_launch_plan_release.py
+tests/test_launch_plan_rocm_cpu_miss.py
+tests/test_launch_plan_rocm_registered_ram.py
+tests/test_launch_plan_single_map.py
+tests/test_launch_plan_textonly_retry_env.py
+tests/test_launch_plan_win_keepalive_card.py
+tests/test_launch_plan_worker_group.py
+tests/test_launch_reasoning_flag.py
+tests/test_llama_cpp_placement.py
