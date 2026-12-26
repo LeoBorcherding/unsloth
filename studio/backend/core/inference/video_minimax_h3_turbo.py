@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""Steps and video flow shift that a few-step MiniMax-H3 LoRA was distilled for. Only its file name states them."""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any, NamedTuple, Optional
+
+H3_TURBO_RECIPE_ENV = "UNSLOTH_H3_TURBO_RECIPE"
+
+# "_4step_", "-3Step-", "4-step". "step600" is a training step.
+_STEPS = re.compile(r"(?<![a-z0-9])(1[0-2]|[2-9])-?steps?(?![a-z0-9])", re.IGNORECASE)
+# Made for 4 to 8 steps, best at 6 to 8, and named without them.
+_V4_TURBO = re.compile(r"minimax_h3_(?:turbo|larryvrh)_v4_", re.IGNORECASE)
+_V4_TURBO_STEPS = 8
+# LightX2V's 768p files (the 8-step v1.2 went back to 12) and the FL2VA ones of Pika's Flex Turbo.
+_SHIFT_6 = re.compile(
+    r"(?:fl2v|ref2v)_turbo_(?!8step_(?:alpha\d+_)?v1\.2_)\d+step_.*768p"
+    r"|pika_h3_flex_turbo_\d+step_(?:hd_)?fl2va",
+    re.IGNORECASE,
+)
+
+
+class H3TurboRecipe(NamedTuple):
+    steps: int
+    # None: the family's default.
+    flow_shift: Optional[float]
+
+
+def h3_turbo_recipe_enabled() -> bool:
+    return (os.environ.get(H3_TURBO_RECIPE_ENV) or "").strip().lower() not in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def recipe_of_name(name: str) -> Optional[H3TurboRecipe]:
+    stated = _STEPS.search(name)
+    if stated is None and not _V4_TURBO.search(name):
+        return None
+    steps = int(stated.group(1)) if stated else _V4_TURBO_STEPS
+    return H3TurboRecipe(steps, 6.0 if _SHIFT_6.search(name) else None)
+
+
+def h3_turbo_recipe(pipe: Any) -> Optional[H3TurboRecipe]:
+    """The recipe of the first few-step LoRA in effect on this pipeline (strength above 0); None without one."""
+    from . import video_lora
+
+    applied = getattr(pipe, video_lora.LORAS_ATTR, ()) if pipe is not None else ()
+    if not applied or not h3_turbo_recipe_enabled():
+        return None
+    from .video_minimax_h3_pdd import pipe_h3_pdd_heads
+
+    # A PDD denoiser has a schedule of its own.
+    if pipe_h3_pdd_heads(pipe):
+        return None
+    ids = [str(i) for (i, _w) in getattr(pipe, video_lora.BAKED_SPECS_ATTR, ()) or ()]
+    files = [Path(str(path)).name for (_name, path, weight) in applied if weight]
+    return next((r for r in map(recipe_of_name, [*files, *ids]) if r is not None), None)

@@ -69,6 +69,11 @@ export function shouldApplyModelDefaults(
   return !supersededByUser && (alreadySeeded || !storedRecipe);
 }
 
+/** The same model again, for example with a few-step LoRA: only a value still at the former default follows. */
+export function reloadedValue<Value>(current: Value, formerDefault: Value, nextDefault: Value): Value {
+  return current === formerDefault ? nextDefault : current;
+}
+
 /** Without restore, a Default-only store is a fresh page. */
 export function hydratedParams<Params>(
   currentParams: Params,
