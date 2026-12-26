@@ -170,22 +170,18 @@ test("a folder above a local video model does not pick its recipe", () => {
 });
 
 test("the same model with a few-step LoRA moves only a value still at the former default", () => {
-  // 20 -> 4 with the LoRA, back to 20 without it.
   assert.equal(reloadedValue(20, 20, 4), 4);
   assert.equal(reloadedValue(4, 4, 20), 20);
-  // Typed by the user.
   assert.equal(reloadedValue(6, 20, 4), 6);
   assert.equal(reloadedValue(6, 4, 20), 6);
   assert.equal(reloadedValue<number | null>(12, 12, 6), 6);
   assert.equal(reloadedValue<number | null>(null, null, null), null);
 
   const seed = sliceFrom("const prevLoadedModelRef", "const canPickAudioFlowShift");
-  // A model chosen in the picker still brings its own defaults.
   const reloaded = seed.indexOf(
     "const reloaded = pickRecipeSuperseded.current == null && former?.model === loadedModelId;",
   );
   assert.ok(reloaded >= 0 && reloaded < seed.indexOf("pickRecipeSuperseded.current = null;"));
-  // Another quant with the same defaults runs no seed and leaves the pick's mark behind.
   assert.ok(seed.includes("if (!modelChanged && loadedModelKey && formerDefaults.current) formerDefaults.current.model = loadedModelId;"));
   assert.ok(sliceFrom("const handleReapply", "const beginPick").includes("if (!quantRevert.current) pickRecipeSuperseded.current = null;"));
   for (const [setter, former, next] of [

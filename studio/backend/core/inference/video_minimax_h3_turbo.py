@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Steps and video flow shift that a few-step MiniMax-H3 LoRA was distilled for. Only its file name states them."""
-
 from __future__ import annotations
 
 import os
@@ -17,10 +15,9 @@ _STEPS = re.compile(
     r"(?<![a-z0-9])(?<![0-9]\.)(1[0-2]|[2-9])(?:-?steps|step|-step(?![-_ ]?[0-9]))(?![a-z0-9])",
     re.IGNORECASE,
 )
-# Made for 4 to 8 steps, best at 6 to 8, and named without them.
 _V4_TURBO = re.compile(r"minimax_h3_(?:turbo|larryvrh)_v4_", re.IGNORECASE)
 _V4_TURBO_STEPS = 8
-# LightX2V's FL2V 768p files (the 8-step v1.2 went back to 12, its Ref2V ones never left it) and Pika's FL2VA ones.
+# Shift 6 for LightX2V's FL2V 768p and Pika's FL2VA files; the 8-step v1.2 went back to 12.
 _SHIFT_6 = re.compile(
     r"fl2v_(?:lightx2v_)?turbo_(?!8step_(?:alpha\d+_)?v1\.2_)\d+step_.*768p"
     r"|pika_h3_flex_turbo_\d+step_(?:hd_)?fl2va",
@@ -30,7 +27,6 @@ _SHIFT_6 = re.compile(
 
 class H3TurboRecipe(NamedTuple):
     steps: int
-    # None: the family's default.
     flow_shift: Optional[float]
 
 
@@ -52,7 +48,6 @@ def recipe_of_name(name: str) -> Optional[H3TurboRecipe]:
 
 
 def h3_turbo_recipe(pipe: Any) -> Optional[H3TurboRecipe]:
-    """The recipe of the first few-step LoRA in effect on this pipeline (strength above 0); None without one."""
     from . import video_lora
 
     applied = getattr(pipe, video_lora.LORAS_ATTR, ()) if pipe is not None else ()
@@ -60,7 +55,6 @@ def h3_turbo_recipe(pipe: Any) -> Optional[H3TurboRecipe]:
         return None
     from .video_minimax_h3_pdd import pipe_h3_pdd_heads
 
-    # A PDD denoiser has a schedule of its own.
     if pipe_h3_pdd_heads(pipe):
         return None
     ids = [str(i) for (i, _w) in getattr(pipe, video_lora.BAKED_SPECS_ATTR, ()) or ()]

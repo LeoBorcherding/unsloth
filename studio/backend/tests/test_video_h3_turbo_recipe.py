@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A few-step MiniMax-H3 LoRA brings its steps, video flow shift and Euler; without it the model's own come back."""
-
 from __future__ import annotations
 
 import types
@@ -31,7 +29,6 @@ def _defaults(monkeypatch):
 
 
 def _pipe(*loras):
-    """``(spec id, file name, strength)`` each, as a load or a strength change marks them."""
     pipe = types.SimpleNamespace()
     active = [(i, f, w) for i, f, w in loras if w]
     video_lora.mark_baked(
@@ -110,11 +107,9 @@ def test_other_loras_state_none(name):
 def test_the_lora_sets_steps_shift_and_sampler_and_takes_them_back():
     assert _defaults_of(_pipe()) == (20, 12.0, 3.0)
     assert _defaults_of(_pipe((SPEC, FOUR, 1.0))) == (4, 6.0, 3.0)
-    # Switched off in the loaded model, and beside a LoRA without a recipe.
     assert _defaults_of(_pipe((SPEC, FOUR, 0.0))) == (20, 12.0, 3.0)
     assert _defaults_of(_pipe(("a/style", "style.safetensors", 1.0), (SPEC, FOUR, 0.8)))[0] == 4
     assert _defaults_of(_pipe(("a/style", "style.safetensors", 1.0))) == (20, 12.0, 3.0)
-    # A file without steps in its name, from a repo that states them.
     assert _defaults_of(_pipe(("x/minimax-h3-4step-lora", "lora.safetensors", 1.0)))[0] == 4
 
 
@@ -140,7 +135,6 @@ def test_the_switch_and_the_sampler_setting(monkeypatch):
     assert VS.h3_sampler(False, turbo = True) == VS.H3_SAMPLER_RES_MULTISTEP
     assert VS.h3_sampler(True, turbo = True) == VS.H3_SAMPLER_EULER
     monkeypatch.setenv(turbo.H3_TURBO_RECIPE_ENV, "0")
-    # SPEC is a catalog entry, which states steps of its own.
     assert _defaults_of(_pipe((SPEC, FOUR, 1.0))) == (20, 12.0, 3.0)
 
 
