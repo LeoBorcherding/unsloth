@@ -165,6 +165,7 @@ const PREFS_KEYS: string[] = [
   // Spelled out for the import cycle; pinned by a test.
   "unsloth_chat_full_access_saved",
   "unsloth_full_access_banner_hidden",
+  "unsloth_chat_always_allow",
   "unsloth_chat_sandbox_level",
   // loadPermissionMode falls back to this legacy key, so clear both or a reset restores it.
   "unsloth_chat_confirm_tool_calls",
