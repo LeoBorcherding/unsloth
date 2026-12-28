@@ -3926,6 +3926,124 @@ function Test-CudaMaskHidesNvidia {
     $mask = $env:CUDA_VISIBLE_DEVICES -replace '\s', ''
     return ($mask -eq '' -or $mask -eq '-1')
 }
+# -- BEGIN SHARED WITH install.ps1 (Test-TorchArchCoverage) --
+# Mirrors install.sh's post-install arch check. NVML ignores CUDA_VISIBLE_DEVICES, so every GPU counts.
+function Get-TorchArchGap {
+    param([string]$PythonExe)
+    $probeSource = @'
+import ctypes, os, sys
+
+def load(name, *dirs):
+    # Full paths only: a bare name finds a CUDA stand-in such as ZLUDA on PATH.
+    for d in dirs:
+        try:
+            return ctypes.CDLL(os.path.join(d, name))
+        except OSError:
+            pass
+
+system32 = os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32")
+nvsmi = os.path.join(os.environ.get("ProgramFiles") or r"C:\Program Files", "NVIDIA Corporation", "NVSMI")
+
+def nvml_caps():
+    lib = load("nvml.dll", system32, nvsmi)
+    if lib is None or lib.nvmlInit_v2() != 0:
+        return None
+    try:
+        count, caps = ctypes.c_uint(), set()
+        if lib.nvmlDeviceGetCount_v2(ctypes.byref(count)) != 0 or not count.value:
+            return None
+        for i in range(count.value):
+            dev, major, minor = ctypes.c_void_p(), ctypes.c_int(), ctypes.c_int()
+            if lib.nvmlDeviceGetHandleByIndex_v2(i, ctypes.byref(dev)) != 0 or \
+               lib.nvmlDeviceGetCudaComputeCapability(dev, ctypes.byref(major), ctypes.byref(minor)) != 0:
+                return None
+            caps.add((major.value, minor.value))
+        return sorted(caps)
+    finally:
+        lib.nvmlShutdown()
+
+try:
+    import torch
+    if not torch.version.cuda or getattr(torch.version, "hip", None):
+        sys.exit(0)
+    try:
+        archs = torch._C._cuda_getArchFlags().split()
+    except Exception:
+        archs = torch.cuda.get_arch_list()
+    try:
+        caps = nvml_caps()
+    except Exception:
+        caps = None
+    if caps is None:
+        if not torch.cuda.is_available():
+            sys.exit(0)
+        caps = sorted({torch.cuda.get_device_capability(i) for i in range(torch.cuda.device_count())})
+except Exception:
+    sys.exit(0)
+
+def runs(arch, cap):
+    kind, _, rest = arch.partition("_")
+    n = len(rest) - len(rest.lstrip("0123456789"))
+    digits, suffix = rest[:n], rest[n:]
+    if n < 2:
+        return False
+    built = (int(digits[:-1]), int(digits[-1]))
+    if suffix == "a":
+        return built == cap
+    if kind == "sm":
+        return built[0] == cap[0] and built[1] <= cap[1]
+    return kind == "compute" and built <= cap
+
+missing = [c for c in caps if not any(runs(a, c) for a in archs)]
+if not archs or not caps or not missing:
+    sys.exit(0)
+driver = ctypes.c_int()
+cuda = load("nvcuda.dll", system32)
+if cuda is None or cuda.cuDriverGetVersion(ctypes.byref(driver)) != 0:
+    driver.value = 0
+family = "cu126" if min(missing) < (7, 5) else ("cu130" if driver.value >= 13000 else "cu128")
+status = "none" if len(missing) == len(caps) else "some"
+if min(missing) < (5, 0) or family == "cu" + torch.version.cuda.replace(".", ""):
+    status = "nofix"
+fmt = lambda cs: ",".join("%d.%d" % c for c in cs)
+print("UNSLOTH_ARCH_CHECK=%s|%s|%s|%s|%s" % (status, fmt(missing), torch.__version__, " ".join(archs), family))
+'@
+    # Base64: the probe holds double quotes, which -c "..." cannot carry.
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($probeSource))
+    $probe = Invoke-BoundedPythonProbe -PythonExe $PythonExe -TimeoutSec 120 `
+        -Code "import base64; exec(base64.b64decode('$encoded'))"
+    $line = @("$($probe.Output)" -split "`r?`n" | Where-Object { $_ -match '^UNSLOTH_ARCH_CHECK=' })
+    if ($line.Count -eq 0) { return $null }
+    $fields = @(($line[-1] -replace '^UNSLOTH_ARCH_CHECK=', '').Trim() -split '\|')
+    if ($fields.Count -lt 5) { return $null }
+    return [pscustomobject]@{ Status = $fields[0]; Caps = $fields[1]; Torch = $fields[2]; Archs = $fields[3]; Family = $fields[4] }
+}
+
+# The failure message when torch has no kernels for any GPU and nothing was pinned, else $null.
+function Test-TorchArchCoverage {
+    param([string]$PythonExe, [bool]$IndexPinned)
+    if (Test-CudaMaskHidesNvidia) { return $null }
+    $gap = Get-TorchArchGap -PythonExe $PythonExe
+    if (-not $gap) { return $null }
+    $pin = if ($env:UNSLOTH_PYTORCH_MIRROR) { "`$env:UNSLOTH_TORCH_INDEX_FAMILY = `"$($gap.Family)`"" }
+           else { "`$env:UNSLOTH_TORCH_INDEX_URL = `"https://download.pytorch.org/whl/$($gap.Family)`"" }
+    if ($gap.Status -eq 'none' -and -not $IndexPinned) {
+        Write-StudioLine "[ERROR] PyTorch $($gap.Torch) has no kernels for this GPU (compute capability $($gap.Caps))." -ForegroundColor Red
+        Write-StudioLine "[ERROR] It was built for: $($gap.Archs)" -ForegroundColor Red
+        Write-StudioLine "[ERROR] Training would fail with `"no kernel image is available for execution on the device`"." -ForegroundColor Red
+        Write-StudioLine "[ERROR] Re-run the installer with the matching PyTorch wheels:" -ForegroundColor Red
+        Write-StudioLine "[ERROR]   $pin; irm https://unsloth.ai/install.ps1 | iex" -ForegroundColor Red
+        return "PyTorch $($gap.Torch) has no kernels for this GPU (compute capability $($gap.Caps))"
+    }
+    substep "[WARN] PyTorch $($gap.Torch) has no kernels for the GPUs with compute capability $($gap.Caps)." "Yellow"
+    if ($gap.Status -eq 'nofix') {
+        substep "[WARN] It was built for: $($gap.Archs). Those GPUs will not be usable for training." "Yellow"
+    } else {
+        substep "[WARN] It was built for: $($gap.Archs). Those GPUs will not be usable; for them, re-run with $pin" "Yellow"
+    }
+    return $null
+}
+# -- END SHARED WITH install.ps1 (Test-TorchArchCoverage) --
 # Mirrors install_manifest.ROCM_TORCH_MARKER.
 $script:RocmTorchRecorded = Test-Path -LiteralPath (Join-Path $VenvDir ".unsloth-rocm-torch-requested") -PathType Leaf
 # Mirrors _rocm_torch_explicitly_requested in install_python_stack and install.ps1's copy.
@@ -8541,6 +8659,13 @@ if (-not $ROCmIndexUrl -and -not $XpuIndexUrl -and ($CuTag -eq "cpu" -or $ROCmCp
 }
 } else {
     substep "skipping direct PyTorch and Triton installation (no-torch mode)." "Yellow"
+}
+
+# install.ps1 checks the torch it placed; check here when this run installed its own.
+if (-not $NoTorchMode -and -not $ROCmIndexUrl -and -not $XpuIndexUrl -and (Test-CudaFamilyLeaf $CuTag) -and
+    (-not $InstallerManagedSetup -or $script:PinChangedForceReinstall)) {
+    $_archFailure = Test-TorchArchCoverage -PythonExe "python" -IndexPinned $TorchIndexPinned
+    if ($_archFailure) { Exit-SetupFailure $_archFailure }
 }
 
 # -- Publish the torch flavor this run settled on --
