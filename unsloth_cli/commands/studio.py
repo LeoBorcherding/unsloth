@@ -3445,6 +3445,10 @@ def _wait_for_exit(
     return True
 
 
+# A connection refused on every scheme returns well under this.
+_INSTANT_PROBE_S = 1.0
+
+
 def _pid_start_proven(pid: int, created_times: "Sequence[RecordedStart]") -> bool:
     # pid_start_matches says yes when it cannot compare (no psutil); a kill after a long wait needs proof.
     epoch = process_create_time(pid)
@@ -3464,7 +3468,9 @@ def _signal_stop(
         return f"refusing to signal PID {pid}"
     try:
         if sys.platform == "win32":
+            probe_started = time.monotonic()
             wait = _request_graceful_shutdown(pid, paths)
+            probe_s = time.monotonic() - probe_started
             if wait is not None:
                 typer.echo(
                     f"Asked Unsloth server (PID {pid}) to shut down; a running training "
@@ -3481,6 +3487,13 @@ def _signal_stop(
             # The probe can outlast the server, and Windows reuses PIDs: recheck before /F.
             elif _wait_for_exit(pid, 0, created_times):
                 return None
+            # An instant refusal leaves no window for PID reuse, so keep the immediate kill;
+            # a probe that sat on timeouts did leave one.
+            elif probe_s >= _INSTANT_PROBE_S and not _pid_start_proven(pid, created_times):
+                return (
+                    f"did not answer the shutdown request within {probe_s:.0f} s and its "
+                    "identity cannot be verified, so it was not force-killed"
+                )
             # /T also stops llama-server children, which otherwise keep GPU and port.
             subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], check = True)
         else:

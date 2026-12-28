@@ -887,3 +887,47 @@ def test_pid_start_proven_needs_a_matching_create_time(monkeypatch):
     assert not studio_mod._pid_start_proven(8550, [None])
     monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: None)
     assert not studio_mod._pid_start_proven(8550, [1700000000.0])
+
+
+def _install_windows_unanswered(monkeypatch, tmp_path, *, instant):
+    studio_mod, calls = _install_windows(monkeypatch, tmp_path, shutdown_ok = False, exits = False)
+    monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: None)
+    monkeypatch.setattr(studio_mod, "_pid_start_proven", _REAL_PID_START_PROVEN)
+    # instant: every scheme refused at once; otherwise the probe sat on timeouts.
+    monkeypatch.setattr(studio_mod, "_INSTANT_PROBE_S", 3600.0 if instant else 0.0)
+    return studio_mod, calls
+
+
+def test_windows_stop_keeps_the_immediate_kill_when_the_probe_was_refused_at_once(
+    monkeypatch, tmp_path
+):
+    studio_mod, calls = _install_windows_unanswered(monkeypatch, tmp_path, instant = True)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 0, result.output
+    assert [c[0] for c in calls] == ["shutdown", "taskkill"]
+
+
+def test_windows_stop_never_force_kills_an_unidentifiable_pid_after_a_slow_probe(
+    monkeypatch, tmp_path
+):
+    # Without psutil, a PID reused while the probe timed out would otherwise get taskkill /F.
+    studio_mod, calls = _install_windows_unanswered(monkeypatch, tmp_path, instant = False)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 1, result.output
+    assert [c[0] for c in calls] == ["shutdown"]
+    assert "not force-killed" in result.output
+    assert (tmp_path / "studio-8901-8550.pid").exists()
+
+
+def test_windows_stop_kills_after_a_slow_probe_when_the_pid_is_proven(monkeypatch, tmp_path):
+    studio_mod, calls = _install_windows_unanswered(monkeypatch, tmp_path, instant = False)
+    monkeypatch.setattr(studio_mod, "_pid_start_proven", lambda pid, created_times: True)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 0, result.output
+    assert [c[0] for c in calls] == ["shutdown", "taskkill"]
