@@ -1089,6 +1089,61 @@ _STUDIO_INSTALL_COMMITTED=false
 # Remembered UNSLOTH_FORCE_ROCM_TORCH=1; read it before the old venv moves aside.
 _ROCM_TORCH_RECORDED=false
 
+# argv, not the exe: a venv python is a symlink, so the kernel reports the shared interpreter.
+_studio_venv_processes() {
+    _svp_roots="$VENV_DIR"
+    _svp_real=$(CDPATH= cd -P -- "$VENV_DIR" 2>/dev/null && pwd -P) && _svp_roots="$_svp_roots
+$_svp_real"
+    if [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+        _svp_roots="$_svp_roots
+$STUDIO_HOME/.venv"
+    fi
+    ps -A -o pid= -o ppid= -o args= 2>/dev/null | \
+        _SVP_ROOTS="$_svp_roots" _SVP_EXACT="$STUDIO_HOME/bin/unsloth" _SVP_SELF="$$" awk '
+        function hit(a, i) {
+            if (a == ENVIRON["_SVP_EXACT"]) return 1
+            for (i = 1; i <= nroots; i++)
+                if (a == roots[i] || index(a, roots[i] "/") == 1) return 1
+            return 0
+        }
+        BEGIN { nroots = split(ENVIRON["_SVP_ROOTS"], roots, "\n") }
+        {
+            pid = $1; parent[pid] = $2
+            sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]*/, "")
+            args[pid] = $0; order[++n] = pid
+        }
+        END {
+            # The installer and its callers (an `unsloth` that spawned it) are not in the way.
+            for (p = ENVIRON["_SVP_SELF"]; p != "" && !(p in skip); p = parent[p]) skip[p] = 1
+            for (i = 1; i <= n; i++) {
+                pid = order[i]
+                if (pid in skip) continue
+                a = args[pid]; a0 = a; rest = ""
+                if ((j = index(a, " ")) > 0) { a0 = substr(a, 1, j - 1); rest = substr(a, j + 1) }
+                a1 = rest; if ((j = index(rest, " ")) > 0) a1 = substr(rest, 1, j - 1)
+                if (hit(a) || hit(a0) || hit(a1) || hit(rest)) print pid " " substr(a, 1, 120)
+            }
+        }'
+}
+
+_refuse_if_studio_venv_in_use() {
+    _rsv_found=$(_studio_venv_processes)
+    [ -n "$_rsv_found" ] || return 0
+    tauri_log "ERROR" "Unsloth Studio is using the managed Python environment"
+    step "error" "Unsloth Studio is using the managed Python environment" "$C_ERR"
+    printf '%s\n' "$_rsv_found" | while IFS= read -r _rsv_line; do
+        substep "PID $_rsv_line"
+    done
+    if [ "$OS" = "macos" ] && launchctl print "gui/$(id -u)/ai.unsloth.studio.server" >/dev/null 2>&1; then
+        substep "stop the login agent first: launchctl bootout gui/\$(id -u)/ai.unsloth.studio.server"
+    elif command -v systemctl >/dev/null 2>&1 \
+         && systemctl --user is-active --quiet unsloth-studio.service 2>/dev/null; then
+        substep "stop the service first: systemctl --user stop unsloth-studio.service"
+    fi
+    substep "Close Unsloth Studio completely, then re-run install.sh."
+    exit 1
+}
+
 _start_studio_venv_replacement() {
     _existing_dir="$1"
     _stamp=$(date +%Y%m%d%H%M%S 2>/dev/null || echo "time")
@@ -4108,6 +4163,7 @@ _MIGRATED=false
 _PREV_TORCH_VER=""
 _EXISTING_INSTALL=false
 _PREV_PACKAGE_VERSION=""
+_refuse_if_studio_venv_in_use
 
 if [ -x "$VENV_DIR/bin/python" ] || _dir_has_entries "$VENV_DIR"; then
     # why: matching guard to the .venv branch below: never nuke a user-chosen dir lacking Unsloth sentinels.
