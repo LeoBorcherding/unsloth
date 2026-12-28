@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import type { ReactElement, ReactNode } from "react";
 import { BENCH_CARD } from "./bench-ui";
 
-/** The headline number above a Benchmarks chart: label, value, one muted line of detail. */
 export function StatTile({
   label,
   value,
@@ -20,7 +19,7 @@ export function StatTile({
       <span className="text-ui-11 font-medium tracking-nav text-muted-foreground">
         {label}
       </span>
-      <span className="truncate font-heading text-ui-22 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground">
+      <span className="truncate font-heading text-ui-21 font-semibold leading-tight tracking-[-0.02em] tabular-nums text-foreground">
         {value}
       </span>
       {detail && (

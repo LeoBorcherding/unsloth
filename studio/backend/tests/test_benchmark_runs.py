@@ -204,12 +204,10 @@ def test_a_second_runner_is_refused_until_the_first_lets_go(monkeypatch):
     first = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
     second = {"holder": "tab-bbbbbbbb", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = first).status_code == 200
-    # Renewing your own lease is fine; anyone else is told what holds it.
     assert client.post("/api/benchmarks/lease", json = first).status_code == 200
     refused = client.post("/api/benchmarks/lease", json = second)
     assert refused.status_code == 409
     assert refused.json()["detail"]["error"] == "benchmark_running"
-    # Only the holder can release it.
     client.delete("/api/benchmarks/lease", params = {"holder": second["holder"]})
     assert client.post("/api/benchmarks/lease", json = second).status_code == 409
     client.delete("/api/benchmarks/lease", params = {"holder": first["holder"]})
@@ -246,7 +244,6 @@ def test_other_traffic_during_a_sweep_is_counted_on_its_lease(monkeypatch):
     client.post("/v1/chat/completions")
     client.post("/v1/chat/completions", headers = {"X-Unsloth-Bench-Lease": "tab-bbbbbbbb"})
     client.post("/api/inference/chat-runs")  # a chat turn with a thread open
-    # Renewing keeps the count; a new holder starts from zero.
     assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 3
     client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
     other = {"holder": "tab-cccccccc", "kind": "sweep"}
@@ -355,7 +352,6 @@ def test_a_lease_waits_out_a_load_that_passed_the_fence_first(monkeypatch):
     stray.join(5)
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
 
-    # The holder's own load in flight never blocks its renewal.
     entered.clear()
     release.clear()
     own = threading.Thread(
@@ -463,6 +459,213 @@ def test_a_holders_restore_waits_for_the_load_it_abandoned(monkeypatch):
     assert benchmarks_routes._loads_in_flight == {}
 
 
+def test_a_runner_can_cancel_its_own_running_load(monkeypatch):
+    # The scoped cancel ends that load, so it can't be queued behind it like the restore is.
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {"tab-aaaaaaaa": 1})
+    benchmarks_routes.take_lease(
+        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    )
+    reached = []
+
+    async def endpoint(scope, receive, send):
+        reached.append(scope["path"])
+
+    async def refuse(message):
+        if message["type"] == "http.response.start":
+            reached.append(message["status"])
+
+    def unload(holder):
+        headers = [(b"authorization", b"Bearer t"), (b"x-unsloth-bench-lease", holder)]
+        scope = {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/inference/unload",
+            "headers": headers,
+        }
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        asyncio.run(asyncio.wait_for(app(scope, None, refuse), 5))
+
+    unload(b"tab-aaaaaaaa")
+    assert reached == ["/api/inference/unload"]
+    unload(b"tab-bbbbbbbb")
+    assert reached == ["/api/inference/unload", 409]
+
+
+def test_a_closing_tabs_restore_waits_for_the_reply_it_dropped(monkeypatch):
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    monkeypatch.setattr(benchmarks_routes, "_generations_in_flight", {})
+    benchmarks_routes.take_lease(
+        benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+    )
+    order = []
+
+    async def main():
+        dropped = asyncio.Event()
+
+        async def endpoint(scope, receive, send):
+            if scope["path"] == "/v1/chat/completions":
+                await dropped.wait()
+                order.append("reply ended")
+            else:
+                order.append("restore")
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+        headers = [(b"authorization", b"Bearer t"), (b"x-unsloth-bench-lease", b"tab-aaaaaaaa")]
+
+        def post(path):
+            scope = {"type": "http", "method": "POST", "path": path, "headers": headers}
+            return asyncio.ensure_future(app(scope, None, None))
+
+        reply = post("/v1/chat/completions")
+        await asyncio.sleep(0)
+        restore = post("/api/inference/load")
+        await asyncio.sleep(0.2)
+        assert order == []
+        # The closing tab let its lease go; another tab's sweep still waits for the restore.
+        benchmarks_routes.release_lease("tab-aaaaaaaa", current_subject = "unsloth")
+        other = benchmarks_routes.BenchmarkLease(holder = "tab-bbbbbbbb")
+        with pytest.raises(HTTPException) as refused:
+            benchmarks_routes.take_lease(other, current_subject = "unsloth")
+        assert refused.value.detail["error"] == "model_loading"
+        dropped.set()
+        await asyncio.wait_for(asyncio.gather(reply, restore), 5)
+
+        # One that never ends only delays the load.
+        benchmarks_routes.take_lease(
+            benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa"), current_subject = "unsloth"
+        )
+        dropped.clear()
+        monkeypatch.setattr(benchmarks_routes, "GENERATION_DRAIN_SECONDS", 0.1)
+        stuck = post("/v1/chat/completions")
+        await asyncio.sleep(0)
+        await asyncio.wait_for(post("/api/inference/load"), 5)
+        dropped.set()
+        await stuck
+
+    asyncio.run(main())
+    assert order == ["reply ended", "restore", "restore", "reply ended"]
+    assert benchmarks_routes._generations_in_flight == {}
+    assert benchmarks_routes._loads_waiting == {}
+
+
+def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    assert benchmarks_routes._admit_load(None) is True
+    refused = client.post("/api/benchmarks/lease", json = mine)
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["error"] == "model_loading"
+    benchmarks_routes._load_done(None)
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+
+
+def test_a_heartbeat_fails_once_another_load_ran_after_the_lease_lapsed(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+
+    def renew():
+        return client.post("/api/benchmarks/lease", json = {**mine, "renew": True})
+
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    # Lapsed with nothing else on the server: the sweep goes on.
+    benchmarks_routes._lease["expires"] = 0
+    assert renew().status_code == 200
+    # A finished load leaves nothing pending, and still ends the sweep.
+    benchmarks_routes._lease["expires"] = 0
+    assert benchmarks_routes._admit_load(None) is True
+    benchmarks_routes._load_done(None)
+    lost = renew()
+    assert lost.status_code == 409
+    assert lost.json()["detail"]["error"] == "lease_lost"
+    # So does an image model that evicted chat meanwhile.
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    benchmarks_routes.refuse_chat_eviction()
+    assert renew().status_code == 409
+
+
+def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
+    import pytest
+
+    from core.inference import gpu_arbiter
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    with pytest.raises(RuntimeError, match = "A benchmark is running"):
+        gpu_arbiter._evict_chat()
+    # Chat's image tool inside the sweep's own turn swaps chat out and back.
+    token = benchmarks_routes._request_holder.set("tab-aaaaaaaa")
+    try:
+        benchmarks_routes.refuse_chat_eviction()
+    finally:
+        benchmarks_routes._request_holder.reset(token)
+    client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
+    benchmarks_routes.refuse_chat_eviction()
+
+
+def test_training_and_llama_installs_cannot_evict_chat_mid_sweep(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+
+    from core.inference import model_slots
+    from routes import llama as llama_routes
+    from routes import training_vram
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
+        training_vram.free_chat_models_for_training("test")
+    slot = SimpleNamespace(
+        orchestrator = SimpleNamespace(active_model_name = None),
+        llama = SimpleNamespace(model_identifier = "kept"),
+    )
+    monkeypatch.setattr(model_slots, "slots", [slot])
+    unloaded = []
+    monkeypatch.setattr(model_slots, "unload_extra_models", lambda **_: unloaded.append(1))
+    with pytest.raises(training_vram.ManagedEngineStillRunning, match = "A benchmark is running"):
+        training_vram.free_kept_models_for_training("test")
+    assert not unloaded
+    started = []
+    for name in ("start_update", "start_backend_switch"):
+        monkeypatch.setattr(
+            llama_routes, name, lambda *a: started.append(a) or {"started": True, "job": {}}
+        )
+    installs = lambda: [
+        asyncio.run(llama_routes.llama_update(current_subject = "unsloth")),
+        asyncio.run(
+            llama_routes.llama_backend_switch(
+                llama_routes.LlamaBackendRequest(backend = "cpu"), current_subject = "unsloth"
+            )
+        ),
+    ]
+    assert [(r.started, r.reason) for r in installs()] == [(False, "benchmark_running")] * 2
+    assert not started
+    client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
+    assert all(r.started for r in installs())
+    assert training_vram.free_kept_models_for_training("test") == ["kept:kept"]
+
+
 def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch):
     import time
     from pathlib import Path
@@ -528,7 +731,6 @@ def test_capabilities_report_whether_the_build_takes_a_draft_cache_type(monkeypa
     flags = dict(spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = "-ctvd")
     assert caps(found = True, **flags) is True
     assert caps(found = True, spec_draft_cache_k_flag = "-ctkd", spec_draft_cache_v_flag = None) is False
-    # No binary to ask: unknown, not a reason to skip rows.
     assert caps(found = False) is None
 
 
@@ -571,8 +773,77 @@ def test_capabilities_say_which_drafters_can_run_before_any_load(monkeypatch):
 
     monkeypatch.setattr(lc, "_companion_repo_files", offline)
     assert drafters()["dspark"] == {"available": None, "reason": None}
-    # Without the flag the answer stays as it was.
     assert "drafters" not in client.get("/api/benchmarks/capabilities").json()
+
+
+def test_capabilities_answer_for_the_model_asked_about(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc, model_slots
+    from core.inference.llama_cpp import LlamaCppBackend
+    from core.inference.orchestrator import routed_slot
+    import routes.inference as inference_routes
+
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "probe_server_capabilities",
+        classmethod(lambda cls: {"found": True, "supports_dspark": True, "supports_dflash": True}),
+    )
+
+    def loaded(repo):
+        return SimpleNamespace(is_loaded = True, _gguf_path = None, _hf_repo = repo)
+
+    primary, kept = loaded("unsloth/A-GGUF"), loaded("unsloth/B-GGUF")
+    slot = SimpleNamespace(llama = kept, last_used = 1.0)
+    monkeypatch.setattr(model_slots, "visible", lambda: [slot])
+
+    def current():
+        return routed_slot.get().llama if routed_slot.get() else primary
+
+    monkeypatch.setattr(inference_routes, "get_llama_cpp_backend", current)
+    monkeypatch.setattr(
+        inference_routes, "_loaded_satisfies", lambda name: current()._hf_repo == name
+    )
+    files = {"unsloth/A-GGUF": [], "unsloth/B-GGUF": ["dflash-B-Q8_0.gguf"]}
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: files[repo])
+
+    def dflash(**params):
+        answer = _client().get(
+            "/api/benchmarks/capabilities", params = {"drafters": "true", **params}
+        )
+        return answer.json()["drafters"]["dflash"]["available"]
+
+    assert dflash() is False
+    assert dflash(model = "unsloth/B-GGUF") is True
+    assert dflash(model = "unsloth/A-GGUF") is False
+
+
+def test_a_dflash_sidecar_under_mtp_counts_only_for_qwen4(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    from core.inference import llama_cpp as lc
+
+    listing = []
+    monkeypatch.setattr(lc, "_companion_repo_files", lambda repo, token: listing)
+
+    def offered(repo, path = None):
+        backend = SimpleNamespace(_gguf_path = path, _hf_repo = repo)
+        return benchmarks_routes._drafter_offered(backend, "dflash")
+
+    listing[:] = ["MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf"]
+    assert offered("unsloth/Qwen4-35B-A3B-GGUF") is True
+    assert offered("unsloth/gemma-4-E2B-it-GGUF") is False
+    listing[:] = ["dflash-gemma-4-E2B-it-Q8_0.gguf"]
+    assert offered("unsloth/gemma-4-E2B-it-GGUF") is True
+
+    # Already downloaded: found in the snapshot, with nothing in the listing.
+    listing.clear()
+    snap = tmp_path / "models--unsloth--Qwen4-35B-A3B-GGUF" / "snapshots" / ("a" * 40)
+    (snap / "MTP").mkdir(parents = True)
+    weight = snap / "Qwen4-35B-A3B-Q4_K_M.gguf"
+    for file in (weight, snap / "MTP" / "dflash-Qwen4-35B-A3B-Q8_0.gguf"):
+        file.write_bytes(b"GGUF")
+    assert offered("unsloth/Qwen4-35B-A3B-GGUF", str(weight)) is True
 
 
 def test_api_key_callers_get_saved_settings_without_host_paths():
@@ -595,8 +866,25 @@ def test_api_key_callers_get_saved_settings_without_host_paths():
         run["base"][1]["value"] = f"--model-draft {path} --threads 8"
         value = benchmarks_routes._redact_run(run, via_api_key = True)["base"][1]["value"]
         assert not any(part in value for part in ("alice", "Models", "draft.gguf")), value
-    # A session caller sees what it saved.
     assert benchmarks_routes._redact_run(run, via_api_key = False)["base"] == run["base"]
+
+
+def test_api_key_callers_get_outcome_reasons_without_host_paths():
+    run = _run()
+    run["outcomes"] = [
+        {
+            "label": "MTP · 2 draft tokens",
+            "state": "error",
+            "reason": "Failed to load /home/someone/models/Qwen4-35B-A3B-UD-Q4_K_XL.gguf: out of memory",
+        },
+        {"label": "Speculation off", "state": "done"},
+    ]
+    redacted = benchmarks_routes._redact_run(run, via_api_key = True)["outcomes"]
+    assert redacted[0]["reason"].startswith("Failed to load ")
+    assert "/home/someone" not in redacted[0]["reason"]
+    assert redacted[0]["label"] == "MTP · 2 draft tokens" and redacted[0]["state"] == "error"
+    assert redacted[1] == run["outcomes"][1]
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]
 
 
 def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
@@ -613,7 +901,7 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
         {**_result("4 parallel slots", 1, 90.0, warmup = True), "streams": 4, "rep": 0},
         {**_result("1 parallel slot", 1, 128.0), "streams": 1, "wallMs": 2000.0},
     ]
-    db.upsert_run(_run(results = streams))
+    db.upsert_run({**_run(results = streams), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"4 parallel slots": round(1024 / 2.3, 3), "1 parallel slot": 128.0}
     saved = db.get_run("run-1")["results"]
@@ -622,6 +910,28 @@ def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
         for r in saved
         if r["variant"] == "4 parallel slots" and not r["warmup"]
     } == {(4, k) for k in range(4)}
+
+
+def test_a_concurrent_rep_with_an_unknown_token_count_drops_out_of_the_summary():
+    # Rep 1 is whole (512 tokens over 2 s); rep 2 has a stream with no count and is left out.
+    results = [
+        {
+            **_result("2 parallel slots", rep, 90.0),
+            "streams": 2,
+            "stream": k,
+            "rep": rep,
+            "wallMs": 2000.0,
+            "genTokens": None if (rep == 2 and k == 1) else 256,
+        }
+        for rep in (1, 2)
+        for k in range(2)
+    ] + [
+        {**_result("4 parallel slots", 1, 90.0), "streams": 4, "stream": 0, "genTokens": None},
+    ]
+    db.upsert_run({**_run(results = results), "sweep": "parallel"})
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"2 parallel slots": 256.0}
+    assert run["rowRanges"] == {"2 parallel slots": [256.0, 256.0]}
 
 
 def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
@@ -637,9 +947,34 @@ def test_a_concurrent_chat_session_times_each_stream_over_all_its_turns():
         for k in range(2)
         for t in range(2)
     ]
-    db.upsert_run(_run(results = turns))
+    db.upsert_run({**_run(results = turns), "sweep": "parallel"})
     [run] = db.list_runs()
     assert run["rowMeans"] == {"2 parallel slots": round(1024 / 2.5, 3)}
+
+
+def test_streams_that_barely_overlap_are_timed_over_the_whole_rep():
+    # 1 s each, the second starting as the first ends: 512 tokens over 2 s, not over 1 s.
+    streams = [
+        {
+            **_result("2 parallel slots", 1, 300.0),
+            "streams": 2,
+            "stream": k,
+            "wallMs": 1000.0,
+            "at": 1_700_000_001_000 + k * 1000,
+        }
+        for k in range(2)
+    ]
+    db.upsert_run({**_run(results = streams), "sweep": "parallel"})
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"2 parallel slots": 256.0}
+    assert run["rowRanges"]["2 parallel slots"] == [256.0, 256.0]
+
+
+def test_a_slots_sweep_left_with_its_one_slot_row_still_counts_wall_time():
+    row = {**_result("1 parallel slot", 1, 200.0, gen_tokens = 16), "streams": 1, "wallMs": 2000.0}
+    db.upsert_run({**_run(results = [row]), "sweep": "parallel"})
+    [run] = db.list_runs()
+    assert run["rowMeans"] == {"1 parallel slot": 8.0}
 
 
 def test_a_session_turn_and_its_cached_prompt_tokens_round_trip():

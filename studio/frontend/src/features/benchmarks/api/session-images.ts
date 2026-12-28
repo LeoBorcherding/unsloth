@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { sessionThreadsFor } from "../lib/bench-math.ts";
 import { type Scene, type Shape, sceneById } from "../lib/session-images.ts";
 
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
@@ -66,4 +67,11 @@ export function sceneDataUrl(id: string): Promise<string> {
     cache.set(id, url);
   }
   return url;
+}
+
+/** The set's opening turn with its picture drawn, for what chat would send with it. */
+export async function firstSessionTurn(setId: string): Promise<{ text: string; image?: string }> {
+  const first = sessionThreadsFor(setId)?.[0]?.[0];
+  if (!first) throw new Error(`${setId} is not a chat session set`);
+  return { text: first.text, ...(first.image ? { image: await sceneDataUrl(first.image) } : {}) };
 }

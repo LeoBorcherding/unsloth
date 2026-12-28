@@ -9,6 +9,7 @@ import {
   type BenchRun,
   type LoadPayload,
   type RunResult,
+  type SweepKind,
   type Variant,
   type VariantOutcome,
   aggregate,
@@ -21,9 +22,12 @@ import {
   tied,
   vsBaselineText,
   completionTokens,
+  spilled,
+  repRate,
   generationStop,
   lanePromptIndex,
   heldFromChat,
+  heldMismatch,
   runSeries,
   sessionTurns,
   baseLine,
@@ -35,6 +39,7 @@ import {
   headline,
   highlights,
   looksOutOfMemory,
+  looksOutOfVram,
   ngramArgs,
   offloadDemand,
   offloadVariants,
@@ -43,13 +48,13 @@ import {
   rampingRows,
   residentContextTop,
   servedMismatch,
+  switchVariant,
   servedNote,
   sweepVariants,
   osShort,
   toMarkdown,
   toCsv,
   tuneVerdict,
-  userExtraArgs,
   variantLoad,
   withPin,
 } from "../src/features/benchmarks/lib/bench-math.ts";
@@ -95,7 +100,6 @@ test("aggregate orders every row fastest first, baseline included, and measures 
     rows.map((r) => r.label),
     [MTP3.label, MTP4.label, OFF.label],
   );
-  // Total tokens over total time: 512 / (256/55 + 256/57).
   assert.equal(rows[0].mean.toFixed(3), (512 / (256 / 55 + 256 / 57)).toFixed(3));
   assert.equal(Math.round(rows[0].pct ?? 0), 90);
   assert.equal(rows[0].acceptRate, 0.78);
@@ -181,9 +185,9 @@ test("context steps stop at the model's window and keep at most five rows", () =
   assert.deepEqual(contextSteps(2048), [2048]);
 });
 
-test("each variant sends its extra args explicitly, so ngram tuning never leaks into the next row", () => {
-  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: userExtraArgs(["--threads", "8", ...ngramArgs({ match: 12, min: 8 })]) };
-  assert.deepEqual(base.llama_extra_args, ["--threads", "8"]);
+test("a row replaces chat's ngram tuning only when it brings its own", () => {
+  const chat = ["--threads", "8", ...ngramArgs({ match: 12, min: 8 })];
+  const base: LoadPayload = { model_path: "unsloth/m", llama_extra_args: chat };
   const tuned = variantLoad(base, {
     label: "Ngram · match 16, min 8",
     load: { speculative_type: "ngram", llama_extra_args: ngramArgs({ match: 16, min: 8 }) },
@@ -191,14 +195,26 @@ test("each variant sends its extra args explicitly, so ngram tuning never leaks 
   assert.deepEqual(tuned.llama_extra_args, ["--threads", "8", ...ngramArgs({ match: 16, min: 8 })]);
   assert.equal(tuned.force_reload, true);
   const plain = variantLoad(base, MTP3);
-  assert.deepEqual(plain.llama_extra_args, ["--threads", "8"]);
+  assert.deepEqual(plain.llama_extra_args, chat);
   assert.equal(plain.speculative_type, "mtp");
+  const kv = variantLoad(base, { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } });
+  assert.deepEqual(kv.llama_extra_args, chat);
 });
 
 test("a fallen-back or silently kept load is caught before it is measured", () => {
   assert.equal(servedMismatch(MTP3, { speculative_type: "mtp" }), null);
   assert.equal(servedMismatch(MTP3, { speculative_type: "default", spec_fallback_reason: "binary_no_mtp" }), "this llama.cpp build has no MTP support");
   assert.equal(servedMismatch(MTP3, { speculative_type: "ngram" }), "The server ran ngram instead of mtp");
+  const both: Variant = { label: "MTP + ngram", load: { speculative_type: "mtp+ngram", spec_draft_n_max: 3 } };
+  const asked = { speculative_type: "mtp+ngram" };
+  assert.equal(servedMismatch(both, { ...asked, speculative_type_served: "ngram-mod,draft-mtp" }), null);
+  assert.equal(servedMismatch(both, { ...asked, speculative_type_served: "draft-mtp" }), "The server ran mtp instead of mtp+ngram");
+  const dflash: Variant = { label: "DFlash", load: { speculative_type: "dflash" } };
+  const chained = { speculative_type_served: "ngram-mod,draft-dflash", spec_draft_n_max_served: 6 };
+  assert.equal(servedMismatch(dflash, { speculative_type: "dflash", ...chained }), null);
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", ...chained }).speculative_type, "dflash");
+  const off: Variant = { label: "Speculation off", load: { speculative_type: "off" } };
+  assert.equal(servedMismatch(off, { speculative_type: "off", speculative_type_served: "none" }), null);
   // A KV row never picked a mode, so an old fallback on the base load is not its problem.
   const kv: Variant = { label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } };
   assert.equal(servedMismatch(kv, { spec_fallback_reason: "binary_no_mtp", cache_type_kv: "q4_0" }), null);
@@ -384,9 +400,36 @@ test("draft-cache rows are skipped on a build that drops the draft KV dtype", ()
     "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache",
   );
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: true }), null);
-  // Unknown: no skip on a guess.
   assert.equal(servedMismatch(q4, { ...served, draft_cache_type: null }), null);
   assert.equal(servedMismatch(plain, { ...served, draft_cache_type: false }), null);
+});
+
+test("a row is skipped when the server ran another draft depth or draft KV dtype", () => {
+  const row: Variant = {
+    label: "DSpark · 3 · draft KV q4_0",
+    load: { speculative_type: "dspark", spec_draft_n_max: 3, spec_draft_cache_type: "q4_0" },
+  };
+  const ran = { speculative_type: "dspark", spec_draft_n_max_served: 3, spec_draft_cache_type_served: "q4_0" };
+  assert.equal(servedMismatch(row, ran), null);
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_cache_type_served: "q4_0/f16" }),
+    "The server ran draft KV q4_0/f16 instead of q4_0",
+  );
+  assert.equal(
+    servedMismatch(row, { ...ran, spec_draft_n_max_served: 8 }),
+    "The server drafted 8 tokens instead of 3",
+  );
+});
+
+test("chat's flags are dropped in every spelling the loader accepts", () => {
+  const sent = (load: Variant["load"], args: string[]) =>
+    variantLoad({ model_path: "m.gguf", llama_extra_args: args }, { label: "row", load }).llama_extra_args;
+  assert.deepEqual(
+    sent({ speculative_type: "mtp", spec_draft_n_max: 1 }, [
+      "--spec_type", "draft-mtp", "--spec_draft_n_max=8", "--draft_max", "8", "--jinja",
+    ]),
+    ["--jinja"],
+  );
 });
 
 test("a value every row shares prints as pinned, not varied", () => {
@@ -421,7 +464,6 @@ test("KV and draft-cache rows drop chat's inherited cache-type flags", () => {
     sent({ spec_draft_cache_type: "q4_0" }, ["-ctkd", "q8_0", "--spec-draft-type-v", "q8_0", "--jinja"]),
     ["--jinja"],
   );
-  // Rows that don't set the field keep chat's flags.
   assert.deepEqual(sent({ n_parallel: 2 }, ["-ctk", "q8_0"]), ["-ctk", "q8_0"]);
 });
 
@@ -462,7 +504,6 @@ test("offload rows that land on the CPU are skipped, not charted under GPU label
   );
   assert.equal(servedMismatch(allGpu, { offloaded_layers: 0 }), "The server placed no layers on the GPU");
   assert.equal(servedMismatch(allGpu, { offloaded_layers: 33 }), null);
-  // No count reported: nothing to check against.
   assert.equal(servedMismatch(allGpu, { offloaded_layers: null }), null);
   assert.equal(servedMismatch(cpu, { offloaded_layers: 0 }), null);
   assert.equal(servedMismatch(auto, { gpu_backend_unavailable: true, offloaded_layers: 0 }), null);
@@ -506,7 +547,6 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
   });
   // A spec sweep varies speculation itself: only the context is held.
   assert.deepEqual(pinFromServed("spec", { max_seq_length: 0 }, served), { max_seq_length: 148992 });
-  // Context and offload rows carry their own context.
   assert.deepEqual(pinFromServed("context", {}, served), { speculative_type: "mtp", spec_draft_n_max: 1 });
   // A context chat set itself already holds; Auto that turned drafting off pins to off.
   assert.deepEqual(
@@ -540,7 +580,7 @@ test("rows after the first hold its served context, and what Auto ran on non-spe
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: null }), {});
   // --spec-default has no row to name it, and an explicit chat choice needs no pin.
   assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "auto", speculative_type_served: "default" }), {});
-  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), {});
+  assert.deepEqual(pinFromServed("kv", { max_seq_length: 8192 }, { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 3 }), { speculative_type: "mtp", spec_draft_n_max: 3 });
 });
 
 test("KV and parallel sweeps hold the other axis where the first row ran", () => {
@@ -667,7 +707,6 @@ test("concurrent rows count every stream's tokens over the run's wall time", () 
   assert.equal(four.mean.toFixed(3), ((4 * 256) / 2.975).toFixed(3));
   assert.equal(four.perStream?.toFixed(3), "90.000");
   assert.equal(four.streams, 4);
-  // Without a concurrent row, the mean stays the decode rate and there is no per-stream figure.
   const plain = aggregate([one("a", 0, 100, 4000)], [], null);
   assert.equal(plain[0].mean, 100);
   assert.equal(plain[0].perStream, null);
@@ -741,15 +780,13 @@ test("a chat session's settings read as one line", () => {
 });
 
 test("the run-by-run chart has one point per rep, however many turns or streams it held", () => {
-  const variants: Variant[] = [{ label: "Auto", load: {} }, { label: "2 parallel slots", load: { n_parallel: 2 } }];
   const series = runSeries(
     [
-      // A session rep: two turns, 100 tokens at 100 tok/s and 300 at 50.
       result("Auto", 1, 100, { genTokens: 100, turn: 0 }),
       result("Auto", 1, 50, { genTokens: 300, turn: 1 }),
       result("Auto", 2, 80, { genTokens: 100, turn: 0 }),
     ],
-    variants,
+    [{ label: "Auto", load: {} }],
   );
   assert.deepEqual(
     series[0].points.map((p) => [p.seq, Number(p.value.toFixed(3))]),
@@ -762,7 +799,7 @@ test("the run-by-run chart has one point per rep, however many turns or streams 
     [0, 1].map((k) =>
       result("2 parallel slots", 0, 90, { genTokens: 256, streams: 2, stream: k, wallMs: 2000 + k * 500 }),
     ),
-    variants,
+    [{ label: "2 parallel slots", load: { n_parallel: 2 } }],
   );
   assert.deepEqual(concurrent.map((s) => s.points.map((p) => [p.seq, p.value])), [[[1, 512 / 2.5]]]);
 });
@@ -796,7 +833,6 @@ test("a sweep holds the slots and KV chat served before it, not row 1's Auto pic
   assert.deepEqual(heldFromChat("parallel", {}, chat), { max_seq_length: 207616, cache_type_kv: "f16" });
   assert.deepEqual(heldFromChat("kv", {}, chat), { max_seq_length: 207616, n_parallel: 1 });
   assert.deepEqual(heldFromChat("context", {}, chat), { n_parallel: 1, cache_type_kv: "f16" });
-  // A value chat's own settings name is already in the base, so nothing is added over it.
   assert.deepEqual(
     heldFromChat("spec", { max_seq_length: 8192, n_parallel: 2, cache_type_kv: "q8_0" }, chat),
     {},
@@ -807,6 +843,8 @@ test("a reply without server timings still counts its tokens toward throughput",
   assert.equal(completionTokens({ predicted_n: 256 }, 250), 256);
   assert.equal(completionTokens({}, 250), 250);
   assert.equal(completionTokens({}, 0), null);
+  // No timings and no usage chunk: the count is unknown, never the number of streamed deltas.
+  assert.equal(completionTokens({}, null), null);
   // Two streams, one without timings: both count, not 256 tokens over the slowest stream's wall.
   const [row] = aggregate(
     [0, 1].map((k) =>
@@ -824,11 +862,28 @@ test("a reply without server timings still counts its tokens toward throughput",
   assert.equal(row.mean, 256);
 });
 
+test("a parallel stream with no token count leaves its rep out instead of counting zero", () => {
+  const rep = (n: number, missing: boolean) =>
+    [0, 1].map((k) =>
+      result("2 parallel slots", n, 90, {
+        genTokens: missing && k === 1 ? completionTokens({}, null) : 256,
+        streams: 2,
+        stream: k,
+        wallMs: 2000,
+      }),
+    );
+  // Rep 0 is whole (512 tokens over 2 s); rep 1 has an unknown stream and drops out.
+  const [row] = aggregate([...rep(0, false), ...rep(1, true)], [], null);
+  assert.equal(row.mean, 256);
+  assert.equal(row.n, 1);
+  // Every rep unknown: no throughput to show, so no row rather than one stream's decode rate.
+  assert.deepEqual(aggregate(rep(0, true), [], null), []);
+});
+
 test("a sweep leaves chat's settings byte-identical", async () => {
   const { holdChatSettings, HELD_CHAT_KEYS } = await import(
     "../src/features/benchmarks/lib/chat-hold.ts"
   );
-  // A minimal zustand-shaped store: setState merges and notifies.
   let state: Record<string, unknown> = {
     toolsEnabled: true,
     codeToolsEnabled: true,
@@ -872,7 +927,6 @@ test("a sweep leaves chat's settings byte-identical", async () => {
   hold.release();
   const after = JSON.stringify(Object.fromEntries(HELD_CHAT_KEYS.filter((k) => k in state).map((k) => [k, state[k]])));
   assert.equal(after, before);
-  // Released: chat's own changes apply again.
   store.setState({ toolsEnabled: false });
   assert.equal(state.toolsEnabled, false);
 });
@@ -994,7 +1048,6 @@ test("an idle ngram row turns the combined row's note and the sweep note on", ()
   const run = { config: { promptSet: "session" } } as BenchRun;
   const rows = aggregate(r9700Results(), [OFF, NGRAM, MTP2, PAIR2], OFF.label);
   const pair = rows.find((r) => r.label === PAIR2.label) as AggRow;
-  // Totals stay as reported: both drafters together.
   assert.equal(pair.drafted, 540);
   assert.equal(pair.accepted, 447);
   assert.equal(
@@ -1067,4 +1120,131 @@ test("off and ngram rows drop chat's draft model, so llama.cpp can't infer a dra
   // Rows that draft with a model keep it: it may be the drafter they measure.
   assert.deepEqual(sent(MTP2), chatArgs);
   assert.deepEqual(sent(PAIR2), chatArgs);
+});
+
+test("a parallel row's spill check reads its throughput across streams, not one lane", () => {
+  // Earlier single-stream row ran 100 tok/s; four lanes at 18 tok/s each are each under a fifth of it.
+  const lanes = [0, 1, 2, 3].map((k) =>
+    result("4 parallel slots", 0, 18, { streams: 4, stream: k, genTokens: 256, wallMs: 2000 }),
+  );
+  assert.equal(spilled(18, false, 100), true);
+  const total = repRate(lanes, true);
+  assert.equal(total, 512);
+  assert.equal(spilled(total ?? 0, false, 100), false);
+  // The absolute floor and the warm-up exemption still hold.
+  assert.equal(spilled(1.5, true, 0), true);
+  assert.equal(spilled(15, true, 100), false);
+  // A 10 s prompt before 200 tok/s of decoding is slow, not spilled.
+  assert.equal(spilled(1.6, true, 0, 200), false);
+  assert.equal(spilled(1.6, true, 0, 1.9), true);
+  assert.equal(spilled(0, false, 100), false);
+});
+
+test("a held speculative mode keeps chat's draft minimum, a row's own mode drops it", () => {
+  const base: LoadPayload = { model_path: "m.gguf", llama_extra_args: ["--spec-draft-n-min", "2", "--spec-draft-n-max", "5"] };
+  const pin = { speculative_type: "mtp", spec_draft_n_max: 5 };
+  const kv = withPin({ label: "KV cache q4_0", load: { cache_type_kv: "q4_0" } }, pin);
+  assert.deepEqual(variantLoad(base, kv, true).llama_extra_args, ["--spec-draft-n-min", "2"]);
+  assert.deepEqual(variantLoad(base, MTP3).llama_extra_args, []);
+});
+
+test("streams that barely overlap are timed over the whole rep", () => {
+  const variant: Variant = { label: "2 parallel slots", load: { n_parallel: 2 } };
+  // 1 s each, the second starting as the first ends: 512 tokens over 2 s, not over 1 s.
+  const list = [0, 1].map((k) =>
+    result("2 parallel slots", 1, 300, { streams: 2, stream: k, wallMs: 1000, at: 10_000 + k * 1000 }),
+  );
+  assert.equal(repRate(list, true), 256);
+  assert.equal(aggregate(list, [variant], null)[0].mean, 256);
+});
+
+test("a slots sweep left with its one-slot row still counts wall time", () => {
+  const variant: Variant = { label: "1 parallel slot", load: { n_parallel: 1 } };
+  const row = result(variant.label, 1, 200, { streams: 1, genTokens: 16, wallMs: 2000 });
+  assert.equal(aggregate([row], [variant], null)[0].mean, 8);
+  assert.equal(runSeries([row], [variant])[0].points[0].value, 8);
+});
+
+test("running out of system RAM is not running out of VRAM", () => {
+  const host =
+    "This model and context need about 40 GB of commit (RAM plus page file) outside the GPU, and only about 12 GB is free after keeping 2 GB for the rest of the system, so Windows would run out of memory part way through the load.";
+  assert.equal(looksOutOfMemory(host), true);
+  assert.equal(looksOutOfVram(host), false);
+  assert.equal(looksOutOfVram("cudaMalloc failed: out of memory"), true);
+  assert.equal(looksOutOfVram("Chat completion answered 400: model not loaded"), false);
+});
+
+test("a sweep that holds chat's own --spec-type leaves it alone", () => {
+  const base = { max_seq_length: 8192, llama_extra_args: ["--spec-type", "draft-mtp", "--spec-type", "ngram-mod"] };
+  const served = { speculative_type: null, speculative_type_served: "draft-mtp,ngram-mod", spec_draft_n_max_served: 3 };
+  assert.deepEqual(pinFromServed("kv", base, served), {});
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, served).speculative_type, "mtp+ngram");
+});
+
+test("a speculative mode forced in chat is held, and a row that lost it is skipped", () => {
+  const chat = { speculative_type: "mtp", speculative_type_served: "draft-mtp", spec_draft_n_max_served: 2 };
+  const pin = heldFromChat("context", { speculative_type: "mtp" }, chat);
+  assert.deepEqual(pin, { speculative_type: "mtp", spec_draft_n_max: 2 });
+  // Changed in the sheet since chat loaded: the sheet wins.
+  assert.deepEqual(heldFromChat("context", { speculative_type: "off" }, chat), {});
+  assert.deepEqual(heldFromChat("context", { speculative_type: "mtp", spec_draft_n_max: 4 }, chat), {});
+  // The mode chat asked for never ran, so the rows hold what did.
+  assert.deepEqual(
+    heldFromChat("context", { speculative_type: "mtp" }, { ...chat, speculative_type_served: "ngram-mod" }),
+    { speculative_type: "ngram", spec_draft_n_max: null },
+  );
+  const row = withPin({ label: "Context 16K", load: { max_seq_length: 16384 } }, pin);
+  const fell = { ...chat, speculative_type_served: "default", spec_fallback_reason: "runtime_error" };
+  assert.equal(servedMismatch(row, fell), "llama-server refused the drafter at start-up");
+});
+
+test("an offload sweep switches to a picked model on Auto fit, not chat's placement", () => {
+  const rows = offloadVariants({ layers: 48, moeLayers: 0 }).slice(-1);
+  const chat = { model_path: "big.gguf", gpu_memory_mode: "manual" as const, gpu_layers: 99, llama_extra_args: ["-ngl", "99"] };
+  const sent = variantLoad(chat, switchVariant("offload", rows));
+  assert.deepEqual([sent.gpu_memory_mode, sent.gpu_layers, sent.llama_extra_args], ["auto", -1, []]);
+  const context: Variant = { label: "4K", load: { max_seq_length: 4096 } };
+  assert.equal(switchVariant("context", [context]), context);
+});
+
+test("a row must match the first measured one in every setting it doesn't vary", () => {
+  const first = {
+    speculative_type: "mtp",
+    speculative_type_served: "draft-mtp",
+    spec_draft_n_max_served: 2,
+    cache_type_kv_served: "q4_0",
+    spec_draft_cache_type_served: "f16",
+    parallel_slots: 2,
+    context_length: 8192,
+  };
+  const check = (load: Variant["load"], st: object, sweep: SweepKind = "context", base = {}) =>
+    heldMismatch(sweep, base, { label: "row", load }, first, { ...first, ...st });
+  const ctx = { max_seq_length: 16384 };
+  assert.equal(check(ctx, { context_length: 16384 }), null);
+  assert.equal(
+    check(ctx, { cache_type_kv_served: "q4_0/f16" }),
+    "The server ran KV q4_0/f16 instead of the q4_0 the other rows ran",
+  );
+  assert.match(check(ctx, { speculative_type_served: "ngram-mod" }) ?? "", /speculation ngram instead of the MTP/);
+  const eagle = { speculative_type_served: "draft-eagle3" };
+  assert.match(
+    heldMismatch("context", {}, { label: "row", load: ctx }, eagle, { speculative_type_served: "default" }) ?? "",
+    /llama.cpp default instead of the EAGLE-3/,
+  );
+  assert.match(check(ctx, { spec_draft_n_max_served: 3 }) ?? "", /draft depth 3 instead of the 2/);
+  assert.match(check(ctx, { spec_draft_cache_type_served: "q4_0" }) ?? "", /draft KV/);
+  assert.match(check(ctx, { parallel_slots: 1 }) ?? "", /parallel slots 1/);
+  assert.match(check({ n_parallel: 4 }, { parallel_slots: 4, context_length: 4096 }, "parallel") ?? "", /context 4096/);
+  // A row's own setting, and what follows from it, is what the sweep measures.
+  assert.equal(check({ cache_type_kv: "f16" }, { cache_type_kv_served: "f16", spec_draft_cache_type_served: "q8_0" }, "kv"), null);
+  assert.equal(check({ speculative_type: "off" }, { speculative_type_served: "none", spec_draft_n_max_served: null }, "spec"), null);
+  // Auto-tune leaves slots and KV to Auto, unless chat set the KV.
+  const tuned = { speculative_type: "off" };
+  assert.equal(check(tuned, { parallel_slots: 4, cache_type_kv_served: "f16" }, "tune"), null);
+  assert.match(check(tuned, { cache_type_kv_served: "f16" }, "tune", { cache_type_kv: "q4_0" }) ?? "", /KV f16/);
+});
+
+test("a context the server clamped is held where it landed", () => {
+  assert.equal(pinFromServed("kv", { max_seq_length: 131072 }, { context_length: 61440 }).max_seq_length, 61440);
+  assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { context_length: 8192 }).max_seq_length, undefined);
 });

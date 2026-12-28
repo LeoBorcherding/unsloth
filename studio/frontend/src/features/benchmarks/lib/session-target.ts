@@ -5,12 +5,11 @@
 // that model in it: the capabilities its status reports and the switches chat would turn on when it
 // loaded it, so a reasoning or tool model isn't benchmarked with a text-only chat model's switches off.
 
+import { type StatusCapabilityFields, statusCapabilities } from "../../chat/lib/status-capabilities.ts";
 import {
   reasoningDefaultOnLoad,
-  type StatusCapabilityFields,
-  statusCapabilities,
-} from "../../chat/lib/status-capabilities.ts";
-import { resolveReasoningEnabledOnLoad } from "../../model-picker/components/model-selector/reasoning-enabled-pin.ts";
+  resolveReasoningEnabledOnLoad,
+} from "../../model-picker/components/model-selector/reasoning-enabled-pin.ts";
 
 export interface TargetStatus extends StatusCapabilityFields {
   active_model?: string | null;

@@ -6,7 +6,6 @@
 
 import { SESSION_IMAGE_THREADS, type SessionTurnSpec } from "./session-images.ts";
 
-/** Load overrides one variant applies on top of the model's current load. */
 export interface VariantLoad {
   speculative_type?: string | null;
   spec_draft_n_max?: number | null;
@@ -42,7 +41,6 @@ export type SweepKind =
   | "parallel"
   | "offload"
   | "tune";
-/** The sweep picker's presets. Auto-tune is its own card, not a preset. */
 export const SWEEP_KINDS: SweepKind[] = [
   "spec",
   "draft",
@@ -78,7 +76,7 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
   context:
     "The same short prompt at growing context windows, with load time for each. It measures what reserving the KV cache costs, not decoding with that much context filled.",
   parallel:
-    "1, 2 and 4 decode slots, one request at a time: what reserving extra slots costs a single chat. It does not measure several users at once.",
+    "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
@@ -131,11 +129,16 @@ export function canonicalSpec(raw: string | null | undefined): string {
     .trim();
   if (!s || s === "default") return "auto";
   if (s === "none" || s === "disable" || s === "disabled") return "off";
+  // Before the list below: EAGLE-3 can run ahead of ngram-mod too.
+  if (s.includes("eagle3")) return "eagle3";
   if (s.includes(",")) {
     const mtp = s.includes("mtp");
     const ngram = s.includes("ngram");
     if (mtp && ngram) return "mtp+ngram";
     if (mtp) return "mtp";
+    // A spilled DFlash load runs behind ngram-mod, and still counts as DFlash.
+    if (s.includes("dspark")) return "dspark";
+    if (s.includes("dflash")) return "dflash";
     if (ngram) return "ngram";
   }
   if (s === "draft-mtp") return "mtp";
@@ -187,7 +190,6 @@ const OFF: Variant = {
   load: { speculative_type: "off", spec_draft_n_max: null },
 };
 
-/** The presets behind the sweep picker. Labels double as row identities. */
 export function sweepVariants(
   kind: SweepKind,
   maxContext?: number | null,
@@ -325,11 +327,7 @@ const ALL_EXPERTS_LABEL = "Experts on CPU · all";
 /** Context every offload row loads at: the backend's own offload cap, so the Auto row compares. */
 export const OFFLOAD_CONTEXT = 8192;
 
-/**
- * Auto fit, then manual placements from the least VRAM to the most, so the first out of
- * memory row lets the runner skip the rest. MoE models move expert layers (n_cpu_moe, which the
- * backend clamps and offsets past dense layers); dense ones step GPU layers.
- */
+/** Least VRAM first, so the first out of memory row lets the runner skip the rest. The backend clamps n_cpu_moe. */
 export function offloadVariants(shape?: ModelShape | null): Variant[] {
   const ctx = OFFLOAD_CONTEXT;
   const auto: Variant = {
@@ -403,12 +401,10 @@ function complexity(v: Variant | undefined): number {
 }
 
 export interface TuneVerdict {
-  /** The row auto-tune hands to chat. */
   pick: AggRow;
   /** The raw fastest row, when the pick gave it up for a simpler setting inside the noise. */
   fastest: AggRow | null;
   off: AggRow | null;
-  /** Percent over speculation off, or null without an off row. */
   gain: number | null;
 }
 
@@ -467,10 +463,7 @@ export function tuneVerdict(
   };
 }
 
-/**
- * The context sweep's top for the loaded model. Never below what the server runs now: after an
- * explicit small-context load (an offload row), max_context_length reports that load's window.
- */
+/** Never below what the server runs: after a small explicit load, max_context_length reports that load's window. */
 export function residentContextTop(
   status:
     | {
@@ -488,7 +481,6 @@ export function residentContextTop(
   );
 }
 
-/** Powers of two from 4K up to the model's window, capped at five rows. */
 export function contextSteps(maxContext?: number | null): number[] {
   const top = maxContext && maxContext > 0 ? maxContext : 32768;
   const out: number[] = [];
@@ -504,7 +496,6 @@ export function fmtTokens(n: number): string {
   return n.toLocaleString("en-US");
 }
 
-/** Which row is the natural baseline for a preset, when it has one. */
 export function defaultBaseline(variants: Variant[]): string | null {
   const auto = variants.find((v) => v.load.gpu_memory_mode === "auto");
   if (auto) return auto.label;
@@ -512,32 +503,30 @@ export function defaultBaseline(variants: Variant[]): string | null {
   return off?.label ?? variants[0]?.label ?? null;
 }
 
-// --- load planning ------------------------------------------------------------
 
-/** The slice of a load request the planner touches; the rest passes through untouched. */
 export interface LoadPayload extends VariantLoad {
   model_path: string;
   force_reload?: boolean;
 }
 
-/** The slice of /api/inference/status a served-config check reads. */
 export interface ServedStatus {
   speculative_type?: string | null;
+  /** What llama-server was started with; speculative_type is what the load asked for. */
+  speculative_type_served?: string | null;
   spec_fallback_reason?: string | null;
   cache_type_kv?: string | null;
   /** The KV dtype llama-server runs, env and extras included; set even when Studio passed no flag. */
   cache_type_kv_served?: string | null;
-  /** Slots the server actually serves after load_model's clamps. */
+  /** Draft depth and draft KV dtype llama-server runs; a start-up retry can change the dtype. */
+  spec_draft_n_max_served?: number | null;
+  spec_draft_cache_type_served?: string | null;
   parallel_slots?: number | null;
   /** A virtualised Mac GPU: every load is rewritten to run on the CPU. */
   gpu_placement_paravirtual?: boolean | null;
-  /** The context window the server runs, after any fit clamp. */
   context_length?: number | null;
-  /** Layers llama.cpp reports it put on a GPU, when it reported a count. */
   offloaded_layers?: number | null;
   /** A GPU was detected but llama.cpp's GPU backend did not start. */
   gpu_backend_unavailable?: boolean | null;
-  /** Expert layers kept on the CPU; 0 when the model has none to move. */
   n_cpu_moe?: number | null;
   /** The loaded model's MoE layer count, the ceiling llama.cpp clamps n_cpu_moe to. */
   n_moe_layers?: number | null;
@@ -567,12 +556,12 @@ export function describeFallback(code: string): string {
 }
 
 
-// Flags a row owns through a load field. The backend appends extras after its managed flags, so
-// chat's pass-through copies would last-wins over the row; each group is dropped when the row sets
-// that field. Arity matches llama_server_args (value flags take the next token unless `=`-joined).
+// Extras go after the backend's managed flags and win, so chat's copies are dropped when the row
+// sets that field. Arity matches llama_server_args.
 const OFFLOAD_VALUE_FLAGS = ["-ngl", "--gpu-layers", "--n-gpu-layers", "-ncmoe", "--n-cpu-moe", "-fit", "--fit"];
 const OFFLOAD_BOOL_FLAGS = ["-cmoe", "--cpu-moe"];
-const SPEC_DEPTH_FLAGS = ["--draft-max", "--draft-min", "--spec-draft-n-max", "--spec-draft-n-min"];
+const SPEC_DEPTH_FLAGS = ["--draft-max", "--spec-draft-n-max"];
+const SPEC_MIN_DEPTH_FLAGS = ["--draft-min", "--spec-draft-n-min"];
 // The loader treats --spec-type / --spec-default as owning the mode and skips the row's own.
 const SPEC_MODE_VALUE_FLAGS = ["--spec-type"];
 const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
@@ -580,7 +569,6 @@ const SPEC_MODE_BOOL_FLAGS = ["--spec-default"];
 const DRAFT_SOURCE_FLAGS = ["--spec-draft-model", "-md", "--model-draft", "--spec-draft-hf", "-hfd", "-hfrd", "--hf-repo-draft"];
 const NO_MODEL_DRAFTER: ReadonlySet<Family> = new Set(["off", "ngram"]);
 const CONTEXT_FLAGS = ["-c", "--ctx-size"];
-const PARALLEL_FLAGS = ["-np", "--parallel"];
 const KV_CACHE_FLAGS = ["-ctk", "--cache-type-k", "-ctv", "--cache-type-v"];
 const DRAFT_CACHE_FLAGS = [
   "-ctkd",
@@ -591,6 +579,12 @@ const DRAFT_CACHE_FLAGS = [
   "--spec-draft-type-v",
 ];
 
+/** The flag as the loader reads it: underscores fold to hyphens in long flags. */
+function flagName(arg: string): string {
+  const name = arg.trim().split("=", 1)[0];
+  return name.startsWith("--") ? name.replace(/_/g, "-") : name;
+}
+
 function stripFlags(
   args: readonly string[],
   valueFlags: readonly string[],
@@ -598,10 +592,9 @@ function stripFlags(
 ): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
-    const eq = args[i].indexOf("=");
-    const name = eq >= 0 ? args[i].slice(0, eq) : args[i];
+    const name = flagName(args[i]);
     if (valueFlags.includes(name)) {
-      if (eq < 0) i++;
+      if (!args[i].includes("=")) i++;
       continue;
     }
     if (boolFlags.includes(name)) continue;
@@ -610,14 +603,11 @@ function stripFlags(
   return out;
 }
 
-/** The user's own extra args, minus any ngram tuning an earlier variant left behind. */
-export function userExtraArgs(args: readonly string[] | null | undefined): string[] {
-  return stripFlags(args ?? [], NGRAM_FLAGS);
-}
-
+/** `specHeld`: the speculative mode is one the sweep holds, so chat's own draft minimum stays. */
 export function variantLoad<T extends LoadPayload>(
   base: T,
   variant: Variant,
+  specHeld = false,
 ): T {
   const { llama_extra_args: extra, ...rest } = variant.load;
   const load = variant.load;
@@ -630,19 +620,19 @@ export function variantLoad<T extends LoadPayload>(
       [
         ...SPEC_MODE_VALUE_FLAGS,
         ...SPEC_DEPTH_FLAGS,
+        ...(specHeld ? [] : SPEC_MIN_DEPTH_FLAGS),
         ...(NO_MODEL_DRAFTER.has(familyOf(load)) ? DRAFT_SOURCE_FLAGS : []),
       ],
       SPEC_MODE_BOOL_FLAGS,
     );
+  if (extra?.some((a) => NGRAM_FLAGS.includes(a))) baseArgs = stripFlags(baseArgs, NGRAM_FLAGS);
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
-  if (load.n_parallel !== undefined) baseArgs = stripFlags(baseArgs, PARALLEL_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);
   if (load.spec_draft_cache_type !== undefined) baseArgs = stripFlags(baseArgs, DRAFT_CACHE_FLAGS);
   return {
     ...base,
     ...rest,
-    // Always explicit: omitted, the backend re-applies the model's stored args, which after
-    // an ngram row would carry that row's tuning into the next one.
+    // Explicit: omitted, the backend re-applies the last row's stored args.
     llama_extra_args: [...baseArgs, ...(extra ?? [])],
     // A fresh server per row: timings include the load, and no drafter cache carries over.
     force_reload: true,
@@ -654,8 +644,7 @@ export function servedMismatch(
   variant: Variant,
   st: ServedStatus,
 ): string | null {
-  // Every manual placement collapses to gpu_layers=0 there, so the rows would chart one CPU
-  // config under many GPU labels.
+  // Every manual placement becomes gpu_layers=0 there.
   if (variant.load.gpu_memory_mode === "manual" && st.gpu_placement_paravirtual)
     return "this Mac's GPU is virtualised, so every load runs on the CPU";
   // A CPU-only build still loads a manual placement, so rows like "All on GPU" would chart CPU decoding.
@@ -681,9 +670,14 @@ export function servedMismatch(
   )
     return describeFallback(st.spec_fallback_reason);
   if (want !== undefined && want !== null && canonicalSpec(want) !== "auto") {
-    const got = canonicalSpec(st.speculative_type);
+    // The requested mode stays in speculative_type when a build without ngram flags runs MTP alone.
+    const got = canonicalSpec(st.speculative_type_served ?? st.speculative_type);
     if (got !== canonicalSpec(want))
       return `The server ran ${got} instead of ${canonicalSpec(want)}`;
+    const depth = variant.load.spec_draft_n_max;
+    const ranDepth = st.spec_draft_n_max_served;
+    if (depth && typeof ranDepth === "number" && ranDepth !== depth)
+      return `The server drafted ${ranDepth} tokens instead of ${depth}`;
   }
   const ranKv = servedKv(st as Record<string, unknown>);
   if (variant.load.cache_type_kv && ranKv && ranKv !== variant.load.cache_type_kv) {
@@ -691,8 +685,11 @@ export function servedMismatch(
   }
   if (variant.load.spec_draft_cache_type && st.draft_cache_type === false)
     return "this llama.cpp build has no draft KV cache flags, so the drafter kept its default cache";
-  // A build without --kv-unified clamps multi-slot loads back to one, so a 2- or 4-slot row
-  // would measure the same one-slot server; skip it instead of charting it as its own config.
+  const wantDraftKv = variant.load.spec_draft_cache_type;
+  const ranDraftKv = st.spec_draft_cache_type_served;
+  if (wantDraftKv && ranDraftKv && ranDraftKv !== wantDraftKv)
+    return `The server ran draft KV ${ranDraftKv} instead of ${wantDraftKv}`;
+  // A build without --kv-unified clamps multi-slot loads back to one.
   const wantSlots = variant.load.n_parallel;
   if (
     wantSlots != null &&
@@ -715,6 +712,48 @@ export function servedMismatch(
   return null;
 }
 
+/** Why a row can't be compared with the first measured one: it lost a setting the sweep holds, chosen by
+ *  Auto, in chat's sheet or in its extra flags alike. Settings the row itself varies are its own. */
+export function heldMismatch(
+  sweep: SweepKind,
+  base: VariantLoad,
+  variant: Variant,
+  first: ServedStatus,
+  st: ServedStatus,
+): string | null {
+  const own = variant.load;
+  const differs = (what: string, ran: unknown, held: unknown) =>
+    ran != null && held != null && ran !== held
+      ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
+      : null;
+  const spec = (s: ServedStatus) => {
+    const mode = canonicalSpec(s.speculative_type_served ?? s.speculative_type);
+    return RAN_LABEL[mode] ?? mode;
+  };
+  const kv = (s: ServedStatus) => servedKv(s as Record<string, unknown>);
+  const varies = {
+    spec: own.speculative_type !== undefined,
+    // Auto-tune compares whole setups, so what Auto picks for slots and KV is part of each row.
+    kv: own.cache_type_kv !== undefined || (sweep === "tune" && !base.cache_type_kv),
+    // The drafter's cache follows the mode, and on some backends the main cache.
+    draftKv: own.spec_draft_cache_type !== undefined,
+    slots: own.n_parallel !== undefined || sweep === "tune",
+    context: own.max_seq_length !== undefined,
+  };
+  return (
+    (varies.spec
+      ? null
+      : (differs("speculation", spec(st), spec(first)) ??
+        differs("draft depth", st.spec_draft_n_max_served, first.spec_draft_n_max_served))) ??
+    (varies.kv ? null : differs("KV", kv(st), kv(first))) ??
+    (varies.spec || varies.kv || varies.draftKv
+      ? null
+      : differs("draft KV", st.spec_draft_cache_type_served, first.spec_draft_cache_type_served)) ??
+    (varies.slots ? null : differs("parallel slots", st.parallel_slots, first.parallel_slots)) ??
+    (varies.context ? null : differs("context", st.context_length, first.context_length))
+  );
+}
+
 /** The KV dtype a load ran: the served pair when the backend reports it, else what Studio passed. */
 function servedKv(st: Record<string, unknown>): string | null {
   const ran = st.cache_type_kv_served ?? st.cache_type_kv;
@@ -726,10 +765,7 @@ const DRAFTED: ReadonlySet<string> = new Set(["mtp", "mtp+ngram", "dspark", "dfl
 // Sweeps whose rows set speculation themselves; the others hold it where the first row ran.
 const SPEC_SWEEPS: ReadonlySet<SweepKind> = new Set(["spec", "draft", "ngram", "dspark", "tune"]);
 
-/**
- * What later rows inherit from the first loaded row, so a sweep changes only its own field. Without
- * it chat's Auto context is refitted per row, which moves expert spill and Auto's MTP choice too.
- */
+/** Later rows inherit from the first loaded one: Auto refitted per row moves expert spill and MTP too. */
 export function pinFromServed(
   sweep: SweepKind,
   base: VariantLoad,
@@ -738,7 +774,9 @@ export function pinFromServed(
   const pin: VariantLoad = {};
   const ctx = served.context_length;
   const ownContext = sweep === "context" || sweep === "offload";
-  if (!ownContext && !(base.max_seq_length && base.max_seq_length > 0) && typeof ctx === "number" && ctx > 0)
+  // An explicit context the server clamped is held where it landed, or a lighter row would get more.
+  const asked = base.max_seq_length ?? 0;
+  if (!ownContext && typeof ctx === "number" && ctx > 0 && (asked <= 0 || ctx < asked))
     pin.max_seq_length = ctx;
   // Auto picks slots and KV per load (fewer slots for f16, q8_0 when slots × context won't fit).
   const slots = served.parallel_slots;
@@ -750,15 +788,18 @@ export function pinFromServed(
   const extrasSetKv = stripFlags(base.llama_extra_args ?? [], KV_CACHE_FLAGS).length !== (base.llama_extra_args ?? []).length;
   if (sweep !== "kv" && sweep !== "tune" && !base.cache_type_kv && !extrasSetKv && kv && !kv.includes("/"))
     pin.cache_type_kv = kv;
-  // Auto resolves per load; pin what it ran. "default" (--spec-default) has no row to name it.
+  // Auto resolves per load, and a forced mode can fall back on one; pin what ran. "default" (--spec-default) has no row to name it.
   // Auto's fallbacks on a build without ngram-mod emit no --spec-type, so nothing is served: off.
   const ran =
     served.speculative_type_served == null && typeof served.spec_fallback_reason === "string" && served.spec_fallback_reason
       ? "none"
       : served.speculative_type_served;
+  // Chat's own --spec-type stays on every row, so there is nothing for Auto to change.
+  const extras = base.llama_extra_args ?? [];
+  const extrasSetSpec = stripFlags(extras, SPEC_MODE_VALUE_FLAGS, SPEC_MODE_BOOL_FLAGS).length !== extras.length;
   if (
     !SPEC_SWEEPS.has(sweep) &&
-    canonicalSpec(served.speculative_type as string | null) === "auto" &&
+    !extrasSetSpec &&
     typeof ran === "string" &&
     ran !== "default"
   ) {
@@ -775,20 +816,34 @@ export function pinFromServed(
   return pin;
 }
 
-/** The context, slot count and KV chat itself served before the sweep, held from the first row on: they are
- *  what chat runs and what the sweep restores, not what Auto happens to pick for row 1. */
+/** Held from the first row on: what chat runs and the restore returns to, not what Auto picks for row 1. */
 export function heldFromChat(
   sweep: SweepKind,
   base: VariantLoad,
   chatServed: Record<string, unknown>,
 ): VariantLoad {
   const p = pinFromServed(sweep, base, chatServed);
+  // A mode forced in chat holds from row 1, unless the sheet was changed since that load.
+  const forced = canonicalSpec(base.speculative_type);
+  const holdsSpec =
+    forced !== "auto" &&
+    forced === canonicalSpec(chatServed.speculative_type as string | null) &&
+    (base.spec_draft_n_max == null || base.spec_draft_n_max === p.spec_draft_n_max);
   return {
     // With context and slots fixed, Auto can't refit row 1 bigger and squeeze the drafter out.
     ...(p.max_seq_length !== undefined ? { max_seq_length: p.max_seq_length } : {}),
     ...(p.n_parallel !== undefined ? { n_parallel: p.n_parallel } : {}),
     ...(p.cache_type_kv !== undefined ? { cache_type_kv: p.cache_type_kv } : {}),
+    ...(holdsSpec && p.speculative_type !== undefined
+      ? { speculative_type: p.speculative_type, spec_draft_n_max: p.spec_draft_n_max }
+      : {}),
   };
+}
+
+/** What a picked model is first loaded with. Chat's placement was set for chat's own model, so an offload
+ *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. */
+export function switchVariant(sweep: SweepKind, variants: readonly Variant[]): Variant {
+  return sweep === "offload" ? offloadVariants()[0] : variants[0];
 }
 
 /** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */
@@ -799,10 +854,15 @@ export function looksOutOfMemory(message: string): boolean {
   );
 }
 
-/**
- * How a generation failure counts: over its time limit it ran slow (an offload row can, by
- * design), which must not skip the GPU-heavier rows; only a memory error does.
- */
+/** Out of memory on the GPU. When system RAM ran out instead, a GPU-heavier row needs less of it. */
+export function looksOutOfVram(message: string): boolean {
+  return (
+    looksOutOfMemory(message) &&
+    !/outside the GPU|ggml_backend_cpu_buffer|allocate CPU/i.test(message)
+  );
+}
+
+/** Over its time limit a generation ran slow, which must not skip the GPU-heavier rows; a memory error does. */
 export function generationStop(
   timedOut: boolean,
   message: string,
@@ -826,6 +886,7 @@ const RAN_LABEL: Record<string, string> = {
   "mtp+ngram": "MTP + ngram",
   dspark: "DSpark",
   dflash: "DFlash",
+  eagle3: "EAGLE-3",
   ngram: "ngram",
   off: "no drafting",
   auto: "llama.cpp default",
@@ -850,7 +911,6 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
   return parts.join(" · ");
 }
 
-// --- prompts -----------------------------------------------------------------
 
 export interface PromptSet {
   id: string;
@@ -859,11 +919,8 @@ export interface PromptSet {
   prompts: string[];
 }
 
-// Several prompts per set so measured runs can rotate: llama.cpp's ngram cache learns a
-// repeated answer, and one prompt sent N times measures copying, not drafting.
-// --- chat session -----------------------------------------------------------------
-// Each turn is the request chat would send with what chat has on (system and project prompt, tools,
-// MCP, reasoning), replaying the whole history the way chat does. See api/chat-session.ts.
+// Several per set: ngram's cache learns a repeated answer, so one prompt would measure copying.
+// Each turn replays the whole history the way chat does. See api/chat-session.ts.
 
 /** A session turn's request body from chat's builders. Drops what ties it to a chat (thread id, Max
  *  Tokens) and the history's own `rolling` flag, which rides in the extras, not the body. */
@@ -1000,11 +1057,9 @@ export function promptsFor(setId: string, custom: string): string[] {
   );
 }
 
-// --- results -------------------------------------------------------------------
 
 export interface RunResult {
   variant: string;
-  /** 0-based, warm-ups included. */
   rep: number;
   warmup: boolean;
   promptIndex: number;
@@ -1019,13 +1074,12 @@ export interface RunResult {
   clientTps: number | null;
   draftN: number | null;
   draftAccepted: number | null;
-  /** Set on the first run after a load. */
   loadMs: number | null;
+  /** When the reply ended, epoch ms. With wallMs it places the request inside its rep. */
   at: number;
   /** Requests in flight together in this run (a parallel row's slot count), and which one this is. */
   streams?: number | null;
   stream?: number | null;
-  /** A chat session's turn, from 0; null for a single prompt. */
   turn?: number | null;
   /** Tools a chat-session turn ran, comma-joined; its first token waited on them, so TTFT leaves it out. */
   tools?: string | null;
@@ -1039,9 +1093,7 @@ export type VariantState =
 export interface VariantOutcome {
   label: string;
   state: VariantState;
-  /** Why a row was skipped or failed, in the user's words where we can. */
   reason?: string;
-  /** What the server actually ran after the load. */
   served?: Record<string, unknown>;
 }
 
@@ -1070,7 +1122,6 @@ export interface ChatFeatures {
   rag: boolean;
   /** "off", "on" or the effort level; null when the model has no reasoning switch. */
   reasoning: string | null;
-  /** A system message went out (chat's prompt, a project's instructions or AGENTS.md). */
   systemPrompt: boolean;
   permissionMode: string | null;
   /** Chat's fixed seed, which turns llama-server's prompt cache off; null when chat draws one per request. */
@@ -1083,7 +1134,6 @@ export interface BenchConfig {
   sweep: SweepKind;
   /** The model to benchmark when it is not the one chat has loaded (any kind of run). */
   tuneModel?: string | null;
-  /** Its GGUF quant, from the model picker. */
   tuneVariant?: string | null;
   variants: Variant[];
   baseline: string | null;
@@ -1100,7 +1150,6 @@ export interface BenchConfig {
 
 /** One Run Settings value from chat, as the page and the export print it. */
 export interface BaseSetting {
-  /** The load field it feeds, so a sweep that varies it can say so. */
   field: string;
   label: string;
   value: string;
@@ -1129,7 +1178,6 @@ export interface AggRow {
   min: number;
   max: number;
   n: number;
-  /** Percent over the baseline mean; null for the baseline itself or without one. */
   pct: number | null;
   /** The gap to the baseline is inside the two rows' run-to-run spread (see `tied`). */
   tie: boolean;
@@ -1163,11 +1211,7 @@ function finite(x: number | null): x is number {
   return x !== null && Number.isFinite(x);
 }
 
-/**
- * One row per variant with a measured (non-warm-up) run, fastest first and the baseline
- * last. Throughput is the server's own rate; the client rate stands in only when a run
- * came back without timings, and the row says so.
- */
+/** The server's own rate per variant; the client rate stands in when timings are missing, and the row says so. */
 export function aggregate(
   results: RunResult[],
   variants: Variant[],
@@ -1181,15 +1225,13 @@ export function aggregate(
     byLabel.set(r.variant, list);
   }
   const known = new Map(variants.map((v) => [v.label, v]));
-  // With streams in flight together, a row's number is what the server got through: every
-  // stream's tokens over the run's wall time. Every row of that run is counted the same way.
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  // With streams in flight together, count every stream's tokens over the run's wall time.
+  const concurrent = isConcurrent(results, variants);
   const rows: AggRow[] = [];
   for (const [label, list] of byLabel) {
     list.sort((a, b) => a.rep - b.rep);
     const server = list.map((r) => r.tps).filter(finite);
-    // Fall back to the client rate per completion, not per row, so one run that came back
-    // without server timings doesn't drop out of the mean, range and sample count.
+    // Per completion, not per row, so one run without timings stays in the mean.
     const rates = list.map((r) => r.tps ?? r.clientTps).filter(finite);
     if (!rates.length) continue;
     // Total tokens over total decode time, so a run that stopped early weighs what it decoded.
@@ -1205,23 +1247,20 @@ export function aggregate(
     const decodeRate = seconds > 0 ? tokens / seconds : (mean(rates) ?? 0);
     let throughput: number | null = null;
     if (concurrent) {
-      // A stream's session turns run one after another, so its wall is their sum; the rep lasts
-      // as long as its slowest stream.
+      // An unknown token count drops the rep.
       let totalTokens = 0;
       let totalMs = 0;
       for (const rep of new Set(list.map((r) => r.rep))) {
-        const walls = new Map<number, number>();
-        for (const r of list) {
-          if (r.rep !== rep) continue;
-          totalTokens += r.genTokens ?? 0;
-          walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-        }
-        totalMs += Math.max(0, ...walls.values());
+        const inRep = list.filter((r) => r.rep === rep);
+        if (inRep.some((r) => r.genTokens === null)) continue;
+        for (const r of inRep) totalTokens += r.genTokens ?? 0;
+        totalMs += repSpanMs(inRep);
       }
       throughput = totalMs > 0 ? (totalTokens / totalMs) * 1000 : null;
+      // One stream's decode rate is not a concurrent row's throughput: no countable rep, no row.
+      if (throughput === null) continue;
     }
-    // Range, sample count and first run are per rep, in the row's own unit: a rep's turns and
-    // streams are one sample, never a turn or one stream set against a whole rep.
+    // Per rep: its turns and streams are one sample.
     const perRep = [...new Set(list.map((r) => r.rep))]
       .map((rep) => repRate(list.filter((r) => r.rep === rep), concurrent))
       .filter(finite);
@@ -1272,7 +1311,6 @@ export function aggregate(
   return rows;
 }
 
-/** The one sentence under the chart title. */
 export function headline(rows: AggRow[]): string | undefined {
   const base = rows.find((r) => r.isBaseline);
   const others = rows.filter((r) => !r.isBaseline);
@@ -1300,8 +1338,7 @@ export interface Highlights {
 export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights {
   const baseline = rows.find((r) => r.isBaseline) ?? null;
   const others = rows.filter((r) => !r.isBaseline);
-  // The fastest row overall, which can be the baseline (an offload sweep's Auto fit), or the
-  // simplest row tied with it.
+  // The fastest row, which can be the baseline, or the simplest tied with it.
   const chosen = simplestTied(rows, variants);
   // The best challenger against the baseline, below 1 when nothing beat it.
   const speedup =
@@ -1323,10 +1360,7 @@ export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights
   };
 }
 
-/**
- * Rows whose measured runs climb steadily, the ngram-cache signature: the steady state
- * is more than 1.5× the first measured run.
- */
+/** The ngram-cache signature: a steady state over 1.5× the first measured run. */
 export function rampingRows(rows: AggRow[]): AggRow[] {
   return rows.filter(
     (r) =>
@@ -1348,25 +1382,51 @@ export interface RunSeries {
   points: RunPoint[];
 }
 
-/** Tokens a completion generated: llama-server's count, else the client's (the usage chunk or the
- *  streamed deltas), so a reply without timings still counts toward throughput. */
-export function completionTokens(timings: Record<string, unknown>, clientTokens: number): number | null {
+/** Tokens a completion generated: llama-server's timings, else the usage chunk, so a reply without
+ *  timings still counts toward throughput. Neither means unknown: a streamed-delta count is chunks. */
+export function completionTokens(timings: Record<string, unknown>, usageTokens: number | null): number | null {
   const n = timings.predicted_n;
   if (typeof n === "number" && Number.isFinite(n)) return n;
-  return clientTokens > 0 ? clientTokens : null;
+  return typeof usageTokens === "number" && Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : null;
 }
 
-/** One rep's rate, counted as the row is: every stream's tokens over the slowest stream's wall
- *  (its turns summed) when the run is concurrent, else tokens over decode time. */
+/** Below this, or below a fifth of the fastest row so far, a row is spilling, not running. */
+const FLOOR_TPS = 2;
+const FLOOR_FRACTION = 0.2;
+
+/** Whether a measured rate means the row spilled out of VRAM; `fastest` 0 skips the relative floor.
+ *  `decode` is the speed without the prompt, when `rate` counts it. */
+export function spilled(rate: number, warmup: boolean, fastest: number, decode = rate): boolean {
+  if (!(rate > 0)) return false;
+  return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
+}
+
+/** A parallel slots sweep, told by its rows: the ones with several streams may all have failed. */
+function isConcurrent(results: RunResult[], variants: Variant[]): boolean {
+  return (
+    variants.some((v) => v.load.n_parallel !== undefined) ||
+    results.some((r) => !r.warmup && (r.streams ?? 1) > 1)
+  );
+}
+
+/** How long a rep's requests took, first start to last end, so streams that start late or pause
+ *  between turns don't count as running together. Never under the slowest stream's own turns. */
+function repSpanMs(list: RunResult[]): number {
+  const walls = new Map<number, number>();
+  for (const r of list) walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
+  const start = Math.min(...list.map((r) => r.at - r.wallMs));
+  const end = Math.max(...list.map((r) => r.at));
+  return Math.max(0, end - start, ...walls.values());
+}
+
+/** One rep's rate, counted as the row is: every stream's tokens over the rep's span when the run
+ *  is concurrent, else tokens over decode time. */
 export function repRate(list: RunResult[], concurrent: boolean): number | null {
   if (concurrent) {
+    if (list.some((r) => r.genTokens === null)) return null;
     let tokens = 0;
-    const walls = new Map<number, number>();
-    for (const r of list) {
-      tokens += r.genTokens ?? 0;
-      walls.set(r.stream ?? 0, (walls.get(r.stream ?? 0) ?? 0) + r.wallMs);
-    }
-    const wall = Math.max(0, ...walls.values());
+    for (const r of list) tokens += r.genTokens ?? 0;
+    const wall = repSpanMs(list);
     return wall > 0 ? (tokens / wall) * 1000 : null;
   }
   let tokens = 0;
@@ -1381,13 +1441,12 @@ export function repRate(list: RunResult[], concurrent: boolean): number | null {
   return seconds > 0 ? tokens / seconds : null;
 }
 
-/** Every run of every variant in order, for the run-by-run chart. */
 export function runSeries(
   results: RunResult[],
   variants: Variant[],
 ): RunSeries[] {
   const out: RunSeries[] = [];
-  const concurrent = results.some((r) => !r.warmup && (r.streams ?? 1) > 1);
+  const concurrent = isConcurrent(results, variants);
   for (const v of variants) {
     // A rep can hold several records (a session's turns, a parallel row's streams): one point per rep.
     const reps = new Map<number, RunResult[]>();
@@ -1419,7 +1478,6 @@ export interface DepthSeries {
   points: DepthPoint[];
 }
 
-/** Throughput against draft depth, one line per family. Rows with no depth are left out. */
 export function depthSeries(
   rows: AggRow[],
   variants: Variant[],
@@ -1429,8 +1487,7 @@ export function depthSeries(
     const load = variants.find((v) => v.label === r.label)?.load;
     const n = load?.spec_draft_n_max;
     if (r.family === "off" || typeof n !== "number") continue;
-    // Tuned ngram and draft-cache variants share a depth with the plain row; the depth line
-    // keeps plain rows only, so it doesn't stack several measurements at one x.
+    // Plain rows only: tuned ngram and draft-cache variants share their depth.
     if (load?.llama_extra_args?.length || load?.spec_draft_cache_type) continue;
     const list = byFamily.get(r.family) ?? [];
     list.push({ n, mean: r.mean, min: r.min, max: r.max, label: r.label });
@@ -1445,7 +1502,6 @@ export function depthSeries(
   return out;
 }
 
-// --- formatting ----------------------------------------------------------------
 
 export function fmtRate(x: number): string {
   return `${x >= 100 ? x.toFixed(0) : x.toFixed(1)} tok/s`;
@@ -1468,7 +1524,6 @@ export function modelShort(path: string | null | undefined): string {
   return tail.replace(/-GGUF$/i, "").replace(/\.gguf$/i, "");
 }
 
-/** The load fields a sweep changes from row to row. */
 export function variedFields(variants: Variant[]): Set<string> {
   const pinned = pinnedFields(variants);
   const out = new Set<string>();
@@ -1521,7 +1576,6 @@ const BACKEND_NAME: Record<string, string> = {
   sycl: "SYCL",
 };
 
-/** The context rows ran at: a sweep's pinned value, "varied", or what chat had loaded. */
 export function ctxNote(run: Pick<BenchRun, "config" | "context">): string {
   if (variedFields(run.config.variants).has("max_seq_length")) return "ctx varied";
   const pinned = pinnedFields(run.config.variants).get("max_seq_length");
@@ -1646,10 +1700,7 @@ export function ngramIdle(rows: AggRow[]): boolean {
   );
 }
 
-/**
- * What a combined row's draft counts can and can't say. llama-server reports one draft_n and
- * draft_n_accepted per request for every drafter together, so the split is never shown.
- */
+/** llama-server reports one draft count for every drafter together, so the split is never shown. */
 export function drafterNote(r: AggRow, rows: AggRow[]): string {
   if (r.family !== "mtp+ngram") return "";
   if (ngramIdle(rows))
@@ -1686,7 +1737,6 @@ export function chatFeaturesText(f: ChatFeatures): string {
 
 export interface TurnStat {
   turn: number;
-  /** Measured runs of this turn that called a tool; their TTFT is left out. */
   toolRuns: number;
   ttftMs: number | null;
   promptTps: number | null;
@@ -1734,7 +1784,6 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
     `### ${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model)}`,
     "",
   ];
-  // Concurrent rows report what the server got through and, beside it, one stream's own rate.
   const concurrent = rows.some((r) => r.perStream !== null);
   lines.push(
     concurrent
@@ -1830,7 +1879,6 @@ function csvCell(v: unknown): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-// Per row, from what the server reported after that row's load.
 const CSV_SERVED_COLS = [
   ["vramUsedGb", "vram_used_gb"],
   ["servedContext", "context_length"],

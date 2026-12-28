@@ -5,6 +5,7 @@
 the run here as it goes, so a run survives a reload and shows up on every device."""
 
 import asyncio
+import contextvars
 import threading
 import time
 from typing import Any, Callable, Literal, Optional
@@ -28,11 +29,18 @@ _lease_lock = threading.Lock()
 _lease: Optional[dict[str, Any]] = None
 # Admitted loads still running, by lease header: a new lease waits them out.
 _loads_in_flight: dict[Optional[str], int] = {}
+# A sweep's loads waiting for its own previous work, which hold off a new lease too.
+_loads_waiting: dict[str, int] = {}
+# A sweep's own generations still running, by lease header.
+_generations_in_flight: dict[str, int] = {}
+# Bounds the wait for a dropped generation to end; past it the load route answers as usual.
+GENERATION_DRAIN_SECONDS = 10.0
 
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args).
+    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    in a row's failure reason.
     The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
         return run
@@ -52,6 +60,14 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
             if isinstance(b, dict) and isinstance(b.get("value"), str)
             else b
             for b in run["base"]
+        ]
+    if isinstance(run.get("outcomes"), list):
+        # A failed load's reason is the server's error, which can name the GGUF path.
+        out["outcomes"] = [
+            {**o, "reason": redact_paths_in_text(o["reason"])}
+            if isinstance(o, dict) and isinstance(o.get("reason"), str)
+            else o
+            for o in run["outcomes"]
         ]
     if isinstance(config, dict) and "tuneModel" in config:
         out["config"] = {**config, "tuneModel": ids["model_name"]}
@@ -146,6 +162,8 @@ def remove_run(run_id: str, current_subject: str = Depends(get_current_subject))
 class BenchmarkLease(BaseModel):
     holder: str = Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$")
     kind: Literal["sweep", "llama-bench", "evals"] = "sweep"
+    # A running sweep's heartbeat, which must not start a lease of its own.
+    renew: bool = False
 
 
 @router.post("/lease")
@@ -165,8 +183,18 @@ def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current
                     "Stop it or let it finish first.",
                 },
             )
-        if _loads_pending(lease.holder) and not (_lease and _lease["holder"] == lease.holder):
-            # It passed the fence before this lease existed and would land after the run's first load.
+        if lease.renew and not (_lease and _lease["holder"] == lease.holder):
+            raise HTTPException(
+                status_code = 409,
+                detail = {
+                    "error": "lease_lost",
+                    "message": "Its hold on the server ran out, so the loaded model may have "
+                    "changed since. Run it again.",
+                },
+            )
+        renewing = _lease and _lease["holder"] == lease.holder and _lease["expires"] > now
+        if _loads_pending(lease.holder) and not renewing:
+            # It passed the fence before this lease existed, or after it expired, and would land mid-run.
             raise HTTPException(
                 status_code = 409,
                 detail = {
@@ -199,13 +227,20 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
     without fetching it. None when that can't be told (a loose local file, an unanswered listing)."""
     from core.inference import llama_cpp as lc
 
-    pick = lc._is_dspark_drafter_path if kind == "dspark" else lc._is_root_dflash_drafter_path
     path = getattr(backend, "_gguf_path", None)
+    repo = getattr(backend, "_hf_repo", None)
+    # Qwen4 ships its DFlash file under MTP/, where any other model's is a weight.
+    qwen4 = lc._is_qwen4_family([repo, path])
+
+    def pick(name: str) -> bool:
+        if kind == "dspark":
+            return lc._is_dspark_drafter_path(name)
+        return lc._is_dflash_sidecar_path(name, qwen4)
+
     if path:
         snap = lc._snapshot_dir_of(path)
         if snap is not None and any(pick(n) for n in lc._gguf_snapshot_files(snap)):
             return True
-    repo = getattr(backend, "_hf_repo", None)
     if not repo:
         return None
     try:
@@ -216,12 +251,14 @@ def _drafter_offered(backend, kind: str) -> Optional[bool]:
 
 @router.get("/capabilities")
 def capabilities(
-    drafters: bool = Query(default = False), current_subject: str = Depends(get_current_subject)
+    drafters: bool = Query(default = False),
+    model: Optional[str] = Query(default = None, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
 ):
     """What the installed llama-server takes that a load's status can't show. The draft KV dtype
     is dropped silently on builds without its flags, so a draft-cache row would chart the default.
-    With `drafters`, whether DSpark and DFlash can run on the loaded model, so a row that can't
-    is skipped without loading a server first."""
+    With `drafters`, whether DSpark and DFlash can run on `model` (the primary one by default) as
+    loaded, so a row that can't is skipped without loading a server first."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     try:
@@ -234,11 +271,18 @@ def capabilities(
         if caps.get("found")
         else None
     )
-    out: dict[str, Any] = {"draft_cache_type": draft_cache}
+    out: dict[str, Any] = {
+        "draft_cache_type": draft_cache,
+        "ngram_mod_flavor": caps.get("ngram_mod_flavor"),
+    }
     if drafters:
-        from routes.inference import get_llama_cpp_backend
+        from core.inference import model_slots
+        from routes.inference import _loaded_satisfies, get_llama_cpp_backend
 
-        backend = get_llama_cpp_backend()
+        slot = None
+        if model and (kept := model_slots.visible()):
+            slot = model_slots.serving_slot(model, kept, _loaded_satisfies)
+        backend = model_slots.in_slot(slot, get_llama_cpp_backend)
         offered: dict[str, Any] = {}
         for kind in ("dspark", "dflash"):
             if caps.get("found") and not caps.get(f"supports_{kind}"):
@@ -276,8 +320,42 @@ def _sweep_holds_against(holder: Optional[str]) -> bool:
     )
 
 
+# The lease header of the request being served, for code below the routes.
+_request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "benchmark_request_holder", default = None
+)
+
+
+def _forget_expired_sweep(holder: Optional[str]) -> None:
+    """Something else is taking the server after a suspended sweep's lease ran out: its next renewal
+    must fail, or its rows would go on under other settings. Call with the lock held."""
+    global _lease
+    if _lease and _lease["holder"] != holder and _lease["expires"] <= time.monotonic():
+        _lease = None
+
+
+def refuse_chat_eviction() -> None:
+    """Called before an image or video model, a training run or a llama.cpp install unloads chat:
+    mid-sweep that would take the server from under the rows. Its callers turn the error into a refusal."""
+    with _lease_lock:
+        held = _sweep_holds_against(_request_holder.get())
+        _forget_expired_sweep(_request_holder.get())
+    if held:
+        raise RuntimeError(SWEEP_BUSY_DETAIL)
+
+
+def _holder_is_loading(holder: Optional[str]) -> bool:
+    with _lease_lock:
+        return holder is not None and _loads_in_flight.get(holder, 0) > 0
+
+
 def _loads_pending(holder: Optional[str]) -> bool:
-    return any(n > 0 for h, n in _loads_in_flight.items() if h != holder)
+    return any(
+        n > 0
+        for pending in (_loads_in_flight, _loads_waiting)
+        for h, n in pending.items()
+        if h != holder
+    )
 
 
 def _admit_load(holder: Optional[str]) -> Optional[bool]:
@@ -289,24 +367,47 @@ def _admit_load(holder: Optional[str]) -> Optional[bool]:
             return False
         if holder is not None and _loads_in_flight.get(holder):
             return None
+        _forget_expired_sweep(holder)
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
         return True
 
 
 async def _admit_load_in_turn(holder: Optional[str]) -> bool:
-    """A runner's restore after Stop must land after the variant load it abandoned, not race it."""
-    while (admitted := _admit_load(holder)) is None:
-        await asyncio.sleep(0.1)
-    return admitted
+    """A runner's restore must land after the variant load or the reply it abandoned, not race it.
+    A closing tab has let its lease go by then, so the wait itself keeps a new sweep out."""
+    if holder is None:
+        return bool(_admit_load(holder))
+    with _lease_lock:
+        if _sweep_holds_against(holder):
+            return False
+        _loads_waiting[holder] = _loads_waiting.get(holder, 0) + 1
+    try:
+        await _own_generations_done(holder)
+        while (admitted := _admit_load(holder)) is None:
+            await asyncio.sleep(0.1)
+        return admitted
+    finally:
+        _step(_loads_waiting, holder, -1)
+
+
+async def _own_generations_done(holder: Optional[str]) -> None:
+    """The load route refuses a load during a generation, and a dropped reply takes a moment to end."""
+    deadline = time.monotonic() + GENERATION_DRAIN_SECONDS
+    while _generations_in_flight.get(holder) and time.monotonic() < deadline:
+        await asyncio.sleep(0.05)
+
+
+def _step(counts: dict, holder: Optional[str], by: int) -> None:
+    with _lease_lock:
+        n = counts.get(holder, 0) + by
+        if n > 0:
+            counts[holder] = n
+        else:
+            counts.pop(holder, None)
 
 
 def _load_done(holder: Optional[str]) -> None:
-    with _lease_lock:
-        n = _loads_in_flight.get(holder, 0) - 1
-        if n > 0:
-            _loads_in_flight[holder] = n
-        else:
-            _loads_in_flight.pop(holder, None)
+    _step(_loads_in_flight, holder, -1)
 
 
 SWEEP_BUSY_DETAIL = (
@@ -365,6 +466,12 @@ class BenchmarkTrafficMiddleware:
                 ),
                 None,
             )
+            if holder is not None:
+                _request_holder.set(holder)
+            # A runner cancelling its own load: waiting for that load to end would defeat the cancel.
+            if path.rstrip("/").endswith("/unload") and _holder_is_loading(holder):
+                await self.app(scope, receive, send)
+                return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
                 if not await _admit_load_in_turn(holder):
@@ -403,4 +510,11 @@ class BenchmarkTrafficMiddleware:
                 or path.rstrip("/") == CHAT_RUN_PATH
             ):
                 note_inference_request(holder)
+                if holder is not None:
+                    _step(_generations_in_flight, holder, 1)
+                    try:
+                        await self.app(scope, receive, send)
+                    finally:
+                        _step(_generations_in_flight, holder, -1)
+                    return
         await self.app(scope, receive, send)

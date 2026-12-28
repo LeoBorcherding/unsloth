@@ -12,7 +12,11 @@ VISION = os.path.join(
 SRC = open(VISION, encoding = "utf-8").read()
 
 
-def _lift(for_training):
+def _lift(
+    for_training,
+    eval_state = lambda model: None,
+    eval_restore = None,
+):
     node = next(
         n
         for n in ast.parse(SRC).body
@@ -22,9 +26,28 @@ def _lift(for_training):
         "functools": functools,
         "FastBaseModel": types.SimpleNamespace(for_training = for_training),
         "generation_checkpointing_mode": _lift_mode(),
+        "eval_generate_state": eval_state,
+        "restore_eval_generate_state": eval_restore,
+        "keep_gguf_int8_codes": _keep_codes,
+        "_generic_decode_graphs": types.SimpleNamespace(_ATTR = "_unsloth_generic_decode_graphs"),
+        "_release_decode_graphs_on_train": lambda model: _DEFERRED.append(model),
+        "fp8_lora_attached": lambda model: False,
+        "reattach_fp8_lora_on_train": lambda model: None,
     }
     exec(compile(ast.Module(body = [node], type_ignores = []), VISION, "exec"), ns)
     return ns["_generate_restoring_training_mode"]
+
+
+import contextlib
+
+_KEPT = []
+_DEFERRED = []
+
+
+@contextlib.contextmanager
+def _keep_codes(keep = True):
+    _KEPT.append(keep)
+    yield
 
 
 _MODE = {}
@@ -191,8 +214,7 @@ def test_real_for_inference_then_for_training_round_trip():
 
 
 def test_eval_then_generate_then_train_keeps_checkpointing():
-    """An eval callback: model.eval(), generate(), then the trainer's model.train(). Checkpointing and use_cache come
-    back after generate, while the modules stay in eval mode until the trainer flips them."""
+    """After generate, checkpointing and use_cache return, but modules stay in eval until the trainer flips them."""
     calls = []
     wrapped = _lift(_for_training(calls))
 
@@ -207,16 +229,16 @@ def test_eval_then_generate_then_train_keeps_checkpointing():
     assert wrapped(generate)(model) == "tokens"
     assert calls == ["unsloth"]
     training, checkpointing = _state(model)
-    assert not any(training)  # still in eval, as the callback left it
+    assert not any(training)
     assert checkpointing == ["unsloth", "unsloth"]
-    model.train()  # what the trainer's next training_step does
+    model.train()
     assert _state(model) == ([True] * len(training), ["unsloth", "unsloth"])
 
 
 def test_eval_generate_without_checkpointing_is_left_alone():
     calls = []
     wrapped = _lift(_for_training(calls))
-    model = _Model().eval()  # no layer checkpoints
+    model = _Model().eval()
 
     def generate(self, *args, **kwargs):
         _for_inference(self)
@@ -278,8 +300,6 @@ def test_real_eval_then_generate_then_train_round_trip():
 
 
 def test_pure_inference_generate_does_not_walk_the_modules(monkeypatch):
-    """Chat loops and eval sweeps call generate() many times: once the flag holders are known, a model without
-    checkpointing is answered from them, with no walk over every module."""
     calls = []
     wrapped = _lift(_for_training(calls))
     model = _Model().eval()
@@ -308,8 +328,6 @@ def test_pure_inference_generate_does_not_walk_the_modules(monkeypatch):
 
 
 def test_a_training_model_confirms_no_checkpointing_on_every_module():
-    """The cached holders said no checkpointing but a module gained the flag since: a training generate walks again
-    rather than hand back the wrong mode."""
     calls = []
     wrapped = _lift(_for_training(calls))
     model = _Model().train()
@@ -326,8 +344,6 @@ def test_a_training_model_confirms_no_checkpointing_on_every_module():
 
 
 def test_a_block_swapped_after_priming_is_read_not_the_detached_one():
-    """Offload or a user replacing a decoder block after the holders were cached: the new block's flag counts, the
-    detached block's does not."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -337,14 +353,13 @@ def test_a_block_swapped_after_priming_is_read_not_the_detached_one():
     assert mode(model) == "unsloth"
     detached = model.layers[0]
     model.layers[0] = _Layer()
-    detached.gradient_checkpointing = True  # a module no longer in the model must not count
+    detached.gradient_checkpointing = True
     model.layers[1].gradient_checkpointing = False
     assert mode(model) is False
 
 
 def test_a_replaced_container_is_noticed():
-    """A container above the flag holders swapped (a wrapper rebuilt the layer list): the cached paths lead to other
-    modules now, so the holders are found again."""
+    """Swapping a container above the flag holders makes the cached paths lead to other modules."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -355,8 +370,6 @@ def test_a_replaced_container_is_noticed():
 
 
 def test_unrelated_module_changes_keep_the_cache(monkeypatch):
-    """Adapters injected next to the holders (get_peft_model, or a decode step that sets submodules) leave the holder
-    paths intact: no walk."""
     mode = _lift_mode()
     model = _Model()
     assert mode(model) is False
@@ -389,3 +402,162 @@ def test_the_cache_lives_on_the_model_generate_is_bound_to():
         )
     )
     assert "generation_checkpointing_mode(self)" in src  # self: the bound model
+
+
+def test_eval_generate_restores_only_what_training_needs():
+    calls, restored = [], []
+    wrapped = _lift(
+        _for_training(calls),
+        eval_state = lambda model: "state",
+        eval_restore = lambda model, state, release_decode = True: restored.append(
+            (state, release_decode)
+        ),
+    )
+    model = _Model().train()
+    for layer in model.layers:
+        layer.gradient_checkpointing = "unsloth"
+    model.eval()
+    _KEPT.clear()
+
+    def generate(self, *args, **kwargs):
+        return "tokens"
+
+    assert wrapped(generate)(model) == "tokens"
+    assert calls == [] and restored == [("state", False)] and _KEPT == [True]
+    # Kept decode graphs are released at the model's next train(), not after this generate.
+    _DEFERRED.clear()
+    model.__dict__["_unsloth_generic_decode_graphs"] = object()
+    restored.clear()
+    assert wrapped(generate)(model) == "tokens"
+    assert restored == [("state", False)] and _DEFERRED == [model]
+
+
+def test_kept_decode_graphs_are_released_at_the_next_train_only(monkeypatch):
+    try:
+        import unsloth.models.vision as vision
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    released = []
+    monkeypatch.setattr(
+        vision._decode_graphs,
+        "release_for_training",
+        lambda model, force = False: released.append(model),
+    )
+
+    class Tiny(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.linear = torch.nn.Linear(2, 2)
+
+    model, other = Tiny(), Tiny()
+    vision._release_decode_graphs_on_train(model)
+    model.eval()
+    other.train()
+    assert released == []
+    model.train()
+    model.train()
+    assert released == [model]
+    assert all(m.training for m in model.modules())
+
+
+def test_real_eval_generate_state_round_trip():
+    try:
+        from unsloth.models.vision import FastBaseModel
+        from unsloth.models._utils import eval_generate_state, restore_eval_generate_state
+        from transformers import LlamaConfig, LlamaForCausalLM
+        from unsloth_zoo.training_utils import disable_use_cache
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = LlamaForCausalLM(config)
+    model.gradient_checkpointing_enable()
+    disable_use_cache(model)
+    model._saved_temp_tokenizer = types.SimpleNamespace(padding_side = "right")
+    model.eval()
+    state = eval_generate_state(model)
+    assert state is not None
+    FastBaseModel.for_inference(model)
+    assert model.config.use_cache is True and "_flag_for_generation" in model.__dict__
+    restore_eval_generate_state(model, state)
+    flags = {
+        repr(m.gradient_checkpointing)
+        for m in model.modules()
+        if hasattr(m, "gradient_checkpointing")
+    }
+    assert flags == {"True"}
+    assert model.config.use_cache is False
+    assert "_flag_for_generation" not in model.__dict__
+    assert model._saved_temp_tokenizer.padding_side == "right"
+    assert not any(m.training for m in model.modules())
+
+
+def test_parallel_or_fp8_models_take_the_full_restore():
+    try:
+        import unsloth.models._utils as utils
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    model = _Model().eval()
+    model.__dict__["_unsloth_fp8_lora_bases"] = (object(),)
+    assert utils.eval_generate_state(model) is None
+
+
+def test_llama_eval_generate_keeps_held_decode_graphs():
+    """FastLlamaModel keeps decode graphs after eval generate; release_if_training frees them in training."""
+    llama = open(os.path.join(os.path.dirname(VISION), "llama.py"), encoding = "utf-8").read()
+    assert "restore_eval_generate_state(self, eval_state, release_decode = False)" in llama
+    assert "restore_eval_generate_state(self, eval_state)\n" not in llama
+    assert "_decode_graphs.release_if_training(self)" in llama
+
+
+def test_real_eval_generate_state_keeps_mixed_module_modes():
+    try:
+        from unsloth.models.vision import FastBaseModel
+        from unsloth.models._utils import eval_generate_state, restore_eval_generate_state
+        from transformers import LlamaConfig, LlamaForCausalLM
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+    )
+    model = LlamaForCausalLM(config)
+    model.gradient_checkpointing_enable()
+    model.eval()
+    model.model.layers[0].train()
+    before = {name: m.training for name, m in model.named_modules()}
+    state = eval_generate_state(model)
+    FastBaseModel.for_inference(model)
+    assert not any(m.training for m in model.modules())
+    restore_eval_generate_state(model, state, release_decode = False)
+    assert {name: m.training for name, m in model.named_modules()} == before
+
+
+def test_eval_generate_state_offloads_gguf_packed_blocks_again(monkeypatch):
+    """for_inference restores offloaded GGUF int8 blocks; prepare_gguf_int8 must offload them again."""
+    try:
+        import unsloth.models._utils as utils
+        import unsloth.models.gguf_packed as gguf_packed
+    except Exception as e:
+        pytest.skip(f"unsloth not importable: {e}")
+    prepared = []
+    monkeypatch.setattr(gguf_packed, "prepare_gguf_int8", lambda model: prepared.append(model))
+    plain = _Model().eval()
+    state = utils.eval_generate_state(plain)
+    utils.restore_eval_generate_state(plain, state, release_decode = False)
+    assert prepared == []
+    model = _Model().eval()
+    model.__dict__[gguf_packed._GGUF_INT8_MARKED] = True
+    state = utils.eval_generate_state(model)
+    utils.restore_eval_generate_state(model, state, release_decode = False)
+    assert prepared == [model]

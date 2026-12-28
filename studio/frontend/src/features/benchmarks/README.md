@@ -44,8 +44,9 @@ the matching preview when a scene changes.
   5 MB while it draws, and the picture sent is under 200 KB.
 - A model that can't read images stops the run before it starts, with chat's own message. A row
   that loads with vision off is skipped with the same message.
-- If the browser can't draw a picture, or the server runs out of memory or context on a turn, that
-  row fails with the error, as with any other prompt set.
+- The first picture is drawn before any row runs, so a browser that can't draw it stops the run there.
+  If a later one can't be drawn, or the server runs out of memory or context on a turn, that row fails
+  with the error, as with any other prompt set.
 
 ## Benchmarking a model chat hasn't loaded
 

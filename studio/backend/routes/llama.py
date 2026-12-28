@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp prebuilt update routes: GET /api/llama/update-status, GET /api/llama/update-changelog,
-POST /api/llama/update; fail open; old top-level fields keep shape so older clients work; whisper
-and audio.cpp chain as phases."""
+"""llama.cpp update routes fail open; old top-level fields keep their shape."""
 
 from __future__ import annotations
 
@@ -25,6 +23,7 @@ from utils.llama_cpp_update import (
     start_backend_switch,
     start_update,
 )
+from utils.whisper_cpp_update import heal_missing_install
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -67,6 +66,10 @@ class WhisperSubStatus(BaseModel):
             "(up_to_date | local_link | source_build | not_installed | ...)."
         ),
     )
+    withdrawn: bool = Field(
+        False,
+        description = "True when the installed release was taken back and latest_tag replaces it.",
+    )
 
 
 class AudioCppSubStatus(WhisperSubStatus):
@@ -91,6 +94,13 @@ class LlamaUpdateStatusResponse(BaseModel):
     update_component: Optional[Literal["llama", "whisper", "audio"]] = Field(
         None,
         description = "Component whose versions the combined update banner should display.",
+    )
+    withdrawn: bool = Field(
+        False,
+        description = (
+            "True when the installed llama.cpp release was taken back, so the update returns to "
+            "the older latest_tag."
+        ),
     )
     stale: bool = Field(
         False, description = "Update available AND install older than the staleness threshold."
@@ -189,9 +199,23 @@ async def llama_update_status(
 ) -> LlamaUpdateStatusResponse:
     # Off the event loop: detection may probe the host and read GitHub.
     status = await asyncio.to_thread(get_update_status, force_refresh = force_refresh)
+    await asyncio.to_thread(heal_missing_install)
     resp = LlamaUpdateStatusResponse(**status)
     _log_llama_update_progress(resp.job)
     return resp
+
+
+def _refused_for_benchmark() -> Optional[LlamaUpdateActionResponse]:
+    """An install unloads the chat model, which a benchmark sweep may be measuring."""
+    from routes.benchmarks import refuse_chat_eviction
+
+    try:
+        refuse_chat_eviction()
+    except RuntimeError as exc:
+        return LlamaUpdateActionResponse(
+            started = False, reason = "benchmark_running", message = str(exc)
+        )
+    return None
 
 
 # Replaces the installation's llama and whisper executables for everyone, so it is owner-only.
@@ -203,6 +227,8 @@ async def llama_update_status(
 async def llama_update(
     current_subject: str = Depends(get_current_subject),
 ) -> LlamaUpdateActionResponse:
+    if refused := _refused_for_benchmark():
+        return refused
     set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_update)
     return LlamaUpdateActionResponse(**action)
@@ -343,6 +369,8 @@ async def llama_backend_switch(
     second writer against the same install; callers poll /update-status for
     progress exactly as they do for an update.
     """
+    if refused := _refused_for_benchmark():
+        return refused
     logger.info("llama_backend_switch_requested", backend = request.backend)
     set_reload_loop(asyncio.get_running_loop())
     action = await asyncio.to_thread(start_backend_switch, request.backend)

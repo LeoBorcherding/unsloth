@@ -18,16 +18,14 @@ import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { useChatSettings } from "../api/chat-base";
-import { chatSessionFields, userMessage } from "../api/chat-session";
-import { sceneDataUrl } from "../api/session-images";
+import { snapshotChatTurn } from "../api/chat-session";
+import { firstSessionTurn } from "../api/session-images";
 import {
   type BaseSetting,
   type ChatFeatures,
   chatFeaturesText,
   modelShort,
   isSessionSet,
-  SESSION_THREADS,
-  sessionThreadsFor,
   pinnedFields,
   variedFields,
 } from "../lib/bench-math";
@@ -72,10 +70,8 @@ function useChatSessionFeatures(on: boolean, setId: string): ChatFeatures | null
     const read = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        // The selected set's own first turn, picture included, so the line describes what runs.
-        const first = sessionThreadsFor(setId)?.[0]?.[0] ?? { text: SESSION_THREADS[0][0] };
-        (first.image ? sceneDataUrl(first.image) : Promise.resolve(undefined))
-          .then((image) => chatSessionFields([userMessage("preview", first.text, image)]))
+        firstSessionTurn(setId)
+          .then((first) => snapshotChatTurn(first))
           .then((r) => alive && setFeatures(r.features))
           .catch(() => alive && setFeatures(null));
       }, 250);
@@ -115,7 +111,6 @@ function useChatSessionFeatures(on: boolean, setId: string): ChatFeatures | null
   return features;
 }
 
-/** Every Run Settings value chat will load with, the swept ones marked. */
 export function SettingsPopover({
   settings,
   varied,
