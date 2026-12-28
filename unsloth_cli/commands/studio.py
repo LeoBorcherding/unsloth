@@ -3377,16 +3377,25 @@ def _loopback_tls_context():
 
     # A --ssl-certfile server's cert names its public host, not 127.0.0.1; the HMAC identity
     # proof below is what vets the listener, so the cert is not checked here.
-    context = ssl.create_default_context()
+    # No default cert store either: nothing here is checked against it.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     return context
 
 
-def _request_graceful_shutdown(pid: int, paths: "Sequence[Path]") -> "float | None":
+class _PidRejected:
+    pass
+
+
+# A verified server on the record's port said the PID is not its own: proof the PID moved on.
+_PID_REJECTED = _PidRejected()
+
+
+def _request_graceful_shutdown(pid: int, paths: "Sequence[Path]") -> "float | _PidRejected | None":
     """POST /api/shutdown to the server behind a per-port record and return how long to wait
-    for it, or None if no server answered. Windows has no SIGTERM, and taskkill /F skips the
-    handler that stops and saves a running training job."""
+    for it, _PID_REJECTED if a server refused the PID, or None if no server answered. Windows
+    has no SIGTERM, and taskkill /F skips the handler that stops and saves a running training job."""
     from unsloth_cli._inference import (
         _recorded_loopback_bases,
         _studio_token,
@@ -3395,6 +3404,7 @@ def _request_graceful_shutdown(pid: int, paths: "Sequence[Path]") -> "float | No
     )
 
     tls_context = None
+    rejected = False
     for path in paths:
         match = re.fullmatch(r"studio-(\d+)-\d+\.pid", path.name)
         record = _read_pid_record(path) if match else None
@@ -3426,9 +3436,12 @@ def _request_graceful_shutdown(pid: int, paths: "Sequence[Path]") -> "float | No
                 try:
                     with urlopen_no_redirect(request, timeout = 10, **tls) as response:
                         return _graceful_stop_wait_s(_reported_save_budget(response))
+                except urllib.error.HTTPError as e:
+                    rejected = rejected or e.code == 409
+                    continue
                 except Exception:
                     continue
-    return None
+    return _PID_REJECTED if rejected else None
 
 
 def _wait_for_exit(
@@ -3471,7 +3484,15 @@ def _signal_stop(
             probe_started = time.monotonic()
             wait = _request_graceful_shutdown(pid, paths)
             probe_s = time.monotonic() - probe_started
-            if wait is not None:
+            if wait is _PID_REJECTED:
+                if _wait_for_exit(pid, 0, created_times):
+                    return None
+                if not _pid_start_proven(pid, created_times):
+                    return (
+                        "its recorded Unsloth server refused the shutdown for this PID and "
+                        "its identity cannot be verified, so it was not force-killed"
+                    )
+            elif wait is not None:
                 typer.echo(
                     f"Asked Unsloth server (PID {pid}) to shut down; a running training "
                     "job is saved first."

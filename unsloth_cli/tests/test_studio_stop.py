@@ -931,3 +931,74 @@ def test_windows_stop_kills_after_a_slow_probe_when_the_pid_is_proven(monkeypatc
 
     assert result.exit_code == 0, result.output
     assert [c[0] for c in calls] == ["shutdown", "taskkill"]
+
+
+def test_graceful_shutdown_reports_a_pid_the_server_refused(monkeypatch, tmp_path):
+    import urllib.error
+
+    from unsloth_cli import _inference
+
+    studio_mod = _studio()
+    record = tmp_path / "studio-8901-8550.pid"
+    record.write_text("8550\n1700000000.0\n127.0.0.1", encoding = "utf-8")
+
+    def refuse(request, timeout, **_k):
+        if request.full_url.startswith("https://"):
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(request.full_url, 409, "Conflict", {}, None)
+
+    monkeypatch.setattr(_inference, "_studio_token", lambda: "tok")
+    monkeypatch.setattr(_inference, "urlopen_no_redirect", refuse)
+    monkeypatch.setattr(_inference, "verify_studio_identity", lambda base, **_k: True)
+    monkeypatch.setattr(studio_mod, "_pid_is_studio_server", lambda pid, created_times = (): True)
+
+    assert studio_mod._request_graceful_shutdown(8550, [record]) is studio_mod._PID_REJECTED
+
+
+def test_windows_stop_never_force_kills_after_a_fast_pid_rejection(monkeypatch, tmp_path):
+    # A 409 says the PID is no longer the server on that port, however fast the probe was.
+    studio_mod, calls = _install_windows_unanswered(monkeypatch, tmp_path, instant = True)
+
+    def rejected(pid, paths):
+        calls.append(("shutdown", sorted(p.name for p in paths)))
+        return studio_mod._PID_REJECTED
+
+    monkeypatch.setattr(studio_mod, "_request_graceful_shutdown", rejected)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 1, result.output
+    assert [c[0] for c in calls] == ["shutdown"]
+    assert "not force-killed" in result.output
+    assert (tmp_path / "studio-8901-8550.pid").exists()
+
+
+def test_windows_stop_end_to_end_409_then_refused_tls_does_not_kill(monkeypatch, tmp_path):
+    # The whole probe is fast here (409 on HTTP, refusal on HTTPS), which must not read as "no answer".
+    import urllib.error
+
+    from unsloth_cli import _inference
+
+    studio_mod, _live, _killed = _install(monkeypatch, tmp_path, alive = {8550})
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "studio-8901-8550.pid").write_text(
+        "8550\n1700000000.0\n127.0.0.1", encoding = "utf-8"
+    )
+    killed = []
+    monkeypatch.setattr(studio_mod.subprocess, "run", lambda argv, **_k: killed.append(argv))
+    monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: None)
+
+    def refuse(request, timeout, **_k):
+        if request.full_url.startswith("https://"):
+            raise urllib.error.URLError("connection refused")
+        raise urllib.error.HTTPError(request.full_url, 409, "Conflict", {}, None)
+
+    monkeypatch.setattr(_inference, "_studio_token", lambda: "tok")
+    monkeypatch.setattr(_inference, "urlopen_no_redirect", refuse)
+    monkeypatch.setattr(_inference, "verify_studio_identity", lambda base, **_k: True)
+
+    result = _run_stop(studio_mod)
+
+    assert killed == []
+    assert result.exit_code == 1, result.output
+    assert (tmp_path / "studio-8901-8550.pid").exists()
