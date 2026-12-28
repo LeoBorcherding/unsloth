@@ -2839,13 +2839,19 @@ def studio_download_transport_capabilities(
     "/api/shutdown",
     dependencies = [Depends(get_current_subject), Depends(auth_policy.require_owner)],
 )
-async def shutdown_server(request: Request, current_subject: str = Depends(get_current_subject)):
+async def shutdown_server(
+    request: Request,
+    current_subject: str = Depends(get_current_subject),
+    pid: Optional[int] = None,
+):
     """Gracefully shut down the Unsloth Studio server.
 
     Called by the frontend quit dialog so users can stop the server from the UI
-    without the CLI or killing the process manually.
+    without the CLI or killing the process manually. `unsloth studio stop` passes
+    the PID it means to stop, so a server that took over a stale port refuses.
     """
-
+    if pid is not None and pid != os.getpid():
+        raise HTTPException(status_code = 409, detail = "Not the requested server process")
     return _schedule_shutdown(request)
 
 
@@ -2880,7 +2886,12 @@ def _schedule_shutdown(request: Request) -> dict:
             os.kill(os.getpid(), signal.SIGTERM)
 
     request.app.state._shutdown_task = asyncio.create_task(_delayed_shutdown())
-    return {"status": "shutting_down"}
+    # `unsloth studio stop` waits past this before taskkill /F; only this process knows the value.
+    try:
+        from core.training.training import _SHUTDOWN_STOP_TIMEOUT_S as save_budget_s
+    except Exception:
+        save_budget_s = None
+    return {"status": "shutting_down", "save_budget_s": save_budget_s}
 
 
 def _flag_rocm_gpus_without_llama_kernels(devices: list) -> None:

@@ -69,15 +69,20 @@ def urlopen_no_redirect(
     timeout,
     *,
     on_connect = None,
+    ssl_context = None,
 ):
     """urlopen errors on redirects: following one would send a bearer token to an unvetted base (or
     accept its identity proof), letting a port squatter relay a real Unsloth's response."""
     loopback = is_loopback_url(request.full_url)
+    import urllib.request
+
     if on_connect is None:
-        return _opener(False, loopback).open(request, timeout = timeout)
+        if ssl_context is None:
+            return _opener(False, loopback).open(request, timeout = timeout)
+        opener = _build_opener(False, loopback, urllib.request.HTTPSHandler(context = ssl_context))
+        return opener.open(request, timeout = timeout)
 
     import http.client
-    import urllib.request
 
     def track_socket(connection_class):
         class Connection(connection_class):
@@ -97,7 +102,7 @@ def urlopen_no_redirect(
                 track_socket(http.client.HTTPSConnection), req, context = self._context
             )
 
-    opener = _build_opener(False, loopback, HTTPHandler(), HTTPSHandler())
+    opener = _build_opener(False, loopback, HTTPHandler(), HTTPSHandler(context = ssl_context))
     return opener.open(request, timeout = timeout)
 
 
@@ -1334,7 +1339,11 @@ def is_loopback_url(base: str) -> bool:
         return False
 
 
-def verify_studio_identity(base: str, timeout: float = 3.0) -> bool:
+def verify_studio_identity(
+    base: str,
+    timeout: float = 3.0,
+    ssl_context = None,
+) -> bool:
     """Confirm `base` is really this machine's Unsloth before sending a secret.
 
     Send a random nonce to /api/auth/identity and check the returned HMAC against
@@ -1371,7 +1380,8 @@ def verify_studio_identity(base: str, timeout: float = 3.0) -> bool:
     )
     try:
         # No redirects: a 302 could relay a real Unsloth's proof. Cap the read: still unverified.
-        with urlopen_no_redirect(request, timeout = timeout) as response:
+        tls = {} if ssl_context is None else {"ssl_context": ssl_context}
+        with urlopen_no_redirect(request, timeout = timeout, **tls) as response:
             proof = json.loads(response.read(65536).decode() or "{}").get("proof")
     except Exception:
         return False

@@ -460,7 +460,36 @@ def test_desktop_secret_stops_the_backend_it_owns(monkeypatch):
         )
         response = http.post("/api/desktop/shutdown", headers = {"X-Desktop-Secret": raw})
         assert response.status_code == 200
-        assert response.json() == {"status": "shutting_down"}
+        from core.training.training import _SHUTDOWN_STOP_TIMEOUT_S
+
+        # `unsloth studio stop` reads this to wait out the save before taskkill /F.
+        assert response.json() == {
+            "status": "shutting_down",
+            "save_budget_s": _SHUTDOWN_STOP_TIMEOUT_S,
+        }
+        deadline = time.monotonic() + 5
+        while not fired and time.monotonic() < deadline:
+            time.sleep(0.05)
+    assert fired
+
+
+def test_shutdown_refuses_a_pid_that_is_not_this_server(monkeypatch):
+    # `unsloth studio stop` names the PID it means; a server that took over a stale port must not go.
+    import os
+
+    import main
+
+    app = FastAPI()
+    fired = []
+    app.state.trigger_shutdown = lambda: fired.append(True)
+    app.dependency_overrides[main.get_current_subject] = lambda: "unsloth"
+    app.add_api_route("/api/shutdown", main.shutdown_server, methods = ["POST"])
+    with TestClient(app) as http:
+        refused = http.post(f"/api/shutdown?pid={os.getpid() + 1}")
+        assert refused.status_code == 409
+        time.sleep(0.5)
+        assert not fired
+        assert http.post(f"/api/shutdown?pid={os.getpid()}").status_code == 200
         deadline = time.monotonic() + 5
         while not fired and time.monotonic() < deadline:
             time.sleep(0.05)
