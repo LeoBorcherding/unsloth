@@ -3,7 +3,7 @@
 
 import { isExternalModelId, useChatRuntimeStore } from "@/features/chat";
 import { usePlatformStore } from "@/config/env";
-import { isManagedEngineId } from "@/lib/managed-engine";
+import { isGgufEngine, isManagedEngineId } from "@/lib/managed-engine";
 import { isNpuModelId } from "@/features/npu";
 import { looksLikeLocalPath } from "@/lib/local-path";
 import { useMemo } from "react";
@@ -16,6 +16,8 @@ import {
 export interface ActiveModelConfigState {
   checkpoint: string | null;
   isGguf: boolean;
+  /** True for a GGUF on any engine; `isGguf` is llama.cpp only. */
+  isGgufModel: boolean;
   config: PerModelConfig | null;
 }
 
@@ -36,11 +38,15 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const engineParallelRequests = useChatRuntimeStore(
     (s) => s.params.engineParallelRequests ?? null,
   );
+  const engineVramReserveMib = useChatRuntimeStore(
+    (s) => s.params.engineVramReserveMib ?? null,
+  );
   const loadIn4bit = useChatRuntimeStore((s) => s.params.loadIn4bit !== false);
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const activeLoadId = useChatRuntimeStore((s) => s.activeLoadId);
   const loadedIsGguf = useChatRuntimeStore((s) => s.loadedIsGguf);
   const loadedIsMlx = useChatRuntimeStore((s) => s.loadedIsMlx);
+  const loadedEngine = useChatRuntimeStore((s) => s.loadedEngine);
   const activeNativePathToken = useChatRuntimeStore(
     (s) => s.activeNativePathToken,
   );
@@ -59,7 +65,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
   const speculativeType = useChatRuntimeStore((s) => s.speculativeType);
   const specDraftNMax = useChatRuntimeStore((s) => s.specDraftNMax);
   const nParallel = useChatRuntimeStore((s) => s.nParallel);
-  // preserve inherited launch intent until the corresponding control changes.
+  // Preserve inherited launch intent until its control changes.
   const reasoningBudget = useChatRuntimeStore((s) =>
     s.reasoningBudget === s.loadedReasoningBudget
       ? (s.loadedReasoningBudgetRequested ?? s.reasoningBudget)
@@ -103,6 +109,8 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     activeNativePathToken,
     checkpoint,
   });
+  const isGgufModel =
+    isGguf || (!isExternalModelId(checkpoint) && isGgufEngine(loadedEngine));
   const deviceType = usePlatformStore((s) => s.deviceType);
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
   const mlxInference = usePlatformStore((s) => s.mlxInference);
@@ -132,9 +140,10 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       engineParallelism,
       engineMtp,
       engineParallelRequests,
+      engineVramReserveMib,
       customContextLength: customContextLength ?? null,
-      // Self-sizing backends carry no pin: this is the resolved length, not the user's choice.
-      maxSeqLength: isGguf || isMlx || isNpuModelId(checkpoint) ? null : maxSeqLength,
+      // Self-sizing backends have no pin; the store holds the resolved length.
+      maxSeqLength: isGgufModel || isMlx || isNpuModelId(checkpoint) ? null : maxSeqLength,
       kvCacheDtype: kvCacheDtype ?? null,
       mlxKvQuant: effectiveMlxKvQuant,
       mlxInt8Prefill: effectiveMlxInt8Prefill,
@@ -147,7 +156,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       npuPowerMode: isNpuModelId(checkpoint) ? npuPowerMode : null,
       npuPrefillChunkLen: isNpuModelId(checkpoint) ? npuPrefillChunkLen : null,
       npuImgPreResize: isNpuModelId(checkpoint) ? npuImgPreResize : null,
-      // FastFlowLM has no speculative decoding; "auto" here reads as an edit right after an NPU load.
+      // FastFlowLM has no speculative decoding; "auto" would read as an edit.
       speculativeType: isNpuModelId(checkpoint) ? null : (speculativeType ?? "auto"),
       specDraftNMax: specDraftNMax ?? null,
       nParallel: nParallel ?? null,
@@ -187,7 +196,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
       selectedGpuIds,
       selectedGpuIndexKind,
       tensorSplit: splitRatio,
-      // Undefined until the runtime reports a list, so the editor can hydrate the stored row.
+      // Undefined until reported, so the editor can hydrate the stored row.
       ...(loadedLlamaExtraArgs != null
         ? { llamaExtraArgs: [...loadedLlamaExtraArgs] }
         : {}),
@@ -196,6 +205,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     checkpoint,
     activeLoadId,
     isGguf,
+    isGgufModel,
     isMlx,
     maxSeqLength,
     engine,
@@ -206,6 +216,7 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     engineGpuMemoryUtilization,
     engineMtp,
     engineParallelRequests,
+    engineVramReserveMib,
     loadIn4bit,
     customContextLength,
     kvCacheDtype,
@@ -243,5 +254,5 @@ export function useActiveModelConfig(): ActiveModelConfigState {
     splitRatio,
   ]);
 
-  return { checkpoint, isGguf, config };
+  return { checkpoint, isGguf, isGgufModel, config };
 }

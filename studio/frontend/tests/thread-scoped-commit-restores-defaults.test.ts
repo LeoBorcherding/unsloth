@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Leaving a chat mid-read must restore installation values over its edits, or the next chat
-// captures them. Retry and fork commit with the chat still open and must keep the edit.
+// Retry and fork commit with the chat open, so keep the edit.
 
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -155,7 +154,7 @@ test("leaving a chat for a fresh draft saves its pending Fast choice before clea
   state().applyThreadScopedSettings(CHAT as never, {} as never);
   await settle();
   state().setCodexFastMode(true as never);
-  state().resetDraftCodexFastMode();
+  state().resetDraftChatSettings();
   assert.equal(state().codexFastMode, false);
   await settle();
   const writes = threadRows.writesFor(CHAT).map((write) => write.settingsPatch);

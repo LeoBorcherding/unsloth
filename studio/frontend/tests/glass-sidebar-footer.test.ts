@@ -10,10 +10,8 @@ const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ selector:
 const GLASS_SIDEBAR = [
 	'html[data-glass][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"]',
 	'html[data-glass="macos"] [data-slot="sidebar-inner"]',
-	// Transparent: the sidebar is its own colour at the glass strength, so see-through too.
 	'html[data-glass-clear] [data-slot="sidebar-inner"]',
 ];
-// Holiday palettes that draw a texture or a glow on the sidebar.
 const PATTERNED_SIDEBAR = [
 	'html[data-palette="gingerbread"] [data-sidebar="sidebar"]',
 	'html[data-palette="fireside"] [data-sidebar="sidebar"]',
@@ -23,8 +21,9 @@ const NOT_FLAT_SIDEBAR = [...GLASS_SIDEBAR, ...PATTERNED_SIDEBAR];
 test("the sidebar footer fade paints nothing over a glass or patterned sidebar", () => {
 	const sidebar = readFileSync(new URL("../src/components/app-sidebar.tsx", import.meta.url), "utf8");
 	const [, slot, classes] = /ref=\{attachFade\}\s*data-slot="([^"]+)"[\s\S]*?className=\{cn\(\s*(?:\/\/[^\n]*\n\s*)*"([^"]+)"/.exec(sidebar) ?? [];
-	assert.match(classes ?? "", /from-\[var\(--sidebar-surface\)\]/);
+	assert.doesNotMatch(classes ?? "", /bg-gradient/, "the eased fade lives in index.css");
 	const fade = `[data-slot="${slot}"]`;
+	assert.ok(rules.some((r) => r.selector.trim() === fade && /var\(--sidebar-surface\) 8px/.test(r.body)));
 	for (const scope of NOT_FLAT_SIDEBAR) {
 		const hidden = rules.find((r) => r.selector.split(",").some((s) => s.trim() === `${scope} ${fade}`));
 		assert.ok(hidden && /display:\s*none/.test(hidden.body), scope);
@@ -35,7 +34,7 @@ test("the sidebar footer fade paints nothing over a glass or patterned sidebar",
 	}
 	assert.match(sidebar, /if \(el\.dataset\.footerFade !== visible\) el\.dataset\.footerFade = visible;/);
 	assert.ok(!rules.some((r) => r.selector.includes(`:has(${fade}`)));
-	// Glass over an opaque sidebar (no image on that route) keeps the fade.
+	// Glass over an opaque sidebar keeps the fade.
 	for (const rule of rules.filter((r) => r.selector.includes(fade) && /display:\s*none/.test(r.body))) {
 		for (const s of rule.selector.split(",")) assert.ok(NOT_FLAT_SIDEBAR.some((scope) => s.trim().startsWith(scope)), s);
 	}

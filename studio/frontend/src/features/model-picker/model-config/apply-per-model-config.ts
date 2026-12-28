@@ -11,7 +11,7 @@ import {
 } from "@/features/chat/stores/chat-runtime-store";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
 import { defaultInferenceParams } from "@/features/chat/presets/preset-policy";
-// Separate module so hosts needing only the signature skip the chat runtime store.
+// Separate module so signature-only hosts skip the chat runtime store.
 import { gpuFieldsSignature } from "./config-signature";
 import {
   DEFAULT_PER_MODEL_CONFIG,
@@ -31,7 +31,7 @@ export function applyPerModelConfigToRuntime(
   config: PerModelConfig,
   options: { isDiffusion?: boolean } = {},
 ): void {
-  // Without the standing default, a model with no saved config inherits the previous model's value.
+  // Without the default, an unsaved model inherits the previous model's value.
   const maxSeqLength =
     normalizeMaxSeqLength(config.maxSeqLength) ??
     defaultInferenceParams.maxSeqLength;
@@ -44,6 +44,7 @@ export function applyPerModelConfigToRuntime(
   const engineGpuMemoryUtilization = config.engineGpuMemoryUtilization ?? null;
   const engineMtp = config.engineMtp ?? "auto";
   const engineParallelRequests = config.engineParallelRequests ?? null;
+  const engineVramReserveMib = config.engineVramReserveMib ?? null;
   const loadIn4bit = config.loadIn4bit !== false;
   if (
     maxSeqLength !== store.params.maxSeqLength ||
@@ -56,6 +57,7 @@ export function applyPerModelConfigToRuntime(
       (store.params.engineGpuMemoryUtilization ?? null) ||
     engineMtp !== (store.params.engineMtp ?? "auto") ||
     engineParallelRequests !== (store.params.engineParallelRequests ?? null) ||
+    engineVramReserveMib !== (store.params.engineVramReserveMib ?? null) ||
     loadIn4bit !== (store.params.loadIn4bit !== false)
   ) {
     store.setParams({
@@ -69,6 +71,7 @@ export function applyPerModelConfigToRuntime(
       engineGpuMemoryUtilization,
       engineMtp,
       engineParallelRequests,
+      engineVramReserveMib,
       loadIn4bit,
     });
   }
@@ -117,13 +120,7 @@ export function applyPerModelConfigToRuntime(
       ? null
       : normalizeEngramPrecision(config.engramPrecision),
     chatTemplateOverride: cleanTemplate(config.chatTemplateOverride),
-    // GPU Memory knobs are per-model (GGUF-only). Absent = defaults; the mode is a standing
-    // preference so an absent mode falls back to the persisted one. The per-GPU split is restored
-    // only when the ordered GPU pick survives reconciliation. A diffusion
-    // config is sanitized to gpuMemoryMode "auto" because the mode does not apply, not because
-    // the user chose Auto: writing that into the live standing preference would strand the session
-    // on Auto, since the load skips saveGpuMemoryMode for diffusion and the next ordinary GGUF
-    // would persist it over the user's Manual.
+    // Diffusion keeps the persisted GPU mode: its "auto" would overwrite the user's Manual.
     gpuMemoryMode: options.isDiffusion
       ? readPersistedGpuMemoryMode()
       : (config.gpuMemoryMode ?? readPersistedGpuMemoryMode()),
@@ -159,6 +156,7 @@ export function currentRuntimePerModelConfig(
     engineGpuMemoryUtilization: s.params.engineGpuMemoryUtilization ?? null,
     engineMtp: s.params.engineMtp ?? "auto",
     engineParallelRequests: s.params.engineParallelRequests ?? null,
+    engineVramReserveMib: s.params.engineVramReserveMib ?? null,
     loadIn4bit: s.params.loadIn4bit !== false,
     customContextLength: s.customContextLength ?? null,
     maxSeqLength: options.includeMaxSeqLength
@@ -197,8 +195,7 @@ export function currentRuntimePerModelConfig(
     disableVision: s.disableVision ?? false,
     engramPrecision: s.engramPrecision ?? null,
     chatTemplateOverride: cleanTemplate(s.chatTemplateOverride),
-    // Snapshot the live GPU knobs too so a failed switch rolls the previous model's GPU Memory
-    // settings back, split included.
+    // GPU knobs are snapshotted too so a failed switch rolls them back.
     gpuMemoryMode: s.gpuMemoryMode,
     gpuLayers: s.gpuLayers,
     nCpuMoe: s.nCpuMoe,
@@ -208,7 +205,7 @@ export function currentRuntimePerModelConfig(
   };
 }
 
-/** `followGlobal` only for the running config; stored configs keep null distinct from explicit. */
+/** `followGlobal` is only for the running config; stored configs keep null distinct from explicit values. */
 export function perModelConfigsEqual(
   a: PerModelConfig,
   b: PerModelConfig,
@@ -227,6 +224,7 @@ export function perModelConfigsEqual(
       (b.engineGpuMemoryUtilization ?? null) &&
     (a.engineMtp ?? "auto") === (b.engineMtp ?? "auto") &&
     (a.engineParallelRequests ?? null) === (b.engineParallelRequests ?? null) &&
+    (a.engineVramReserveMib ?? null) === (b.engineVramReserveMib ?? null) &&
     (a.loadIn4bit !== false) === (b.loadIn4bit !== false) &&
     (a.customContextLength ?? null) === (b.customContextLength ?? null) &&
     normalizeMaxSeqLength(a.maxSeqLength) ===
@@ -268,7 +266,7 @@ function resolvedSpeculativeType(value: string | null | undefined): string {
   return normalizeSpeculativeType(value) ?? readPersistedSpeculativeType();
 }
 
-/** Compare on the launched command, so "not loaded" and "cleared" are equal. */
+/** "Not loaded" and "cleared" compare equal. */
 function extraArgsSignature(value: string[] | null | undefined): string {
   return (value ?? []).join("\u0000");
 }

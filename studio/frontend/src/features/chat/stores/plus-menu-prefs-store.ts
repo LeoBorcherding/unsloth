@@ -63,11 +63,11 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "heading:tools",
   "webSearch",
   "tools",
-  "createImage",
   "chatWithFiles",
   "skills",
   "browserUse",
   "mcp",
+  "createImage",
   "deepResearch",
   "computerUse",
   "heading:chat",
@@ -82,7 +82,6 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "skillList",
 ];
 
-// A menu still on the first headed default moves to the current one.
 const HEADED_V1_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
   "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
@@ -137,7 +136,7 @@ export function plusMenuAtDefaults(
 
 export const PLUS_MENU_PINS_STORAGE_KEY = "unsloth_plus_menu_pins";
 
-// The v1 defaults: a menu still exactly on them moves to the current ones, a customized one stays.
+// A menu still exactly on v1 defaults moves to current ones; a customized one stays.
 const V1_ORDER: PlusMenuItemId[] = [
   "deepResearch", "chatWithFiles", "browserUse", "computerUse", "mcp", "skills", "memory",
   "enhancePrompt", "savedPrompts", "compareChat", "exportChat", "projects", "characters",
@@ -153,7 +152,6 @@ const V2_ORDER: PlusMenuItemId[] = [
   "enhancePrompt", "savedPrompts", "compareChat", "projects", "characters", "exportChat",
 ];
 
-/** Saved v1 prefs, moved to the current defaults when the user never changed them. */
 export function migrateV1Defaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(saved: T): T {
   const pins = saved.pins ?? {};
   const untouchedPins = Object.entries(V1_PINS).every(([id, on]) => (pins[id] ?? on) === on);
@@ -177,16 +175,31 @@ export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>
   return { ...saved, pins: { ...DEFAULT_PINS } };
 }
 
+const V4_ORDER: PlusMenuEntry[] = [
+  "heading:add", "addFiles", "library", "projects",
+  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "deepResearch", "computerUse",
+  "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
+  "connectedApps", "skillList",
+];
+
+export function migrateV4Order<T extends { order?: unknown }>(saved: T): T {
+  if (!Array.isArray(saved.order)) return saved;
+  const order = normalizePlusMenuOrder(saved.order);
+  if (order.length !== V4_ORDER.length || !order.every((id, i) => id === V4_ORDER[i])) return saved;
+  return { ...saved, order: [...PLUS_MENU_ORDER] };
+}
+
 export function migrateLayoutDefaults<T extends { pins?: Partial<Record<string, boolean>>; order?: unknown }>(
   saved: T,
 ): T {
   return migrateV3Pins(migrateV2Order(migrateV1Defaults(saved)));
 }
 
-/** The default layout's generation, saved and synced with the menu so an old account record is upgraded once. */
-export const PLUS_MENU_LAYOUT = 4;
+/** Saved and synced with the menu so an old account record is upgraded once. */
+export const PLUS_MENU_LAYOUT = 5;
 
-/** A removed heading stays removed; an order from before headings keeps its arrangement. */
+/** A removed heading stays removed; a pre-heading order keeps its arrangement. */
 export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
   const known = new Set<string>(PLUS_MENU_ITEMS);
   let entries: unknown[] = Array.isArray(saved) ? saved : [...PLUS_MENU_ORDER];
@@ -194,7 +207,6 @@ export function normalizePlusMenuOrder(saved: unknown): PlusMenuEntry[] {
   if (legacy) {
     const items = entries.filter((e, i): e is PlusMenuItemId => known.has(e as string) && entries.indexOf(e) === i);
     const untouched = items.every((id, i) => id === LEGACY_ORDER.filter((v) => items.includes(v))[i]);
-    // A rearranged pre-heading order was one flat list, and stays one.
     entries = untouched ? [...PLUS_MENU_ORDER] : [...CORE_ITEMS, ...items];
   }
   const order: PlusMenuEntry[] = [];
@@ -237,7 +249,6 @@ export interface PlusMenuGroup {
   items: PlusMenuItemId[];
 }
 
-/** `projectsLast` (anywhere but a new chat) drops Projects to the bottom. */
 export function plusMenuGroups(
   order: readonly PlusMenuEntry[],
   { projectsLast = false }: { projectsLast?: boolean } = {},
@@ -284,19 +295,17 @@ export interface PlusMenuPrefsState {
   setShowDescriptions: (on: boolean) => void;
   widthPercent: number;
   setWidthPercent: (percent: number) => void;
-  /** Default order and pins; saved prompt and list pins are kept. */
   resetMenu: () => void;
   layout: number;
-  /** After an account record loads: one saved before this layout moves to it, unless customized. */
+  /** An account record saved before this layout moves to it, unless customized. */
   upgradeSyncedLayout: (remote: unknown) => void;
-  // Prompt ids pinned to the submenu; kept client-side since prompts use stable server ids.
   pinnedPromptIds: string[];
   togglePinnedPrompt: (id: string) => void;
   pinnedListIds: string[];
   togglePinnedList: (id: string) => void;
-  /** Connected app server ids, most recently used first. */
+  /** Most recently used first. */
   recentConnectorIds: string[];
-  /** MCP examples this account has turned on, most recent first. */
+  /** Most recent first. */
   usedMcpExamples: string[];
 }
 
@@ -348,11 +357,12 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
       layout: PLUS_MENU_LAYOUT,
       upgradeSyncedLayout: (remote) => {
         const saved = remote as { layout?: unknown } | null;
-        if (typeof saved?.layout === "number" && saved.layout >= PLUS_MENU_LAYOUT) return;
+        const layout = typeof saved?.layout === "number" ? saved.layout : 0;
+        if (layout >= PLUS_MENU_LAYOUT) return;
         const { pins, order } = get();
-        const next = migrateLayoutDefaults({ pins, order });
+        const next = migrateV4Order(layout >= 4 ? { pins, order } : migrateLayoutDefaults({ pins, order }));
         if (next.pins === pins && next.order === order) return;
-        // Forced: the new stamp may already be here, and the account must get it with the layout.
+        // Forced: the new stamp may already be here, and the account must get the layout.
         forcePending("plusMenu", ["pins", "order", "layout"], () =>
           set({
             pins: { ...DEFAULT_PINS, ...next.pins },
@@ -380,16 +390,16 @@ export const usePlusMenuPrefsStore = create<PlusMenuPrefsState>()(
     }),
     {
       name: PLUS_MENU_PINS_STORAGE_KEY,
-      version: 4,
+      version: 5,
       // Saved pins hold every default, so older installs would keep the old layout without this.
       migrate: (persisted, version) => {
         let saved = (persisted ?? {}) as Partial<PlusMenuPrefsState>;
         if (version < 1 && saved.pins) saved = { ...saved, pins: { ...saved.pins, mcp: false } };
-        if (version < 4) saved = { ...migrateLayoutDefaults(saved), layout: PLUS_MENU_LAYOUT };
+        if (version < 4) saved = migrateLayoutDefaults(saved);
+        if (version < 5) saved = { ...migrateV4Order(saved), layout: PLUS_MENU_LAYOUT };
         return saved;
       },
-      // Backfills ids added in a later release so older persisted state resolves every item; a
-      // retired id survives the spread but is inert since PLUS_MENU_ORDER no longer names it.
+      // Backfills ids added later; a retired id survives but is inert.
       merge: (persisted, current) => {
         const saved = persisted as Partial<PlusMenuPrefsState> | undefined;
         return {
@@ -435,7 +445,6 @@ export function noteMcpToolUse(toolName: unknown): void {
   if (id) noteConnectorUse(id);
 }
 
-/** Connected apps and the skill list render as their own section wherever they sit in the order. */
 export const PLUS_MENU_SECTIONS: ReadonlySet<string> = new Set(["connectedApps", "skillList"]);
 
 export function plusRowSegments(rows: readonly string[]): { section: boolean; keys: string[] }[] {
@@ -449,8 +458,8 @@ export function plusRowSegments(rows: readonly string[]): { section: boolean; ke
   return segments;
 }
 
-/** The ids now on move to the front, so the ones switched off keep the order they were last on in. */
-/** Examples turned on since `before`; with no `before` (first load) only ones never recorded, so a reload reorders nothing. */
+/** Newly enabled ids move to the front; switched-off ones keep their last-on order. */
+/** With no `before` (first load) only unrecorded ids count, so a reload reorders nothing. */
 export function newlyEnabledExamples(
   before: readonly string[] | null,
   now: readonly string[],
