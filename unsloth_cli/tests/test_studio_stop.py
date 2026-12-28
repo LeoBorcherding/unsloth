@@ -25,6 +25,7 @@ def _studio():
 
 # Captured before _install stubs it, for the tests that exercise it.
 _REAL_IS_STUDIO_SERVER = _studio()._pid_is_studio_server
+_REAL_PID_START_PROVEN = getattr(_studio(), "_pid_start_proven", None)
 
 
 def _install(
@@ -642,6 +643,7 @@ def _install_windows(monkeypatch, tmp_path, *, shutdown_ok, exits):
     monkeypatch.setattr(studio_mod.subprocess, "run", fake_run)
     monkeypatch.setattr(studio_mod, "_request_graceful_shutdown", fake_shutdown, raising = False)
     monkeypatch.setattr(studio_mod, "_GRACEFUL_STOP_WAIT_S", 0.0, raising = False)
+    monkeypatch.setattr(studio_mod, "_pid_start_proven", lambda pid, created_times: True)
     _write_pid(tmp_path, "studio-8901-8550.pid", 8550)
     return studio_mod, calls
 
@@ -859,3 +861,29 @@ def test_graceful_shutdown_reaches_a_tls_server(monkeypatch, tmp_path):
 
     assert studio_mod._request_graceful_shutdown(8550, [record]) is not None
     assert posted == [("https://127.0.0.1:8901/api/shutdown?pid=8550", True)]
+
+
+def test_windows_stop_never_force_kills_a_pid_it_cannot_identify_after_waiting(
+    monkeypatch, tmp_path
+):
+    # Without psutil the identity check says yes by default; Windows may have reused the PID by now.
+    studio_mod, calls = _install_windows(monkeypatch, tmp_path, shutdown_ok = True, exits = False)
+    monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: None)
+    monkeypatch.setattr(studio_mod, "_pid_start_proven", _REAL_PID_START_PROVEN)
+
+    result = _run_stop(studio_mod)
+
+    assert result.exit_code == 1, result.output
+    assert calls == [("shutdown", ["studio-8901-8550.pid"])]
+    assert "not force-killed" in result.output
+    assert (tmp_path / "studio-8901-8550.pid").exists()
+
+
+def test_pid_start_proven_needs_a_matching_create_time(monkeypatch):
+    studio_mod = _studio()
+    monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: 1700000000.4)
+    assert studio_mod._pid_start_proven(8550, [1700000000.0])
+    assert not studio_mod._pid_start_proven(8550, [1600000000.0])
+    assert not studio_mod._pid_start_proven(8550, [None])
+    monkeypatch.setattr(studio_mod, "process_create_time", lambda pid: None)
+    assert not studio_mod._pid_start_proven(8550, [1700000000.0])

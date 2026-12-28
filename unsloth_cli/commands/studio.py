@@ -40,6 +40,7 @@ from studio.backend.utils.pid_records import (
     RecordedStart,
     pid_reuse_proven,
     pid_start_matches,
+    process_create_time,
     recorded_start,
 )
 
@@ -3444,6 +3445,14 @@ def _wait_for_exit(
     return True
 
 
+def _pid_start_proven(pid: int, created_times: "Sequence[RecordedStart]") -> bool:
+    # pid_start_matches says yes when it cannot compare (no psutil); a kill after a long wait needs proof.
+    epoch = process_create_time(pid)
+    return epoch is not None and any(
+        isinstance(start, float) and abs(epoch - start) <= 1.0 for start in created_times
+    )
+
+
 def _signal_stop(
     pid: int,
     paths: "Sequence[Path]" = (),
@@ -3463,6 +3472,12 @@ def _signal_stop(
                 )
                 if _wait_for_exit(pid, wait, created_times):
                     return None
+                # Windows reuses PIDs, and the wait can outlast the server.
+                if not _pid_start_proven(pid, created_times):
+                    return (
+                        f"did not exit within {wait:.0f} s and its identity cannot be "
+                        "verified, so it was not force-killed"
+                    )
             # The probe can outlast the server, and Windows reuses PIDs: recheck before /F.
             elif _wait_for_exit(pid, 0, created_times):
                 return None
