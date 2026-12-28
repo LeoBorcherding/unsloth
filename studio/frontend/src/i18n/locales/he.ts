@@ -9655,6 +9655,11 @@ export const he = {
       deleting: "מוחק…",
       updating: "מעדכן…",
     },
+    sharedAssets: {
+      label: "נכסים משותפים",
+      usedBy: "נכסים משותפים · בשימוש של {models}",
+      alsoUsedBy: "נכסים משותפים · בשימוש גם של {models}",
+    },
     deleteImpact: {
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",

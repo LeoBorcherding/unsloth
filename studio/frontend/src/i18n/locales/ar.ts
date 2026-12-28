@@ -9576,6 +9576,11 @@ export const ar = {
       deleting: "جارٍ الحذف…",
       updating: "جارٍ التحديث…",
     },
+    sharedAssets: {
+      label: "أصول مشتركة",
+      usedBy: "أصول مشتركة · يستخدمها {models}",
+      alsoUsedBy: "أصول مشتركة · تستخدمها أيضًا {models}",
+    },
     deleteImpact: {
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",

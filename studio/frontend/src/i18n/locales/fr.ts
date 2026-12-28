@@ -9700,6 +9700,11 @@ export const fr = {
       deleting: "Suppression…",
       updating: "Mise à jour…",
     },
+    sharedAssets: {
+      label: "Ressources partagées",
+      usedBy: "Ressources partagées · utilisées par {models}",
+      alsoUsedBy: "Ressources partagées · également utilisées par {models}",
+    },
     deleteImpact: {
       namesPair: "{first} et {second}",
       namesMore: "{first}, {second} et {count} autres",

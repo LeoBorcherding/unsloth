@@ -9624,6 +9624,11 @@ export const ru = {
       deleting: "Удаление…",
       updating: "Обновление…",
     },
+    sharedAssets: {
+      label: "Общие ресурсы",
+      usedBy: "Общие ресурсы · используются в {models}",
+      alsoUsedBy: "Общие ресурсы · используются также в {models}",
+    },
     deleteImpact: {
       namesPair: "{first} и {second}",
       namesMore: "{first}, {second} и ещё {count}",

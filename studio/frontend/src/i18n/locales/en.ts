@@ -10071,6 +10071,11 @@ export const en = {
       deleting: "Deleting…",
       updating: "Updating…",
     },
+    sharedAssets: {
+      label: "Shared assets",
+      usedBy: "Shared assets · used by {models}",
+      alsoUsedBy: "Shared assets · also used by {models}",
+    },
     deleteImpact: {
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",

@@ -9691,6 +9691,11 @@ export const de = {
       deleting: "Wird gelöscht…",
       updating: "Wird aktualisiert…",
     },
+    sharedAssets: {
+      label: "Gemeinsam genutzte Dateien",
+      usedBy: "Gemeinsam genutzte Dateien · verwendet von {models}",
+      alsoUsedBy: "Gemeinsam genutzte Dateien · auch verwendet von {models}",
+    },
     deleteImpact: {
       namesPair: "{first} und {second}",
       namesMore: "{first}, {second} und {count} weitere",
