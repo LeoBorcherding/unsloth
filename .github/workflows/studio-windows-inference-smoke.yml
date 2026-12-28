@@ -110,6 +110,8 @@ jobs:
           # The step only inherits the LAST exit code, so check each test.
           pwsh -NoProfile -File tests/studio/test_resolve_cuda_toolkit.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pwsh -NoProfile -File tests/studio/test_llama_cpu_fallback.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/studio/test_torch_flavor.ps1
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/studio/test_node_decision.ps1

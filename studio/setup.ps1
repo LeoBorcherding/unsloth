@@ -1420,6 +1420,21 @@ function Test-CudaDriverNeedsUncompressedFatbin {
     return (($major -lt 12) -or (($major -eq 12) -and ($minor -lt 4)))
 }
 
+# Twin of _nvcc_meets_llama_minimum in setup.sh: llama.cpp needs CUDA >= 12.4.
+function Get-NvccLlamaMinimumStatus {
+    param([string]$NvccExe)
+    $ver = $null
+    try {
+        $out = & $NvccExe --version 2>&1 | Out-String
+        if ($out -match 'release\s+(\d+)\.(\d+)') { $ver = "$($Matches[1]).$($Matches[2])" }
+    } catch { }
+    if (-not $ver) { return [pscustomobject]@{ Status = "unknown"; Version = "" } }
+    $major = [int]$ver.Split('.')[0]
+    $minor = [int]$ver.Split('.')[1]
+    $status = if (($major -lt 12) -or (($major -eq 12) -and ($minor -lt 4))) { "too_old" } else { "ok" }
+    return [pscustomobject]@{ Status = $status; Version = $ver }
+}
+
 function Get-CudaComputeCapability {
     # Don't rediscover a rejected nvidia-smi: a wedged binary costs a deadline per call.
     $smiExe = if ($script:NvidiaSmiExe) { $script:NvidiaSmiExe } elseif ($script:NvidiaSmiRejected) { $null } else {
@@ -4751,16 +4766,10 @@ if ($DriverMaxCuda) {
 
 if (-not $NvccPath -and $IncompatibleToolkit) {
     Write-CudaDriverToolkitMismatch -ToolkitVersion $IncompatibleToolkit -DriverMaxCuda $DriverMaxCuda
-    if (-not $RequireOrExit) {
-        $script:CudaToolkitReady = $false
-        return
-    }
-    # Only a source build reaches here, so fail.
-    Write-StudioLine "" -ForegroundColor Red
-    Write-StudioLine "========================================================================" -ForegroundColor Red
-    Write-StudioLine "[ERROR] CUDA source build cannot use the installed toolkit with this driver." -ForegroundColor Red
-    Write-StudioLine "========================================================================" -ForegroundColor Red
-    Exit-SetupFailure "The installed CUDA toolkit is incompatible with the current driver"
+    # Like setup.sh: a source build goes CPU rather than failing setup.
+    if ($RequireOrExit) { substep "falling back to CPU llama.cpp build for this run." "Yellow" }
+    $script:CudaToolkitReady = $false
+    return
 }
 
 if (-not $NvccPath -and $RequireOrExit) {
@@ -9933,6 +9942,7 @@ if ($LocalLlamaCppLinked) {
 
     $BuildOk = $true
     $FailedStep = ""
+    $LlamaCpuBuildReason = ""
 
     if ($HasNvidiaDriverEvidence -and $CudaToolkitRoot) {
         $cudaPathVars2 = @([Environment]::GetEnvironmentVariables('Process').Keys | Where-Object { $_ -match '^CUDA_PATH_V' })
@@ -10202,7 +10212,16 @@ if ($LocalLlamaCppLinked) {
             $CmakeArgs += '-DLLAMA_CURL=OFF'
         }
         $CmakeArgs += '-DCMAKE_EXE_LINKER_FLAGS=/NODEFAULTLIB:LIBCMT'
-        if ($HasNvidiaDriverEvidence -and $NvccPath) {
+        $CpuFallbackCmakeArgs = @($CmakeArgs) + '-DGGML_CUDA=OFF'
+        $CudaBuild = $false
+        $NvccCheck = if ($HasNvidiaDriverEvidence -and $NvccPath) { Get-NvccLlamaMinimumStatus -NvccExe $NvccPath } else { $null }
+        if ($NvccCheck -and $NvccCheck.Status -eq "too_old") {
+            substep "CUDA toolkit $($NvccCheck.Version) is below llama.cpp minimum (12.4)." "Red"
+            substep "install a newer CUDA toolkit: https://developer.nvidia.com/cuda-toolkit-archive" "Yellow"
+            substep "falling back to CPU llama.cpp build for this run." "Yellow"
+            $LlamaCpuBuildReason = "CPU, CUDA toolkit < 12.4"
+            $CmakeArgs += '-DGGML_CUDA=OFF'
+        } elseif ($NvccCheck) {
             $CudaArchOverride = if ($env:UNSLOTH_LLAMA_CUDA_ARCHS) { ($env:UNSLOTH_LLAMA_CUDA_ARCHS -replace '\s', '') } else { '' }
             if ((-not $CudaArch) -and (-not $CudaArchOverride)) {
                 # -DGGML_CUDA=ON with no arch builds PTX-only.
@@ -10210,6 +10229,7 @@ if ($LocalLlamaCppLinked) {
                 $CmakeArgs += '-DGGML_CUDA=OFF'
             } else {
                 $CmakeArgs += '-DGGML_CUDA=ON'
+                $CudaBuild = $true
                 if (Test-CudaDriverNeedsUncompressedFatbin -DriverMaxCuda $script:DriverMaxCuda) {
                     $CmakeArgs += '-DGGML_CUDA_COMPRESSION_MODE=none'
                     substep "driver CUDA $script:DriverMaxCuda predates 12.4; building uncompressed CUDA kernels it can load." "Yellow"
@@ -10260,6 +10280,20 @@ if ($LocalLlamaCppLinked) {
                 $hintCustomizations = if ($VsInstallPath) { Get-VcBuildCustomizationsDir -VsInstallPath $VsInstallPath -Generator $CmakeGenerator } else { "<VS_PATH>\MSBuild\Microsoft\VC\v170\BuildCustomizations" }
                 Write-StudioLine "     $hintCustomizations" -ForegroundColor Yellow
             }
+            if ($CudaBuild) {
+                $CudaBuild = $false
+                substep "CUDA configure failed; retrying CPU build..." "Yellow"
+                if (Test-Path -LiteralPath $BuildDir) { Remove-Item -LiteralPath $BuildDir -Recurse -Force -ErrorAction SilentlyContinue }
+                $cmakeOutput = cmake @CpuFallbackCmakeArgs 2>&1 | Out-String
+                if ($LASTEXITCODE -eq 0) {
+                    $BuildOk = $true
+                    $FailedStep = ""
+                    $LlamaCpuBuildReason = "CPU fallback after CUDA configure failed"
+                } else {
+                    $FailedStep = "cmake configure (cpu fallback)"
+                    Write-LlamaFailureLog -Output $cmakeOutput
+                }
+            }
         }
     }
 
@@ -10277,6 +10311,26 @@ if ($LocalLlamaCppLinked) {
             $BuildOk = $false
             $FailedStep = "cmake build (llama-server)"
             Write-LlamaFailureLog -Output $output
+            if ($CudaBuild) {
+                $CudaBuild = $false
+                substep "CUDA build failed; retrying CPU build..." "Yellow"
+                if (Test-Path -LiteralPath $BuildDir) { Remove-Item -LiteralPath $BuildDir -Recurse -Force -ErrorAction SilentlyContinue }
+                $cmakeOutput = cmake @CpuFallbackCmakeArgs 2>&1 | Out-String
+                if ($LASTEXITCODE -ne 0) {
+                    $FailedStep = "cmake configure (cpu fallback)"
+                    Write-LlamaFailureLog -Output $cmakeOutput
+                } else {
+                    $output = cmake --build $BuildDir --config Release --target llama-server -j $NumCpu 2>&1 | Out-String
+                    if ($LASTEXITCODE -eq 0) {
+                        $BuildOk = $true
+                        $FailedStep = ""
+                        $LlamaCpuBuildReason = "CPU fallback after CUDA build failed"
+                    } else {
+                        $FailedStep = "cmake build (llama-server, cpu fallback)"
+                        Write-LlamaFailureLog -Output $output
+                    }
+                }
+            }
         }
     }
 
@@ -10343,8 +10397,10 @@ if ($LocalLlamaCppLinked) {
     $totalSec = [math]::Round($totalSw.Elapsed.TotalSeconds % 60, 1)
 
     # -- Summary --
+    $BuiltLabel = if ($LlamaCpuBuildReason) { "built ($LlamaCpuBuildReason)" } else { "built" }
+    $BuiltColor = if ($LlamaCpuBuildReason) { "Yellow" } else { "Green" }
     if ($BuildOk -and (Test-PathQuiet $LlamaServerBin "Leaf")) {
-        step "llama.cpp" "built"
+        step "llama.cpp" $BuiltLabel $BuiltColor
         $QuantizeBin = Join-Path $BuildDir "bin\Release\llama-quantize.exe"
         if (Test-PathQuiet $QuantizeBin "Leaf") {
             step "llama-quantize" "built"
@@ -10353,7 +10409,7 @@ if ($LocalLlamaCppLinked) {
     } else {
         $altBin = Join-Path $BuildDir "bin\llama-server.exe"
         if ($BuildOk -and (Test-PathQuiet $altBin "Leaf")) {
-            step "llama.cpp" "built"
+            step "llama.cpp" $BuiltLabel $BuiltColor
             step "build time" "${totalMin}m ${totalSec}s" "DarkGray"
         } else {
             step "llama.cpp" "build failed at: $FailedStep (${totalMin}m ${totalSec}s); continuing" "Yellow"
