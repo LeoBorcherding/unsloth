@@ -172,7 +172,9 @@ def test_pinned_index_only_warns(tmp_path):
 def test_one_uncovered_gpu_of_two_only_warns(tmp_path):
     result, out = _run(tmp_path, cuda = "12.8", archs = CU128, caps = [(7, 0), (12, 0)])
     assert result == ""
-    assert "compute capability 7.0" in out and "cu126" in out
+    assert "compute capability 7.0" in out
+    # cu126 would drop the RTX 50's sm_120, so no reinstall is offered.
+    assert "cu126" not in out and "UNSLOTH_TORCH_INDEX" not in out
     assert "[ERROR]" not in out
 
 

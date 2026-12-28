@@ -4003,6 +4003,9 @@ if cuda is None or cuda.cuDriverGetVersion(ctypes.byref(driver)) != 0:
     driver.value = 0
 family = "cu126" if min(missing) < (7, 5) else ("cu130" if driver.value >= 13000 else "cu128")
 status = "none" if len(missing) == len(caps) else "some"
+# cu126 has no Blackwell kernels: no one family covers an old card next to a 10.0+ one.
+if family == "cu126" and max(caps) >= (10, 0):
+    status = "nofix"
 if min(missing) < (5, 0) or family == "cu" + torch.version.cuda.replace(".", ""):
     status = "nofix"
 fmt = lambda cs: ",".join("%d.%d" % c for c in cs)
