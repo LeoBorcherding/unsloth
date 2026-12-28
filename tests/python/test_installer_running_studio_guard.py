@@ -156,3 +156,25 @@ def test_active_systemd_unit_gets_the_stop_command(studio):
     result = _run_guard(home, stub_bin)
     assert result.returncode == 1
     assert "systemctl --user stop unsloth-studio.service" in result.stdout
+
+
+def test_long_venv_path_is_not_truncated(tmp_path: Path):
+    # procps cuts `args` to 80 columns into a pipe unless -ww is given.
+    home = tmp_path / ("d" * 60) / ("e" * 60) / ("f" * 60) / "studio"
+    venv_bin = home / "unsloth_studio" / "bin"
+    venv_bin.mkdir(parents = True)
+    stub_bin = tmp_path / "stub"
+    stub_bin.mkdir()
+    (stub_bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    (stub_bin / "systemctl").chmod(0o755)
+    python = venv_bin / "python"
+    python.symlink_to(shutil.which("sleep"))
+    proc = subprocess.Popen([str(python), "300"], start_new_session = True)
+    try:
+        time.sleep(0.3)
+        result = _run_guard(home, stub_bin)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"PID {proc.pid} " in result.stdout
+    finally:
+        os.killpg(proc.pid, 9)
+        proc.wait()

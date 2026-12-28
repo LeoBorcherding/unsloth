@@ -1098,7 +1098,7 @@ $_svp_real"
         _svp_roots="$_svp_roots
 $STUDIO_HOME/.venv"
     fi
-    ps -A -o pid= -o ppid= -o args= 2>/dev/null | \
+    ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | \
         _SVP_ROOTS="$_svp_roots" _SVP_EXACT="$STUDIO_HOME/bin/unsloth" _SVP_SELF="$$" awk '
         function hit(a, i) {
             if (a == ENVIRON["_SVP_EXACT"]) return 1
