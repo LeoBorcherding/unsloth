@@ -182,6 +182,13 @@ class GgufVariantsResponse(BaseModel):
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
     )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
+    )
     loadable_variants: Optional[List[str]] = Field(
         None,
         description = (
@@ -212,6 +219,12 @@ class GgufVariantsResponse(BaseModel):
         description = (
             "Whether this server's llama.cpp loads a standalone Engram table (--ple); "
             "None when the repo publishes none or the build could not be probed"
+        ),
+    )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
         ),
     )
 
@@ -458,7 +471,6 @@ class CachedModelRepo(CachedRepoBase):
     # sd.cpp companion mirror is never picked but keeps a row, as tens of GB must be seen and deleted.
     companion: bool = False
     companion_prefetch: bool = False
-    # Installed models that load files from this shared-assets row.
     shared_by: List[str] = Field(default_factory = list)
     # Only flag keeping unrecognised pipelines out of chat; declared or response_model drops it.
     diffusers: bool = False

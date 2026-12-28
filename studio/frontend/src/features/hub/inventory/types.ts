@@ -49,19 +49,18 @@ export interface CachedInventoryRow {
   partialTransport?: string | null;
   partialResumable?: boolean;
   downloading?: boolean;
-  /** Set when a download manifest or cancel marker exists for some quant; moves on a sibling cancel. */
+  /** Any quant has a download manifest or cancel marker. */
   hasVariantState?: boolean;
   pipelineTag?: string | null;
   task?: string | null;
   audioType?: string | null;
   audioWorkflows?: string[] | null;
   umbrellaFolder?: boolean;
-  // Diffusion repo with no pipeline index: loadable only via from_single_file + a filename, so the task pickers must not offer it as a pipeline load.
+  // No pipeline index: not offerable as a pipeline load.
   singleFile?: boolean;
-  // VAE / text encoders without a denoiser: listed so they can be deleted, never picked.
+  // Delete-only, never picked.
   companion?: boolean;
   companionPrefetch?: boolean;
-  /** Installed models that load files from this shared-assets row. */
   sharedBy?: string[];
   tags?: string[];
   libraryName?: string | null;
@@ -104,7 +103,6 @@ export interface LocalInventoryRow {
   downloading?: boolean;
   isStrataPle?: boolean;
   companionPrefetch?: boolean;
-  /** Installed models that load files from this shared-assets row. */
   sharedBy?: string[];
   activeCache?: boolean | null;
   pipelineTag?: string | null;

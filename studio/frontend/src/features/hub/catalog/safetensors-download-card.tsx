@@ -27,6 +27,7 @@ import {
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
+import { deleteBlocker } from "../lib/delete-blocker";
 import { formatBytes } from "../lib/format";
 import { fingerprintToken } from "../lib/token-fingerprint";
 import { useHfTokenStore } from "../stores/hf-token-store";
@@ -276,14 +277,11 @@ export function SafetensorsDownloadCard({
     !isActive &&
     !isLoadingThisModel &&
     !runPending;
-  const hasCachedFiles = isDownloaded || isPartial || companionPrefetch || holdsFolders;
-  const canDelete =
-    hasCachedFiles &&
-    !downloading &&
-    !repoPeerActive &&
-    !isActive &&
-    !isLoadingThisModel &&
-    !runPending;
+  const deleteBlocked = deleteBlocker({
+    inUse: isActive,
+    loading: isLoadingThisModel || runPending,
+    downloading: downloading || repoPeerActive,
+  });
 
   return (
     <div className="flex w-full flex-col gap-2">
@@ -306,7 +304,10 @@ export function SafetensorsDownloadCard({
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
                 and its downloaded files
-                {modelTotalBytes && modelTotalBytes > 0
+                {/* When others go too, the summary below gives the one total that gets freed. */}
+                {modelTotalBytes &&
+                modelTotalBytes > 0 &&
+                listedDependents(deleteImpact).length === 0
                   ? ` (${formatBytes(modelTotalBytes)})`
                   : ""}{" "}
                 from disk. You can re-download it later.
@@ -357,14 +358,13 @@ export function SafetensorsDownloadCard({
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
-            {(isDownloaded ||
-              ((isPartial || companionPrefetch || holdsFolders) && !downloading)) &&
-              !/^([/\\~.]|[A-Za-z]:)/.test(repoId) && (
+            {!/^([/\\~.]|[A-Za-z]:)/.test(repoId) &&
+              (isDownloaded || isPartial || companionPrefetch || holdsFolders) && (
               <QuantOptionsMenu
                 repoId={repoId}
                 label={repoId}
                 downloaded={isDownloaded}
-                canDelete={canDelete}
+                deleteBlocked={deleteBlocked}
                 onDelete={() => setDeleteRepoOpen(true)}
                 buttonClassName="ml-0.5 size-7"
                 iconClassName="size-4"

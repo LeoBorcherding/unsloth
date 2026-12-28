@@ -5,8 +5,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   nestSharedAssets,
-  sharedAssetsLabel,
   splitPinnedWithSharedAssets,
+  withListedUserNames,
 } from "../src/features/hub/catalog/shared-assets.ts";
 import type { InventoryItem } from "../src/features/hub/catalog/inventory-sort.ts";
 
@@ -16,8 +16,8 @@ function cached(repoId: string, extra: Record<string, unknown> = {}): InventoryI
   return { variant: "cached", row: { kind: "cache", id: repoId, repoId, ...extra } } as unknown as InventoryItem;
 }
 
-function ids(items: { row: { repoId: string | null }; nested?: boolean }[]) {
-  return items.map((i) => `${i.nested ? "  " : ""}${i.row.repoId}`);
+function ids(items: { row: { repoId: string | null }; nestedUnder?: string }[]) {
+  return items.map((i) => `${i.nestedUnder ? "  " : ""}${i.row.repoId}`);
 }
 
 test("shared-assets rows sit right under the model that uses them", () => {
@@ -50,12 +50,6 @@ test("only shared-assets rows nest, never a real model", () => {
   assert.deepEqual(ids(nestSharedAssets(items)), ["a/model", GGUF]);
 });
 
-test("the subtitle names the models by repo name", () => {
-  assert.equal(sharedAssetsLabel([GGUF]), "Shared assets · used by Qwen-Image-2.1-Turbo-GGUF");
-  assert.equal(sharedAssetsLabel(["a/x", "b/y"]), "Shared assets · used by x and y");
-  assert.equal(sharedAssetsLabel(["a/x", "b/y", "c/z"]), "Shared assets · used by x, y and 1 more");
-});
-
 test("a shared-assets row follows its pinned model into the pinned list", () => {
   const items = [
     cached(GGUF),
@@ -65,4 +59,31 @@ test("a shared-assets row follows its pinned model into the pinned list", () => 
   const { pinned, unpinned } = splitPinnedWithSharedAssets(items, 1);
   assert.deepEqual(ids(pinned), [GGUF, "  unsloth/Qwen-Image-2.1-Turbo-FP8"]);
   assert.deepEqual(ids(unpinned), ["unsloth/gemma-3-270m-it-GGUF"]);
+});
+
+test("a base stored in its mirror's folder is matched by the name its row shows", () => {
+  const mirror = "unsloth/Qwen-Image-2.1-Turbo-FP8";
+  const base = "Qwen/Qwen-Image-2.1-Turbo";
+  for (const sep of ["/", "\\"]) {
+    const cachePath = ["hub", "models--unsloth--Qwen-Image-2.1-Turbo-FP8"].join(sep);
+    const items = withListedUserNames([
+      cached(base, { cachePath }),
+      cached("unsloth/gemma-3-270m-it-GGUF"),
+      cached("unsloth/Qwen-Image-2.1-FP8", { companionPrefetch: true, sharedBy: [mirror] }),
+    ]);
+    assert.deepEqual(items[2].row.sharedBy, [base]);
+    const { pinned } = splitPinnedWithSharedAssets(items, 1);
+    assert.deepEqual(ids(pinned), [base, "  unsloth/Qwen-Image-2.1-FP8"]);
+  }
+});
+
+test("a nested row records the model it sits under, for a label naming only the others", () => {
+  const other = "unsloth/Qwen-Image-2.1-Lightning-GGUF";
+  const items = nestSharedAssets([
+    cached(GGUF),
+    cached("unsloth/Qwen-Image-2.1-FP8", { companionPrefetch: true, sharedBy: [GGUF, other] }),
+    cached(other),
+  ]);
+  assert.deepEqual(ids(items), [GGUF, "  unsloth/Qwen-Image-2.1-FP8", other]);
+  assert.equal((items[1] as { nestedUnder?: string }).nestedUnder, GGUF);
 });
