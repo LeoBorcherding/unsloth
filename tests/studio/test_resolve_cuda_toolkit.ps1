@@ -105,11 +105,14 @@ try {
     Check "explains major mismatch"      ($r.Out -match "major-version mismatch")
     Check "does not blame the toolkit"   (-not ($r.Out -match "INCOMPATIBLE"))
 
-    Write-Host "Scenario 2: forced source build, newer-major toolkit (-RequireOrExit) -> hard exit"
+    Write-Host "Scenario 2: source build, newer-major toolkit (-RequireOrExit) -> CPU build, no exit"
     $r = Run-Case -FindMode "incompatible" -Require $true
-    Check "exits non-zero"               ($r.Exit -ne 0)
+    Check "exits 0 (setup continues)"    ($r.Exit -eq 0)
+    Check "CudaToolkitReady = false"     ($r.Out -match "ready=False")
+    Check "no nvcc published"            ($r.Out -match "nvcc=\s")
+    Check "winget NOT called"            ($r.Out -match "winget=False")
     Check "explains major mismatch"      ($r.Out -match "major-version mismatch")
-    Check "one-line source-build error"  ($r.Out -match "CUDA source build cannot use the installed toolkit")
+    Check "says it builds CPU"           ($r.Out -match "falling back to CPU llama\.cpp build")
 
     Write-Host "Scenario 3: same-major newer-minor toolkit (-RequireOrExit) -> resolves, env set"
     $r = Run-Case -FindMode "same-major" -Require $true -DriverMode "same-major"
