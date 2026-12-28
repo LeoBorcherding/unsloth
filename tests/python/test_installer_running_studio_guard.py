@@ -178,3 +178,24 @@ def test_long_venv_path_is_not_truncated(tmp_path: Path):
     finally:
         os.killpg(proc.pid, 9)
         proc.wait()
+
+
+def test_launcher_under_a_home_with_spaces_is_covered(tmp_path: Path):
+    # ps joins argv with spaces, so a "/bin/sh <home with spaces>/bin/unsloth studio" line must still match.
+    home = tmp_path / "my studio home"
+    (home / "unsloth_studio" / "bin").mkdir(parents = True)
+    (home / "bin").mkdir()
+    stub_bin = tmp_path / "stub"
+    stub_bin.mkdir()
+    (stub_bin / "systemctl").write_text("#!/bin/sh\nexit 1\n")
+    (stub_bin / "systemctl").chmod(0o755)
+    launcher = _sleeper(home / "bin" / "unsloth")
+    proc = subprocess.Popen(["/bin/sh", str(launcher), "studio"], start_new_session = True)
+    try:
+        time.sleep(0.3)
+        result = _run_guard(home, stub_bin)
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert f"PID {proc.pid} " in result.stdout
+    finally:
+        os.killpg(proc.pid, 9)
+        proc.wait()

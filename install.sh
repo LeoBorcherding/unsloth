@@ -1101,7 +1101,8 @@ $STUDIO_HOME/.venv"
     ps -A -ww -o pid= -o ppid= -o args= 2>/dev/null | \
         _SVP_ROOTS="$_svp_roots" _SVP_EXACT="$STUDIO_HOME/bin/unsloth" _SVP_SELF="$$" awk '
         function hit(a, i) {
-            if (a == ENVIRON["_SVP_EXACT"]) return 1
+            e = ENVIRON["_SVP_EXACT"]
+            if (a == e || index(a, e " ") == 1) return 1
             for (i = 1; i <= nroots; i++)
                 if (a == roots[i] || index(a, roots[i] "/") == 1) return 1
             return 0
@@ -1118,10 +1119,11 @@ $STUDIO_HOME/.venv"
             for (i = 1; i <= n; i++) {
                 pid = order[i]
                 if (pid in skip) continue
-                a = args[pid]; a0 = a; rest = ""
-                if ((j = index(a, " ")) > 0) { a0 = substr(a, 1, j - 1); rest = substr(a, j + 1) }
-                a1 = rest; if ((j = index(rest, " ")) > 0) a1 = substr(rest, 1, j - 1)
-                if (hit(a) || hit(a0) || hit(a1) || hit(rest)) print pid " " substr(a, 1, 120)
+                # ps joins argv with spaces, so try a path starting at every word, spaces and all.
+                a = args[pid]; found = hit(a)
+                for (k = 1; !found && k <= length(a); k++)
+                    if (substr(a, k, 1) == " ") found = hit(substr(a, k + 1))
+                if (found) print pid " " substr(a, 1, 120)
             }
         }'
 }
