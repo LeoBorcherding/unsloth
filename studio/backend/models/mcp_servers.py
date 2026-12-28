@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AfterValidator, BaseModel, Field, StrictStr
+from pydantic import AfterValidator, BaseModel, Field, JsonValue, StrictStr
 
 from core.inference.mcp_client import OAUTH_CALLBACK_HOSTS
 
@@ -42,6 +42,7 @@ SlackPermissions = Annotated[
 
 
 class McpServerCreate(BaseModel):
+    pending_setup: bool = False
     display_name: str
     url: str
     headers: Optional[dict[str, str]] = None
@@ -55,9 +56,14 @@ class McpServerCreate(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: DisabledTools = Field(default_factory = list)
+    allowed_tools: Optional[DisabledTools] = None
+    oauth_scopes: Optional[DisabledTools] = None
+    oauth_resource: Optional[StrictStr] = Field(None, max_length = 2048)
 
 
 class McpServerUpdate(BaseModel):
+    disable_tools: DisabledTools = Field(default_factory = list)
+    enable_tools: DisabledTools = Field(default_factory = list)
     display_name: Optional[str] = None
     url: Optional[str] = None
     # Absent in request body = leave as-is; null = drop all headers; dict = set.
@@ -71,6 +77,11 @@ class McpServerUpdate(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: Optional[DisabledTools] = None
+    # Merged into the saved choices; "changes" puts a tool back to the default.
+    tool_permissions: Optional[dict[str, Literal["allow", "ask", "changes"]]] = Field(
+        None, max_length = 1024
+    )
+    shared_with_agents: Optional[bool] = None
 
 
 class McpServerResponse(BaseModel):
@@ -91,9 +102,47 @@ class McpServerResponse(BaseModel):
     oauth_flow: OAuthFlow = None
     slack_permissions: Optional[SlackPermissions] = None
     disabled_tools: list[str] = Field(default_factory = list)
+    program: Optional[str] = None
+    tool_permissions: dict[str, Literal["allow", "ask", "changes"]] = Field(default_factory = dict)
+    all_chat_tools_off: bool = False
+    shared_with_agents: bool = False
     probe_error: Optional[str] = None
     created_at: str
     updated_at: str
+
+
+class AgentApp(BaseModel):
+    app_id: str
+    app: str
+    tools: list[str] = Field(default_factory = list)
+    problem: Optional[str] = None
+
+
+class AgentAppTool(BaseModel):
+    app_id: str
+    app: str
+    tool: str
+    description: str
+    input_schema: dict[str, Any]
+    needs_permission: bool
+
+
+class AgentApps(BaseModel):
+    apps: list[AgentApp]
+    tools: list[AgentAppTool] = Field(default_factory = list)
+
+
+class AgentAppCall(BaseModel):
+    app_id: str
+    tool: str
+    arguments: dict[str, Any] = Field(default_factory = dict)
+
+
+class AgentAppResult(BaseModel):
+    text: str
+    images: list[dict[str, Any]] = Field(default_factory = list)
+    is_error: bool = False
+    from_app: bool = True
 
 
 class McpServerTestRequest(BaseModel):
@@ -184,11 +233,18 @@ class DiscordApp(BaseModel):
 
 
 class McpServerProbeResult(BaseModel):
+    telegram_webhook: bool = False
+    access_refused: bool = False
     discord_app: Optional[DiscordApp] = None
     sign_in_required: bool = False
+    offers_sign_in: bool = False
+    needs_token: bool = False
     ok: bool
     tool_count: int = 0
     error: Optional[str] = None
+    reason: Optional[str] = None
+    log: Optional[str] = None
+    missing_keys: list[str] = Field(default_factory = list)
     blender_ready: Optional[bool] = None
     blender_error: Optional[str] = None
     blender_path: Optional[str] = None
@@ -206,15 +262,62 @@ class McpOauthComplete(BaseModel):
     callback_url: str = Field(..., min_length = 1, max_length = 8192)
 
 
+class McpPasteRequest(BaseModel):
+    text: StrictStr = Field(max_length = 200_000)
+    # Written by the model: never filled in from this computer's environment.
+    suggested: bool = False
+    fill: dict[str, StrictStr] = Field(default_factory = dict)
+
+
+class McpPasteBlank(BaseModel):
+    text: str
+    kind: Literal["folder", "path", "value"]
+
+
+class McpPasteServer(BaseModel):
+    name: str
+    url: str
+    local: bool
+    program: str
+    package: Optional[str] = None
+    registry: Optional[str] = None
+    headers: dict[str, str] = Field(default_factory = dict)
+    missing: list[str] = Field(default_factory = list)
+    blanks: list[McpPasteBlank] = Field(default_factory = list)
+    use_oauth: bool = False
+    client_id: Optional[str] = None
+    client_secret: Optional[str] = None
+    needs_secret: bool = False
+    oauth_scopes: Optional[list[str]] = None
+    oauth_resource: Optional[str] = None
+    disabled_tools: list[str] = Field(default_factory = list)
+    allowed_tools: Optional[list[str]] = None
+    turned_off: bool = False
+    from_env: bool = False
+    exists: bool = False
+    cannot_start: Optional[str] = None
+    install_url: Optional[str] = None
+
+
+class McpPasteResult(BaseModel):
+    servers: list[McpPasteServer] = Field(default_factory = list)
+    text: Optional[str] = None
+    errors: list[str] = Field(default_factory = list)
+
+
 class McpServerImportRequest(BaseModel):
     # A standard mcpServers JSON config (Claude Desktop / Cursor / Cline / VS Code).
     config: dict
+    replace: bool = False
 
 
 class McpServerImportResult(BaseModel):
     created: list[McpServerResponse] = Field(default_factory = list)
     skipped: list[str] = Field(default_factory = list)
     errors: list[str] = Field(default_factory = list)
+    changed: list[str] = Field(default_factory = list)
+    updated: list[str] = Field(default_factory = list)
+    notes: list[str] = Field(default_factory = list)
 
 
 class McpLocalServer(BaseModel):
@@ -226,11 +329,34 @@ class McpLocalServer(BaseModel):
     kind: Literal["remote", "command"]
     target: str
     auth: Literal["oauth", "token"]
+    revision: Optional[str] = None
+    replacement: Optional[str] = None
+    provider_name: Optional[str] = None
+    disabled: bool = False
+    project: Optional[str] = None
+    connector_id: Optional[str] = None
+    client_id: Optional[str] = None
+    needs_client: bool = False
+    needs_secret: bool = False
+
+
+class McpLocalScan(BaseModel):
+    servers: list[McpLocalServer]
+    warnings: list[str]
 
 
 class McpLocalImportRequest(BaseModel):
+    revision: Optional[StrictStr] = None
+    revisions: Optional[dict[StrictStr, StrictStr]] = Field(None, max_length = 100)
+    client_id: Optional[StrictStr] = None
+    client_secret: Optional[StrictStr] = Field(None, repr = False)
     source: StrictStr
     names: list[StrictStr] = Field(min_length = 1, max_length = 100)
+
+
+class McpLocalTokenUpdate(McpLocalImportRequest):
+    revision: StrictStr
+    replacement: StrictStr
 
 
 class McpUiResourceResponse(BaseModel):
@@ -250,13 +376,15 @@ class McpUiToolCallRequest(BaseModel):
     session_id: Optional[str] = None
     permission_mode: Optional[str] = None
     approved: bool = False
+    connection: Optional[str] = None
 
 
 class McpUiToolCallResult(BaseModel):
     content: list[dict] = Field(default_factory = list)
-    structured_content: Optional[dict] = None
+    structured_content: JsonValue = None
     is_error: bool = False
     meta: Optional[dict] = None
+    connection: str = ""
 
 
 class McpConnectorResponse(BaseModel):
@@ -288,6 +416,7 @@ class McpGoogleClientUpdate(BaseModel):
 
 
 class McpOAuthStart(BaseModel):
+    edits: Optional[McpServerUpdate] = None
     callback_url: StrictStr = Field(min_length = 1, max_length = 2048)
     fresh: bool = False
 

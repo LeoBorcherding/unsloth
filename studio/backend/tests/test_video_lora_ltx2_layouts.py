@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2 / LTX-2.3 / LTX-2.5 video LoRAs in the original ltx-core layout (the Lightricks releases, ltx-trainer and the
-community trainers) bake into the diffusers denoiser and text connectors. The module names come from the real
-published safetensors headers (tests/fixtures/ltx2_lora_module_names.json, block indices folded to 0) and are baked
-into one-layer LTX2 models with the released configs' structure flags."""
-
 from __future__ import annotations
 
 import inspect
@@ -62,8 +57,7 @@ _SMALL_C = dict(
     audio_connector_num_layers = 1,
     audio_connector_num_learnable_registers = 4,
 )
-# The structure flags of the released transformer/ and connectors/ configs (Lightricks/LTX-2, diffusers/LTX-2.3-Diffusers,
-# Lightricks/LTX-2.5-Diffusers); every width is shrunk.
+# Structure flags mirror the released transformer/ and connectors/ configs; only widths are shrunk.
 _V23_T = dict(
     gated_attn = True,
     cross_attn_mod = True,
@@ -122,7 +116,6 @@ def _write_lora(
     metadata = None,
     seed = 0,
 ):
-    """A random rank-2 LoRA under the given (original-layout) module names; ``shapes``: module -> (out, in)."""
     g = torch.Generator().manual_seed(seed)
     st = {}
     for name in modules:
@@ -134,8 +127,7 @@ def _write_lora(
 
 
 def _reference_modules(keys):
-    """Original key -> (component, diffusers module) the reference way: diffusers' LTX-2 LoRA converter, with the
-    connector blocks it sends to ``transformer.*`` renamed as its checkpoint converter does (convert_ltx2_to_diffusers)."""
+    """Mirrors diffusers' LoRA converter, plus convert_ltx2_to_diffusers' connector renames."""
     out = {}
     for src in keys:
         converted = LTX2LoraLoaderMixin.lora_state_dict({src: torch.zeros(1)})
@@ -151,7 +143,6 @@ def _reference_modules(keys):
 
 
 def _linear_shapes(transformer, connectors, modules):
-    """Shapes of the diffusers Linear each original module name maps to (via the reference mapping)."""
     keys = [f"{m}.lora_A.weight" for m in modules]
     ref = _reference_modules(keys)
     mods = {
@@ -179,7 +170,6 @@ PUBLISHED = sorted(_published())
 
 @pytest.mark.parametrize("source", PUBLISHED)
 def test_published_layout_bakes_like_the_reference_mapping(tmp_path, source):
-    """Every module of a published LoRA lands on the diffusers Linear the reference mapping names, with W + B @ A."""
     entry = _published()[source]
     family = _FAMILY[entry["version"]]
     transformer, connectors = _models(entry["version"])
@@ -214,8 +204,7 @@ def test_published_layout_bakes_like_the_reference_mapping(tmp_path, source):
 
 
 def test_published_lora_scales_like_diffusers_and_ltx_core(tmp_path):
-    """Lightricks files carry top-level lora_alpha == lora_rank and no adapter config: neither diffusers nor ltx-core
-    reads them, so the bake scales by the request weight alone."""
+    """Neither diffusers nor ltx-core reads the file's lora_alpha/lora_rank metadata."""
     entry = _published()["Lightricks/LTX-2.3:ltx-2.3-22b-distilled-lora-384.safetensors"]
     assert entry["metadata"] == {"lora_alpha": "384", "lora_rank": "384"}
     transformer, connectors = _models("2.3")
@@ -227,8 +216,6 @@ def test_published_lora_scales_like_diffusers_and_ltx_core(tmp_path):
 
 
 def test_ltx2_names_bake_into_a_real_ltx2_pipeline_like_diffusers_peft(tmp_path):
-    """Numerical parity with diffusers' own loader on an LTX-2.0 layout (DiT + text_embedding_projection, the keys its
-    converter handles): PEFT fuse of the same file gives the same merged weights."""
     peft = pytest.importorskip("peft")  # noqa: F841
     entry = _published()["Lightricks/LTX-2:ltx-2-19b-distilled-lora-384.safetensors"]
     transformer, connectors = _models("2.0")
@@ -257,7 +244,6 @@ def test_ltx2_names_bake_into_a_real_ltx2_pipeline_like_diffusers_peft(tmp_path)
 
 
 def test_connector_deltas_are_refused_without_the_connectors(tmp_path):
-    """A caller that hands over only the denoiser gets a refusal, never a silently dropped connector delta."""
     entry = _published()[
         "Lightricks/LTX-2.5-Diffusers:ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
     ]
@@ -274,7 +260,6 @@ def test_connector_deltas_are_refused_without_the_connectors(tmp_path):
 
 @pytest.mark.parametrize("broken", ["transformer", "connectors"])
 def test_a_bad_delta_in_either_component_changes_no_weight(tmp_path, broken):
-    """Both components are checked before either is written: one mis-shaped delta leaves both untouched."""
     entry = _published()[
         "Lightricks/LTX-2.5-Diffusers:ltx-2.5-22b-distilled-lora-450-bf16.safetensors"
     ]
@@ -299,8 +284,6 @@ def test_a_bad_delta_in_either_component_changes_no_weight(tmp_path, broken):
 def test_studio_trained_ltx2_lora_bakes_byte_identically_with_the_kill_switch(
     tmp_path, monkeypatch
 ):
-    """Studio's trainer saves diffusers names with a <stem>.json alpha sidecar: the same deltas and the same bf16
-    weights with the LTX-2 key mapping on or off."""
     transformer, _connectors = _models("2.5", torch.bfloat16)
     names = [
         "transformer_blocks.0.attn1.to_q",
@@ -344,7 +327,6 @@ def test_studio_trained_ltx2_lora_bakes_byte_identically_with_the_kill_switch(
 
 
 def test_kill_switch_restores_the_denoiser_only_names(tmp_path, monkeypatch):
-    """UNSLOTH_VIDEO_LTX2_LORA_KEYS=0: an official layout is refused before any weight changes, as before."""
     entry = _published()["Lightricks/LTX-2.3:ltx-2.3-22b-distilled-lora-384.safetensors"]
     transformer, connectors = _models("2.3")
     shapes, _ref = _linear_shapes(transformer, connectors, entry["modules"])
@@ -362,7 +344,7 @@ def test_kill_switch_restores_the_denoiser_only_names(tmp_path, monkeypatch):
 def test_other_families_and_foreign_names_are_unchanged():
     assert not video_lora.ltx2_lora_keys_enabled("wan2.2-ti2v-5b")
     assert not video_lora.ltx2_lora_keys_enabled(None)
-    # diffusers names pass through; a Wan module stays foreign and is refused by the bake's layer check
+    # A Wan name passes through here and is refused later by the bake's layer check.
     for name in (
         "transformer_blocks.3.attn1.to_q",
         "time_embed.linear",
@@ -424,7 +406,6 @@ def test_backend_bakes_ltx25_connectors_and_skips_their_cast_cache(tmp_path):
     assert getattr(connectors, video_lora.LORAS_BAKED_ATTR, False)
     assert video_lora.baked_lora_names(pipe) == ["distilled"]
 
-    # A LoRA-merged component is never written as the base model's cast.
     names = CC._state_names(connectors)
     cand = CC.CastCandidate(
         component = "connectors",
@@ -446,7 +427,6 @@ def test_backend_bakes_ltx25_connectors_and_skips_their_cast_cache(tmp_path):
 
 
 def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
-    """No up-front fp32 copy of a multi-GB distilled LoRA: bf16 factors reach the bake as stored."""
     path = tmp_path / "bf16.safetensors"
     save_file(
         {
@@ -459,3 +439,122 @@ def test_read_deltas_keeps_16_bit_factors_as_stored(tmp_path):
         "proj_in"
     ]
     assert a.dtype == b.dtype == torch.bfloat16
+
+
+_KOHYA_LTX25_PUBLISHED = [
+    f"lora_unet_transformer_blocks_0_{attn}_{proj}"
+    for attn in (
+        "attn1",
+        "attn2",
+        "audio_attn1",
+        "audio_attn2",
+        "audio_to_video_attn",
+        "video_to_audio_attn",
+    )
+    for proj in ("to_q", "to_k", "to_v", "to_out_0")
+] + ["lora_unet_transformer_blocks_0_ff_net_0_proj", "lora_unet_transformer_blocks_0_ff_net_2"]
+
+
+def _write_kohya(path, flat_modules, shapes, alpha):
+    g = torch.Generator().manual_seed(1)
+    st = {}
+    for flat, (out_f, in_f) in zip(flat_modules, shapes):
+        st[f"{flat}.lora_down.weight"] = torch.randn(RANK, in_f, generator = g) * 0.1
+        st[f"{flat}.lora_up.weight"] = torch.randn(out_f, RANK, generator = g) * 0.1
+        st[f"{flat}.alpha"] = torch.tensor(float(alpha))
+    save_file(st, str(path))
+    return st
+
+
+@pytest.mark.parametrize("source", PUBLISHED)
+def test_kohya_spelling_of_published_layouts_bakes_like_the_reference_mapping(tmp_path, source):
+    entry = _published()[source]
+    family = _FAMILY[entry["version"]]
+    transformer, connectors = _models(entry["version"])
+    modules = entry["modules"]
+    shapes, ref = _linear_shapes(transformer, connectors, modules)
+    flat = ["lora_unet_" + m.removeprefix("diffusion_model.").replace(".", "_") for m in modules]
+    path = tmp_path / "kohya.safetensors"
+    st = _write_kohya(path, flat, [shapes[m] for m in modules], alpha = 1.0)
+    before = {
+        "transformer": {k: v.clone() for k, v in transformer.state_dict().items()},
+        "connectors": {k: v.clone() for k, v in connectors.state_dict().items()},
+    }
+
+    merged = video_lora.bake_into_module_(
+        transformer, [(str(path), 1.0)], family = family, connectors = connectors
+    )
+
+    assert merged == len(modules)
+    expected = {comp: dict(state) for comp, state in before.items()}
+    for m, f in zip(modules, flat):
+        comp, name = ref[f"{m}.lora_A.weight"]
+        a, b = st[f"{f}.lora_down.weight"], st[f"{f}.lora_up.weight"]
+        expected[comp][f"{name}.weight"] = expected[comp][f"{name}.weight"] + (1.0 / RANK) * (b @ a)
+    for comp, module in (("transformer", transformer), ("connectors", connectors)):
+        for k, v in module.state_dict().items():
+            torch.testing.assert_close(
+                v, expected[comp][k], rtol = 1e-5, atol = 1e-6, msg = f"{comp}.{k}"
+            )
+
+
+def test_published_kohya_ltx25_lora_bakes_into_the_denoiser(tmp_path):
+    transformer, connectors = _models("2.5")
+    layers = dict(transformer.named_modules())
+    dotted = [video_lora.ltx2_kohya_module(f) for f in _KOHYA_LTX25_PUBLISHED]
+    assert None not in dotted
+    shapes = [(layers[d].out_features, layers[d].in_features) for d in dotted]
+    path = tmp_path / "cq.safetensors"
+    st = _write_kohya(path, _KOHYA_LTX25_PUBLISHED, shapes, alpha = RANK)
+    before = {k: v.clone() for k, v in transformer.state_dict().items()}
+
+    merged = video_lora.bake_into_module_(
+        transformer, [(str(path), 0.8)], family = "ltx-2.5", connectors = connectors
+    )
+
+    assert merged == len(_KOHYA_LTX25_PUBLISHED)
+    after = transformer.state_dict()
+    for f, d in zip(_KOHYA_LTX25_PUBLISHED, dotted):
+        want = before[f"{d}.weight"] + 0.8 * (
+            st[f"{f}.lora_up.weight"] @ st[f"{f}.lora_down.weight"]
+        )
+        torch.testing.assert_close(after[f"{d}.weight"], want, rtol = 1e-5, atol = 1e-6, msg = d)
+    assert not getattr(connectors, video_lora.LORAS_BAKED_ATTR, False)
+
+
+def test_kohya_names_spell_back_whole_or_not_at_all():
+    assert video_lora.ltx2_kohya_module(
+        "lora_unet_transformer_blocks_12_audio_to_video_attn_to_out_0"
+    ) == ("transformer_blocks.12.audio_to_video_attn.to_out.0")
+    assert video_lora.ltx2_kohya_module(
+        "lora_unet_adaln_single_emb_timestep_embedder_linear_2"
+    ) == ("adaln_single.emb.timestep_embedder.linear_2")
+    assert video_lora.ltx2_module_name("lora_unet_av_ca_a2v_gate_adaln_single_linear") == (
+        "av_cross_attn_video_a2v_gate.linear"
+    )
+    assert video_lora.ltx2_module_name(
+        "lora_unet_video_embeddings_connector_transformer_1d_blocks_3_attn1_to_gate_logits"
+    ) == ("connectors.video_connector.transformer_blocks.3.attn1.to_gate_logits")
+    for name in (
+        "lora_unet_blocks_0_self_attn_q",
+        "lora_unet_transformer_blocks_0_attn1",
+        "transformer_blocks.0.x",
+    ):
+        assert video_lora.ltx2_kohya_module(name) is None
+
+
+def test_kill_switch_keeps_refusing_kohya_ltx2_names(tmp_path, monkeypatch):
+    transformer, connectors = _models("2.5")
+    layers = dict(transformer.named_modules())
+    shapes = [
+        (layers[d].out_features, layers[d].in_features)
+        for d in map(video_lora.ltx2_kohya_module, _KOHYA_LTX25_PUBLISHED)
+    ]
+    path = tmp_path / "cq.safetensors"
+    _write_kohya(path, _KOHYA_LTX25_PUBLISHED, shapes, alpha = RANK)
+    monkeypatch.setenv(KEYS_ENV, "0")
+    before = {k: v.clone() for k, v in transformer.state_dict().items()}
+    with pytest.raises(ValueError, match = r"does not have \(lora_unet_transformer_blocks_"):
+        video_lora.bake_into_module_(transformer, [(str(path), 1.0)], family = "ltx-2.5")
+    for k, v in transformer.state_dict().items():
+        assert torch.equal(v, before[k]), k

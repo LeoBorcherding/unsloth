@@ -182,6 +182,13 @@ class GgufVariantsResponse(BaseModel):
         False,
         description = "Whether Hub metadata was available to resolve the variant's required companion files",
     )
+    drafter_kinds: Optional[List[str]] = Field(
+        None,
+        description = (
+            "Separate-file drafters ('dspark', 'dflash') published in the repo or cached beside "
+            "it; None when the Hub's file list was not available"
+        ),
+    )
     loadable_variants: Optional[List[str]] = Field(
         None,
         description = (
@@ -214,6 +221,28 @@ class GgufVariantsResponse(BaseModel):
             "None when the repo publishes none or the build could not be probed"
         ),
     )
+    extras_pending: bool = Field(
+        False,
+        description = (
+            "Lookup table and Engram details were still being read; ask again shortly to get them"
+        ),
+    )
+
+
+class LocalGgufVariantsTarget(BaseModel):
+    repo_id: str = Field(..., max_length = 4096, description = "HuggingFace repo ID or local path")
+    local_path: Optional[str] = Field(None, max_length = 4096)
+
+
+class LocalGgufVariantsRequest(BaseModel):
+    targets: List[LocalGgufVariantsTarget] = Field(..., max_length = 256)
+
+
+class LocalGgufVariantsResponse(BaseModel):
+    results: List[Optional[GgufVariantsResponse]] = Field(
+        ...,
+        description = "One entry per target, in order; None where it failed or was not ready in time",
+    )
 
 
 class LocalModelCapabilities(BaseModel):
@@ -234,6 +263,8 @@ class LocalModelInfo(BaseModel):
     _scan_root: Optional[str] = PrivateAttr(None)
     _scan_model_id: Optional[str] = PrivateAttr(None)
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
+    # {quant: capabilities}, keyed None for a standalone file
+    _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -329,6 +360,10 @@ class LocalModelInfo(BaseModel):
             "for loading, not an unfinished download."
         ),
     )
+    shared_by: List[str] = Field(
+        default_factory = list,
+        description = "Installed models that load files from this shared-assets repo",
+    )
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -413,6 +448,18 @@ class CachedGgufResponse(BaseModel):
     scan_confirmed: bool = True
 
 
+class CachedLoraAdapter(BaseModel):
+    """A downloaded adapter GGUF, for llama-server's ``--lora``."""
+
+    repo_id: str
+    filename: str
+    path: str
+
+
+class CachedLoraAdaptersResponse(BaseModel):
+    adapters: List[CachedLoraAdapter] = Field(default_factory = list)
+
+
 class CachedModelRepo(CachedRepoBase):
     audio_type: Optional[str] = None
     quant_method: Optional[str] = None
@@ -424,6 +471,7 @@ class CachedModelRepo(CachedRepoBase):
     # sd.cpp companion mirror is never picked but keeps a row, as tens of GB must be seen and deleted.
     companion: bool = False
     companion_prefetch: bool = False
+    shared_by: List[str] = Field(default_factory = list)
     # Only flag keeping unrecognised pipelines out of chat; declared or response_model drops it.
     diffusers: bool = False
 
@@ -497,6 +545,20 @@ class CompanionAssetInfo(BaseModel):
     )
 
 
+class CachedCopyInfo(BaseModel):
+    repo_id: str
+    size_bytes: int = 0
+    cache_path: Optional[str] = None
+    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
+    cache_ref: Optional[str] = None
+
+
+class ConfirmedCopy(BaseModel):
+    repo_id: str
+    # A path or its ``cache_ref``.
+    cache_path: Optional[str] = None
+
+
 class DeleteImpactResponse(BaseModel):
     """What a pending delete would actually do, so the confirm dialog can say it."""
 
@@ -521,18 +583,14 @@ class DeleteImpactResponse(BaseModel):
         default_factory = list,
         description = "Installed models that make this delete impossible (shared-asset guard)",
     )
-
-
-class OrphanCompanionInfo(BaseModel):
-    repo_id: str
-    size_bytes: int = 0
-    cache_path: Optional[str] = None
-    # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
-    cache_ref: Optional[str] = None
+    delete_with: List[CachedCopyInfo] = Field(
+        default_factory = list,
+        description = "Installed copies that must go with this one, in the order the server deletes them",
+    )
 
 
 class OrphanCompanionsResponse(BaseModel):
-    companions: List[OrphanCompanionInfo] = Field(default_factory = list)
+    companions: List[CachedCopyInfo] = Field(default_factory = list)
     total_bytes: int = 0
 
 
