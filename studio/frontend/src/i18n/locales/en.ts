@@ -1427,6 +1427,7 @@ export const en = {
       settings: "Settings",
       api: "API & Deploy",
       apiMonitor: "API Monitor",
+      benchmarks: "Benchmarks",
       lightMode: "Light Mode",
       darkMode: "Dark Mode",
       guidedTour: "Guided Tour",

@@ -117,6 +117,7 @@ import {
   CursorInfo02Icon,
   DashboardCircleIcon,
   Download01Icon,
+  DashboardSpeed01Icon,
   Edit03Icon,
   FlimSlateIcon,
   HelpCircleIcon,
@@ -3452,6 +3453,18 @@ export function AppSidebar() {
           </span>
         </button>
       ),
+    },
+    benchmarks: {
+      icon: DashboardSpeed01Icon,
+      label: t("shell.navigation.benchmarks"),
+      active: pathname === "/benchmarks",
+      onClick: () => {
+        navigateFromRow({ to: "/benchmarks" });
+        closeMobileIfOpen();
+      },
+      onIntent: () => {
+        preloadSilently(router.preloadRoute({ to: "/benchmarks" }));
+      },
     },
     translate: {
       icon: AiTranslateIcon,
