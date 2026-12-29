@@ -36,7 +36,7 @@ import {
 // Deep import: through the eager model-picker index it would land in the startup bundle.
 // eslint-disable-next-line no-restricted-imports
 import { DecisionPicker } from "@/features/model-picker/components/model-selector/decision-picker";
-import { type TranslationKey, useT } from "@/i18n";
+import { useT } from "@/i18n";
 import {
   ChevronDownStandardIcon,
   ChevronLeftStandardIcon,
@@ -46,7 +46,7 @@ import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, useEffect, useId, useRef, useState } from "react";
+import { type FC, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { SttModelSelector, sttRepoForKey } from "./stt-model-selector";
 import { VadModelSelector } from "./vad-model-selector";
@@ -55,12 +55,18 @@ import {
   VoiceModelSelector,
   VoicePresetPanel,
 } from "./voice-model-selector";
-
-type Role = "listen" | "transcribe" | "decide" | "speak" | "voice";
+import {
+  VOICE_PICKER_ROLES as PICKER_ROLES,
+  VOICE_ROLES as ROLES,
+  type VoiceRole as Role,
+  type VoiceTagLabel,
+  type VoiceTagTone,
+  voiceRoleTag,
+} from "@/features/chat/voice/voice-picker";
+import { useVoicePickerStore } from "@/features/chat/voice/voice-picker-store";
+import { VoicePickerA, VoiceStackBody } from "./voice-picker-a";
 
 const SPEED_FORMAT = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const ROLES: Role[] = ["listen", "transcribe", "decide", "speak", "voice"];
-const PICKER_ROLES = new Set<Role>(["listen", "transcribe", "decide", "speak"]);
 
 interface VoicePanelProps {
   vadModelId: string;
@@ -103,17 +109,6 @@ function useVoicePanelProps(): Omit<VoicePanelProps, "anchor"> {
   return { ...s, onSttDownload: () => requestSttDownload(s.sttModelId, { ggufVariant: s.sttVariant || undefined, voice: true }) };
 }
 
-export const VoicePanel: FC<{ anchor?: "header" | "composer" }> = ({ anchor = "header" }) => (
-  <VoicePanelView {...useVoicePanelProps()} anchor={anchor} />
-);
-
-const STATE_KEY: Record<VoiceLoadState, TranslationKey> = {
-  loaded: "voicePanel.state.loaded",
-  loading: "voicePanel.state.loading",
-  not_loaded: "voicePanel.state.notLoaded",
-  error: "voicePanel.state.error",
-};
-
 function shortName(id: string): string {
   const leaf = id.split(/[\\/]/).filter(Boolean).pop() ?? id;
   return leaf.replace(/-GGUF$/i, "");
@@ -155,59 +150,68 @@ function useSttState(
   return state;
 }
 
-const ROW =
-  "group/row flex w-full items-center gap-2 rounded-full py-1.5 pl-2.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
 
-const StateTag: FC<{ state: VoiceLoadState; label: string; idle?: boolean }> = ({
-  state,
-  label,
-  idle = false,
-}) => (
-  <DotTag
-    tone={
-      idle
-        ? "neutral"
-        : state === "loaded"
-          ? "success"
-          : state === "loading"
-            ? "downloading"
-            : state === "error"
-              ? "danger"
-              : "warning"
-    }
-    label={label}
-    className="h-[calc(18px*var(--ui-space-scale,1))] gap-1 rounded-md px-1.5"
-    dotClassName="size-[calc(5px*var(--ui-space-scale,1))]"
-  />
-);
+const DOT_TONE: Record<VoiceTagTone, Parameters<typeof DotTag>[0]["tone"]> = {
+  neutral: "neutral",
+  success: "success",
+  downloading: "downloading",
+  danger: "danger",
+  warning: "warning",
+};
 
-const VoicePanelView: FC<VoicePanelProps> = ({
-  vadModelId,
-  onVadModelChange,
-  vadLoaded,
-  sttModelId,
-  sttVariant,
-  onSttModelChange,
-  sttLoaded,
-  sttDownload,
-  onSttDownload,
-  ttsModelId,
-  ttsVariant,
-  onTtsModelChange,
-  ttsLoading,
-  ttsLoaded,
-  disabled = false,
-  anchor = "header",
-}) => {
+export interface VoiceRoleRow {
+  name: string;
+  state: VoiceLoadState | null;
+  enabled: boolean;
+  title?: string;
+  unset?: boolean;
+  /** Null when the row has no load state to show (a failed decision route). */
+  tag: { label: VoiceTagLabel; tone: VoiceTagTone } | null;
+}
+
+/** Everything a voice picker view draws; each variant lays out the same stack. */
+export interface VoiceStack {
+  rows: Record<Role, VoiceRoleRow>;
+  states: (VoiceLoadState | null)[];
+  summary: string;
+  started: boolean;
+  chatSwitching: boolean;
+  disabled: boolean;
+  startHint: string;
+  /** Shown while voice mode runs without its transcriber on disk. */
+  transcriberMissing: string | null;
+  downloadTranscriber: () => void;
+  think: {
+    shown: boolean;
+    chatThinks: boolean;
+    on: boolean;
+    set: (on: boolean) => void;
+  };
+  start: () => void;
+  renderRole: (role: Role, back: () => void) => ReactNode;
+}
+
+function useVoiceStack(
+  {
+    vadModelId,
+    onVadModelChange,
+    vadLoaded,
+    sttModelId,
+    sttVariant,
+    onSttModelChange,
+    sttLoaded,
+    sttDownload,
+    onSttDownload,
+    ttsModelId,
+    ttsVariant,
+    onTtsModelChange,
+    ttsLoading,
+    ttsLoaded,
+    disabled = false,
+  }: Omit<VoicePanelProps, "anchor">,
+  open: boolean,
+): VoiceStack {
   const t = useT();
-  const uid = useId();
-  const composer = anchor === "composer";
-  const [open, setOpen] = useState(composer);
-  const [role, setRole] = useState<Role | null>(null);
-  const rowRefs = useRef<Partial<Record<Role, HTMLButtonElement | null>>>({});
-  const anchorRef = useRef<HTMLDivElement | null>(null);
-  // Focus goes to Start voice mode when cancelling setup removes the trigger.
-  const focusAfterCancelRef = useRef<Element | null>(null);
   const decision = useVoiceDecision(open);
   const preset = useVoicePreset(ttsModelId, ttsLoaded);
   const voiceSpeed = useVoiceSettingsStore(
@@ -259,8 +263,6 @@ const VoicePanelView: FC<VoicePanelProps> = ({
     primeVoiceCapture();
     store.setVoiceOrbCollapsed(false);
     store.setVoiceMode("active");
-    setOpen(false);
-    setRole(null);
   };
 
   const ttsState: VoiceLoadState = ttsLoading
@@ -279,16 +281,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
   const decideUnset =
     decision.status?.current === null &&
     decision.status.builtin_configured === false;
-  const rows: Record<
+  const base: Record<
     Role,
-    {
-      name: string;
-      state: VoiceLoadState | null;
-      enabled: boolean;
-      title?: string;
-      unset?: boolean;
-      label?: TranslationKey;
-    }
+    Omit<VoiceRoleRow, "tag"> & { label?: VoiceTagLabel }
   > = {
     listen: {
       name: vadDisplayName(pickedDetector.id, vadDetectors),
@@ -346,6 +341,26 @@ const VoicePanelView: FC<VoicePanelProps> = ({
       enabled: preset.choosable,
     },
   };
+  const rows = Object.fromEntries(
+    ROLES.map((r) => {
+      const { label, ...row } = base[r];
+      return [
+        r,
+        {
+          ...row,
+          tag: row.state
+            ? voiceRoleTag({
+                state: row.state,
+                unset: row.unset,
+                label,
+                started,
+                downloadsOnStart: r === "transcribe" && downloadOnStart,
+              })
+            : null,
+        },
+      ];
+    }),
+  ) as Record<Role, VoiceRoleRow>;
   const states = ROLES.map((r) => (rows[r].unset ? null : rows[r].state));
   const summary = chatModel !== "ready"
     ? t(chatModel === "switching" ? "voicePanel.chatModelLoading" : "voicePanel.chatModelWaiting")
@@ -361,25 +376,18 @@ const VoicePanelView: FC<VoicePanelProps> = ({
             n: states.filter((s) => s === "loaded").length,
           });
 
-  const back = () => {
-    const from = role;
-    setRole(null);
-    if (from) requestAnimationFrame(() => rowRefs.current[from]?.focus());
-  };
-
-  const pickDecision = async (name: string | null) => {
-    try {
-      decision.switched(await setVoiceDecision(name));
-      clearVoiceModelRest();
-      back();
-    } catch (e) {
-      toast.error(t("voicePanel.decideSwitchFailed"), {
-        description: e instanceof Error ? e.message : undefined,
-      });
-    }
-  };
-
-  const drillIn = (() => {
+  const renderRole = (role: Role, back: () => void): ReactNode => {
+    const pickDecision = async (name: string | null) => {
+      try {
+        decision.switched(await setVoiceDecision(name));
+        clearVoiceModelRest();
+        back();
+      } catch (e) {
+        toast.error(t("voicePanel.decideSwitchFailed"), {
+          description: e instanceof Error ? e.message : undefined,
+        });
+      }
+    };
     switch (role) {
       case "listen":
         return (
@@ -445,20 +453,157 @@ const VoicePanelView: FC<VoicePanelProps> = ({
       default:
         return null;
     }
-  })();
+  };
+
+  return {
+    rows,
+    states,
+    summary,
+    started,
+    chatSwitching: chatModel === "switching",
+    disabled,
+    startHint: disabled
+      ? t("voicePanel.selectChatModelFirst")
+      : downloadOnStart
+        ? sttSize
+          ? t("voicePanel.startHintDownload", { size: sttSize })
+          : t("voicePanel.startHintDownloadUnsized")
+        : t("voicePanel.startHint"),
+    transcriberMissing:
+      started && sttDownload === "needed" && !sttLoaded
+        ? t("voicePanel.transcriberMissing", { model: rows.transcribe.name })
+        : null,
+    downloadTranscriber: onSttDownload,
+    think: {
+      shown: canThink,
+      chatThinks,
+      on: chatThinks && voiceThinking,
+      set: setVoiceThinking,
+    },
+    start,
+    renderRole,
+  };
+}
+
+const ROW =
+  "group/row flex w-full items-center gap-2 rounded-full py-1.5 pl-2.5 pr-2 text-left text-sm transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50";
+
+const StateTag: FC<{ tag: NonNullable<VoiceRoleRow["tag"]> }> = ({ tag }) => {
+  const t = useT();
+  return (
+    <DotTag
+      tone={DOT_TONE[tag.tone]}
+      label={t(tag.label)}
+      className="h-[calc(18px*var(--ui-space-scale,1))] gap-1 rounded-md px-1.5"
+      dotClassName="size-[calc(5px*var(--ui-space-scale,1))]"
+    />
+  );
+};
+
+type Anchor = "header" | "composer";
+
+export const VoicePanel: FC<{ anchor?: Anchor }> = ({ anchor = "header" }) => {
+  const variant = useVoicePickerStore((s) => s.variant);
+  const props = useVoicePanelProps();
+  if (variant === "legacy") return <VoicePanelView {...props} anchor={anchor} />;
+  if (variant === "b" && anchor === "composer") return <VoiceTabTrigger />;
+  return <VoicePickerAPanel {...props} anchor={anchor} />;
+};
+
+/** The chat model picker's Voice tab (variant b). */
+export const VoicePickerVoiceTab: FC<{ onDone: () => void }> = ({ onDone }) => {
+  const stack = useVoiceStack(useVoicePanelProps(), true);
+  return <VoiceStackBody stack={stack} nav="back" onStarted={onDone} />;
+};
+
+// Variant b: setting up voice opens the chat model picker on its Voice tab.
+const VoiceTabTrigger: FC = () => {
+  const t = useT();
+  const request = useVoicePickerStore((s) => s.requestVoiceTab);
+  useEffect(() => {
+    request();
+  }, [request]);
+  return (
+    <button
+      type="button"
+      aria-label={t("voiceControls.setUp")}
+      title={t("voiceControls.setUp")}
+      onClick={request}
+      className="flex size-8 items-center justify-center rounded-full transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    >
+      <span
+        aria-hidden
+        className="size-4 rounded-full ring-2 ring-primary/40"
+        style={{ background: ORB_IDLE_GRADIENT }}
+      />
+    </button>
+  );
+};
+
+function usePanelOpen(composer: boolean) {
+  const [open, setOpen] = useState(composer);
+  // Focus goes to Start voice mode when cancelling setup removes the trigger.
+  const focusAfterCancelRef = useRef<Element | null>(null);
+  const anchorRef = useRef<HTMLDivElement | null>(null);
+  const onOpenChange = (next: boolean) => {
+    setOpen(next);
+    // Leaving "configuring" set would hide the voice and dictate buttons.
+    if (!next && composer && useChatRuntimeStore.getState().voiceMode === "configuring") {
+      focusAfterCancelRef.current =
+        anchorRef.current?.closest(".aui-composer-action-wrapper") ?? null;
+      requestVoiceOff();
+    }
+  };
+  const onCloseAutoFocus = (event: Event) => {
+    const wrapper = focusAfterCancelRef.current;
+    if (!wrapper) return;
+    focusAfterCancelRef.current = null;
+    const startButton = wrapper.querySelector<HTMLElement>("button[data-voice-start]");
+    if (!startButton) return;
+    event.preventDefault();
+    startButton.focus();
+  };
+  return { open, setOpen, onOpenChange, onCloseAutoFocus, anchorRef };
+}
+
+const VoicePickerAPanel: FC<VoicePanelProps> = ({ anchor = "header", ...props }) => {
+  const composer = anchor === "composer";
+  const panel = usePanelOpen(composer);
+  const stack = useVoiceStack(props, panel.open);
+  return (
+    <VoicePickerA
+      stack={stack}
+      anchor={anchor}
+      open={panel.open}
+      onOpenChange={panel.onOpenChange}
+      onCloseAutoFocus={panel.onCloseAutoFocus}
+      anchorRef={panel.anchorRef}
+    />
+  );
+};
+
+const VoicePanelView: FC<VoicePanelProps> = ({ anchor = "header", ...props }) => {
+  const t = useT();
+  const uid = useId();
+  const composer = anchor === "composer";
+  const { open, setOpen, onOpenChange, onCloseAutoFocus, anchorRef } = usePanelOpen(composer);
+  const [role, setRole] = useState<Role | null>(null);
+  const rowRefs = useRef<Partial<Record<Role, HTMLButtonElement | null>>>({});
+  const stack = useVoiceStack(props, open);
+  const { rows, states, summary, started } = stack;
+
+  const back = () => {
+    const from = role;
+    setRole(null);
+    if (from) requestAnimationFrame(() => rowRefs.current[from]?.focus());
+  };
 
   return (
     <Popover
       open={open}
       onOpenChange={(next) => {
-        setOpen(next);
+        onOpenChange(next);
         if (!next) setRole(null);
-        // Leaving "configuring" set would hide the voice and dictate buttons.
-        if (!next && composer && useChatRuntimeStore.getState().voiceMode === "configuring") {
-          focusAfterCancelRef.current =
-            anchorRef.current?.closest(".aui-composer-action-wrapper") ?? null;
-          requestVoiceOff();
-        }
       }}
     >
       <div ref={anchorRef} className="flex min-w-0 items-center">
@@ -488,7 +633,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
             aria-label={t("voicePanel.pillAria")}
             className="flex !h-8.5 min-w-0 items-center gap-2 rounded-[10px] pl-3 pr-1.5 text-sm transition-colors hover:bg-nav-surface-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
           >
-            {states.includes("loading") || chatModel === "switching" ? (
+            {states.includes("loading") || stack.chatSwitching ? (
               <Spinner className="size-3.5 shrink-0 text-amber-500" />
             ) : (
               <HugeiconsIcon
@@ -523,15 +668,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
             back();
           }
         }}
-        onCloseAutoFocus={(event) => {
-          const wrapper = focusAfterCancelRef.current;
-          if (!wrapper) return;
-          focusAfterCancelRef.current = null;
-          const startButton = wrapper.querySelector<HTMLElement>("button[data-voice-start]");
-          if (!startButton) return;
-          event.preventDefault();
-          startButton.focus();
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           "unsloth-model-selector-menu menu-soft-surface ring-0 max-w-[calc(100vw-1rem)] min-w-0 gap-0",
           role && PICKER_ROLES.has(role)
@@ -559,7 +696,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
               {t(`voicePanel.roles.${role}`)}
               <span className="sr-only">, {t("voicePanel.back")}</span>
             </button>
-            {drillIn}
+            {stack.renderRole(role, back)}
           </>
         ) : (
           <div className="flex flex-col gap-0.5">
@@ -589,21 +726,7 @@ const VoicePanelView: FC<VoicePanelProps> = ({
                     </span>
                     {/* Title is hover-only; this sr-only copy is what screen readers read. */}
                     {row.title ? <span className="sr-only">{row.title}</span> : null}
-                    {row.state && (
-                      <StateTag
-                        state={row.state}
-                        idle={row.unset || (!started && row.state === "not_loaded")}
-                        label={t(
-                          row.unset
-                            ? "voicePanel.state.notSetUp"
-                            : r === "transcribe" && downloadOnStart
-                              ? "voicePanel.state.downloadsOnStart"
-                              : !started && row.state === "not_loaded"
-                                ? "voicePanel.state.loadsOnStart"
-                                : (row.label ?? STATE_KEY[row.state]),
-                        )}
-                      />
-                    )}
+                    {row.tag && <StateTag tag={row.tag} />}
                     <HugeiconsIcon
                       icon={ChevronRightStandardIcon}
                       strokeWidth={1.75}
@@ -615,10 +738,10 @@ const VoicePanelView: FC<VoicePanelProps> = ({
               );
             })}
             </div>
-            {started && sttDownload === "needed" && !sttLoaded && (
+            {stack.transcriberMissing && (
               <div className="mt-1 flex items-center gap-3 border-t border-border/60 pb-1 pl-2.5 pr-1 pt-2">
                 <p className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
-                  {t("voicePanel.transcriberMissing", { model: rows.transcribe.name })}
+                  {stack.transcriberMissing}
                 </p>
                 <Button
                   type="button"
@@ -626,55 +749,53 @@ const VoicePanelView: FC<VoicePanelProps> = ({
                   size="sm"
                   onClick={() => {
                     setOpen(false);
-                    onSttDownload();
+                    stack.downloadTranscriber();
                   }}
                 >
                   {t("settings.voice.dictation.sttDownload")}
                 </Button>
               </div>
             )}
-            {canThink && (
+            {stack.think.shown && (
               <label
                 className={cn(
                   "mt-1 flex items-center gap-3 border-t border-border/60 py-2 pl-2.5 pr-2",
-                  chatThinks ? "cursor-pointer" : "cursor-default",
+                  stack.think.chatThinks ? "cursor-pointer" : "cursor-default",
                 )}
               >
                 <span className="min-w-0 flex-1">
-                  <span id={`${uid}-think`} className={cn("block text-sm", !chatThinks && "text-muted-foreground")}>
+                  <span id={`${uid}-think`} className={cn("block text-sm", !stack.think.chatThinks && "text-muted-foreground")}>
                     {t("voicePanel.thinkFirst")}
                   </span>
                   <span id={`${uid}-think-hint`} className="block text-xs leading-snug text-muted-foreground">
-                    {t(chatThinks ? "voicePanel.thinkFirstHint" : "voicePanel.thinkNeedsChatThinking")}
+                    {t(stack.think.chatThinks ? "voicePanel.thinkFirstHint" : "voicePanel.thinkNeedsChatThinking")}
                   </span>
                 </span>
                 <Switch
                   aria-labelledby={`${uid}-think`}
                   aria-describedby={`${uid}-think-hint`}
-                  checked={chatThinks && voiceThinking}
-                  disabled={!chatThinks}
-                  onCheckedChange={setVoiceThinking}
+                  checked={stack.think.on}
+                  disabled={!stack.think.chatThinks}
+                  onCheckedChange={stack.think.set}
                 />
               </label>
             )}
             {!started && (
               <div className="mt-1 flex items-center gap-3 border-t border-border/60 pb-1 pl-2.5 pr-1 pt-2">
                 <p id={`${uid}-start-hint`} className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">
-                  {disabled
-                    ? t("voicePanel.selectChatModelFirst")
-                    : downloadOnStart
-                      ? sttSize
-                        ? t("voicePanel.startHintDownload", { size: sttSize })
-                        : t("voicePanel.startHintDownloadUnsized")
-                      : t("voicePanel.startHint")}
+                  {stack.startHint}
                 </p>
                 <Button
                   type="button"
                   variant="primary"
                   size="sm"
-                  disabled={disabled}
+                  disabled={stack.disabled}
                   aria-describedby={`${uid}-start-hint`}
-                  onClick={start}
+                  onClick={() => {
+                    stack.start();
+                    setOpen(false);
+                    setRole(null);
+                  }}
                 >
                   {t("voiceControls.start")}
                 </Button>

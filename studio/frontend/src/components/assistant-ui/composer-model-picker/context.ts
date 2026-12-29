@@ -39,6 +39,8 @@ export interface ComposerModelPickerSource {
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
+  /** Chat's own composer: may list the voice stack as a tab. */
+  voiceTab?: boolean;
   /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane`. */
   selection?: {
     id: string;
@@ -75,6 +77,7 @@ export function useSideChatModelPickerSource(
         setOpen(active && next);
       },
       configRequest: null,
+      voiceTab: false,
     } : null,
     [source, active, open, onOpen],
   );

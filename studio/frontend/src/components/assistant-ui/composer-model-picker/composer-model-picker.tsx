@@ -243,6 +243,8 @@ import {
   useId,
   useLayoutEffect,
   useMemo,
+  Suspense,
+  lazy,
   useRef,
   useState,
   useSyncExternalStore,
@@ -313,7 +315,16 @@ import {
   soleOnDiskVariant,
   sortConnectedRows,
   sortDeviceRows,
+  VOICE_TAB,
 } from "./picker-model";
+import { AiSpeechIcon } from "@/lib/hugeicons-derived";
+import { useVoicePickerStore } from "@/features/chat/voice/voice-picker-store";
+import { requestVoiceOff } from "@/features/chat/voice/voice-loop-bridge";
+
+// Lazy: the voice stack pulls the speech pickers, which Chat should not load until the tab opens.
+const VoicePickerVoiceTab = lazy(() =>
+  import("../voice-panel").then((m) => ({ default: m.VoicePickerVoiceTab })),
+);
 import { npuMarkOwner, npuNoticeShown, npuPickerRows } from "./npu-rows";
 import { useComposerReasoning } from "./use-composer-reasoning";
 
@@ -1063,7 +1074,7 @@ function RowMark({ row }: { row?: RowMarkRow }) {
   ) : null;
 }
 
-interface SourceTab {
+export interface SourceTab {
   value: string;
   label: string;
   icon: ReactNode;
@@ -1074,24 +1085,26 @@ interface SourceTab {
   cloudBadge?: boolean;
 }
 
-function TabButton({
+const NO_DRAG = () => {};
+
+export function TabButton({
   tab,
   shown,
   onSelect,
-  dragging,
-  onDragTab,
-  drop,
-  onDropTarget,
-  onDropTab,
+  dragging = null,
+  onDragTab = NO_DRAG,
+  drop = null,
+  onDropTarget = NO_DRAG,
+  onDropTab = NO_DRAG,
 }: {
   tab: SourceTab;
   shown: boolean;
   onSelect: () => void;
-  dragging: string | null;
-  onDragTab: (value: string | null) => void;
-  drop: TabDrop | null;
-  onDropTarget: (drop: TabDrop | null) => void;
-  onDropTab: (from: string, to: TabDrop) => void;
+  dragging?: string | null;
+  onDragTab?: (value: string | null) => void;
+  drop?: TabDrop | null;
+  onDropTarget?: (drop: TabDrop | null) => void;
+  onDropTab?: (from: string, to: TabDrop) => void;
 }) {
   const accepts = Boolean(tab.movable && dragging && dragging !== tab.value);
   const edge = drop?.value === tab.value ? drop.edge : null;
@@ -1249,7 +1262,7 @@ const TAB_DROP_CUE = {
 } as const;
 type TabDrop = { value: string; edge: keyof typeof TAB_DROP_CUE };
 
-const CURRENT_ROW_BG =
+export const CURRENT_ROW_BG =
   "bg-[color-mix(in_oklab,var(--sidebar-accent),black_2.5%)] hover:bg-[color-mix(in_oklab,var(--sidebar-accent),black_2.5%)] dark:bg-[color-mix(in_oklab,var(--sidebar-accent),white_5%)] dark:hover:bg-[color-mix(in_oklab,var(--sidebar-accent),white_5%)]";
 
 const DIM_CLASS =
@@ -1341,9 +1354,12 @@ const STATUS_TONE = {
   amber:
     "bg-amber-500/12 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300",
   accent: "bg-primary/10 text-primary dark:bg-primary/15",
+  muted:
+    "bg-[rgb(0_0_0_/_calc(0.06*var(--contrast-wash-gain,1)))] text-muted-foreground dark:bg-muted",
+  danger: "bg-destructive/10 text-destructive dark:bg-destructive/15",
 } as const;
 
-function StatusTag({
+export function StatusTag({
   tone,
   label,
   hint,
@@ -1467,7 +1483,7 @@ const PARTIAL_HINT: Record<"resumable" | "restart" | "variant", TranslationKey> 
 const UPDATE_HINT: TranslationKey = "composerModelPicker.hints.updateMenu";
 const UPDATE_PRESS_HINT: TranslationKey = "composerModelPicker.hints.updatePress";
 
-function Hint({
+export function Hint({
   label,
   side = "top",
   children,
@@ -1486,7 +1502,7 @@ function Hint({
   );
 }
 
-function LoadedDot({ label: labelProp }: { label?: string }) {
+export function LoadedDot({ label: labelProp }: { label?: string }) {
   const t = useT();
   const label = labelProp ?? t("composerModelPicker.status.loaded");
   return (
@@ -1502,7 +1518,7 @@ function LoadedDot({ label: labelProp }: { label?: string }) {
   );
 }
 
-function SwitchRow({
+export function SwitchRow({
   label,
   checked,
   disabled,
@@ -1790,7 +1806,7 @@ const SECTION_ICON: Partial<Record<ListSection, ReactNode>> = {
   ),
 };
 
-function SectionHeader({
+export function SectionHeader({
   section,
   label,
   icon,
@@ -2108,9 +2124,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const [lastTab, setLastTab] = useState(readTab);
   const setTab = useCallback((next: string) => {
     setTabState(next);
+    // Not remembered: the next open should list models, not voice parts.
+    if (next === VOICE_TAB) {
+      return;
+    }
     setLastTab(next);
     writeTab(next);
   }, []);
+  const voicePickerVariant = useVoicePickerStore((s) => s.variant);
+  const voiceTabRequest = useVoicePickerStore((s) => s.voiceTabRequest);
+  const seenVoiceRequest = useRef(voiceTabRequest);
+  // Survives the reset an opening does, so a voice request opens on its tab.
+  const voiceTabPending = useRef(false);
   const [onRecommended, setOnRecommended] = useState(false);
   const [query, setQuery] = useState("");
   const [active, setActive] = useState(0);
@@ -3090,6 +3115,19 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
 
   const connectionsOn = source?.connections !== false;
+  const voiceTab =
+    source?.voiceTab === true && !pane && !browseOnly && voicePickerVariant === "b";
+  useEffect(() => {
+    if (voiceTabRequest === seenVoiceRequest.current) {
+      return;
+    }
+    seenVoiceRequest.current = voiceTabRequest;
+    if (voiceTab && source) {
+      voiceTabPending.current = !source.open;
+      setTabState(VOICE_TAB);
+      source.onOpenChange(true);
+    }
+  }, [voiceTabRequest, voiceTab, source]);
   const isOwner = useIsAccountOwner();
   const makerTabs = useMemo<SourceTab[]>(() => {
     const byMaker = new Map<string, { maker: Maker; ids: Set<string> }>();
@@ -3163,6 +3201,16 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           ]
         : []),
       ...makerTabs,
+      // Not movable, so it stays with the pinned tabs, ahead of the makers.
+      ...(voiceTab
+        ? [
+            {
+              value: VOICE_TAB,
+              label: t("voicePicker.allTab"),
+              icon: glyph(AiSpeechIcon, "scale-[1.05]"),
+            },
+          ]
+        : []),
     ];
     const seen = new Set<string>();
     for (const m of externalModels ?? []) {
@@ -3213,7 +3261,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       )
       .map(({ t }) => t);
     return [...pinned, ...movable];
-  }, [externalModels, makerTabs, connectionsOn, tabOrder, t]);
+  }, [externalModels, makerTabs, connectionsOn, voiceTab, tabOrder, t]);
   const moveTab = (from: string, to: TabDrop) => {
     const order = tabs.filter((t) => t.movable).map((t) => t.value);
     const at = order.indexOf(from);
@@ -3602,7 +3650,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       : reasoning.supportsReasoning ||
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
-  const isExpanded = expanded || !chosenName || noThinking || smallScreen;
+  const onVoiceTab = viewed === VOICE_TAB;
+  const isExpanded =
+    expanded || !chosenName || noThinking || smallScreen || onVoiceTab;
   // Stored so the next pick does not load collapsed; only for Chat's own choice.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
@@ -4275,6 +4325,14 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   }, [open, panel, align]);
   const onOpenChange = (next: boolean) => {
     setOpen(next);
+    // Setting up voice opened this; closing it cancels the setup, as the voice panel's own close does.
+    if (
+      !next &&
+      voiceTab &&
+      useChatRuntimeStore.getState().voiceMode === "configuring"
+    ) {
+      requestVoiceOff();
+    }
   };
   // During render, so an opening paints fresh however it was opened.
   const [seenOpen, setSeenOpen] = useState(open);
@@ -4317,6 +4375,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         ),
       );
       resetView();
+      if (voiceTabPending.current) {
+        voiceTabPending.current = false;
+        setTabState(VOICE_TAB);
+      }
       setActive(0);
       highlightRef.current = false;
       setHighlightState(false);
@@ -6605,6 +6667,14 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </Hint>
               ) : null}
             </div>
+            {onVoiceTab ? (
+              <Suspense fallback={null}>
+                <div className="mt-1 flex min-h-0 flex-1 flex-col">
+                  <VoicePickerVoiceTab onDone={() => setOpen(false)} />
+                </div>
+              </Suspense>
+            ) : (
+            <>
             <div className="mt-2 flex h-[calc(32px*var(--ui-space-scale,1))] shrink-0 items-center gap-2 rounded-full bg-muted pr-2 pl-3">
               <HugeiconsIcon
                 icon={Search01Icon}
@@ -6886,6 +6956,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               ) : null}
             </div>
             <ListScrollbar target={listRef} />
+            </>
+            )}
           </>
         ) : (
           <div className="group/collapsed flex h-[calc(32px*var(--ui-space-scale,1))] w-full shrink-0 items-center max-md:h-10">
@@ -6944,7 +7016,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             </button>
           </div>
         )}
-        {hasFoot && !configTarget ? (
+        {hasFoot && !configTarget && !onVoiceTab ? (
           <div
             className={cn(
               "flex shrink-0 flex-col gap-0.5",

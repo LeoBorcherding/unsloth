@@ -1334,6 +1334,15 @@ export const en = {
     ggufDetectorsOnly: "Voice mode detects speech with the GGUF audio detectors only.",
     cantListenWith: "Voice mode can't listen with that model yet.",
   },
+  voicePicker: {
+    allTab: "Voice mode",
+    tabsLabel: "Voice mode parts",
+    groups: {
+      hear: "Hearing you",
+      answer: "Answering",
+    },
+    chooseRole: "Choose the {role} model",
+  },
   chatFiles: {
     summary: {
       worktree: "Worktree",
@@ -3145,6 +3154,15 @@ export const en = {
       },
       voiceMode: {
         sectionTitle: "Voice mode",
+        pickerLayout: {
+          label: "Voice picker layout",
+          description: "Where you pick the voice mode models: in their own panel, or on a Voice tab in the model menu.",
+          options: {
+            a: "Own panel",
+            b: "Model menu tab",
+            legacy: "Classic list",
+          },
+        },
         voice: {
           label: "Speaking voice",
           description: "How {model} sounds in voice mode. You can set it before the model loads; the voice panel shows the same choices.",

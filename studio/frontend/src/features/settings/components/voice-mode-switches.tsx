@@ -33,6 +33,8 @@ import {
   type VoiceTurnEnding,
 } from "@/features/chat/voice/voice-mode-options";
 import { useVoiceSettingsStore } from "../stores/voice-settings-store";
+import { VOICE_PICKER_VARIANTS, type VoicePickerVariant } from "@/features/chat/voice/voice-picker";
+import { useVoicePickerStore } from "@/features/chat/voice/voice-picker-store";
 import { SettingsRow } from "./settings-row";
 
 function RolloutRow({ setting }: { setting: VoiceRolloutSetting }) {
@@ -323,9 +325,33 @@ function SpeakingVoiceRow() {
   );
 }
 
+function PickerLayoutRow() {
+  const t = useT();
+  const variant = useVoicePickerStore((s) => s.variant);
+  const setVariant = useVoicePickerStore((s) => s.setVariant);
+  const label = t("settings.voice.voiceMode.pickerLayout.label");
+  return (
+    <SettingsRow label={label} description={t("settings.voice.voiceMode.pickerLayout.description")}>
+      <Select value={variant} onValueChange={(value) => setVariant(value as VoicePickerVariant)}>
+        <SelectTrigger aria-label={label} className="w-56" data-testid="voice-picker-layout">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent align="end">
+          {VOICE_PICKER_VARIANTS.map((option) => (
+            <SelectItem key={option} value={option}>
+              {t(`settings.voice.voiceMode.pickerLayout.options.${option}`)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </SettingsRow>
+  );
+}
+
 export function VoiceModeSwitches() {
   return (
     <>
+      <PickerLayoutRow />
       <SpeakingVoiceRow />
       <RolloutRow setting="clauseFirstChunk" />
       <TurnEndingRow />
