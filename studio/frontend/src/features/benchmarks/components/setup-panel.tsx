@@ -374,8 +374,8 @@ export function SetupPanel({
   shape: ModelShape | null;
   /** The model the rows will run. */
   model: string | null;
-  /** Its downloaded quants are still being read. */
-  listing: boolean;
+  /** The read of its downloaded quants. */
+  listing: { pending: boolean; error: string | null };
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -478,13 +478,15 @@ export function SetupPanel({
             </button>
           }
         >
-          {config.sweep === "quant" && !listing && config.variants.length < 2 && (
+          {config.sweep === "quant" && !listing.error && config.variants.length < 2 && (
             <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
               {!model
                 ? "Load a GGUF model to see its downloaded quants."
-                : isSingleFile(model)
-                  ? "This model was opened as a single file, so its other quants can't be found. Pick it from the model list to compare them."
-                  : "Download another quant of this model to compare it here."}
+                : listing.pending
+                  ? "Looking for downloaded quants…"
+                  : isSingleFile(model)
+                    ? "This model was opened as a single file, so its other quants can't be found. Pick it from the model list to compare them."
+                    : "Download another quant of this model to compare it here."}
             </p>
           )}
           <ul className="-mx-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain">

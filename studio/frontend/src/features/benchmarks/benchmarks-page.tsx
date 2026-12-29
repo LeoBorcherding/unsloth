@@ -555,7 +555,7 @@ export function BenchmarksPage(): ReactElement {
                     maxContext={maxContext}
                     shape={shape}
                     model={config.tuneModel ?? status?.active_model ?? null}
-                    listing={quantRows.pending}
+                    listing={quantRows}
                     locked={Boolean(live)}
                   />
                   <div className="@3xl/bench:hidden">{preview}</div>
