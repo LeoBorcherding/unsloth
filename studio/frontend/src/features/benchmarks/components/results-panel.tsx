@@ -45,7 +45,7 @@ import {
   type VariantState,
   FAMILY_LABEL,
   type Family,
-  SWEEP_TITLE,
+  sweepTitle,
   aggregate,
   depthSeries,
   familyOf,
@@ -335,7 +335,7 @@ export function RunResults({
     ? ["bars", "runs", "depth"]
     : ["bars", "runs"];
   const families = [...new Set(rows.map((r) => r.family))];
-  const title = `${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model) || "reading the model"}`;
+  const title = `${sweepTitle(run.config)} · ${modelShort(run.model) || "reading the model"}`;
   const footer = footerLines(run);
   const fileBase =
     `${run.config.sweep}-${modelShort(run.model) || "model"}-${new Date(run.createdAt).toISOString().slice(0, 10)}`.replace(
@@ -431,7 +431,7 @@ export function RunResults({
       {live && (
         <SectionCard
           icon={<HugeiconsIcon icon={ChartAverageIcon} className="size-5" />}
-          title={SWEEP_TITLE[run.config.sweep]}
+          title={sweepTitle(run.config)}
           description={progress ?? "Starting"}
           className="shadow-border border border-border/60 bg-card/90 ring-0"
           headerAction={

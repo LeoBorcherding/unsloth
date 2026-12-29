@@ -43,12 +43,11 @@ import {
   PROMPT_SETS,
   SWEEP_BLURB,
   SWEEP_KINDS,
-  SWEEP_TITLE,
   type SweepKind,
   type Variant,
   familyOf,
 } from "../lib/bench-math";
-import { type EngineOffer, engineBlurb, offeredKinds } from "../lib/engine-sweeps";
+import { type EngineOffer, engineBlurb, engineTitle, offeredKinds } from "../lib/engine-sweeps";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import { useFamilyColors } from "./family-colors";
@@ -444,7 +443,7 @@ export function SetupPanel({
               <SelectContent>
                 {(otherEngine ? offeredKinds(offer) : SWEEP_KINDS).map((k) => (
                   <SelectItem key={k} value={k}>
-                    {SWEEP_TITLE[k]}
+                    {engineTitle(k, offer)}
                   </SelectItem>
                 ))}
               </SelectContent>

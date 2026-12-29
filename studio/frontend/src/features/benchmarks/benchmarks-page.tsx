@@ -38,7 +38,7 @@ import { ago } from "./lib/ago";
 import {
   type BenchRun,
   type ModelShape,
-  SWEEP_TITLE,
+  sweepTitle,
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
@@ -467,7 +467,7 @@ export function BenchmarksPage(): ReactElement {
     !shown || live
       ? null
       : config.sweep !== shown.config.sweep
-        ? `${SWEEP_TITLE[config.sweep]}${nextModel ? ` on ${nextModel}` : ""}`
+        ? `${sweepTitle(config)}${nextModel ? ` on ${nextModel}` : ""}`
         : nextModel && nextModel !== modelShort(shown.model)
           ? nextModel
           : null;

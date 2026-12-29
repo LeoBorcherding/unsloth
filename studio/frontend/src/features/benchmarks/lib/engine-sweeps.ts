@@ -6,9 +6,11 @@
 
 import {
   type BenchConfig,
+  FIELD_TITLE,
   type ServedStatus,
   SWEEP_BLURB,
   SWEEP_KINDS,
+  SWEEP_TITLE,
   type SweepKind,
   type Variant,
   type VariantLoad,
@@ -78,7 +80,7 @@ const FIELDS: Record<string, FieldInfo> = {
     kind: "memory",
     blurb:
       "How much of the GPU the engine may claim. Shows how low it can go before speed or the load suffers. Unsloth's own fit is the ceiling, so a larger share changes nothing.",
-    label: (v) => `GPU share · ${v === null ? "Auto" : `${Math.round(Number(v) * 100)}%`}`,
+    label: (v) => `GPU memory limit · ${v === null ? "Auto" : `${Math.round(Number(v) * 100)}%`}`,
   },
   engine_mtp: {
     kind: "drafter",
@@ -140,6 +142,11 @@ export function engineBlurb(kind: SweepKind, offer: EngineOffer | null): string 
   return found ? found.info.blurb : SWEEP_BLURB[kind];
 }
 
+export function engineTitle(kind: SweepKind, offer: EngineOffer | null): string {
+  const found = offer && known(offer).find((s) => s.info.kind === kind);
+  return (found && FIELD_TITLE[found.field as keyof VariantLoad]) || SWEEP_TITLE[kind];
+}
+
 export function engineVariants(
   kind: SweepKind,
   offer: EngineOffer,
@@ -183,7 +190,7 @@ const ECHOED: Record<string, string> = {
   engine_kv_cache_dtype: "a KV cache of",
   engine_mtp: "the draft layer",
   engine_parallel_requests: "parallel requests",
-  engine_gpu_memory_utilization: "a GPU share of",
+  engine_gpu_memory_utilization: "a GPU memory limit of",
   npu_power_mode: "power mode",
 };
 
