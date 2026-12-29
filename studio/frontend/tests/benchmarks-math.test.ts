@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -15,6 +16,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
+  SWEEP_TITLE,
   acceptText,
   chatFeaturesText,
   drafterNote,
@@ -1307,4 +1309,16 @@ test("an as-loaded run names its engine and who timed it", () => {
 test("only the as-loaded run is offered off llama.cpp", () => {
   assert.deepEqual(sweepsFor(false), ["loaded"]);
   assert.ok(sweepsFor(true).includes("offload"));
+});
+
+test("a sweep is named like the Run Settings field it varies", () => {
+  const en = readFileSync(
+    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    "utf8",
+  );
+  assert.equal(SWEEP_TITLE.kv, "KV Cache Dtype");
+  assert.equal(SWEEP_TITLE.spec, "Speculative Decoding");
+  assert.equal(SWEEP_TITLE.parallel, "Parallel Slots");
+  for (const k of ["kv", "spec", "parallel"] as const)
+    assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
 });

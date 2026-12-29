@@ -194,9 +194,11 @@ def _generations_running() -> int:
     from core.inference.llama_keepwarm import other_inference_request_count
     from state import active_generations
 
-    external = active_generations.count() - active_generations.count(include_external = False)
-    running = other_inference_request_count(current_request_counted = False) - external
-    return running + sum(_chat_runs_starting.values())
+    # Of the external ones only a durable run holds a keep-warm count: a request drops its own.
+    counted = other_inference_request_count(current_request_counted = False)
+    counted -= active_generations.external_durable_count()
+    local = active_generations.count(include_external = False)
+    return max(counted, local) + sum(_chat_runs_starting.values())
 
 
 def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
@@ -471,10 +473,34 @@ def admit_swap(request) -> Optional[Callable[[], None]]:
 
 
 def note_inference_request(holder: Optional[str]) -> None:
-    """Count a generation that is not the sweep's own while a sweep holds the server."""
+    """Count a generation that is not the sweep's own while a sweep holds the server. One whose lease
+    ran out counts too: its tab may only be suspended, and renews without another check."""
     with _lease_lock:
-        if _sweep_holds_against(holder):
+        if _lease and _lease["kind"] == "sweep" and _lease["holder"] != holder:
             _lease["outside"] += 1
+
+
+def _lease_holder() -> Optional[str]:
+    with _lease_lock:
+        return _lease["holder"] if _lease else None
+
+
+def _recount_after_body(receive, holder: Optional[str]):
+    """A request joins the generation counts once its body is in. A run that took the lease while it
+    was still arriving did not see it, so it is counted then."""
+    seen = _lease_holder()
+
+    async def counted():
+        nonlocal seen
+        message = await receive()
+        if message.get("type") == "http.request" and not message.get("more_body"):
+            now = _lease_holder()
+            if now is not None and now != seen:
+                note_inference_request(holder)
+            seen = now
+        return message
+
+    return counted
 
 
 class BenchmarkTrafficMiddleware:
@@ -497,11 +523,7 @@ class BenchmarkTrafficMiddleware:
             _step(_chat_runs_starting, None, -1)
 
     async def _serve(self, scope, receive, send, path):
-        if (
-            scope.get("type") == "http"
-            and scope.get("method") == "POST"
-            and (_lease is not None or path.rstrip("/") in LOAD_PATHS)
-        ):
+        if scope.get("type") == "http" and scope.get("method") == "POST":
             from core.inference.llama_keepwarm import (
                 _carries_bearer_credentials,
                 _is_inference_path,
@@ -554,10 +576,10 @@ class BenchmarkTrafficMiddleware:
                     detached_work_hold.reset(token)
                     release()
                 return
-            if _lease is not None and (
-                (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS))
-                or path.rstrip("/") == CHAT_RUN_PATH
-            ):
+            if (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS)) or path.rstrip(
+                "/"
+            ) == CHAT_RUN_PATH:
+                receive = _recount_after_body(receive, holder)
                 note_inference_request(holder)
                 if holder is not None:
                     _step(_generations_in_flight, holder, 1)
