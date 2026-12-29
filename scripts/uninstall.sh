@@ -178,11 +178,32 @@ _studio_app_running() {
     return 1
 }
 
+# llama-server.pid is "pid:start", start from psutil or /proc; a stale record's pid may be someone else's now.
+_llama_pid_identity_matches() {
+    _lim_pid="$1"; _lim_want="$2"; _lim_root="$3"
+    [ -n "$_lim_want" ] || return 1
+    for _lim_py in "$_lim_root/unsloth_studio/bin/python" "$_lim_root/.venv/bin/python"; do
+        [ -x "$_lim_py" ] || continue
+        _lim_got=$("$_lim_py" -c 'import sys, psutil; print(psutil.Process(int(sys.argv[1])).create_time())' "$_lim_pid" 2>/dev/null) || continue
+        [ "$_lim_got" = "$_lim_want" ] && return 0
+    done
+    [ -r "/proc/$_lim_pid/stat" ] || return 1
+    _lim_got=$(sed 's/.*) //' "/proc/$_lim_pid/stat" 2>/dev/null | awk '{print $20}')
+    [ "$_lim_got" = "$_lim_want" ]
+}
+
 # After the server is down: the record outlives it and can name a llama-server outside the owned dirs.
 _kill_llama_server_pid_files() {
     printf '%s\n' "$_pid_roots" | while IFS= read -r _root; do
-        [ -d "$_root" ] || continue
-        _kill_pid_file "$_root/llama-server.pid" llama-server
+        _lpf="$_root/llama-server.pid"
+        [ -f "$_lpf" ] || continue
+        _lpid=$(sed -n '1{s/:.*//;s/[^0-9]//g;p;}' "$_lpf" 2>/dev/null || true)
+        _lwant=$(sed -n '1{s/^[^:]*://p;}' "$_lpf" 2>/dev/null || true)
+        if [ -n "$_lpid" ] && _llama_pid_identity_matches "$_lpid" "$_lwant" "$_root"; then
+            _kill_pid_file "$_lpf" llama-server
+        else
+            rm -f "$_lpf" 2>/dev/null || true
+        fi
     done
 }
 

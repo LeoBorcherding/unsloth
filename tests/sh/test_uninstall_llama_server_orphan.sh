@@ -89,7 +89,10 @@ printf '%s' "$SERVER" > "$ROOT/studio.pid"
 
 OWNED=$(spawn "$HOME/.unsloth/llama.cpp/build/bin/llama-server" 3600)
 RECORDED=$(spawn "$_TMP_ROOT/custom-llama/llama-server" 3600)
-printf '%s:0' "$RECORDED" > "$ROOT/llama-server.pid"
+# Stand-in for the venv's psutil: the start identity of pid N reads "start-N".
+printf '#!/bin/sh\necho "start-$3"\n' > "$ROOT/unsloth_studio/bin/python"
+chmod +x "$ROOT/unsloth_studio/bin/python"
+printf '%s:start-%s' "$RECORDED" "$RECORDED" > "$ROOT/llama-server.pid"
 DECOY=$(spawn "$_TMP_ROOT/user-llama/llama-server" 3600)
 LOOKALIKE=$(spawn "$HOME/.unsloth/llama.cpp-mine/llama-server" 3600)
 sleep 0.3
@@ -103,6 +106,13 @@ assert_dead  "llama-server under ~/.unsloth/llama.cpp stopped"  "$OWNED"
 assert_dead  "llama-server named by llama-server.pid stopped"   "$RECORDED"
 assert_alive "a user's own llama-server is left running"        "$DECOY"
 assert_alive "a lookalike dir's llama-server is left running"   "$LOOKALIKE"
+
+echo "=== a stale llama-server.pid whose pid now belongs to someone else is not signalled ==="
+printf '%s:start-recycled' "$DECOY" > "$ROOT/llama-server.pid"
+_pkill_studio > "$_TMP_ROOT/out2.log" 2>&1 || true
+assert_alive "a recycled pid in a stale record is left running" "$DECOY"
+[ ! -e "$ROOT/llama-server.pid" ] && { echo "  PASS: stale record removed"; PASS=$((PASS + 1)); } \
+    || { echo "  FAIL: stale record removed"; FAIL=$((FAIL + 1)); }
 
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
