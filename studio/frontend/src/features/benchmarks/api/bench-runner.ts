@@ -30,7 +30,7 @@ import {
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
-import { loraSkipReason, refusedLora } from "../lib/lora-fit";
+import { loraSkipReason, refusedLoras } from "../lib/lora-fit";
 import {
   type ChatSampling,
   adoptLoadedModel,
@@ -43,6 +43,7 @@ import {
 import { needsDownload, quantSkipReason } from "./quants";
 import {
   type BenchConfig,
+  type BenchLora,
   type BenchRun,
   type RunMeta,
   type RunResult,
@@ -468,7 +469,7 @@ export async function runBenchmark(
   // Rows that ran out of memory: whatever asks for at least as much will too.
   const failures: MemoryFailure[] = [];
   // Adapters a load refused: they fit no quant of this model.
-  const wrongLoras = new Set<string>();
+  const wrongLoras: BenchLora[][] = [];
   const relativeFloor = config.sweep !== "offload";
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
@@ -668,13 +669,13 @@ export async function runBenchmark(
       } catch (err) {
         if (signal.aborted) throw abortError();
         const message = err instanceof Error ? err.message : String(err);
-        const refused = refusedLora(variant.load.loras, message);
+        const refused = refusedLoras(variant.load.loras, message);
         if (refused) {
-          wrongLoras.add(refused.path);
+          wrongLoras.push(refused);
           setOutcome({
             label: variant.label,
             state: "skipped",
-            reason: loraSkipReason([refused], base.model_path, wrongLoras) ?? message,
+            reason: loraSkipReason(refused, base.model_path, wrongLoras) ?? message,
           });
           continue;
         }

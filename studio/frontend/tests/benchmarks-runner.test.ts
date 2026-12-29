@@ -800,6 +800,19 @@ test("an adapter llama.cpp turns down is tried once, then skipped on every quant
   assert.equal(loads().filter((c) => (c.body.llama_extra_args as string[]).includes(TLDR.path)).length, 1);
 });
 
+test("a refused stack with no adapter named is tried once, and neither adapter is blamed alone", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = async (body) => {
+    if (JSON.stringify(body).includes(TLDR.path)) throw new Error("model arch and LoRA arch mismatch");
+    return servesQuants(body);
+  };
+  const rows = (await byQuant([TLDR, ALPACA])).filter((v) => v.load.loras?.length !== 1);
+  const { outcomes } = await run({ sweep: "none", variants: rows });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped"]).flat());
+  assert.equal(outcomes[3].reason, "tldr or alpaca was made for another model");
+  assert.equal(loads().filter((c) => JSON.stringify(c.body).includes(TLDR.path)).length, 1);
+});
+
 test("a model picked in the header doesn't get the adapters of the one chat has loaded", async () => {
   chatState.loadedLlamaExtraArgs = ["--threads", "8", "--lora", TLDR.path];
   onLoad = async (body) => {

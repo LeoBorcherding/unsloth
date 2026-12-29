@@ -17,22 +17,26 @@ export function otherBase(baseModel: string | null | undefined, model: string | 
   return made && runs && made !== runs ? modelShort(baseModel ?? "") : null;
 }
 
-/** Why a row's adapters can't run on MODEL. REFUSED holds the ones a load has already turned down. */
+const names = (loras: readonly BenchLora[]) => loras.map((l) => modelShort(l.name)).join(" or ");
+
+/** Why a row's adapters can't run on MODEL. REFUSED holds the adapters loads have already turned down, together. */
 export function loraSkipReason(
   loras: readonly BenchLora[] | undefined,
   model: string,
-  refused: ReadonlySet<string>,
+  refused: readonly (readonly BenchLora[])[],
 ): string | null {
-  for (const lora of loras ?? []) {
+  if (!loras?.length) return null;
+  for (const lora of loras) {
     const base = otherBase(lora.baseModel, model);
     if (base) return `${modelShort(lora.name)} was made for ${base}, not this model`;
-    if (refused.has(lora.path)) return `${modelShort(lora.name)} was made for another model`;
   }
-  return null;
+  const seen = refused.find((set) => set.every((r) => loras.some((l) => l.path === r.path)));
+  return seen ? `${names(seen)} was made for another model` : null;
 }
 
-/** The adapter llama.cpp turned down because its layers don't match the model, if its error says which. */
-export function refusedLora(loras: readonly BenchLora[] | undefined, message: string): BenchLora | null {
+/** The adapters llama.cpp turned down because their layers don't match the model: the one it names, else all of them. */
+export function refusedLoras(loras: readonly BenchLora[] | undefined, message: string): BenchLora[] | null {
   if (!loras?.length || !/wrong base model|model arch and LoRA arch mismatch/i.test(message)) return null;
-  return loras.length === 1 ? loras[0] : (loras.find((l) => message.includes(l.path)) ?? null);
+  const named = loras.filter((l) => message.includes(l.path));
+  return named.length === 1 ? named : [...loras];
 }
