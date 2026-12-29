@@ -506,11 +506,19 @@ export function BenchmarksPage(): ReactElement {
             ? `The model in chat doesn't run on ${engine.name}. Pick one above.`
             : "Pick one above.";
   const contextSweep = config.sweep === "context";
+  // The window can be known before the engine answers. A pick that isn't a GGUF never says its own.
+  const windowKnown = Boolean(maxContext) || (Boolean(config.tuneModel) && !pickedGguf);
+  const contextRows =
+    contextSweep && windowKnown && (!otherEngine || offer)
+      ? `${engine.engine}:${maxContext ?? ""}`
+      : null;
+  const builtRows = useRef<string | null>(null);
   useEffect(() => {
-    if (contextSweep && !live && maxContext && (!otherEngine || offer))
-      choosePreset("context", maxContext, shape, offer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
-  }, [contextSweep, maxContext]);
+    if (live || !contextRows || builtRows.current === contextRows) return;
+    builtRows.current = contextRows;
+    choosePreset("context", maxContext, shape, offer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the engine and resolved window
+  }, [live, contextRows]);
   // Until the engine answers, its rows can't be judged; the runner checks them again anyway.
   const sweepOffered = otherEngine && !offer ? true : sweepFits(config, offer);
   useEffect(() => {
