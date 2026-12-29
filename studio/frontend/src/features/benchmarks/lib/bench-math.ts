@@ -64,16 +64,17 @@ export const SWEEP_KINDS: SweepKind[] = [
   "offload",
 ];
 
+/** Named as Run Settings names the setting each one varies. */
 export const SWEEP_TITLE: Record<SweepKind, string> = {
   none: "None",
-  spec: "Speculative decoding",
-  draft: "MTP draft depth",
-  ngram: "Ngram tuning",
-  dspark: "DSpark tuning",
-  kv: "KV cache type",
-  context: "Context length",
-  parallel: "Parallel slots",
-  offload: "RAM offload",
+  spec: "Speculative Decoding",
+  draft: "MTP Draft Tokens",
+  ngram: "Ngram Tuning",
+  dspark: "DSpark Tuning",
+  kv: "KV Cache Dtype",
+  context: "Context Length",
+  parallel: "Parallel Slots",
+  offload: "RAM Offload",
   tune: "Auto-tune",
 };
 
@@ -199,7 +200,7 @@ function ngramTag(s: NgramStep): string {
   return `match ${s.match}, min ${s.min}${stock ? " (stock)" : ""}`;
 }
 
-const CURRENT_SETTINGS = "Current settings";
+const CURRENT_SETTINGS = "Current Settings";
 
 const OFF: Variant = {
   label: "Speculation off",

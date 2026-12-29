@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -15,6 +16,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
+  SWEEP_TITLE,
   acceptText,
   chatFeaturesText,
   drafterNote,
@@ -1343,10 +1345,10 @@ test("the row count is spelled out once two lists multiply, and has a limit", ()
 
 test("a run is titled by its sweep, with the quants only when there are several", () => {
   const spec = sweepVariants("spec");
-  assert.equal(runTitle({ sweep: "spec", variants: spec }), "Speculative decoding");
-  assert.equal(runTitle({ sweep: "spec", variants: combineRows([TWO_QUANTS, spec]) }), "Speculative decoding · 2 quants");
+  assert.equal(runTitle({ sweep: "spec", variants: spec }), "Speculative Decoding");
+  assert.equal(runTitle({ sweep: "spec", variants: combineRows([TWO_QUANTS, spec]) }), "Speculative Decoding · 2 quants");
   assert.equal(runTitle({ sweep: "none", variants: TWO_QUANTS }), "Quants");
-  assert.equal(runTitle({ sweep: "none", variants: sweepVariants("none") }), "Current settings");
+  assert.equal(runTitle({ sweep: "none", variants: sweepVariants("none") }), "Current Settings");
 });
 
 test("running out of memory rules out what asks for more, being slow only the same quant", () => {
@@ -1369,4 +1371,16 @@ test("draft depth draws one line per quant", () => {
   const plain = sweepVariants("draft");
   const one = depthSeries(aggregate(plain.map((v) => result(v.label, 1, 50)), plain, null), plain);
   assert.deepEqual(one.map((s) => s.label), ["MTP"]);
+});
+
+test("a sweep is named like the Run Settings field it varies", () => {
+  const en = readFileSync(
+    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    "utf8",
+  );
+  assert.equal(SWEEP_TITLE.kv, "KV Cache Dtype");
+  assert.equal(SWEEP_TITLE.spec, "Speculative Decoding");
+  assert.equal(SWEEP_TITLE.parallel, "Parallel Slots");
+  for (const k of ["kv", "spec", "parallel"] as const)
+    assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
 });

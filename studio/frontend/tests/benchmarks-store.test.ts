@@ -140,7 +140,7 @@ test("back on one quant the rows follow the one chat has loaded", async () => {
   store().toggleQuant("Q4_K_M");
   store().toggleQuant("Q6_K");
   assert.deepEqual(math.rowQuants(store().config.variants), ["Q4_K_M"]);
-  assert.deepEqual(labels(store()), ["Current settings"]);
+  assert.deepEqual(labels(store()), ["Current Settings"]);
 });
 
 test("ticks and the star survive a new look at the disk, and start over for another model", async () => {
