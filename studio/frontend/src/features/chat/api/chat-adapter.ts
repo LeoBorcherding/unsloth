@@ -6901,6 +6901,7 @@ export function createOpenAIStreamAdapter(
         mcpConnection?: string;
         quotedCall?: boolean;
         paidPicture?: PaidPicture;
+        toolRule?: string;
         textCursor?: number;
         _delta_index?: number;
         _has_stable_id?: boolean;
@@ -8838,6 +8839,7 @@ export function createOpenAIStreamAdapter(
                   const mcpConnection =
                     typeof toolEvent.mcp_connection === "string" ? toolEvent.mcp_connection : undefined;
                   const quotedCall = toolEvent.quoted_call === true;
+                  const toolRule = typeof toolEvent.tool_rule === "string" ? toolEvent.tool_rule : undefined;
                   const toolIdentity = {
                     backendToolCallId,
                     ...(generationRunId
@@ -8846,6 +8848,8 @@ export function createOpenAIStreamAdapter(
                         }
                       : {}),
                     ...(approvalId ? { toolApprovalId: approvalId, mcpConnection, paidPicture, ...(quotedCall ? { quotedCall } : {}) } : {}),
+                    // Saved with the card, so a reload does not let Full access answer an ask rule.
+                    ...(toolRule ? { toolRule } : {}),
                   };
                   const idx = toolCallParts.findIndex(
                     (p) => p.toolCallId === id,
@@ -8895,6 +8899,7 @@ export function createOpenAIStreamAdapter(
                         mcpConnection,
                         quotedCall,
                         paidPicture,
+                        toolRule,
                       );
                     if (!runSignal.aborted && getAuthSessionEpoch() === authEpoch) {
                       void applyRememberedToolApproval(id);

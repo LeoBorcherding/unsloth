@@ -730,6 +730,11 @@ def run_safetensors_tool_loop(
         runs_without_os_sandbox,
         tool_call_may_prompt,
     )
+    from state.tool_hooks import (
+        asking_rule as asking_tool_rule,
+        denial as tool_hook_denial,
+        may_restrict,
+    )
 
     permission_mode, bypass_permissions = normalize_tool_permissions(
         permission_mode, bypass_permissions
@@ -759,7 +764,8 @@ def run_safetensors_tool_loop(
 
     # Autoinject would move a resumed turn's boundary; off/auto never prompt, even with a stale confirm flag.
     _skip_autoinject = (
-        confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off")
+        (confirm_tool_calls and not bypass_permissions and permission_mode not in ("auto", "off"))
+        or may_restrict("search_knowledge_base", session_id = session_id)
     ) or bool(continue_final_message and trailing_assistant_resume_kind(conversation) is not None)
     _auto = None if _skip_autoinject else build_rag_autoinject(conversation, rag_scope)
     if _auto:
@@ -1962,6 +1968,12 @@ def run_safetensors_tool_loop(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if decision.tool_name == "python" else None
+            hook_refusal = tool_hook_denial(
+                decision.tool_name,
+                decision.arguments,
+                confirm_tool_calls = bool(confirm_tool_calls),
+                session_id = session_id,
+            )
             needs_confirm = needs_tool_confirmation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -1976,7 +1988,7 @@ def run_safetensors_tool_loop(
             # Sending the user's image always asks, whatever the permission mode.
             paid = ask_before_paid(decision.tool_name)
             needs_confirm = needs_confirm or image_share is not None
-            needs_confirm = needs_confirm or paid is not None or quoted
+            needs_confirm = (needs_confirm or paid is not None or quoted) and hook_refusal is None
             strict_isolation = requires_os_isolation(
                 confirm_tool_calls = bool(confirm_tool_calls),
                 bypass_permissions = bypass_permissions,
@@ -2010,6 +2022,11 @@ def run_safetensors_tool_loop(
                 paid.asked(decision_slot)
                 start_event["paid_picture"] = paid.card()
             if needs_confirm:
+                rule = asking_tool_rule(
+                    decision.tool_name, decision.arguments, session_id = session_id
+                )
+                if rule is not None:
+                    start_event["tool_rule"] = rule
                 sandbox_paths = sandbox_paths_for_card(
                     decision.tool_name, decision.arguments, session_id, sandbox_level
                 )
@@ -2036,6 +2053,8 @@ def run_safetensors_tool_loop(
                     if decision_slot is not None
                     else None
                 )
+                if hook_refusal is not None:
+                    _decision = "deny"
                 # Read before decision_slot is dropped in the deny branch below.
                 _decision_reason = decision_reason(decision_slot)
                 permission_mode, bypass_permissions = live_permissions.apply(
@@ -2050,7 +2069,7 @@ def run_safetensors_tool_loop(
                     decision_slot = None
                     if provisional_match:
                         provisional_resolved = True
-                    denial = decision.tool_denied_event(_decision_reason)
+                    denial = decision.tool_denied_event(_decision_reason, hook_refusal)
                     tool_controller.record_refusal(_decision_reason, decision.key)
                     yield denial
                     tool_denied = True

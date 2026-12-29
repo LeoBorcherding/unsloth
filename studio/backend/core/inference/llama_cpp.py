@@ -74097,6 +74097,11 @@ class LlamaCppBackend:
             runs_without_os_sandbox,
             tool_call_may_prompt,
         )
+        from state.tool_hooks import (
+            asking_rule as asking_tool_rule,
+            denial as tool_hook_denial,
+            may_restrict,
+        )
 
         permission_mode, bypass_permissions = normalize_tool_permissions(
             permission_mode, bypass_permissions
@@ -74279,6 +74284,7 @@ class LlamaCppBackend:
                 and not bypass_permissions
                 and permission_mode not in ("auto", "off")
             )
+            or may_restrict("search_knowledge_base", session_id = session_id)
         ) or _resumes_answer
         # After the message, so the tool block heading the cached prompt stays put.
         _mcp_pending = (
@@ -77564,6 +77570,12 @@ class LlamaCppBackend:
                     python_analyses = (
                         PythonCallAnalyses() if decision.tool_name == "python" else None
                     )
+                    hook_refusal = tool_hook_denial(
+                        decision.tool_name,
+                        decision.arguments,
+                        confirm_tool_calls = bool(confirm_tool_calls),
+                        session_id = session_id,
+                    )
                     needs_confirm = needs_tool_confirmation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
@@ -77579,7 +77591,9 @@ class LlamaCppBackend:
                     )
                     paid = ask_before_paid(decision.tool_name)
                     needs_confirm = needs_confirm or image_share is not None
-                    needs_confirm = needs_confirm or paid is not None or quoted
+                    needs_confirm = (
+                        needs_confirm or paid is not None or quoted
+                    ) and hook_refusal is None
                     strict_isolation = requires_os_isolation(
                         confirm_tool_calls = bool(confirm_tool_calls),
                         bypass_permissions = bypass_permissions,
@@ -77616,6 +77630,11 @@ class LlamaCppBackend:
                         paid.asked(decision_slot)
                         start_event["paid_picture"] = paid.card()
                     if needs_confirm:
+                        rule = asking_tool_rule(
+                            decision.tool_name, decision.arguments, session_id = session_id
+                        )
+                        if rule is not None:
+                            start_event["tool_rule"] = rule
                         sandbox_paths = sandbox_paths_for_card(
                             decision.tool_name, decision.arguments, session_id, sandbox_level
                         )
@@ -77646,6 +77665,8 @@ class LlamaCppBackend:
                             if decision_slot is not None
                             else None
                         )
+                        if hook_refusal is not None:
+                            _decision = "deny"
                         # Read before decision_slot is dropped in the deny branch.
                         _decision_reason = decision_reason(decision_slot)
                         permission_mode, bypass_permissions = live_permissions.apply(
@@ -77661,7 +77682,7 @@ class LlamaCppBackend:
                             decision_slot = None
                             _forced_choice_resolved = True
                             resolved_provisional_tool_call_ids.add(decision.tool_call_id)
-                            denial = decision.tool_denied_event(_decision_reason)
+                            denial = decision.tool_denied_event(_decision_reason, hook_refusal)
                             tool_controller.record_refusal(_decision_reason, decision.key)
                             yield denial
                             denied_message = {
