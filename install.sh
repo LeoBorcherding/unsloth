@@ -4100,6 +4100,25 @@ fi
 
 _configure_uv_cache
 
+# uv writes version_info to pyvenv.cfg, the stdlib venv writes version.
+_venv_python_minor() {
+    [ -f "$1/pyvenv.cfg" ] || return 0
+    sed -n 's/^[[:space:]]*version\(_info\)\{0,1\}[[:space:]]*=[[:space:]]*\(3\.1[1-3]\)\.[0-9].*/\2/p' \
+        "$1/pyvenv.cfg" 2>/dev/null | head -n 1
+}
+
+# A reinstall keeps its minor to reuse cached cp3XX wheels (torch); UNSLOTH_TORCH_UPGRADE=1 moves it.
+if [ -z "$_USER_PYTHON" ] && [ "$MAC_INTEL" != true ] && [ "${UNSLOTH_TORCH_UPGRADE:-0}" != 1 ]; then
+    _kept_py_minor=$(_venv_python_minor "$VENV_DIR")
+    if [ -z "$_kept_py_minor" ] && [ "$_STUDIO_HOME_REDIRECT" != "env" ]; then
+        _kept_py_minor=$(_venv_python_minor "$STUDIO_HOME/.venv")
+    fi
+    if [ -n "$_kept_py_minor" ] && [ "$_kept_py_minor" != "$PYTHON_VERSION" ]; then
+        PYTHON_VERSION="$_kept_py_minor"
+        substep "keeping Python $PYTHON_VERSION from the existing environment (UNSLOTH_TORCH_UPGRADE=1 moves it)"
+    fi
+fi
+
 # ── Create venv (migrate old layout if possible, otherwise fresh) ──
 tauri_log "STEP" "Creating virtual environment"
 mkdir -p "$STUDIO_HOME"
