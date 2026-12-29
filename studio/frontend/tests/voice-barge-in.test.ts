@@ -14,6 +14,7 @@ import * as turnAudio from "../src/features/chat/voice/turn-audio.ts";
 import * as turnFuser from "../src/features/chat/voice/turn-fuser.ts";
 import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
 import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
+import * as heardTurn from "../src/features/chat/voice/heard-turn.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -91,6 +92,7 @@ function world() {
         "@/features/auth": { authFetch: () => Promise.reject(new Error("offline")) },
       }),
       "@/features/chat/voice/voice-models": voiceModels,
+      "@/features/chat/voice/heard-turn": heardTurn,
       "@/features/settings/lib/stt-download-mirror": { isTrackingSttDownload: () => false },
       "@/lib/api-base": { isTauri: false },
       "@/features/chat/voice/laya-outcomes": layaOutcomes,

@@ -124,7 +124,7 @@ export async function decideVoiceTurn(
         FRONT_END_PROMPT,
         [...voiceHistory(payload.messages.slice(0, -1)), { role: "user", content: heard || "(spoken request)" }],
         signal,
-        120,
+        200,
         audio,
       );
       decision = parseFrontEnd(reply, heard);
@@ -170,6 +170,7 @@ export async function agentInterject(
   heard: string,
   replySoFar: string,
   signal?: AbortSignal,
+  audio?: string | null,
 ): Promise<InterjectDecision> {
   try {
     const progress = replySoFar.trim() ? `\nAgent's progress so far: ${replySoFar.trim().slice(-600)}` : "";
@@ -177,7 +178,8 @@ export async function agentInterject(
       `${INTERJECT_PROMPT}\n\nTask: ${task || "(unknown)"}${progress}`,
       [{ role: "user", content: heard }],
       signal,
-      80,
+      120,
+      audio ?? undefined,
     );
     return parseInterject(reply, heard);
   } catch (error) {

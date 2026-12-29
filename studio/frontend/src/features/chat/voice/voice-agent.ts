@@ -4,11 +4,14 @@
 // Voice agent mode: a speech model (LFM3-Omni) hears the user and talks, the chat model does the work.
 // Pure: prompts, the marker parsers and the per-turn hand-off state. Requests live in voice-agent-client.ts.
 
+import { isHeardTurn } from "./heard-turn.ts";
+
 export const VOICE_AGENT_DEFAULT_MODEL = "LiquidAI/LFM3-Omni-2B";
 
+// No transcriber runs in this mode: HEARD is the speech model's own transcript, the fallback when it gives no marker.
 export const FRONT_END_PROMPT = [
   "You are the voice front end of a coding agent. You hear the user; the agent reads files, runs code and searches the web.",
-  "Answer with exactly one line:",
+  "First write HEARD: <the user's words, as said>. Then answer with exactly one line:",
   "TASK: <the user's request as one clear instruction for the agent>",
   "SAY: <a one or two sentence spoken answer>",
   "Use SAY only for small talk, greetings or a question you can answer without tools. Anything that needs code, files, the web or the earlier work is a TASK.",
@@ -16,7 +19,7 @@ export const FRONT_END_PROMPT = [
 
 export const INTERJECT_PROMPT = [
   "You are the voice front end of a coding agent that is still working on the task below. The user just spoke.",
-  "Answer with exactly one line:",
+  "First write HEARD: <the user's words, as said>. Then answer with exactly one line:",
   "STOP (only if the user wants the agent stopped or cancelled)",
   "QUEUE: <a follow-up instruction for the agent to do after this task>",
   "SAY: <a one sentence spoken reply, such as how the work is going>",
@@ -58,12 +61,20 @@ function markedLine(reply: string): { marker: string; text: string } | null {
   return null;
 }
 
+const HEARD_LINE = /^\s*[*_`>#-]*\s*HEARD\b\s*[*_`]*\s*[:-]?\s*[*_`]*\s*(.*)$/im;
+
+/** The user's words: the transcript when one was taken, else the speech model's own HEARD line. */
+export function heardWords(reply: string, heard: string): string {
+  if (!isHeardTurn(heard)) return heard.trim();
+  return HEARD_LINE.exec(reply)?.[1]?.replace(/[*_`]+$/, "").trim() ?? "";
+}
+
 /** A missing or empty marker hands the user's own words to the agent: work is never dropped. */
 export function parseFrontEnd(reply: string, heard: string): FrontEndDecision {
   const line = markedLine(reply);
   if (line?.marker === "SAY" && line.text) return { kind: "say", text: line.text };
   if (line?.marker === "TASK" && line.text) return { kind: "task", text: line.text };
-  return { kind: "task", text: heard.trim() };
+  return { kind: "task", text: heardWords(reply, heard) || heard.trim() };
 }
 
 /** Barge-in keeps the agent running unless someone clearly says stop. */
@@ -72,7 +83,9 @@ export function parseInterject(reply: string, heard: string): InterjectDecision 
   if (line?.marker === "STOP") return { kind: "stop" };
   if (line?.marker === "SAY" && line.text) return { kind: "say", text: line.text };
   if (line?.marker === "QUEUE" && line.text) return { kind: "queue", text: line.text };
-  return STOP_WORDS.test(heard) ? { kind: "stop" } : { kind: "queue", text: heard.trim() };
+  const words = heardWords(reply, heard);
+  if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
+  return STOP_WORDS.test(words) ? { kind: "stop" } : { kind: "queue", text: words };
 }
 
 const SUMMARY_REPLY_CHARS = 4000;

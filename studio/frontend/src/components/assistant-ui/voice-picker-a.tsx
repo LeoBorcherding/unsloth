@@ -243,6 +243,9 @@ export const VoiceStackBody: FC<{
             </Button>
           </div>
         ) : null}
+        {stack.toolsNote ? (
+          <p className="py-1 pr-1 pl-3 text-ui-12 leading-snug text-muted-foreground">{stack.toolsNote}</p>
+        ) : null}
         {stack.think.shown ? (
           <SwitchRow
             label={t("voicePanel.thinkFirst")}

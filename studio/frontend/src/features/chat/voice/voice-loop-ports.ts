@@ -12,7 +12,7 @@ export interface VoiceLoopRuntime {
   selectedVadModelId: string;
   sttSlotDownload: "needed" | "downloading" | null;
   voiceOrbState: VoiceOrbState | null;
-  models: readonly { id: string; hasAudioInput?: boolean }[];
+  models: readonly { id: string; hasAudioInput?: boolean; speaks?: boolean }[];
   params: { checkpoint: string };
   selectedVoiceModelId: string;
   modelLoading: boolean;

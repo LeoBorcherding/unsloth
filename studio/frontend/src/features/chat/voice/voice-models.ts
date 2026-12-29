@@ -86,6 +86,25 @@ export function voiceHearsAudio(
   return micSendsAudioToModel(target, model?.hasAudioInput === true);
 }
 
+type HearingState = {
+  models: readonly { id: string; hasAudioInput?: boolean; speaks?: boolean }[];
+  params: { checkpoint: string };
+  selectedVoiceModelId: string;
+  modelLoading?: boolean;
+};
+
+/** The chat model hears the turn and answers in its own voice (LFM3 safetensors): no transcriber runs. */
+export function chatModelHearsItself(state: HearingState): boolean {
+  if (state.modelLoading || !isChatModelVoice(state.selectedVoiceModelId)) return false;
+  const model = state.models.find((m) => m.id === state.params.checkpoint);
+  return model?.hasAudioInput === true && model.speaks === true;
+}
+
+/** Voice agent mode's speech model hears the turn itself, so neither path loads a speech-to-text model. */
+export function voiceNeedsTranscriber(state: HearingState, voiceAgent: boolean): boolean {
+  return !voiceAgent && !chatModelHearsItself(state);
+}
+
 /** In voice mode only the own-voice pick asks for speech: an audio.cpp voice would talk over it. */
 export function wantsSpokenReply(input: {
   speaks: boolean;

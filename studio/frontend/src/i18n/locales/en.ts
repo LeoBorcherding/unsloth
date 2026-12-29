@@ -1318,6 +1318,8 @@ export const en = {
     voiceAgentHint: "{model} hears you and talks; the chat model does the work with its tools",
     voiceAgentSpeaks: "{model} (voice agent)",
     voiceAgentShortHint: "Talks for the chat model",
+    transcribeNotNeeded: "Not needed: {model} hears you",
+    toolsOffWhileSpeaking: "Tools are off while the model talks for itself",
     savedVoices: "Saved voices",
     decideHint: "A switch starts loading now; the next decision uses it.",
     decideGroupFineTunes: "Fine-tuned",

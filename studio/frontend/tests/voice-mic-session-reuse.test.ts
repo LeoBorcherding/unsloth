@@ -13,6 +13,7 @@ import * as turnAudio from "../src/features/chat/voice/turn-audio.ts";
 import * as turnFuser from "../src/features/chat/voice/turn-fuser.ts";
 import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
 import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
+import * as heardTurn from "../src/features/chat/voice/heard-turn.ts";
 import * as turnComplete from "../src/features/chat/voice/turn-complete.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -76,14 +77,24 @@ function world(
     sttLoad?: () => Promise<void>;
     turnWarm?: () => Promise<void>;
     transcribe?: (wav: Blob, opts: { signal?: AbortSignal }) => Promise<string>;
+    // The loaded chat model hears and speaks (LFM3 safetensors) with its own voice picked.
+    hears?: boolean;
+    agent?: boolean;
   } = {},
 ) {
   const mic: { exact: string | null }[] = [];
   const streams: FakeStream[] = [];
   const loads = { stt: 0, vad: 0, turn: 0 };
   const traces: { event: string; data: Record<string, unknown> }[] = [];
-  const settings = { micDeviceId: options.micDeviceId ?? "default", sttModel: "whisper" };
+  const settings = { micDeviceId: options.micDeviceId ?? "default", sttModel: "whisper", voiceAgent: options.agent === true };
   const runtime = {
+    ...(options.hears
+      ? {
+          models: [{ id: "LiquidAI/LFM3-Omni-2B", hasAudioInput: true, speaks: true }],
+          params: { checkpoint: "LiquidAI/LFM3-Omni-2B" },
+          selectedVoiceModelId: "chat-model-voice",
+        }
+      : {}),
     selectedSttModelId: "whisper",
     selectedVadModelId: "pulsevad",
     setVoiceHearing() {},
@@ -146,6 +157,7 @@ function world(
         "@/features/auth": { authFetch: () => Promise.reject(new Error("offline")) },
       }),
       "@/features/chat/voice/voice-models": voiceModels,
+      "@/features/chat/voice/heard-turn": heardTurn,
       "@/features/settings/lib/stt-download-mirror": { isTrackingSttDownload: () => false },
       "@/lib/api-base": { isTauri: false },
       "@/features/chat/voice/laya-outcomes": layaOutcomes,
@@ -516,4 +528,33 @@ test("voice off while a turn is being transcribed aborts that STT request", asyn
   session.cancel();
   assert.equal(signals[0].aborted, true);
   w.bridge.setLoopMode("off");
+});
+
+test("a model that hears the turn itself loads no transcriber and sends the clip in place of words", async () => {
+  for (const mode of ["chat model", "voice agent"]) {
+    let transcribed = 0;
+    const w = world({
+      transcribe: () => {
+        transcribed += 1;
+        return Promise.resolve("words");
+      },
+      hears: mode === "chat model",
+      agent: mode === "voice agent",
+    });
+    w.bridge.setLoopMode("active");
+    const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+    const said: string[] = [];
+    session.onSpeechEnd((result) => said.push(result.transcript));
+    await settle();
+    await settle();
+    hear(0.005, 10);
+    hear(0.2, 6);
+    await session.stop();
+    await settle();
+    assert.equal(w.loads.stt, 0, mode);
+    assert.equal(transcribed, 0, mode);
+    assert.deepEqual(said, [heardTurn.HEARD_TURN_TEXT], mode);
+    assert.ok(w.adapter.takeVoiceTurnAudio(), `${mode}: the clip goes with the turn`);
+    w.bridge.setLoopMode("off");
+  }
 });

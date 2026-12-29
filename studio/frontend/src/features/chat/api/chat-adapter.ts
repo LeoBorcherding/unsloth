@@ -23,7 +23,7 @@ import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
 import { joinWavBase64 } from "../utils/wav-chunks";
 import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridge";
-import { reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
+import { chatModelHearsItself, reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
 import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
 import { isVoiceClip } from "@/features/chat/voice/voice-clip";
 import {
@@ -8025,15 +8025,22 @@ export function createOpenAIStreamAdapter(
             };
           }
 
-          const toolLoopOn = studioToolsOn({
-            supportsTools,
-            toolsEnabled,
-            codeTools: codeToolsEnabled,
-            mcp: mcpEnabledForChat,
-            rag: ragEnabled || projectRagEnabled,
-            deepResearch: deepResearchArmed,
-            turnTools: localMediaTools.length > 0 || skillTools.length > 0 || stepwiseTools,
-          });
+          // The chat model hears a spoken turn and answers aloud: no transcript exists, so tools sit it out.
+          const spokenToItself =
+            voiceShapesRun(sideChat) &&
+            chatModelHearsItself(useChatRuntimeStore.getState()) &&
+            Boolean(findLatestUserAudioBase64(currentTurnMessages, false));
+          const toolLoopOn =
+            !spokenToItself &&
+            studioToolsOn({
+              supportsTools,
+              toolsEnabled,
+              codeTools: codeToolsEnabled,
+              mcp: mcpEnabledForChat,
+              rag: ragEnabled || projectRagEnabled,
+              deepResearch: deepResearchArmed,
+              turnTools: localMediaTools.length > 0 || skillTools.length > 0 || stepwiseTools,
+            });
           const voiceTurnAsText = voiceShapesRun(sideChat) && toolLoopOn;
           const turnAudioBase64 = findLatestUserAudioBase64(
             currentTurnMessages,
@@ -8211,6 +8218,10 @@ export function createOpenAIStreamAdapter(
               throw error;
             }
             clearSelectedImageEditReference();
+            if (voiceShapesRun(sideChat) && chatModelHearsItself(useChatRuntimeStore.getState())) {
+              const { heardTurnAsText } = await import("../voice/heard-transcript");
+              requestPayload = await heardTurnAsText(requestPayload, runSignal);
+            }
             if (voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().voiceAgent) {
               const { applyVoiceHop, decideVoiceTurn } = await import("../voice/voice-agent-client");
               if (voiceHop === undefined) voiceHop = await decideVoiceTurn(requestPayload, runSignal);

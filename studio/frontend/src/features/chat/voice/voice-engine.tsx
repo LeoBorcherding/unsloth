@@ -121,7 +121,14 @@ import {
   interjectAction,
   reportLayaOutcome,
 } from "@/features/chat/voice/voice-models-client";
-import { chatModelSpeaks, isChatModelVoice, voiceHearsAudio } from "@/features/chat/voice/voice-models";
+import {
+  chatModelHearsItself,
+  chatModelSpeaks,
+  isChatModelVoice,
+  voiceHearsAudio,
+  voiceNeedsTranscriber,
+} from "@/features/chat/voice/voice-models";
+import { isHeardTurn, joinHeard } from "@/features/chat/voice/heard-turn";
 import { voiceServing } from "@/features/chat/voice/voice-slot";
 import {
   type AgentRun,
@@ -279,7 +286,11 @@ export const VoiceEngine: FC = () => {
   );
   const chatModelStatus = useChatModelStatus();
   const hasChatModel = chatModelStatus === "ready";
-  const sttDownload = useChatRuntimeStore((s) => s.sttSlotDownload);
+  // A transcriber that isn't used is never waited on.
+  const voiceAgentPicked = useVoiceSettingsStore((s) => s.voiceAgent);
+  const sttDownload = useChatRuntimeStore((s) =>
+    voiceNeedsTranscriber(s, voiceAgentPicked) ? s.sttSlotDownload : null,
+  );
   const checkpoint = useChatRuntimeStore((s) => s.params.checkpoint ?? null);
   const readyCheckpointRef = useRef(checkpoint);
   if (hasChatModel) readyCheckpointRef.current = checkpoint;
@@ -572,12 +583,16 @@ export const VoiceEngine: FC = () => {
     });
     const agentOn = voiceAgentOn();
     const agentAudio = agentOn ? taken : null;
+    // No transcript exists to fall back on: the clip always goes, tools sit this turn out, and the
+    // request has the model transcribe it itself when an image rides along.
+    const hearsItself = chatModelHearsItself(rt);
     const turnAudio =
       !agentOn &&
-      !visual &&
-      !toolsOn &&
-      !(attachedAudio && (usingChatModelVoice() || rt.loadedIsMlx === true)) &&
-      voiceHearsAudio(rt, useVoiceSettingsStore.getState().micTarget)
+      (hearsItself ||
+        (!visual &&
+          !toolsOn &&
+          !(attachedAudio && (usingChatModelVoice() || rt.loadedIsMlx === true)) &&
+          voiceHearsAudio(rt, useVoiceSettingsStore.getState().micTarget)))
         ? taken
         : null;
     // Cover the tail clip (isPlaying) too, not just an active streaming session (isSpeaking).
@@ -922,7 +937,8 @@ export const VoiceEngine: FC = () => {
       return;
     }
     if (pending.length) {
-      text = [...pending, text].filter(Boolean).join(" ");
+      const parts = [...pending, text];
+      text = joinHeard(parts) ?? parts.filter(Boolean).join(" ");
       pendingForVoiceRef.current = [];
     }
     // Nothing said is not a barge-in: cutting a playing reply here truncated it after the first word.
@@ -978,13 +994,15 @@ export const VoiceEngine: FC = () => {
         };
       }
     };
-    settleInterject(text);
+    // No words were heard: the text judges (filler, interject) have nothing to read.
+    const heardOnly = isHeardTurn(text);
+    if (!heardOnly) settleInterject(text);
     const early = earlyInterjectRef.current?.complete();
     setPendingFiller(null);
     clearFiller();
     fillerAnsweredRef.current = false;
     const notesEpoch = voiceNotesEpoch();
-    const fillerVerdict = usingChatModelVoice()
+    const fillerVerdict = usingChatModelVoice() || heardOnly
       ? Promise.resolve(null)
       : fillerFromModel(text, prevAskedQuestion);
     void fillerVerdict.then((fromModel) => {
@@ -1007,7 +1025,7 @@ export const VoiceEngine: FC = () => {
       return;
     }
     // Speech during thinking is not always a barge-in: the interject model decides. Typed text is never held.
-    if (!typed && thread.getState().isRunning && (latestAssistantIsReasoning() || replyNotStarted())) {
+    if (!typed && !heardOnly && thread.getState().isRunning && (latestAssistantIsReasoning() || replyNotStarted())) {
       const elapsedS = (Date.now() - runStartedAtRef.current) / 1000;
       const fromThread = useChatRuntimeStore.getState().activeThreadId;
       const turn = voiceNotesEpoch();
@@ -1076,11 +1094,13 @@ export const VoiceEngine: FC = () => {
     const fromThread = useChatRuntimeStore.getState().activeThreadId;
     const turn = voiceNotesEpoch();
     const run = agentRun();
+    // The speech model hears the interjection: no transcript was taken.
+    const audio = takeVoiceTurnAudio();
     auiRef.current.composer().setText("");
     heardSnapshotRef.current = null;
     resumePlayback();
     resumeListen();
-    void agentInterject(run?.task ?? lastUserPrompt(), text, currentReplyText()).then((decision) => {
+    void agentInterject(run?.task ?? lastUserPrompt(), text, currentReplyText(), undefined, audio).then((decision) => {
       voiceTrace("agent.interject", { kind: decision.kind, text });
       if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
       if (useChatRuntimeStore.getState().activeThreadId !== fromThread) return;
@@ -1356,8 +1376,9 @@ export const VoiceEngine: FC = () => {
     }
     if (voiceAgentOn()) void ensureVoiceAgentLoaded();
     if (!hasChatModelRef.current) return;
-    if (useChatRuntimeStore.getState().sttSlotDownload !== null) return;
-    if (useChatRuntimeStore.getState().voiceSlotLoading) return;
+    const rt = useChatRuntimeStore.getState();
+    if (rt.sttSlotDownload !== null && voiceNeedsTranscriber(rt, voiceAgentOn())) return;
+    if (rt.voiceSlotLoading) return;
     if (!auiRef.current.thread().getState().isRunning && !isSpeakingRef.current) {
       auiRef.current.composer().startDictation();
     }

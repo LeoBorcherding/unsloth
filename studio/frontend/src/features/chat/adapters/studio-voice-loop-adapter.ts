@@ -44,6 +44,7 @@ import {
   publishVadDecision,
 } from "@/features/chat/voice/voice-decisions";
 import { endsEarlyOnQuestion, turnCheck } from "@/features/chat/voice/voice-mode-options";
+import { HEARD_TURN_TEXT, heardTurnUnfinished, isHeardTurn } from "@/features/chat/voice/heard-turn";
 import {
   getVoiceParkedText,
   getVoiceReplyText,
@@ -81,7 +82,7 @@ import {
   turnClipTail,
 } from "@/features/chat/voice/turn-end";
 import type { VoiceLoopPorts } from "../voice/voice-loop-ports";
-import { voiceHearsAudio, voiceRef } from "@/features/chat/voice/voice-models";
+import { voiceHearsAudio, voiceNeedsTranscriber, voiceRef } from "@/features/chat/voice/voice-models";
 import { attachInputSpectrum, detachInputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { isTrackingSttDownload } from "@/features/settings/lib/stt-download-mirror";
@@ -601,6 +602,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
     let questionKey: string | null = null;
     let questionReadKey: string | null = null;
     let turnHeardEnd = false;
+    let turnHeardOpen = false;
     let turnId: string | null = null;
     const startTurn = () => {
       turnId ??= heldTurn?.turnId ?? newTurnId();
@@ -878,11 +880,19 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const ggufVariant = rt.selectedSttVariant || undefined;
       return { modelId, ggufVariant, pick: voiceRef(modelId ?? "", ggufVariant ?? "") };
     };
+    const modelHears = () => {
+      const rt = ports.runtime();
+      return !voiceNeedsTranscriber(rt, ports.settings().voiceAgent === true);
+    };
     const feedLive = () => {
       if (!live) return;
       while (live.fed < chunks.length) live.session.feed(chunks[live.fed++]);
     };
     const startLive = () => {
+      if (modelHears()) {
+        liveOff = true;
+        return;
+      }
       const span = utteranceSpan(chunkVoiced, chunkNotSilent, padFrames());
       if (!span) return;
       const { modelId, ggufVariant, pick } = pickedStt();
@@ -906,11 +916,13 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       (wav, signal) => askTurnEnd(wav, signal, ports.settings().dictationLanguage),
       (answer, ms) => {
         turnHeardEnd = answer.p !== null && answer.finished;
+        turnHeardOpen = answer.p !== null && !answer.finished;
         voiceTrace("turn.end", { ...answer, ms, turnId });
       },
     );
     const nothingToActOn = (text: string): boolean => {
       const reply = getVoiceReplyText();
+      if (isHeardTurn(text)) return false;
       return (
         !text ||
         isBackchannel(text) ||
@@ -942,8 +954,10 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         live = null;
         liveTaken = true;
       }
+      const hears = modelHears();
       const text = vad.then(async (v) => {
         if (v?.kept === false || dropped) return "";
+        if (hears) return HEARD_TURN_TEXT;
         if (heard) {
           try {
             return await heard;
@@ -1078,13 +1092,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           dropSwitched();
           return;
         }
-        if (transcript && isHallucinatedTranscript(transcript)) {
+        // The model hears the clip itself: no words to check for echo, noise or a backchannel.
+        const heardOnly = isHeardTurn(transcript);
+        if (transcript && !heardOnly && isHallucinatedTranscript(transcript)) {
           publishSttDecision(false, "repeat");
           transcript = "";
         }
-        if (hasClosingMark(transcript)) punctuatingStt = sttKey(modelId);
+        if (!heardOnly && hasClosingMark(transcript)) punctuatingStt = sttKey(modelId);
         voiceTrace("stt", { transcript, bargedIn, heldTurn: heldTurn?.text ?? null });
-        if (transcript && bargedIn && isReplyEcho(transcript, getVoiceReplyText())) {
+        if (transcript && !heardOnly && bargedIn && isReplyEcho(transcript, getVoiceReplyText())) {
           voiceTrace("barge.abort", { why: "echo" });
           settleFinished(false);
           publishSttDecision(false, "echo");
@@ -1094,12 +1110,15 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           return;
         }
         const acknowledged =
-          Boolean(transcript) && bargedIn && isAcknowledgement(transcript, getVoiceReplyText());
+          Boolean(transcript) && !heardOnly && bargedIn && isAcknowledgement(transcript, getVoiceReplyText());
         // A noise word that continues a held turn ("Translate the phrase" + "thank you") or answers the
         // reply's question ("you or me?" + "you") is speech, not a hallucination.
         const noise =
-          isSttNoise(transcript) && !heldTurn && !answersClosingQuestion(transcript, getVoiceReplyText());
-        if (transcript && (acknowledged || isBackchannel(transcript) || noise)) {
+          !heardOnly &&
+          isSttNoise(transcript) &&
+          !heldTurn &&
+          !answersClosingQuestion(transcript, getVoiceReplyText());
+        if (transcript && !heardOnly && (acknowledged || isBackchannel(transcript) || noise)) {
           voiceTrace("stt.drop", { transcript, why: acknowledged ? "acknowledgement" : "noise" });
           settleFinished(false);
           publishSttDecision(false, acknowledged || isBackchannel(transcript) ? "backchannel" : "noise");
@@ -1124,16 +1143,17 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           turnAudio.add(analysis.samples, sampleRate);
         }
         if (transcript && heldTurn) {
-          transcript = joinTurn(heldTurn.text, transcript);
+          transcript = heardOnly && isHeardTurn(heldTurn.text) ? HEARD_TURN_TEXT : joinTurn(heldTurn.text, transcript);
           reportLayaOutcome(heldJudgeId, "continued", { text: transcript });
           heldJudgeId = null;
         }
         voiceTrace("turn.transcript", { turnId, chars: transcript.length });
         const judged = Boolean(transcript) && !editing;
         const { turnEnding, turnJudgeBar } = ports.settings();
-        const check = judged ? turnCheck(turnEnding, soundedFinished) : "none";
-        const unfinished =
-          check === "fused"
+        const check = judged && !heardOnly ? turnCheck(turnEnding, soundedFinished) : "none";
+        const unfinished = heardOnly
+          ? judged && heardTurnUnfinished({ turnEnding, soundedFinished, smartTurnOpen: turnHeardOpen })
+          : check === "fused"
             ? await turnUnfinished(transcript, modelId, { audioFinished: turnHeardEnd, judgeBar: turnJudgeBar })
             : check === "cutOff"
               ? readsCutOff(transcript, modelId)
@@ -1165,7 +1185,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
             turnId,
           };
           heldFromBarge = bargedIn;
-          requestVoiceEarlyInterject(transcript);
+          if (!heardOnly) requestVoiceEarlyInterject(transcript);
           emitSpeech(transcript, false);
           finish("stopped");
           setTimeout(() => requestVoiceResume(), 0);
@@ -1183,7 +1203,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           reveal = mine;
           try {
             if (liveShown) mine.rush = true;
-            for (let i = stepChars; i < total && !mine.rush && !soundedFinished; i += stepChars) {
+            for (let i = stepChars; i < total && !mine.rush && !soundedFinished && !heardOnly; i += stepChars) {
               if (ended || epoch !== heldEpoch) break;
               const partial = transcript.slice(0, i);
               emitSpeech(partial, false);
@@ -1323,14 +1343,16 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         const { ggufVariant: sttVariant, pick } = pickedStt();
         const sttRef = voiceRef(sttPick, sttVariant ?? "");
         const sttPicked = () => pickedStt().pick === pick;
+        // The model hears the turn itself: no transcriber loads, and none is waited on.
+        const sttSkipped = modelHears();
         // Missing transcriber is not reloaded until its download ends (409 otherwise).
         const sttLoad: Promise<unknown> =
-          ports.runtime().sttSlotDownload === null
+          !sttSkipped && ports.runtime().sttSlotDownload === null
             ? loadOncePerSession(`stt:${sttRef}`, () =>
                 loadSttModel(sttPick, undefined, undefined, undefined, sttVariant, undefined, true),
               )
             : Promise.resolve();
-        if (ports.runtime().sttSlotDownload === null) {
+        if (!sttSkipped && ports.runtime().sttSlotDownload === null) {
           void sttLoad
             .then(() => {
               if (sttPicked()) ports.setSttSlotLoaded(true);
@@ -1347,7 +1369,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         }
         // Speech taken before STT (and the turn model) is up waited out the whole load: a 43 s first turn.
         const epoch = voiceOffEpoch();
-        const inputsKey = `${epoch}:${sttRef}`;
+        const inputsKey = `${epoch}:${sttSkipped ? "heard" : sttRef}`;
         inputsWantedKey = inputsKey;
         if (inputsReadyKey === inputsKey) {
           ports.setVoiceInputsLoading(false);

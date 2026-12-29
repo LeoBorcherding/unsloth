@@ -9,7 +9,7 @@ import {
 } from "@/components/ui/popover";
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
+import { codeToolsOn, studioToolsOn, useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import {
   setVoiceDecision,
   useVoiceDecision,
@@ -19,7 +19,7 @@ import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { useVadDetectors } from "@/features/chat/voice/use-vad-detectors";
 import { vadDisplayName } from "@/features/chat/voice/vad-client";
 import { primeVoiceCapture, requestVoiceOff } from "@/features/chat/voice/voice-loop-bridge";
-import { isChatModelVoice, splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
+import { chatModelHearsItself, isChatModelVoice, splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
 import { clearVoiceModelRest } from "@/features/chat/voice/voice-models-client";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
 import { ORB_IDLE_GRADIENT } from "@/features/chat/voice/orb-config";
@@ -180,6 +180,8 @@ export interface VoiceStack {
   startHint: string;
   /** Shown while voice mode runs without its transcriber on disk. */
   transcriberMissing: string | null;
+  /** Shown when the chat model hears and speaks for itself with tools on: those turns skip tools. */
+  toolsNote: string | null;
   downloadTranscriber: () => void;
   think: {
     shown: boolean;
@@ -235,8 +237,23 @@ function useVoiceStack(
   const voiceAgentModel = useVoiceSettingsStore((s) => s.voiceAgentModel);
   const setVoiceAgent = useVoiceSettingsStore((s) => s.setVoiceAgent);
   const setVoiceThinking = useVoiceSettingsStore((s) => s.setVoiceThinking);
+  const hearsItself = useChatRuntimeStore(chatModelHearsItself);
+  const chatModelId = useChatRuntimeStore((s) => s.params.checkpoint);
+  // The model that hears the turn when no transcriber is needed.
+  const hearer = voiceAgent ? voiceAgentModel : hearsItself ? chatModelId : null;
+  const toolsOn = useChatRuntimeStore((s) =>
+    studioToolsOn({
+      supportsTools: s.supportsTools,
+      toolsEnabled: s.toolsEnabled,
+      codeTools: codeToolsOn(s),
+      mcp: s.mcpEnabledForChat,
+      rag: s.ragEnabled,
+      deepResearch: s.deepResearchEnabled,
+      turnTools: false,
+    }),
+  );
   useEffect(() => {
-    if (!open || started || sttLoaded) return;
+    if (!open || started || sttLoaded || hearer) return;
     let cancelled = false;
     fetchSttStatus(undefined, sttModelId)
       .then((status) => {
@@ -255,11 +272,11 @@ function useVoiceStack(
     return () => {
       cancelled = true;
     };
-  }, [open, started, sttLoaded, sttModelId]);
+  }, [open, started, sttLoaded, sttModelId, hearer]);
   const sttState = useSttState(sttModelId, open);
   const sttLoadState: VoiceLoadState =
     sttDownload === "downloading" ? "loading" : (sttState ?? (sttLoaded ? "loaded" : "not_loaded"));
-  const downloadOnStart = !started && sttDownload === "needed" && !sttLoaded;
+  const downloadOnStart = !hearer && !started && sttDownload === "needed" && !sttLoaded;
   const sttSize = sttModelSize(sttModelId);
   const start = () => {
     const store = useChatRuntimeStore.getState();
@@ -299,18 +316,20 @@ function useVoiceStack(
       state: vadLoaded ? "loaded" : "not_loaded",
       enabled: true,
     },
-    transcribe: {
-      name: shortName(sttRepoForKey(sttModelId)),
-      state: sttLoadState,
-      enabled: true,
-      label: sttLoaded
-        ? undefined
-        : sttDownload === "downloading"
-          ? "voicePanel.state.downloading"
-          : sttDownload === "needed"
-            ? "settings.voice.dictation.sttNotDownloaded"
-            : undefined,
-    },
+    transcribe: hearer
+      ? { name: t("voicePanel.transcribeNotNeeded", { model: shortName(hearer) }), state: null, enabled: false }
+      : {
+          name: shortName(sttRepoForKey(sttModelId)),
+          state: sttLoadState,
+          enabled: true,
+          label: sttLoaded
+            ? undefined
+            : sttDownload === "downloading"
+              ? "voicePanel.state.downloading"
+              : sttDownload === "needed"
+                ? "settings.voice.dictation.sttNotDownloaded"
+                : undefined,
+        },
     decide: {
       name: decision.failed
         ? t(
@@ -377,13 +396,13 @@ function useVoiceStack(
   const states = ROLES.map((r) => (rows[r].unset ? null : rows[r].state));
   const summary = chatModel !== "ready"
     ? t(chatModel === "switching" ? "voicePanel.chatModelLoading" : "voicePanel.chatModelWaiting")
-    : sttDownload === "downloading"
+    : !hearer && sttDownload === "downloading"
     ? t("voicePanel.downloadingTranscriber")
     : states.includes("loading")
     ? t("voicePanel.loading")
     : states.includes("error")
       ? t("voicePanel.error")
-      : sttDownload === "needed" && !sttLoaded
+      : !hearer && sttDownload === "needed" && !sttLoaded
           ? t("voicePanel.downloadNeeded")
           : t("voicePanel.ready", {
             n: states.filter((s) => s === "loaded").length,
@@ -483,10 +502,11 @@ function useVoiceStack(
           : t("voicePanel.startHintDownloadUnsized")
         : t("voicePanel.startHint"),
     transcriberMissing:
-      started && sttDownload === "needed" && !sttLoaded
+      !hearer && started && sttDownload === "needed" && !sttLoaded
         ? t("voicePanel.transcriberMissing", { model: rows.transcribe.name })
         : null,
     downloadTranscriber: onSttDownload,
+    toolsNote: hearsItself && !voiceAgent && toolsOn ? t("voicePanel.toolsOffWhileSpeaking") : null,
     think: {
       shown: canThink,
       chatThinks,
@@ -773,6 +793,11 @@ const VoicePanelView: FC<VoicePanelProps> = ({ anchor = "header", ...props }) =>
                   {t("settings.voice.dictation.sttDownload")}
                 </Button>
               </div>
+            )}
+            {stack.toolsNote && (
+              <p className="mt-1 border-t border-border/60 pb-1 pl-2.5 pr-2 pt-2 text-xs leading-snug text-muted-foreground">
+                {stack.toolsNote}
+              </p>
             )}
             {stack.think.shown && (
               <label
