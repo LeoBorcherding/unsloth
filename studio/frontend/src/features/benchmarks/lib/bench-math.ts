@@ -527,7 +527,7 @@ export function runTitle(config: Pick<BenchConfig, "sweep" | "variants">): strin
   const loras = loraChoices(config.variants);
   if (config.sweep === "none")
     return (
-      [quants > 1 ? "Quants" : "", loras > 1 ? "LoRA adapters" : ""].filter(Boolean).join(" · ") ||
+      [quants > 1 ? "Quants" : "", loras > 1 ? "LoRA Adapters" : ""].filter(Boolean).join(" · ") ||
       CURRENT_SETTINGS
     );
   return [

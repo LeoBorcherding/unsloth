@@ -100,10 +100,10 @@ export function LoraField({
 
   return (
     <Field
-      label="LoRAs"
+      label="LoRA Adapters"
       hint={`Up to ${MAX_LORAS} LoRA adapters to compare, each at the scale set here, where 1 applies it as trained. This measures speed, not the quality of the answers. Chat gets its own adapters back after the run.`}
     >
-      <PickerMenu name="LoRAs" text={text}>
+      <PickerMenu name="LoRA Adapters" text={text}>
         <DropdownMenuCheckboxItem
           checked={asChat}
           disabled={asChat}

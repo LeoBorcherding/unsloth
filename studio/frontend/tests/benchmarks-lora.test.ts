@@ -94,11 +94,11 @@ test("a run's title says it compared adapters", () => {
   const quants = math.quantVariants([{ quant: "Q8_0", label: "Q8_0", sizeBytes: 2 }, { quant: "Q4", label: "Q4", sizeBytes: 1 }]);
   const title = (sweep: math.SweepKind, ...lists: math.Variant[][]) =>
     math.runTitle({ sweep, variants: math.combineRows([...lists, math.sweepVariants(sweep)]) });
-  assert.equal(title("none", loras), "LoRA adapters");
-  assert.equal(title("none", quants, loras), "Quants \u00b7 LoRA adapters");
-  assert.equal(title("kv", quants, loras), "KV cache type \u00b7 2 quants \u00b7 4 LoRA choices");
+  assert.equal(title("none", loras), "LoRA Adapters");
+  assert.equal(title("none", quants, loras), "Quants \u00b7 LoRA Adapters");
+  assert.equal(title("kv", quants, loras), "KV Cache Dtype \u00b7 2 quants \u00b7 4 LoRA choices");
   // Two scales of one adapter can't be compared, so one choice is no comparison.
-  assert.equal(title("kv", math.loraVariants([TLDR], { none: false })), "KV cache type");
+  assert.equal(title("kv", math.loraVariants([TLDR], { none: false })), "KV Cache Dtype");
 });
 
 test("adapters that tie with no adapter leave no adapter as the pick", () => {
