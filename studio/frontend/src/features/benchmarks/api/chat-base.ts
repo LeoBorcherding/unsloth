@@ -232,8 +232,8 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
   else if (!isManagedEngineId(st.engine))
     rows.push([
       "load_in_4bit",
-      "Weights",
-      st.load_in_4bit == null ? null : st.load_in_4bit ? "4-bit" : "full precision",
+      "Load in 4-bit",
+      st.load_in_4bit == null ? null : st.load_in_4bit ? "On" : "Off",
     ]);
   return [
     ...rows.flatMap(([field, label, value]) =>
