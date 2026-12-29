@@ -24,6 +24,7 @@ import {
   type ChatFeatures,
   chatFeaturesText,
   modelShort,
+  SAMPLING_FIELDS,
   SESSION_PROMPT_ID,
   pinnedFields,
   variedFields,
@@ -109,6 +110,12 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
   return features;
 }
 
+/** Where chat edits each half: the model picker's page, and the sidebar. */
+const SETTING_GROUPS = [
+  ["Run settings in the model picker", false],
+  ["Sampling in chat's sidebar", true],
+] as const;
+
 export function SettingsPopover({
   settings,
   varied,
@@ -135,20 +142,24 @@ export function SettingsPopover({
         align="end"
         className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
       >
-        <p className="mb-2 text-xs font-semibold">From chat's Run Settings</p>
-        <div className="flex flex-col gap-1">
-          {settings.map((b) => (
-            <div key={b.field} className="flex justify-between gap-4 text-xs">
-              <span className="text-muted-foreground">{b.label}</span>
-              <span
-                className="truncate font-medium tabular-nums"
-                title={b.value}
-              >
-                {varied.has(b.field) ? "swept" : b.value}
-              </span>
-            </div>
-          ))}
-        </div>
+        {SETTING_GROUPS.map(([title, sampling]) => (
+          <div key={title} className="flex flex-col gap-1 not-first:mt-4">
+            <p className="mb-1 text-xs font-semibold">{title}</p>
+            {settings
+              .filter((b) => SAMPLING_FIELDS.has(b.field) === sampling)
+              .map((b) => (
+                <div key={b.field} className="flex justify-between gap-4 text-xs">
+                  <span className="text-muted-foreground">{b.label}</span>
+                  <span
+                    className="truncate font-medium tabular-nums"
+                    title={b.value}
+                  >
+                    {varied.has(b.field) ? "swept" : b.value}
+                  </span>
+                </div>
+              ))}
+          </div>
+        ))}
       </PopoverContent>
     </Popover>
   );
@@ -178,13 +189,17 @@ export function RunPreviewCard({
   const disabled = useBenchmarksStore((s) => s.disabled);
   const live = useBenchmarksStore((s) => s.live);
   const models = useChatRuntimeStore((s) => s.models);
-  const chatSettings = useChatSettings();
-  const settings = live?.run.base ?? chatSettings;
   const active = config.variants.filter((v) => !disabled.includes(v.label));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const tune = config.sweep === "tune";
   const tuneModel = config.tuneModel ?? null;
+  const ownModel =
+    !tuneModel ||
+    (tuneModel === status?.active_model &&
+      (config.tuneVariant ?? null) === (status?.gguf_variant ?? null));
+  const chatSettings = useChatSettings(ownModel);
+  const settings = live?.run.base ?? chatSettings;
 
   const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
   const modelPath = live
@@ -274,7 +289,7 @@ export function RunPreviewCard({
           />
         ))}
         <MetaRow
-          label="Run Settings"
+          label="Run settings"
           value={<SettingsPopover settings={settings} varied={varied} />}
         />
         {session && chatFeatures && (

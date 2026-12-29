@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Hands a winning row back to chat: its Run Settings take the row's values and the
+// Hands a winning row back to chat: its Run settings take the row's values and the
 // model reloads with them, so the next message runs at the measured speed.
 
 import {
@@ -26,13 +26,13 @@ export async function applyVariantToChat(
     target === status.active_model &&
     (ggufVariant === undefined || ggufVariant === status.gguf_variant);
   const base = same
-    ? chatBaseLoad(status)
+    ? await chatBaseLoad(status)
     : {
-        ...chatBaseLoad({ ...status, active_model: target }, false),
+        ...(await chatBaseLoad({ ...status, active_model: target }, false)),
         gguf_variant: ggufVariant ?? null,
       };
   const payload = variantLoad(base, variant);
-  // The sheet's own fields move first, so a poll landing mid-load cannot revert them.
+  // Chat's own fields move first, so a poll landing mid-load cannot revert them.
   const prev = useChatRuntimeStore.getState();
   const rollback = {
     speculativeType: prev.speculativeType,
@@ -47,7 +47,7 @@ export async function applyVariantToChat(
   try {
     await loadModel(payload, { runtime: "chat" });
   } catch (err) {
-    // The load failed, so the server still runs the old settings: put the sheet back.
+    // The load failed, so the server still runs the old settings: put chat's back.
     useChatRuntimeStore.setState(rollback);
     throw err;
   }

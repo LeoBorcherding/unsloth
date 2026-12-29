@@ -1124,7 +1124,17 @@ export interface BenchConfig {
   restoreAfter: boolean;
 }
 
-/** One Run Settings value from chat, as the page and the export print it. */
+/** The settings chat's sidebar holds; the rest are on the model's Run settings page. */
+export const SAMPLING_FIELDS: ReadonlySet<string> = new Set([
+  "temperature",
+  "top_p",
+  "top_k",
+  "min_p",
+  "repetition_penalty",
+  "presence_penalty",
+]);
+
+/** One of chat's settings, as the page and the export print it. */
 export interface BaseSetting {
   field: string;
   label: string;
@@ -1141,7 +1151,7 @@ export interface BenchRun {
   context: number | null;
   config: BenchConfig;
   meta: RunMeta;
-  /** Chat's Run Settings when the sweep started: every row loads these plus its own overrides. */
+  /** Chat's settings when the sweep started: every row loads these plus its own overrides. */
   base?: BaseSetting[];
   outcomes: VariantOutcome[];
   results: RunResult[];

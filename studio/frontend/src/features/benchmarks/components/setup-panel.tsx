@@ -304,7 +304,7 @@ function PromptListEditor({
   );
 }
 
-/** Picking a model other than the loaded one makes the run load it first, with chat's Run Settings. */
+/** Picking a model other than the loaded one makes the run load it first, with chat's Run settings. */
 export function SweepsModelPicker({
   status,
   locked,
@@ -421,7 +421,7 @@ export function SetupPanel({
         {kind === "sweep" ? (
           <Field
             label="Sweep"
-            hint={`Which load setting changes from row to row. Everything else comes from chat's Run Settings. ${SWEEP_BLURB[config.sweep]}`}
+            hint={`Which load setting changes from row to row. Everything else comes from chat's loaded model: its Run settings in the model picker, and Sampling in chat's sidebar. ${SWEEP_BLURB[config.sweep]}`}
           >
             <Select
               value={config.sweep}
