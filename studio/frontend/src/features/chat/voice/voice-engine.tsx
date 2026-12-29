@@ -647,7 +647,7 @@ export const VoiceEngine: FC = () => {
     };
     const sendNow = (say = text) => {
       composer.setText(say);
-      if (agentOn) stashAgentTurn(agentAudio, say);
+      if (agentOn) stashAgentTurn(agentAudio, say, Date.now(), voiceNotesEpoch());
       markChatSent();
       composer.send();
       composer.setText("");
@@ -769,6 +769,8 @@ export const VoiceEngine: FC = () => {
       sendThroughComposer();
       return;
     }
+    // This path starts the run itself, past sendNow.
+    if (agentOn) stashAgentTurn(agentAudio, text, Date.now(), voiceNotesEpoch());
 
     composer.setText("");
     setTimeout(() => deferredClear(1), DEFERRED_CLEAR_MS);

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { isHeardTurn } from "./heard-turn.ts";
+import { holdsHeardTurn, isHeardTurn } from "./heard-turn.ts";
+import { heardByTurn } from "./voice-agent.ts";
 
 // By message, until the engine saves them: the words a spoken turn was heard as, and the line spoken for a reply.
 const words = new Map<string, string>();
@@ -48,7 +49,15 @@ type Part = { type: string };
 type MessageLike = { id?: string; content: readonly Part[] };
 
 const isMarker = (part: Part) =>
-  part.type === "text" && isHeardTurn((part as { text?: string }).text);
+  part.type === "text" && holdsHeardTurn((part as { text?: string }).text);
+
+/** Each clip's words go to the message it was sent as. */
+export function noteHeardClips(messages: readonly (MessageLike & { role: string })[], said: readonly string[]): void {
+  const texts = messages.map((m) =>
+    m.role === "user" && !heardWordsOf(m.id) ? ((m.content.find(isMarker) as { text?: string } | undefined)?.text ?? "") : "",
+  );
+  for (const [i, text] of heardByTurn(texts, said)) noteHeardWords(messages[i].id, text);
+}
 
 /** The message with its marker replaced by the words heard; the same object when there is nothing to replace. */
 export function withHeardWords<T extends MessageLike>(message: T): T {

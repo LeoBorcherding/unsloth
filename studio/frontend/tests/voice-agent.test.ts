@@ -22,6 +22,9 @@ import {
   summaryInput,
   takeAgentRun,
   takeAgentTurn,
+  settleAgentTurn,
+  plainTranscript,
+  withHeardTurns,
   voiceHistory,
   withAgentNote,
   withLastUserText,
@@ -93,19 +96,48 @@ test("the speech model sees recent text turns only", () => {
   assert.ok(history[1].content.length < 700);
 });
 
-test("turn audio is handed over once, to the turn it was taken with", () => {
+const MARK = "(voice message)";
+
+test("turn audio goes only to the turn it was taken with, and stays until the words are written down", () => {
   stashAgentTurn("AUDIO", "fix  the build", 1000);
-  assert.equal(takeAgentTurn("Something else", 1001), null);
-  assert.equal(takeAgentTurn("fix the build", 1002), null, "taken already");
+  assert.deepEqual(takeAgentTurn("Something else", 1001), []);
+  assert.deepEqual(takeAgentTurn("fix the build", 1002), [], "dropped by the other turn");
 
   stashAgentTurn("AUDIO", "fix the build", 1000);
-  assert.equal(takeAgentTurn("earlier bit fix the build", 1500), "AUDIO");
+  assert.deepEqual(takeAgentTurn("earlier bit fix the build", 1500), ["AUDIO"]);
+  settleAgentTurn(1);
+  assert.deepEqual(takeAgentTurn("fix the build", 1500), []);
 
   stashAgentTurn("AUDIO", "fix the build", 1000);
-  assert.equal(takeAgentTurn("fix the build", 1000 + 61_000), null, "stale");
+  assert.deepEqual(takeAgentTurn("fix the build", 1000 + 61_000), [], "stale");
 
-  stashAgentTurn(null, "fix the build", 1000);
-  assert.equal(takeAgentTurn("fix the build", 1000), null);
+  // A run cut short before the words came out: the next one takes both clips.
+  stashAgentTurn("ONE", MARK, 1000);
+  assert.deepEqual(takeAgentTurn(MARK, 1001), ["ONE"]);
+  stashAgentTurn("TWO", MARK, 1002);
+  assert.deepEqual(takeAgentTurn(MARK, 1003), ["ONE", "TWO"]);
+  settleAgentTurn(2);
+
+  stashAgentTurn("OLD CHAT", MARK, 1000, 1);
+  stashAgentTurn("NEW CHAT", MARK, 1001, 2);
+  assert.deepEqual(takeAgentTurn(MARK, 1002), ["NEW CHAT"]);
+  stashAgentTurn(null, MARK, 1003, 2);
+  assert.deepEqual(takeAgentTurn(MARK, 1003), []);
+});
+
+test("every turn still holding the marker gets its own words", () => {
+  const user = (content: string) => ({ role: "user", content });
+  const chat = [user("typed"), { role: "assistant", content: MARK }, user(MARK), user(MARK)];
+  assert.deepEqual(withHeardTurns(chat, ["first", "second"]).map((m) => m.content), ["typed", MARK, "first", "second"]);
+  assert.deepEqual(withHeardTurns(chat, ["second"]).map((m) => m.content), ["typed", MARK, MARK, "second"]);
+  assert.deepEqual(withHeardTurns([user(MARK)], ["a", "b"]).map((m) => m.content), ["a b"]);
+  assert.deepEqual(withHeardTurns([user(`fix it ${MARK}`)], ["and push"]).map((m) => m.content), ["fix it and push"]);
+  assert.deepEqual(withHeardTurns(chat, [""]), chat);
+});
+
+test("a transcript that reports the words is reduced to them", () => {
+  assert.equal(plainTranscript('The audio says: "Fix the build."'), "Fix the build.");
+  assert.equal(plainTranscript(" The user says hi "), " The user says hi ".trim());
 });
 
 test("only a handed-off turn is summarized, and its note is taken once", () => {
@@ -121,7 +153,7 @@ test("only a handed-off turn is summarized, and its note is taken once", () => {
 test("the mode is wired through the chat request, the loop, the player and the panel", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   // Once per run: a retried request must not ask the speech model again, its audio is already taken.
-  assert.match(adapter, /if \(voiceHop === undefined\) \{\s*voiceHop = await decideVoiceTurn\(requestPayload, runSignal\);\s*if \(voiceHop\) noteHeardWords\(/);
+  assert.match(adapter, /if \(voiceHop === undefined\) \{\s*voiceHop = await decideVoiceTurn\(requestPayload, runSignal\);\s*if \(voiceHop\) noteHeardClips\(/);
   assert.match(adapter, /if \(voiceShapesRun\(sideChat\) && useVoiceSettingsStore\.getState\(\)\.voiceAgent\)/);
   // The chat model is not told to talk like a voice assistant in this mode.
   assert.match(adapter, /return voiceShapesRun\(sideChat\) && !useVoiceSettingsStore\.getState\(\)\.voiceAgent;/);
@@ -130,7 +162,9 @@ test("the mode is wired through the chat request, the loop, the player and the p
   assert.match(loop, /voiceHearsAudio\(rt, ports\.settings\(\)\.micTarget\) \|\| ports\.settings\(\)\.voiceAgent === true/);
 
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
-  assert.match(engine, /if \(agentOn\) stashAgentTurn\(agentAudio, say\);/);
+  assert.match(engine, /if \(agentOn\) stashAgentTurn\(agentAudio, say, /);
+  // Every turn after the first is appended and run by hand, past sendNow.
+  assert.match(engine, /if \(agentOn\) stashAgentTurn\(agentAudio, text, /);
   assert.match(engine, /!typed && voiceAgentOn\(\) && thread\.getState\(\)\.isRunning/);
   assert.match(engine, /&& !agentSummaryRef\.current\) heardCutRecorderRef\.current\(\)/);
   assert.match(engine, /!spokenRunRef\.current && !summarizesReply\(agentRun\(\)\)/);

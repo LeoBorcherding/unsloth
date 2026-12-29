@@ -1462,3 +1462,43 @@ def test_stop_cancels_live_research_before_the_acknowledgement_finishes(chat_hom
     stopped = cancel_chat_generation_run("run-1", request, "alice")
     assert stopped["status"] == ("cancelling" if running else "cancelled")
     assert research_runs_db.get_run("live")["cancelRequested"] is True
+
+
+def test_a_spoken_turn_can_only_trade_its_marker_for_the_words(chat_home):
+    _create()
+    token = runs_db.get_worker_token("run-1")
+    assert runs_db.mark_running("run-1", token)
+    conn = studio_db.get_connection()
+    try:
+        conn.execute(
+            "UPDATE chat_messages SET content_json = ? WHERE id = 'user-1'",
+            (json.dumps([{"type": "text", "text": "(voice message)"}]),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    stored = studio_db.get_chat_message("thread-1", "user-1")
+    heard = {**stored, "content": [{"type": "text", "text": "fix the build"}]}
+
+    with pytest.raises(studio_db.ChatMessageProtectedError):
+        studio_db.upsert_chat_message(heard, allow_generation_edit = True)
+    assert runs_db.finish_run("run-1", worker_token = token, status = "completed", finish_reason = "stop")
+
+    _assert_protected(heard)
+    for bad in (
+        {**heard, "parentId": "assistant-1"},
+        {**heard, "content": [{"type": "text", "text": " "}]},
+        {**heard, "content": [*heard["content"], {"type": "text", "text": "more"}]},
+    ):
+        with pytest.raises(studio_db.ChatMessageProtectedError):
+            studio_db.upsert_chat_message(bad, allow_generation_edit = True)
+    saved = studio_db.upsert_chat_message(heard, allow_generation_edit = True)
+    assert saved["content"] == heard["content"]
+    assert runs_db.get_run("run-1", "alice") is not None
+
+    # Written down once: after that it is protected like any other turn.
+    with pytest.raises(studio_db.ChatMessageProtectedError):
+        studio_db.upsert_chat_message(
+            {**heard, "content": [{"type": "text", "text": "something else"}]},
+            allow_generation_edit = True,
+        )

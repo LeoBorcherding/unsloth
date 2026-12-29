@@ -96,7 +96,7 @@ export {
 export { isSpeechOnlyStatus } from "./lib/speech-only-status";
 export { heardTail, savedHeardCut } from "./voice/heard-cut";
 export { heardWordsOf, spokenLineOf, subscribeHeardWords } from "./voice/heard-words";
-export { isHeardTurn } from "./voice/heard-turn";
+export { holdsHeardTurn } from "./voice/heard-turn";
 export { setVoiceDecision, useVoiceDecision } from "./voice/voice-decide-model";
 export {
   ChatSettingsPanel,

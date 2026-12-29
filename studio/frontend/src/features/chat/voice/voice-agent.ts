@@ -4,6 +4,8 @@
 // Voice agent mode: a speech model (LFM3-Omni) hears the user and talks, the chat model does the work.
 // Pure: prompts, the marker parsers and the per-turn hand-off state. Requests live in voice-agent-client.ts.
 
+import { holdsHeardTurn, writeHeard } from "./heard-turn.ts";
+
 export const VOICE_AGENT_DEFAULT_MODEL = "LiquidAI/LFM3-Omni-2B";
 
 // Small single-purpose requests: asked to transcribe, sort and answer at once, LFM3-Omni sorted small talk as
@@ -175,21 +177,56 @@ export function voiceHistory(messages: readonly Text[]): { role: "user" | "assis
 
 // The engine stashes a voice turn's audio here instead of attaching it: the chat model can't hear it.
 const TURN_FRESH_MS = 60_000;
-let stashed: { audio: string; text: string; at: number } | null = null;
-
-export function stashAgentTurn(audio: string | null, text: string, now = Date.now()): void {
-  stashed = audio ? { audio, text: squash(text), at: now } : null;
-}
+type Clip = { audio: string; text: string; at: number; epoch: number };
+// More than one when the user spoke again before the first was written down: each is its own message.
+let clips: Clip[] = [];
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();
 
-/** The stashed audio, once, and only for the turn it was taken with. */
-export function takeAgentTurn(text: string, now = Date.now()): string | null {
-  const turn = stashed;
-  stashed = null;
-  if (!turn || now - turn.at > TURN_FRESH_MS) return null;
+export function stashAgentTurn(audio: string | null, text: string, now = Date.now(), epoch = 0): void {
+  const waiting = clips.filter((c) => c.epoch === epoch && now - c.at <= TURN_FRESH_MS);
+  clips = audio ? [...waiting, { audio, text: squash(text), at: now, epoch }] : [];
+}
+
+/** The clips waiting for this turn, oldest first. They stay until settled, so a run cut short loses no words. */
+export function takeAgentTurn(text: string, now = Date.now()): string[] {
+  clips = clips.filter((c) => now - c.at <= TURN_FRESH_MS);
+  const last = clips.at(-1);
   // The sent message can carry more than the box did (a held fragment, a voice note), never less.
-  return turn.text && squash(text).includes(turn.text) ? turn.audio : null;
+  if (!last?.text || !squash(text).includes(last.text)) clips = [];
+  return clips.map((c) => c.audio);
+}
+
+export function settleAgentTurn(count: number): void {
+  clips = clips.slice(count);
+}
+
+/** One entry per clip, for the newest turns still holding a marker: the oldest of those takes any clip with no turn of its own. */
+export function heardByTurn(texts: readonly string[], said: readonly string[]): Map<number, string> {
+  const out = new Map<number, string>();
+  const at = texts.flatMap((text, i) => (holdsHeardTurn(text) ? [i] : [])).slice(-said.length || texts.length);
+  if (!at.length || !said.length) return out;
+  const extra = said.length - at.length;
+  at.forEach((index, i) => {
+    const words = (i === 0 ? said.slice(0, extra + 1) : [said[extra + i]]).filter(Boolean).join(" ");
+    if (words) out.set(index, writeHeard(texts[index], words));
+  });
+  return out;
+}
+
+export function withHeardTurns<M extends Text>(messages: readonly M[], said: readonly string[]): M[] {
+  const words = heardByTurn(
+    messages.map((m) => (m.role === "user" ? messageText(m.content) : "")),
+    said,
+  );
+  return messages.map((m, i) => (words.has(i) ? withLastUserText([m], words.get(i)!)[0] : m));
+}
+
+/** LFM3 sometimes reports the words instead of writing them down. */
+export function plainTranscript(reply: string): string {
+  const said = reply.trim();
+  const told = /^the (?:audio|speaker|recording|user) says?:?\s*["\u201c]([\s\S]*?)["\u201d]?$/i.exec(said);
+  return (told ? told[1] : said).trim();
 }
 
 export type AgentRun = { kind: "task" | "say"; task: string; ack?: string };

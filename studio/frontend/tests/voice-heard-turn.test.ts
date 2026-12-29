@@ -62,7 +62,7 @@ test("heard turns fold into one marker, and only Smart-Turn's audio verdict hold
 
 test("a heard turn's audio still reaches the agent's speech model", () => {
   stashAgentTurn("AUDIO", HEARD_TURN_TEXT, 1000);
-  assert.equal(takeAgentTurn(HEARD_TURN_TEXT, 1001), "AUDIO");
+  assert.deepEqual(takeAgentTurn(HEARD_TURN_TEXT, 1001), ["AUDIO"]);
 });
 
 test("a heard turn keeps its clip with tools on, and the judges sit it out", () => {

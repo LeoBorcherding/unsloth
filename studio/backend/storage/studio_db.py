@@ -5035,6 +5035,58 @@ def _detach_terminal_generation_for_edit(
     return True
 
 
+_HEARD_TURN_RE = re.compile(r"(?:\s*\(voice message\))+\s*")
+
+
+def _writes_down_heard_turn(conn: sqlite3.Connection, thread_id: str, message: dict) -> bool:
+    """True when a finished run's user turn only trades its "(voice message)" marker for the words."""
+    message_id = str(message["id"])
+    row = conn.execute(
+        """SELECT parent_id, role, content_json, attachments_json
+           FROM chat_messages WHERE thread_id = ? AND id = ?""",
+        (thread_id, message_id),
+    ).fetchone()
+    if row is None or row["role"] != "user" or message.get("role") != "user":
+        return False
+    if (message.get("parentId") or None) != (row["parent_id"] or None):
+        return False
+    if not _equals_stored_json(message.get("attachments"), row["attachments_json"] or "null"):
+        return False
+    if message_id in _research_message_ids(conn, thread_id):
+        return False
+    runs = conn.execute(
+        "SELECT status FROM chat_generation_runs WHERE thread_id = ? AND user_message_id = ?",
+        (thread_id, message_id),
+    ).fetchall()
+    if any(str(run["status"]) not in _GENERATION_TERMINAL_STATUSES for run in runs):
+        return False
+    stored = _json_loads(row["content_json"], [])
+    incoming = message.get("content")
+    if not isinstance(stored, list) or not isinstance(incoming, list):
+        return False
+    if len(stored) != len(incoming):
+        return False
+    written = False
+    for old, new in zip(stored, incoming):
+        if old == new:
+            continue
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            return False
+        text, words = old.get("text"), new.get("text")
+        if {**old, "text": None} != {**new, "text": None} or not isinstance(text, str):
+            return False
+        marker = _HEARD_TURN_RE.search(text)
+        if marker is None or not isinstance(words, str):
+            return False
+        before, after = text[: marker.start()].strip(), text[marker.end() :].strip()
+        if not (words.startswith(before) and words.endswith(after)):
+            return False
+        if len(words.strip()) <= len(before) + len(after):
+            return False
+        written = True
+    return written
+
+
 _CONTENT_PART_ID_PREFIX = "content-part-sha256-"
 _URI_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
@@ -5465,7 +5517,9 @@ def upsert_chat_message(
         )
         if finish_metadata is not None:
             message = {**message, "metadata": finish_metadata}
-        else:
+        elif not (
+            allow_generation_edit and _writes_down_heard_turn(conn, message["threadId"], message)
+        ):
             _guard_server_managed_messages(
                 conn,
                 message["threadId"],

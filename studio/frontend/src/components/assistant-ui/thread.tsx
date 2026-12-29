@@ -152,7 +152,7 @@ import {
   isRewindCommand,
   isSkillsCommand,
   savedHeardCut,
-  isHeardTurn,
+  holdsHeardTurn,
   askUserDrafts,
   awaitsUserAnswer,
   takeAskUserLiteralReply,
@@ -10306,7 +10306,7 @@ const UserMessage: FC = () => {
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
   const marker = useAuiState(({ message }) =>
-    message.content.some((part) => part.type === "text" && isHeardTurn(part.text)),
+    message.content.some((part) => part.type === "text" && holdsHeardTurn(part.text)),
   );
   const heard = useHeardWords(id);
   const characterParts = useCharacterUserParts();

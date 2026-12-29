@@ -5,7 +5,7 @@ import { getHfToken, hfApiToken } from "@/features/hub";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { completeChat, getInferenceStatus, loadModel } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
-import { isHeardTurn } from "./heard-turn";
+import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
 import {
   BUSY_PROMPT,
   ROUTE_PROMPT,
@@ -21,12 +21,14 @@ import {
   speakAgentAck,
   summaryInput,
   takeAgentTurn,
+  plainTranscript,
+  settleAgentTurn,
+  withHeardTurns,
   taskAck,
   transcribePrompt,
   voiceHistory,
   wantsStop,
   withAgentNote,
-  withLastUserText,
 } from "./voice-agent";
 import { voiceIdServes } from "./voice-models";
 import { voiceTrace } from "./voice-trace";
@@ -106,20 +108,23 @@ async function ask(
 
 const SAY_MAX_TOKENS = 200;
 
+async function transcribe(audio: string, signal?: AbortSignal): Promise<string> {
+  const prompt = transcribePrompt(useVoiceSettingsStore.getState().dictationLanguage);
+  return plainTranscript(await ask(prompt, [{ role: "user", content: "" }], signal, 400, audio, 0));
+}
+
 /** The user's words: a transcript when one was taken, else the speech model's own. */
 async function wordsOf(heard: string, audio: string | null | undefined, signal?: AbortSignal): Promise<string> {
   if (!isHeardTurn(heard)) return heard.trim();
-  if (!audio) return "";
-  const prompt = transcribePrompt(useVoiceSettingsStore.getState().dictationLanguage);
-  return (await ask(prompt, [{ role: "user", content: "" }], signal, 400, audio, 0)).trim();
+  return audio ? transcribe(audio, signal) : "";
 }
 
 async function isSmallTalk(words: string, signal?: AbortSignal): Promise<boolean> {
   return isChat(await ask(ROUTE_PROMPT, routeMessages(words), signal, 5, undefined, 0));
 }
 
-/** `words` is what the user said, for the chat; empty when the speech model made none out. */
-export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string; words: string };
+/** `said` is what each clip was heard as, oldest first, for the chat; `words` is all of it. */
+export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string; words: string; said: string[] };
 
 /**
  * Runs before a voice turn goes out: the speech model writes down what it heard, then either answers it
@@ -130,29 +135,38 @@ export async function decideVoiceTurn(
   signal: AbortSignal | undefined,
 ): Promise<VoiceHop | null> {
   const heard = lastUserText(payload.messages);
-  const audio = takeAgentTurn(heard);
+  const clips = takeAgentTurn(heard);
+  const audio = clips.at(-1);
   if (!audio) {
+    if (isHeardTurn(heard)) voiceTrace("agent.noClip", {});
     // Still summarized aloud: in this mode the speech model is the only voice.
     noteAgentRun({ kind: "task", task: heard });
     return null;
   }
-  let decision: FrontEndDecision = { kind: "task", text: heard };
-  let words = "";
+  const marked = holdsHeardTurn(heard);
+  const said: string[] = [];
+  let words = marked ? "" : heard.trim();
+  let smallTalk = false;
   if (await ensureVoiceAgentLoaded()) {
     try {
-      words = await wordsOf(heard, audio, signal);
-      // No words made out: the speech model answers the clip itself, and can ask again.
-      decision = !words || (await isSmallTalk(words, signal)) ? { kind: "say", text: words } : { kind: "task", text: words };
+      if (marked) {
+        for (const clip of clips) said.push(await transcribe(clip, signal));
+        const all = said.filter(Boolean).join(" ");
+        words = all && writeHeard(heard, all);
+      }
+      smallTalk = words !== "" && (await isSmallTalk(words, signal));
     } catch (error) {
       if (signal?.aborted) throw error;
-      if (words) decision = { kind: "task", text: words };
       voiceTrace("agent.frontEndFailed", { message: String(error) });
     }
   }
+  settleAgentTurn(clips.length);
+  // No words made out: the speech model answers the clip itself. The chat model can't hear it.
+  const decision: FrontEndDecision = { kind: !words || smallTalk ? "say" : "task", text: words };
   voiceTrace("agent.decision", { kind: decision.kind, text: decision.text });
   noteAgentRun({ kind: decision.kind, task: decision.text });
   if (decision.kind === "task") speakAgentAck(taskAck());
-  return { decision, audio, heard, words };
+  return { decision, audio, heard, words, said };
 }
 
 export function applyVoiceHop(
@@ -161,14 +175,14 @@ export function applyVoiceHop(
 ): OpenAIChatCompletionsRequest {
   if (!hop) return payload;
   if (hop.decision.kind === "task") {
-    return { ...payload, messages: withAgentNote(withLastUserText(payload.messages, hop.decision.text)) };
+    return { ...payload, messages: withAgentNote(withHeardTurns(payload.messages, hop.said)) };
   }
   // Small talk: the speech model answers in its own words; the agent's tools and context stay out.
   return {
     model: voiceAgentModel(),
     messages: [
       { role: "system", content: SAY_PROMPT },
-      ...voiceHistory(payload.messages.slice(0, -1)),
+      ...voiceHistory(withHeardTurns(payload.messages, hop.said).slice(0, -1)),
       { role: "user", content: hop.words || hop.heard || "(spoken request)" },
     ],
     stream: true,

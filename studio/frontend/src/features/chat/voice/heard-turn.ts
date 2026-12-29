@@ -10,6 +10,18 @@ export function isHeardTurn(text: string | null | undefined): boolean {
   return Boolean(text) && ONLY_HEARD.test(text!);
 }
 
+const MARKERS = /(?:\s*\(voice message\))+\s*/;
+
+/** The turn carries a clip nobody wrote down yet, alone or behind words that were. */
+export function holdsHeardTurn(text: string | null | undefined): boolean {
+  return Boolean(text) && MARKERS.test(text!);
+}
+
+/** The words take the marker's place; text around it stays. */
+export function writeHeard(text: string, words: string): string {
+  return text.replace(MARKERS, () => ` ${words} `).trim();
+}
+
 /** Held fragments and parked turns fold into one marker, never "(voice message) (voice message)". */
 export function joinHeard(texts: readonly string[]): string | null {
   const kept = texts.filter((t) => t.trim());

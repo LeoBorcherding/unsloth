@@ -316,6 +316,7 @@ import {
   isChatThreadDeleted,
   markChatThreadDeleted,
 } from "./utils/chat-thread-tombstones";
+import { withHeardWords } from "./voice/heard-words";
 import {
   answeringCheckpoint,
   buildTitleRequest,
@@ -2397,7 +2398,7 @@ function createStudioDbAdapter(
         : messages.find(
             (m, i) => m.role === "assistant" && i > firstUserIndex,
           );
-    const userText = titleTextOf(firstUser) || defaultTitle;
+    const userText = titleTextOf(firstUser && withHeardWords(firstUser)) || defaultTitle;
     const assistantText = extractTextParts(firstAssistant);
     const answeredWith = answeringCheckpoint(
       firstAssistant?.metadata?.custom,
