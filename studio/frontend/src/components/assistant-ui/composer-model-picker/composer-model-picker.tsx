@@ -2049,9 +2049,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
   };
   useEffect(() => ensureServedModelControls(checkpoint), [checkpoint, open]);
-  const [configTarget, setConfigTarget] = useState<ModelPickTarget | null>(
+  const runSettings = source?.runSettings ?? null;
+  const [pickedConfigTarget, setConfigTarget] = useState<ModelPickTarget | null>(
     null,
   );
+  const configTarget = runSettings?.target ?? pickedConfigTarget;
   const [configFocus, setConfigFocus] = useState<ModelConfigFocus | null>(null);
   const [configStandalone, setConfigStandalone] = useState(false);
   const [connectedSettings, setConnectedSettings] = useState<{
@@ -2156,8 +2158,14 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   // State as well as the ref: the panel mounts after this render, and the glide must attach then.
   const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
+  // State too: a handoff opens the popover already on Run settings, and its content mounts a render later.
+  const [settingsEl, setSettingsEl] = useState<HTMLDivElement | null>(null);
+  const attachSettings = useCallback((node: HTMLDivElement | null) => {
+    settingsRef.current = node;
+    setSettingsEl(node);
+  }, []);
   useEffect(() => {
-    const el = settingsRef.current;
+    const el = settingsEl;
     if (!(configTarget && el)) {
       return;
     }
@@ -2188,7 +2196,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       cancelAnimationFrame(frame);
       el.removeEventListener("scroll", schedule);
     };
-  }, [configTarget]);
+  }, [configTarget, settingsEl]);
   const [tabStrip, setTabStrip] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!tabStrip) {
@@ -6469,48 +6477,64 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         {configTarget ? (
           <>
             <div
-              ref={settingsRef}
+              ref={attachSettings}
               className="composer-run-settings min-h-0 overflow-x-hidden overflow-y-auto overscroll-none pr-[var(--run-settings-pad-r)] pl-[var(--run-settings-pad-l)] [--run-settings-pad-l:calc(22px*var(--ui-space-scale,1))] [--run-settings-pad-r:calc(22px*var(--ui-space-scale,1))]"
             >
-              <ModelConfigPage
-                key={modelConfigInstanceKey(
-                  configTarget.configId ?? configTarget.id,
-                  configTarget.ggufVariant,
-                  configResident ? (source?.activeModelConfig ?? null) : null,
-                )}
-                target={configTarget}
-                onBack={
-                  configStandalone ? undefined : () => setConfigTarget(null)
-                }
-                focusField={configFocus ?? undefined}
-                onRun={(config, isDiffusion) => {
-                  supersede();
-                  source?.onPick(configTarget.configId ?? configTarget.id, {
-                    ...configTarget.meta,
-                    config,
-                    isDiffusion,
-                    forceReload: true,
-                  });
-                  onOpenChange(false);
-                }}
-                loadedConfig={
-                  configResident ? (source?.activeModelConfig ?? null) : null
-                }
-                loadedContextLength={
-                  configResident ? (source?.loadedContextLength ?? null) : null
-                }
-                initialConfig={
-                  pane?.config &&
-                  modelConfigTargetIsResident({
-                    target: configTarget,
-                    selectedId: pane.id,
-                    activeGgufVariant: pane.ggufVariant,
-                    loaded: true,
-                  })
-                    ? pane.config
-                    : null
-                }
-              />
+              {runSettings ? (
+                <ModelConfigPage
+                  key={modelConfigInstanceKey(
+                    configTarget.configId ?? configTarget.id,
+                    configTarget.ggufVariant,
+                    runSettings.loadedConfig ?? null,
+                  )}
+                  {...runSettings}
+                  onRun={(config, isDiffusion) => {
+                    supersede();
+                    runSettings.onRun(config, isDiffusion);
+                    onOpenChange(false);
+                  }}
+                />
+              ) : (
+                <ModelConfigPage
+                  key={modelConfigInstanceKey(
+                    configTarget.configId ?? configTarget.id,
+                    configTarget.ggufVariant,
+                    configResident ? (source?.activeModelConfig ?? null) : null,
+                  )}
+                  target={configTarget}
+                  onBack={
+                    configStandalone ? undefined : () => setConfigTarget(null)
+                  }
+                  focusField={configFocus ?? undefined}
+                  onRun={(config, isDiffusion) => {
+                    supersede();
+                    source?.onPick(configTarget.configId ?? configTarget.id, {
+                      ...configTarget.meta,
+                      config,
+                      isDiffusion,
+                      forceReload: true,
+                    });
+                    onOpenChange(false);
+                  }}
+                  loadedConfig={
+                    configResident ? (source?.activeModelConfig ?? null) : null
+                  }
+                  loadedContextLength={
+                    configResident ? (source?.loadedContextLength ?? null) : null
+                  }
+                  initialConfig={
+                    pane?.config &&
+                    modelConfigTargetIsResident({
+                      target: configTarget,
+                      selectedId: pane.id,
+                      activeGgufVariant: pane.ggufVariant,
+                      loaded: true,
+                    })
+                      ? pane.config
+                      : null
+                  }
+                />
+              )}
             </div>
             <ListScrollbar
               target={settingsRef}
