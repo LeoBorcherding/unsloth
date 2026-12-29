@@ -19,6 +19,7 @@ import {
   saveBenchRun,
   takeBenchLease,
 } from "../api/bench-runs-api";
+import { LLAMA_CPP } from "../lib/bench-engine";
 import {
   type BenchConfig,
   type BenchRun,
@@ -75,6 +76,8 @@ interface BenchmarksState {
   error: string | null;
   /** The run whose winner is being handed to chat, while the reload is in flight. */
   applying: string | null;
+  /** The engine and window the context rows were built for. */
+  contextRowsFor: string | null;
   setConfig: (patch: Partial<BenchConfig>) => void;
   chooseKind: (kind: BenchKind) => void;
   /** `keepPick`: the picked model also loads on this engine, so it stays to compare them. */
@@ -84,6 +87,13 @@ interface BenchmarksState {
     maxContext?: number | null,
     shape?: ModelShape | null,
     offer?: EngineOffer | null,
+  ) => void;
+  /** Rebuilds the context rows once the engine has answered and the window is known (null: it never
+   *  will be), and only when either changed, so unticked rows stay unticked. */
+  followContext: (
+    engine: string,
+    window: number | null | undefined,
+    offer: EngineOffer | null,
   ) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
@@ -135,6 +145,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
       live: null,
       error: null,
       applying: null,
+      contextRowsFor: null,
       setConfig: (patch) => set((s) => ({ config: { ...s.config, ...patch } })),
       chooseEngine: (engine, keepPick) =>
         set((s) => ({
@@ -155,7 +166,17 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         set((s) => ({
           config: { ...s.config, ...presetConfig(sweep, maxContext, shape, offer) },
           disabled: [],
+          contextRowsFor: null,
         })),
+      followContext: (engine, window, offer) => {
+        const { config, live, contextRowsFor, choosePreset } = get();
+        if (live || config.sweep !== "context" || window === undefined) return;
+        if (engine !== LLAMA_CPP && !offer) return;
+        const rowsFor = `${engine}:${window ?? ""}`;
+        if (rowsFor === contextRowsFor) return;
+        choosePreset("context", window, null, offer);
+        set({ contextRowsFor: rowsFor });
+      },
       applyToChat: async (run) => {
         // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
         const done = new Set(
