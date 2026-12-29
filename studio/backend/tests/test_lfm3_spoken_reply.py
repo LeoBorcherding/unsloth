@@ -219,6 +219,31 @@ def test_spoken_reply_yields_text_then_one_wav():
     assert b.last_generation_stats["usage"]["completion_tokens"] == 5
 
 
+def test_the_checkpoints_speech_sampling_survives_the_spoken_reply_call():
+    # LFM3-Omni's model card sampling (0.4 / 1.2) lives in its generation_config.json; the call leaves it alone.
+    from transformers import GenerationConfig, GenerationMixin
+
+    model = _Model(frames = 3)
+    _spoken(_backend(model, _Processor(_Codec())), speak = True)
+    call = {
+        k: v
+        for k, v in model.kwargs.items()
+        if not isinstance(v, torch.Tensor) and k not in ("streamer", "audio_streamer")
+    }
+    holder = types.SimpleNamespace(
+        generation_config = GenerationConfig(
+            do_sample = False,
+            audio_temperature = 0.4,
+            audio_repetition_penalty = 1.2,
+            audio_repetition_window = 64,
+        ),
+        config = types.SimpleNamespace(_get_generation_parameters = lambda: {}),
+    )
+    merged, _ = GenerationMixin._prepare_generation_config(holder, None, **call)
+    assert merged.do_sample is False
+    assert (merged.audio_temperature, merged.audio_repetition_penalty) == (0.4, 1.2)
+
+
 def test_a_spoken_reply_with_no_user_turn_still_hears_the_clip():
     processor = _Processor(_Codec())
     b = _backend(_Model(frames = 3), processor)
