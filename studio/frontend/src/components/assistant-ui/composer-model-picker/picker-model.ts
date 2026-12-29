@@ -17,6 +17,8 @@ export const FAVORITES_TAB = "favorites";
 export const RECOMMENDED_TAB = "recommended";
 export const DEVICE_TAB = "device";
 export const CONNECTED_TAB = "connected";
+/** The voice stack, beside the model tabs when the voice picker runs as variant b. */
+export const VOICE_TAB = "voice";
 export const DEFAULT_PROVIDERS = [
   {
     type: "openai",

@@ -252,7 +252,7 @@ test("a model with no thinking skips the collapsed view and closes once loaded",
   );
   assert.match(
     picker,
-    /const isExpanded =\s+expanded \|\| !chosenName \|\| noThinking \|\| smallScreen;/,
+    /const isExpanded =\s+expanded \|\| !chosenName \|\| noThinking \|\| smallScreen \|\| onVoiceTab;/,
   );
   assert.match(picker, /if \(fresh\) \{\s+closeIfNoThinking\.current\(\);/);
   assert.match(

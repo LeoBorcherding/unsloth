@@ -5383,6 +5383,7 @@ export function ChatPage({
         view.mode !== "compare" &&
         (modelSelectorOpen || modelConfigRequest !== null),
       onOpenChange: handleModelSelectorOpenChange,
+      voiceTab: true,
       configRequest: modelConfigRequest ?? ownedConfigRequest,
       onConfigRequestAdopted: handleModelConfigRequestAdopted,
       onFoldersChange: refreshLocalModels,
