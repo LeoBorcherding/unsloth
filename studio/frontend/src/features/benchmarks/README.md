@@ -17,8 +17,9 @@ and tools it runs for chat.
 ## The pictures
 
 The image set's pictures are drawn in the browser from small shape lists in
-[`lib/session-images.ts`](lib/session-images.ts), so the app ships no image files and every machine
-sends the same pixels. Each question has one checkable answer (the counts, values and text are
+[`lib/session-images.ts`](lib/session-images.ts), so the app ships no image files. Their text is
+in the app's own Inter font, not a system one, so every machine draws the same picture; only the
+smoothing of the edges can differ. Each question has one checkable answer (the counts, values and text are
 pinned in `tests/benchmarks-session-images.test.ts`), so a reply also shows whether the model
 actually read the picture.
 

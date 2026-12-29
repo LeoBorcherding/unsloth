@@ -4,6 +4,11 @@
 import { sessionThreadsFor } from "../lib/bench-math.ts";
 import { type Scene, type Shape, sceneById } from "../lib/session-images.ts";
 
+// Shipped with the app: a system font would draw other pixels on each machine.
+const FONT = '"Inter Variable"';
+
+const fontOf = (s: { size: number; bold?: boolean }) => `${s.bold ? "700 " : ""}${s.size}px ${FONT}`;
+
 type Ctx = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 export function drawScene(ctx: Ctx, scene: Scene): void {
@@ -22,14 +27,27 @@ export function drawScene(ctx: Ctx, scene: Scene): void {
       ctx.closePath();
       ctx.fill();
     } else {
-      ctx.font = `${s.bold ? "700 " : ""}${s.size}px system-ui, sans-serif`;
+      ctx.font = fontOf(s);
       ctx.textAlign = s.align ?? "left";
       ctx.fillText(s.text, s.x, s.y);
     }
   }
 }
 
+/** A canvas doesn't wait for a web font: it would draw the first picture with a fallback. */
+export async function loadSceneFont(
+  scene: Scene,
+  fonts: Pick<FontFaceSet, "load"> = document.fonts,
+): Promise<void> {
+  const loads = (scene.shapes as Shape[]).flatMap((s) =>
+    s.kind === "text" ? [fonts.load(fontOf(s), s.text)] : [],
+  );
+  if ((await Promise.all(loads)).some((faces) => faces.length === 0))
+    throw new Error("The font for the session's pictures didn't load. Reload the page and try again.");
+}
+
 async function render(scene: Scene): Promise<string> {
+  await loadSceneFont(scene);
   if (typeof OffscreenCanvas !== "undefined") {
     const canvas = new OffscreenCanvas(scene.width, scene.height);
     const ctx = canvas.getContext("2d");

@@ -28,6 +28,7 @@ import {
   SHAPE_COUNTS,
   sceneById,
 } from "../src/features/benchmarks/lib/session-images.ts";
+import { loadSceneFont } from "../src/features/benchmarks/api/session-images.ts";
 import { targetChatState } from "../src/features/benchmarks/lib/session-target.ts";
 import {
   reasoningEnabledOnLoad,
@@ -308,4 +309,29 @@ test("the Benchmarks README shows a preview of every picture", async () => {
     assert.ok(readme.includes(`(${preview})`), scene.id);
     assert.ok(existsSync(new URL(preview, dir)), preview);
   }
+});
+
+test("a picture waits for the app's own font, and isn't drawn with another one", async () => {
+  const { readFileSync } = await import("node:fs");
+  const scene = SCENES.find((s) => s.id === "poster");
+  assert.ok(scene);
+  const asked: [string, string | undefined][] = [];
+  const load = (faces: unknown[]) => ({
+    load: async (font: string, text?: string) => {
+      asked.push([font, text]);
+      return faces as FontFace[];
+    },
+  });
+  await loadSceneFont(scene, load([{}]));
+  const texts = scene.shapes.filter((s) => s.kind === "text");
+  assert.deepEqual(
+    asked.map(([, text]) => text),
+    texts.map((s) => s.text),
+  );
+  assert.ok(asked.every(([font]) => /^(700 )?\d+px "Inter Variable"$/.test(font)), String(asked));
+  assert.ok(asked.some(([font]) => font.startsWith("700 ")));
+  await assert.rejects(loadSceneFont(scene, load([])), /didn't load/);
+  // The face comes from the stylesheet the whole app uses.
+  const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+  assert.match(css, /@import "@fontsource-variable\/inter"/);
 });
