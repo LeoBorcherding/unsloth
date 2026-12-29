@@ -299,3 +299,24 @@ test("a pin added while storage refused writes survives a reload once it accepts
   assert.deepEqual(server.pinned, ["b", "a"]);
   assert.deepEqual(pinned(), ["b", "a"]);
 });
+
+test("an edit whose reply was lost is replayed before the next one", async () => {
+  reset();
+  const { server } = serve({ pinned: ["org/a"] });
+  await syncPins();
+  setAuthFetchHandler((_url, init) => {
+    if (init?.method === "PATCH") {
+      server.pinned = [];
+      throw new TypeError("Failed to fetch");
+    }
+    return new Response(JSON.stringify(server), { status: 200 });
+  });
+  toggle("org/a");
+  await syncPins();
+  const online = serve({ pinned: server.pinned });
+  toggle("org/a");
+  await syncPins();
+  assert.deepEqual(online.server.pinned, ["org/a"]);
+  assert.deepEqual(pinned(), ["org/a"]);
+  assert.equal(store.get("unsloth_pins_sent:pinned"), undefined);
+});
