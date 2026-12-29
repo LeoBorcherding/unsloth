@@ -4419,6 +4419,18 @@ _setup_has_intel_gpu() {
     grep -qs -i "^0x8086" /sys/class/drm/card*/device/vendor 2>/dev/null
 }
 
+# Only with a toolkit the build would pick up, or every update rebuilds the same CPU tree.
+_source_build_is_cpu_with_gpu_toolkit() {
+    local cache="$1/build/CMakeCache.txt"
+    [ "$_HOST_SYSTEM" = "Linux" ] && [ -f "$cache" ] || return 1
+    ! grep -Eqi '^GGML_(CUDA|HIP|VULKAN|SYCL):BOOL=(ON|TRUE|YES|1)$' "$cache" || return 1
+    if [ "$_setup_nvidia_usable" = true ] || [ "$_setup_nvidia_physical" = true ]; then
+        _cuda_find_compatible_nvcc_for_driver "$(_cuda_driver_max_version)" >/dev/null && return 0
+    fi
+    [ "$_setup_amd_detected" = true ] && [ "$_setup_nvidia_usable" != true ] || return 1
+    command -v hipcc >/dev/null 2>&1 || [ -x /opt/rocm/bin/hipcc ] || ls /opt/rocm-*/bin/hipcc >/dev/null 2>&1
+}
+
 # A CPU-only source build must not replace a working GPU prebuilt while the GPU is there (#9255).
 _gpu_prebuilt_to_keep_over_cpu_build() {
     local install_dir=$1 backend
@@ -4735,6 +4747,11 @@ if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && [ -d "$LLAMA_CPP_DIR" ]; then
     python "$SCRIPT_DIR/install_llama_prebuilt.py" \
         --check-existing-install "$LLAMA_CPP_DIR" >/dev/null 2>&1 \
         || _LLAMA_REUSE_EXISTING=false
+fi
+if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && [ "$_LLAMA_REUSE_EXISTING" = true ] && \
+   _source_build_is_cpu_with_gpu_toolkit "$LLAMA_CPP_DIR"; then
+    substep "existing llama-server is CPU-only but a GPU toolkit is available -- rebuilding" "$C_WARN"
+    _LLAMA_REUSE_EXISTING=false
 fi
 
 if [ "$_NEED_LLAMA_SOURCE_BUILD" = true ] && \
