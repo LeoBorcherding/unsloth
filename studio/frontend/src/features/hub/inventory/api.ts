@@ -318,6 +318,8 @@ export interface CachedLoraAdapter {
   repo_id: string;
   filename: string;
   path: string;
+  /** The repo its header says it was trained on. */
+  base_model?: string | null;
 }
 
 export async function listCachedLoraAdapters(): Promise<CachedLoraAdapter[]> {

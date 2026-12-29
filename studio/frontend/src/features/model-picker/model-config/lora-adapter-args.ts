@@ -174,11 +174,12 @@ export interface LoraAdapterChoice {
 
 /** Keep the folder in the name: a repo can hold two adapter.gguf files. */
 export function downloadedLoraRows(
-  adapters: readonly { repo_id: string; filename: string; path: string }[],
+  adapters: readonly { repo_id: string; filename: string; path: string; base_model?: string | null }[],
 ) {
-  return adapters.map(({ repo_id, filename, path }) => ({
+  return adapters.map(({ repo_id, filename, path, base_model }) => ({
     name: [repo_id, ...filename.split("/").slice(0, -1)].join("/"),
     ggufAdapter: path,
+    baseModel: base_model,
   }));
 }
 

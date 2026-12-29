@@ -6,6 +6,7 @@
 
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import { Checkbox } from "@/components/ui/checkbox";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import { InfoHint } from "@/components/ui/info-hint";
 import { Input } from "@/components/ui/input";
 import {
@@ -47,13 +48,19 @@ import {
   SWEEP_TITLE,
   type SweepKind,
   type Variant,
+  combinedText,
   familyOf,
-  lorasFromArgs,
+  fileSizes,
+  fmtSize,
+  sameQuant,
 } from "../lib/bench-math";
-import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
+import { isSingleFile } from "../api/quants";
+import { type BenchKind, loraRows, quantRows, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
+import { SETUP_SELECT } from "./bench-ui";
 import { useFamilyColors } from "./family-colors";
 import { LoraField } from "./lora-field";
+import { PickerMenu } from "./picker-menu";
 import { useFitToViewport } from "./use-fit-to-viewport";
 
 export function StatPill({
@@ -170,14 +177,15 @@ function Dot({
   );
 }
 
-function shortLabel(label: string, family: Family): string {
-  const prefix = `${FAMILY_LABEL[family]} \u00b7 `;
+function shortLabel(label: string, group: string): string {
+  const prefix = `${group} \u00b7 `;
   return label.startsWith(prefix) ? label.slice(prefix.length) : label;
 }
 
 function VariantRow({
   label,
   title,
+  note,
   color,
   active,
   isBase,
@@ -186,6 +194,7 @@ function VariantRow({
 }: {
   label: string;
   title: string;
+  note?: string;
   color: string;
   active: boolean;
   isBase: boolean;
@@ -207,13 +216,16 @@ function VariantRow({
         type="button"
         onClick={onToggle}
         className={cn(
-          "min-w-0 flex-1 truncate text-left text-ui-12p5",
+          "line-clamp-2 min-w-0 flex-1 break-words text-left text-ui-12p5 leading-tight",
           active ? "text-foreground" : "text-muted-foreground",
         )}
         title={title}
       >
         {label}
       </button>
+      {note && (
+        <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">{note}</span>
+      )}
       <button
         type="button"
         disabled={!active}
@@ -359,22 +371,93 @@ export function SweepsModelPicker({
   );
 }
 
+/** Which downloaded quants to run. The menu stays open, so several can be ticked in one go. */
+function QuantPicker({
+  model,
+  listing,
+}: {
+  model: string | null;
+  listing: { pending: boolean; error: string | null; retry: () => void };
+}): ReactElement {
+  const all = useBenchmarksStore((s) => s.quants);
+  const quantsOf = useBenchmarksStore((s) => s.quantsOf);
+  const current = useBenchmarksStore((s) => s.currentQuant);
+  const picked = useBenchmarksStore((s) => s.tickedQuants);
+  const toggle = useBenchmarksStore((s) => s.toggleQuant);
+  // A list read for the last model says nothing about this one.
+  const quants = quantsOf === model ? [...all].sort((a, b) => a.sizeBytes - b.sizeBytes) : [];
+  const ticked = quants.filter((q) =>
+    picked.length ? picked.some((p) => sameQuant(p, q.quant)) : sameQuant(q.quant, current),
+  );
+  const text = !model
+    ? "No model loaded"
+    : ticked.length > 0
+      ? ticked.map((q) => q.label).join(", ")
+      : (current ?? "The loaded file");
+  const note = !model
+    ? "Load a GGUF model to see its downloaded quants."
+    : listing.pending
+      ? "Looking for downloaded quants…"
+      : isSingleFile(model)
+        ? "This model was opened as a single file, so its other quants can't be found. Pick it from the model list to compare them."
+        : quants.length < 2
+          ? "Download another quant of this model to compare it here."
+          : null;
+  return (
+    <PickerMenu name="Quants" text={text}>
+        {quants.map((q) => (
+          <DropdownMenuCheckboxItem
+            key={q.quant}
+            checked={ticked.includes(q)}
+            // One always stays on: a run needs something to load.
+            disabled={ticked.length === 1 && ticked[0] === q}
+            onCheckedChange={() => toggle(q.quant)}
+            onSelect={(e) => e.preventDefault()}
+          >
+            <span className="min-w-0 flex-1 truncate">{q.label}</span>
+            <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+              {fmtSize(q.sizeBytes)}
+            </span>
+          </DropdownMenuCheckboxItem>
+        ))}
+        {listing.error ? (
+          <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-destructive">
+            The downloaded quants could not be read: {listing.error}{" "}
+            <button
+              type="button"
+              onClick={listing.retry}
+              className="font-medium underline underline-offset-2 hover:no-underline"
+            >
+              Try again
+            </button>
+          </p>
+        ) : (
+          note && (
+            <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-muted-foreground">{note}</p>
+          )
+        )}
+    </PickerMenu>
+  );
+}
+
 export function SetupPanel({
   maxContext,
   shape,
   model,
+  listing,
   locked,
 }: {
   maxContext: number | null;
-  /** The model the rows will run, for matching adapters to their base. */
-  model: string | null;
   shape: ModelShape | null;
+  /** The model the rows will run. */
+  model: string | null;
+  /** The read of its downloaded quants. */
+  listing: { pending: boolean; error: string | null; retry: () => void };
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
-  const setLoras = useBenchmarksStore((s) => s.setLoras);
   const chooseKind = useBenchmarksStore((s) => s.chooseKind);
   const choosePreset = useBenchmarksStore((s) => s.choosePreset);
   const toggleVariant = useBenchmarksStore((s) => s.toggleVariant);
@@ -386,16 +469,31 @@ export function SetupPanel({
   const perRow = config.warmup + config.repetitions;
   const allOn = on === config.variants.length;
   const groups = useMemo(() => {
-    const out: { family: Family; rows: Variant[] }[] = [];
+    // Rows of several quants list under their quant, the others under their family.
+    const out: { key: string; name: string; family: Family; rows: Variant[] }[] = [];
     for (const v of config.variants) {
-      const family = familyOf(v.load);
-      const group = out.find((g) => g.family === family);
+      const family = v.group ? "other" : familyOf(v.load);
+      const key = v.group ?? family;
+      const group = out.find((g) => g.key === key);
       if (group) group.rows.push(v);
-      else out.push({ family, rows: [v] });
+      else out.push({ key, name: v.group ?? FAMILY_LABEL[family], family, rows: [v] });
     }
     return out;
   }, [config.variants]);
-  const [opened, setOpened] = useState<Family[]>([]);
+  const sizes = useMemo(() => fileSizes(config.variants), [config.variants]);
+  const quantCount = useBenchmarksStore((s) => quantRows(s).length);
+  const loraRowCount = useBenchmarksStore((s) => loraRows(s).length);
+  const settingCount = useBenchmarksStore((s) => s.sweepRows.length);
+  const combined =
+    kind === "sweep"
+      ? combinedText([
+          { count: quantCount, noun: "quants" },
+          { count: loraRowCount, noun: "LoRA choices" },
+          { count: settingCount, noun: "settings" },
+        ])
+      : null;
+  // The groups the user flipped: families start closed, quants open.
+  const [flipped, setFlipped] = useState<string[]>([]);
   const [fitRef, fitHeight] = useFitToViewport();
   const prompts = [
     ...PROMPT_SETS.map((p) => ({ id: p.id, name: p.name, hint: p.hint })),
@@ -410,9 +508,8 @@ export function SetupPanel({
     <fieldset
       ref={fitRef}
       disabled={locked}
-      // The adapters leave Compare too little of the window, so this sweep scrolls with the page.
-      style={{ maxHeight: config.sweep === "lora" ? undefined : (fitHeight ?? undefined) }}
-      className="corner-squircle flex min-w-0 flex-col gap-6 rounded-3xl bg-card px-5 pb-5 pt-4 ring-1 ease-out [&>*]:shrink-0 motion-safe:transition-[max-height] motion-safe:duration-300 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-60"
+      style={{ maxHeight: fitHeight ?? undefined }}
+      className="corner-squircle flex min-w-0 flex-col gap-6 overflow-y-auto rounded-3xl bg-card px-5 pb-5 pt-4 ring-1 ease-out [&>*]:shrink-0 motion-safe:transition-[max-height] motion-safe:duration-300 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-60"
     >
         <Tabs
           value={kind}
@@ -428,6 +525,19 @@ export function SetupPanel({
           />
         </Tabs>
 
+        {kind === "sweep" && (
+          <Field
+            label="Quants"
+            hint="The downloaded quants to run. Tick a second one to compare them. This measures speed, not the quality of the answers."
+          >
+            <QuantPicker model={model} listing={listing} />
+          </Field>
+        )}
+
+        {kind === "sweep" && (isOwner || loraRowCount > 0) && (
+          <LoraField model={model} ownModel={!config.tuneModel} />
+        )}
+
         {kind === "sweep" ? (
           <Field
             label="Sweep"
@@ -435,18 +545,15 @@ export function SetupPanel({
           >
             <Select
               value={config.sweep}
-              onValueChange={(v) => {
-                choosePreset(v as SweepKind, maxContext, shape);
-                // Starts from what chat runs; another model has its own adapters.
-                if (v === "lora" && !config.loras?.length && !config.tuneModel)
-                  setLoras(lorasFromArgs(useChatRuntimeStore.getState().loadedLlamaExtraArgs));
-              }}
+              onValueChange={(v) =>
+                choosePreset(v as SweepKind, maxContext, shape)
+              }
             >
-              <SelectTrigger className="w-full">
+              <SelectTrigger className={SETUP_SELECT}>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {SWEEP_KINDS.filter((k) => k !== "lora" || isOwner).map((k) => (
+                {SWEEP_KINDS.map((k) => (
                   <SelectItem key={k} value={k}>
                     {SWEEP_TITLE[k]}
                   </SelectItem>
@@ -460,13 +567,11 @@ export function SetupPanel({
           </p>
         )}
 
-        {config.sweep === "lora" && <LoraField model={model} />}
-
         <Field
           label="Compare"
           className={cn(
-            "!shrink min-h-[calc(140px*var(--ui-space-scale,1))]",
-            config.variants.length === 0 && "hidden",
+            // With adapters listed above it there is little room left, so the card scrolls, not this list.
+            loraRowCount === 0 && "!shrink min-h-[calc(140px*var(--ui-space-scale,1))]",
           )}
           hint="Each row is one model load. The star marks the baseline the others are measured against."
           aside={
@@ -483,6 +588,9 @@ export function SetupPanel({
             </button>
           }
         >
+          {combined && (
+            <p className="text-ui-11p5 tabular-nums text-muted-foreground">{combined}</p>
+          )}
           <ul className="-mx-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain">
             {groups.map((g) => {
               const rows = g.rows.map((v) => (
@@ -491,10 +599,11 @@ export function SetupPanel({
                   label={
                     g.rows.length === 1 || groups.length === 1
                       ? v.label
-                      : shortLabel(v.label, g.family)
+                      : shortLabel(v.label, g.name)
                   }
                   title={v.label}
-                  color={colors[g.family]}
+                  note={v.group ? undefined : fmtSize(sizes?.get(v.label))}
+                  color={colors[familyOf(v.load)]}
                   active={!disabled.includes(v.label)}
                   isBase={config.baseline === v.label}
                   onToggle={() => toggleVariant(v.label)}
@@ -510,21 +619,21 @@ export function SetupPanel({
               const activeHere = g.rows.filter(
                 (v) => !disabled.includes(v.label),
               ).length;
-              const expanded = opened.includes(g.family);
+              const expanded = flipped.includes(g.key) !== Boolean(g.rows[0].group);
               return (
-                <li key={g.family} className="flex flex-col">
+                <li key={g.key} className="flex flex-col">
                   <div className="flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-muted/60">
                     <button
                       type="button"
                       onClick={() =>
-                        setOpened((o) =>
-                          o.includes(g.family)
-                            ? o.filter((f) => f !== g.family)
-                            : [...o, g.family],
+                        setFlipped((o) =>
+                          o.includes(g.key)
+                            ? o.filter((k) => k !== g.key)
+                            : [...o, g.key],
                         )
                       }
                       aria-expanded={expanded}
-                      aria-label={`${expanded ? "Collapse" : "Expand"} ${FAMILY_LABEL[g.family]}`}
+                      aria-label={`${expanded ? "Collapse" : "Expand"} ${g.name}`}
                       className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground transition-colors hover:text-foreground"
                     >
                       <HugeiconsIcon
@@ -546,14 +655,14 @@ export function SetupPanel({
                             toggleVariant(v.label);
                       }}
                       className={cn(
-                        "min-w-0 flex-1 truncate text-left text-ui-12p5",
+                        "line-clamp-3 min-w-0 flex-1 break-words text-left text-ui-12p5 leading-tight",
                         activeHere > 0
                           ? "text-foreground"
                           : "text-muted-foreground",
                       )}
-                      title={`Turn ${activeHere === g.rows.length ? "off" : "on"} every ${FAMILY_LABEL[g.family]} row`}
+                      title={`Turn ${activeHere === g.rows.length ? "off" : "on"} every ${g.name} row`}
                     >
-                      {FAMILY_LABEL[g.family]}
+                      {g.name}
                     </button>
                     <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
                       {activeHere} of {g.rows.length}
@@ -574,7 +683,7 @@ export function SetupPanel({
             value={config.promptSet}
             onValueChange={(promptSet) => setConfig({ promptSet })}
           >
-            <SelectTrigger className="w-full">
+            <SelectTrigger className={SETUP_SELECT}>
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

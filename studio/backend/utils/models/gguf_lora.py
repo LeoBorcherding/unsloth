@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
@@ -22,9 +23,11 @@ logger = get_logger(__name__)
 
 GGUF_LORA_MANIFEST = "unsloth_gguf_lora.json"
 _STAMP_KEY = "adapter.unsloth.base_gguf"
+_BASE_URL_KEY = "general.base_model.0.repo_url"
 _WANTED_KEYS = frozenset(
     {
         "general.type",
+        _BASE_URL_KEY,
         _STAMP_KEY,
         f"{_STAMP_KEY}.size",
         f"{_STAMP_KEY}.sha256",
@@ -61,6 +64,15 @@ def read_gguf_lora_keys(path: Union[str, Path]) -> Dict[str, Union[str, int]]:
 
 def is_adapter_gguf(path: Union[str, Path]) -> bool:
     return str(read_gguf_lora_keys(path).get("general.type") or "").strip().lower() == "adapter"
+
+
+def adapter_base_repo(path: Union[str, Path]) -> Optional[str]:
+    """The Hugging Face repo an adapter says it was trained on. Unsloth stamps its own, and
+    llama.cpp's converter writes the model card's."""
+    keys = read_gguf_lora_keys(path)
+    base = str(keys.get(f"{_STAMP_KEY}.repo") or keys.get(_BASE_URL_KEY) or "")
+    match = re.fullmatch(r"(?:https://huggingface\.co/)?([\w.-]+/[\w.-]+)/?", base)
+    return match.group(1) if match else None
 
 
 def _base_size(base: Path) -> int:

@@ -45,13 +45,14 @@ import {
   type VariantState,
   FAMILY_LABEL,
   type Family,
-  SWEEP_TITLE,
   aggregate,
   depthSeries,
   familyOf,
   fmtMs,
   acceptText,
+  fileSizes,
   fmtRate,
+  fmtSize,
   ngramIdle,
   ngramIdleNote,
   servedNote,
@@ -62,6 +63,7 @@ import {
   modelShort,
   rampingRows,
   runSeries,
+  runTitle,
   toCsv,
   toMarkdown,
   vsBaselineText,
@@ -100,10 +102,12 @@ function Legend({ families }: { families: Family[] }): ReactElement | null {
 
 function ResultsTable({
   rows,
+  sizes,
   vram,
   served,
 }: {
   rows: AggRow[];
+  sizes: Map<string, number> | null;
   vram: Record<string, number>;
   served: Record<string, string>;
 }): ReactElement {
@@ -115,6 +119,7 @@ function ResultsTable({
         <thead>
           <tr className="text-left text-ui-10 uppercase tracking-wider text-muted-foreground [&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
             <th>Setting</th>
+            {sizes && <th className="text-right">File size</th>}
             <th>Ran with</th>
             <th className="text-right">Throughput</th>
             <th className="text-right">Range</th>
@@ -137,7 +142,12 @@ function ResultsTable({
                   style={{ background: colors[r.family] }}
                   aria-hidden={true}
                 />
-                <span className="truncate">{r.label}</span>
+                <span
+                  className="line-clamp-2 w-max max-w-[calc(220px*var(--ui-space-scale,1))] whitespace-normal break-words"
+                  title={r.label}
+                >
+                  {r.label}
+                </span>
                 {r.clientOnly && (
                   <span className="text-ui-10 text-muted-foreground">
                     client-timed
@@ -152,6 +162,11 @@ function ResultsTable({
                   </span>
                 )}
               </td>
+              {sizes && (
+                <td className="text-right text-muted-foreground">
+                  {fmtSize(sizes.get(r.label)) || "—"}
+                </td>
+              )}
               <td className="text-muted-foreground">{served[r.label] || "—"}</td>
               <td className="text-right font-semibold text-foreground">
                 {fmtRate(r.mean)}
@@ -330,7 +345,7 @@ export function RunResults({
     ? ["bars", "runs", "depth"]
     : ["bars", "runs"];
   const families = [...new Set(rows.map((r) => r.family))];
-  const title = `${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model) || "reading the model"}`;
+  const title = `${runTitle(run.config)} · ${modelShort(run.model) || "reading the model"}`;
   const footer = footerLines(run);
   const fileBase =
     `${run.config.sweep}-${modelShort(run.model) || "model"}-${new Date(run.createdAt).toISOString().slice(0, 10)}`.replace(
@@ -426,7 +441,7 @@ export function RunResults({
       {live && (
         <SectionCard
           icon={<HugeiconsIcon icon={ChartAverageIcon} className="size-5" />}
-          title={SWEEP_TITLE[run.config.sweep]}
+          title={runTitle(run.config)}
           description={progress ?? "Starting"}
           className="shadow-border border border-border/60 bg-card/90 ring-0"
           headerAction={
@@ -653,6 +668,7 @@ export function RunResults({
           {isTable ? (
             <ResultsTable
               rows={rows}
+              sizes={fileSizes(run.config.variants)}
               vram={Object.fromEntries(
                 run.outcomes.flatMap((o) =>
                   typeof o.served?.vram_used_gb === "number"

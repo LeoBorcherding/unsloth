@@ -23,6 +23,7 @@ def _cached(
     filename: str,
     kind = "adapter",
     commit = "a" * 40,
+    **keys: str,
 ) -> Path:
     """One finished file in an HF cache, laid out as a blob plus its snapshot link."""
     repo = cache / f"models--{repo_id.replace('/', '--')}"
@@ -30,6 +31,8 @@ def _cached(
     blob.parent.mkdir(parents = True, exist_ok = True)
     writer = gguf.GGUFWriter(str(blob), arch = "qwen3")
     writer.add_type(kind)
+    for key, value in keys.items():
+        writer.add_string(key, value)
     writer.write_header_to_file()
     writer.write_kv_data_to_file()
     writer.close()
@@ -61,9 +64,23 @@ def test_every_adapter_is_listed_and_models_are_not(cache):
     _cached(cache, "org/model", "Qwen3-0.6B-Q4_K_M.gguf", "model")
 
     assert cache_inventory._scan_cached_lora_adapters() == [
-        {"repo_id": "org/loras", "filename": name, "path": str(link)}
+        {"repo_id": "org/loras", "filename": name, "path": str(link), "base_model": None}
         for name, link in zip(files, links)
     ]
+
+
+@pytest.mark.parametrize(
+    "keys, base",
+    [
+        ({"general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3-0.6B"}, "Qwen/Qwen3-0.6B"),
+        ({"adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF"}, "unsloth/Qwen3-0.6B-GGUF"),
+        ({"general.base_model.0.repo_url": "https://example.com/a/b"}, None),
+        ({"adapter.unsloth.base_gguf.repo": "/home/someone/model"}, None),
+    ],
+)
+def test_an_adapter_names_the_model_it_was_trained_on(cache, keys, base):
+    _cached(cache, "org/lora", "lora-f16.gguf", **keys)
+    assert [row["base_model"] for row in cache_inventory._scan_cached_lora_adapters()] == [base]
 
 
 def test_the_newest_copy_of_a_file_is_listed_once(cache):

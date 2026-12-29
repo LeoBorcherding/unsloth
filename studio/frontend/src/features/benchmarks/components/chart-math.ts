@@ -63,6 +63,23 @@ export function clip(s: string, n: number): string {
   return s.length > n ? `${s.slice(0, n - 1)}…` : s;
 }
 
+const JOIN = " · ";
+
+/** A combined row's name on two lines when one is too short, so the setting at its end still shows. */
+export function labelLines(s: string, n: number): string[] {
+  const at = s.lastIndexOf(JOIN);
+  return s.length <= n || at < 0
+    ? [clip(s, n)]
+    : [clip(s.slice(0, at), n), clip(s.slice(at + JOIN.length), n)];
+}
+
+/** `clip` for one line: cuts what comes before the last part, which tells a quant's rows apart. */
+export function clipStart(s: string, n: number): string {
+  const at = s.lastIndexOf(JOIN);
+  const tail = at < 0 ? "" : s.slice(at);
+  return s.length <= n || !tail || tail.length > n - 6 ? clip(s, n) : clip(s.slice(0, at), n - tail.length) + tail;
+}
+
 export function barDensity(count: number): {
   rowH: number;
   barH: number;

@@ -772,6 +772,60 @@ def test_a_lease_waits_out_a_reply_that_was_already_running(monkeypatch):
     llama_keepwarm._note_unpending()
 
 
+def test_a_reply_that_starts_while_a_suspended_tabs_lease_is_out_is_counted(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    client = _client()
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    benchmarks_routes._lease["expires"] = 0
+    benchmarks_routes.note_inference_request(None)
+    benchmarks_routes.note_inference_request("tab-aaaaaaaa")
+    renewed = client.post("/api/benchmarks/lease", json = {**mine, "renew": True})
+    assert renewed.json()["outside"] == 1
+
+
+def test_a_request_whose_body_was_still_arriving_is_counted_once(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    lease = benchmarks_routes.BenchmarkLease(holder = "tab-aaaaaaaa")
+
+    async def main():
+        chunks = asyncio.Queue()
+
+        async def endpoint(scope, receive, send):
+            while (await receive()).get("more_body"):
+                pass
+
+        app = benchmarks_routes.BenchmarkTrafficMiddleware(endpoint)
+
+        def post():
+            path = "/v1/chat/completions"
+            scope = {"type": "http", "method": "POST", "path": path, "headers": []}
+            return asyncio.ensure_future(app(scope, chunks.get, None))
+
+        async def finish(request):
+            await chunks.put({"type": "http.request", "body": b"b", "more_body": False})
+            await request
+
+        early = post()
+        await chunks.put({"type": "http.request", "body": b"a", "more_body": True})
+        await asyncio.sleep(0)
+        # Nothing generates yet, so the run may start.
+        await benchmarks_routes.take_lease(lease, current_subject = "unsloth")
+        assert benchmarks_routes._lease["outside"] == 0
+        await finish(early)
+        assert benchmarks_routes._lease["outside"] == 1
+        late = post()
+        await asyncio.sleep(0)
+        await finish(late)
+        assert benchmarks_routes._lease["outside"] == 2
+
+    asyncio.run(main())
+
+
 def test_a_lease_waits_out_a_chat_turn_still_being_set_up(monkeypatch):
     """It hashes attachments and writes its row before it registers as a generation."""
     import asyncio
@@ -1030,27 +1084,26 @@ def test_api_key_callers_get_outcome_reasons_without_host_paths():
     assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]
 
 
-def test_api_key_callers_get_a_lora_sweep_without_its_adapter_paths():
-    lora = {"path": "/home/someone/exports/tldr.gguf", "name": "tldr", "scale": 0.5}
+def test_api_key_callers_get_a_run_without_its_adapter_paths():
+    lora = {"path": "/home/someone/exports/tldr.gguf", "name": "tldr", "scale": 0.5, "baseModel": "/home/someone/base"}
     other = {"path": "/home/someone/exports/alpaca.gguf", "name": "alpaca", "scale": 1}
     run = _run()
     run["config"] = {
-        "sweep": "lora",
-        "loras": [lora, other],
+        "sweep": "none",
         "variants": [
             {"label": "No adapter", "load": {"loras": []}},
-            {"label": "tldr \u00d70.5", "load": {"loras": [lora]}},
+            {"label": "tldr + alpaca", "load": {"loras": [lora, other]}},
             {"label": "f16", "load": {"cache_type_kv": "f16"}},
         ],
     }
     config = benchmarks_routes._redact_run(run, via_api_key = True)["config"]
     assert "/home/someone" not in str(config)
-    assert [(l["name"], l["scale"]) for l in config["loras"]] == [("tldr", 0.5), ("alpaca", 1)]
-    # Still told apart, and the row still points at its own adapter.
-    assert config["loras"][0]["path"] != config["loras"][1]["path"]
-    assert config["variants"][1]["load"]["loras"] == config["loras"][:1]
+    shown = config["variants"][1]["load"]["loras"]
+    assert [(l["name"], l["scale"]) for l in shown] == [("tldr", 0.5), ("alpaca", 1)]
+    # Still told apart.
+    assert shown[0]["path"] != shown[1]["path"]
     assert config["variants"][2] == run["config"]["variants"][2]
-    assert run["config"]["loras"] == [lora, other]
+    assert run["config"]["variants"][1]["load"]["loras"] == [lora, other]
     assert benchmarks_routes._redact_run(run, via_api_key = False)["config"] == run["config"]
 
 

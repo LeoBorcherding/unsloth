@@ -8,23 +8,26 @@ import type * as Store from "../src/features/benchmarks/stores/benchmarks-store.
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const lora = (name: string, scale = 1, path = `/loras/${name}.gguf`): math.BenchLora => ({ path, name, scale });
-const labels = (loras: math.BenchLora[]) => math.sweepVariants("lora", null, null, loras).map((v) => v.label);
+const labels = (loras: math.BenchLora[]) => math.loraVariants(loras).map((v) => v.label);
 
 const TLDR = lora("org/qwen3-0.6b-tldr-GGUF");
 const ALPACA = lora("org/qwen3-0.6b-alpaca-GGUF", 0.5);
 
 test("the rows are no adapter, each one alone, and the stack", () => {
-  assert.deepEqual(labels([]), []);
+  assert.deepEqual(labels([]), ["No adapter"]);
+  assert.deepEqual(math.loraVariants([], { none: false }), []);
   assert.deepEqual(labels([TLDR]), ["No adapter", "qwen3-0.6b-tldr"]);
-  const rows = math.sweepVariants("lora", null, null, [TLDR, ALPACA]);
+  const rows = math.loraVariants([TLDR, ALPACA]);
   assert.deepEqual(rows.map((v) => v.label), [
     "No adapter",
-    "qwen3-0.6b-tldr",
-    "qwen3-0.6b-alpaca \u00d70.5",
+    "tldr",
+    "alpaca \u00d70.5",
     "tldr + alpaca",
   ]);
   assert.deepEqual(rows.map((v) => v.load.loras), [[], [TLDR], [ALPACA], [TLDR, ALPACA]]);
   assert.equal(math.defaultBaseline(rows), "No adapter");
+  const alone = math.loraVariants([TLDR, ALPACA], { none: false, stacks: false });
+  assert.deepEqual(alone.map((v) => v.load.loras), [[TLDR], [ALPACA]]);
 });
 
 test("three adapters add every pair and all of them together", () => {
@@ -68,10 +71,10 @@ test("the sweep starts from the adapters chat has loaded, at their scales", () =
 });
 
 test("the chart's fine print gives every adapter's scale, by name and not by path", () => {
-  const variants = math.sweepVariants("lora", null, null, [TLDR, ALPACA]);
+  const variants = math.loraVariants([TLDR, ALPACA]);
   const run = {
     model: "m", ggufVariant: null, kv: null, context: null, createdAt: 0, meta: {},
-    config: { sweep: "lora", variants, repetitions: 1, warmup: 0, maxTokens: 8, rotatePrompts: false },
+    config: { sweep: "none", variants, repetitions: 1, warmup: 0, maxTokens: 8, rotatePrompts: false },
     base: [{ field: "llama_extra_args", label: "Extra llama-server args", value: "--lora /mine.gguf" }],
   } as unknown as math.BenchRun;
   const lines = math.footerLines(run).join("\n");
@@ -79,16 +82,33 @@ test("the chart's fine print gives every adapter's scale, by name and not by pat
   // Every row sets its own adapters, so chat's are not what ran.
   assert.match(lines, /Extra llama-server args varied/);
   assert.doesNotMatch(lines, /\.gguf/);
+  // One choice for every row isn't chat's either.
+  const kv = math.combineRows([math.loraVariants([ALPACA], { none: false }), math.sweepVariants("kv")]);
+  const one = math.footerLines({ ...run, config: { ...run.config, sweep: "kv", variants: kv } }).join("\n");
+  assert.match(one, /LoRA adapters: qwen3-0\.6b-alpaca \u00d70\.5/);
+  assert.doesNotMatch(one, /\.gguf|object Object/);
+});
+
+test("a run's title says it compared adapters", () => {
+  const loras = math.loraVariants([TLDR, ALPACA]);
+  const quants = math.quantVariants([{ quant: "Q8_0", label: "Q8_0", sizeBytes: 2 }, { quant: "Q4", label: "Q4", sizeBytes: 1 }]);
+  const title = (sweep: math.SweepKind, ...lists: math.Variant[][]) =>
+    math.runTitle({ sweep, variants: math.combineRows([...lists, math.sweepVariants(sweep)]) });
+  assert.equal(title("none", loras), "LoRA adapters");
+  assert.equal(title("none", quants, loras), "Quants \u00b7 LoRA adapters");
+  assert.equal(title("kv", quants, loras), "KV cache type \u00b7 2 quants \u00b7 4 LoRA choices");
+  // Two scales of one adapter can't be compared, so one choice is no comparison.
+  assert.equal(title("kv", math.loraVariants([TLDR], { none: false })), "KV cache type");
 });
 
 test("adapters that tie with no adapter leave no adapter as the pick", () => {
-  const rows = math.sweepVariants("lora", null, null, [TLDR, ALPACA]);
+  const rows = math.loraVariants([TLDR, ALPACA]);
   const speed = [50, 50.5, 50.2, 50.9];
   const spread = rows.map((v, i) => ({ label: v.label, mean: speed[i], min: speed[i], max: speed[i] }));
   assert.equal(math.simplestTied(spread, rows)?.pick.label, "No adapter");
 });
 
-test("changing a scale or adding an adapter keeps the rows switched off and the baseline", async () => {
+async function openStore() {
   const { useBenchmarksStore } = loadWithStubs<typeof Store>(
     new URL("../src/features/benchmarks/stores/benchmarks-store.ts", import.meta.url),
     {
@@ -102,22 +122,75 @@ test("changing a scale or adding an adapter keeps the rows switched off and the 
       "../lib/bench-math": math,
     },
   );
-  const store = useBenchmarksStore.getState;
-  store().choosePreset("lora");
-  assert.deepEqual(store().config.variants, []);
-  store().setLoras([lora("a"), lora("b")]);
+  return useBenchmarksStore.getState;
+}
+const QUANTS = ["Q8_0", "Q4_K_M"].map((q, i) => ({ quant: q, label: q, sizeBytes: 2 - i }));
+const rows = (s: { config: math.BenchConfig }) => s.config.variants.map((v) => v.label);
+
+test("with nothing picked every sweep's rows run what chat has loaded", async () => {
+  const store = await openStore();
+  for (const kind of math.SWEEP_KINDS) {
+    store().choosePreset(kind, 32768);
+    assert.deepEqual(store().config.variants, math.sweepVariants(kind, 32768), kind);
+  }
+});
+
+test("quants, adapters and a setting combine, one quant at a time", async () => {
+  const store = await openStore();
+  store().choosePreset("kv");
+  store().setQuants("org/m-GGUF", QUANTS, "Q8_0");
+  store().pickLoras({ loras: [lora("a"), lora("b")], noAdapter: true });
+  // Several choices compare the adapters alone until a setting is picked, as with quants.
+  assert.equal(store().config.sweep, "none");
+  assert.deepEqual(rows(store()), ["No adapter", "a", "b", "a + b"]);
+  store().toggleQuant("Q4_K_M");
+  assert.deepEqual(rows(store()).slice(0, 5), [
+    "Q4_K_M \u00b7 No adapter", "Q4_K_M \u00b7 a", "Q4_K_M \u00b7 b", "Q4_K_M \u00b7 a + b", "Q8_0 \u00b7 No adapter",
+  ]);
+  store().choosePreset("parallel");
+  assert.equal(store().config.variants.length, 2 * 4 * math.sweepVariants("parallel").length);
+  store().pickLoras({ stackLoras: false });
+  assert.equal(store().config.sweep, "parallel");
+  assert.equal(store().config.variants.length, 2 * 3 * math.sweepVariants("parallel").length);
+  // Auto-tune is about one model's settings.
+  store().chooseKind("tune");
+  assert.deepEqual(store().config.variants, math.sweepVariants("tune"));
+});
+
+test("one adapter runs on every row without changing the names", async () => {
+  const store = await openStore();
+  store().choosePreset("kv");
+  store().pickLoras({ loras: [ALPACA] });
+  assert.deepEqual(rows(store()), math.sweepVariants("kv").map((v) => v.label));
+  assert.ok(store().config.variants.every((v) => v.load.loras?.[0] === ALPACA));
+});
+
+test("changing a scale or adding an adapter keeps the rows switched off and the baseline", async () => {
+  const store = await openStore();
+  store().pickLoras({ loras: [lora("a"), lora("b")], noAdapter: true });
   assert.equal(store().config.baseline, "No adapter");
   store().toggleVariant("b");
   store().setConfig({ baseline: "a" });
-  store().setLoras([lora("a", 0.5), lora("b", 0.25), lora("c")]);
+  store().pickLoras({ loras: [lora("a", 0.5), lora("b", 0.25), lora("c")] });
   assert.equal(store().config.baseline, "a \u00d70.5");
   assert.deepEqual(store().disabled, ["b \u00d70.25"]);
-  // Another sweep and back keeps the adapters.
+  // Another sweep keeps the adapters.
   store().choosePreset("kv");
-  store().choosePreset("lora");
+  store().choosePreset("none");
   assert.equal(store().config.variants.length, 8);
   // The starred adapter is gone, so the default comes back.
   store().setConfig({ baseline: "c" });
-  store().setLoras([lora("a")]);
+  store().pickLoras({ loras: [lora("a")] });
   assert.equal(store().config.baseline, "No adapter");
+});
+
+test("another model starts over with its own adapters, a new look at the disk doesn't", async () => {
+  const store = await openStore();
+  store().pickLoras({ loras: [lora("a")], noAdapter: true });
+  store().setQuants("org/m-GGUF", QUANTS, "Q8_0");
+  store().setQuants("org/m-GGUF", QUANTS, "Q4_K_M");
+  assert.equal(store().loras.length, 1);
+  store().setQuants("org/other-GGUF", QUANTS, "Q8_0");
+  assert.deepEqual([store().loras, store().noAdapter], [[], false]);
+  assert.ok(store().config.variants.every((v) => !v.load.loras));
 });

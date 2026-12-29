@@ -450,6 +450,7 @@ class CachedLoraAdapter(BaseModel):
     repo_id: str
     filename: str
     path: str
+    base_model: Optional[str] = None
 
 
 class CachedLoraAdaptersResponse(BaseModel):

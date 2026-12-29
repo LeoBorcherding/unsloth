@@ -13,7 +13,6 @@ import {
   acceptText,
   type DepthSeries,
   type Family,
-  FAMILY_LABEL,
   type RunSeries,
   fmtMs,
   fmtRate,
@@ -28,7 +27,8 @@ import {
   footerLines,
   useInk,
 } from "./chart-frame";
-import { AXIS_H, RIGHT_W, TOP, W, clip, niceMax, tickText, ticks } from "./chart-math";
+import { AXIS_H, RIGHT_W, TOP, W, clip,
+  clipStart, niceMax, tickText, ticks } from "./chart-math";
 import { useFamilyColors } from "./family-colors";
 
 export type ChartKind = "bars" | "runs" | "depth";
@@ -247,7 +247,7 @@ export const BenchChart = memo(function BenchChart({
               fontSize={11.5}
               fill={ink}
             >
-              {clip(s.label, 30)}
+              {clipStart(s.label, 30)}
             </text>
           </g>
         ))}
@@ -353,7 +353,7 @@ export const BenchChart = memo(function BenchChart({
           </g>
         )}
         {depth.map((s, si) => (
-          <g key={s.family}>
+          <g key={s.label}>
             {s.points.map(
               (p) =>
                 p.max > p.min && (
@@ -395,7 +395,7 @@ export const BenchChart = memo(function BenchChart({
               fontSize={12}
               fill={ink}
             >
-              {FAMILY_LABEL[s.family]}
+              {clipStart(s.label, 30)}
             </text>
           </g>
         ))}

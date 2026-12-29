@@ -5,10 +5,18 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
+import type * as Quants from "../src/features/benchmarks/api/quants.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import * as modelIdentity from "../src/features/hub/lib/model-identity.ts";
+import * as localPath from "../src/lib/local-path.ts";
+import * as ggufFit from "../src/lib/gguf-fit.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
+import type * as LoraFit from "../src/features/benchmarks/lib/lora-fit.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+registerBundlerResolver();
 
 type Body = Record<string, unknown>;
 type Call = { path: string; body: Body; headers: Record<string, string>; keepalive: boolean };
@@ -50,6 +58,8 @@ const chatState = {
   engramPrecision: "Q8_0",
   loadedLlamaExtraArgs: null as string[] | null,
   kvCacheDtype: null as string | null,
+  customContextLength: null as number | null,
+  loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
   gpuLayers: -1,
@@ -114,9 +124,44 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
+/** What is downloaded, by quant, and the memory the fit check sees. */
+let disk: Record<string, number> = {};
+let gpuGb = 24;
+const quants = loadWithStubs<typeof Quants>(api("quants"), {
+  "@/features/hub": localPath,
+  "@/features/chat": {
+    listGgufVariants: async (_: string, __: unknown, options: { localOnly?: boolean }) => {
+      // Anything but the local list would offer quants a load has to download.
+      assert.equal(options.localOnly, true);
+      return {
+        variants: [
+          ...Object.entries(disk).map(([quant, size_bytes]) => ({ quant, size_bytes, downloaded: true })),
+          { quant: "BF16", size_bytes: 9e9, downloaded: false },
+          { quant: "Q2_K", size_bytes: 1e8, downloaded: true, partial: true },
+        ],
+      };
+    },
+  },
+  "@/features/model-picker": {
+    chatGgufFit: (bytes: number, gpu: { gb: number }) =>
+      ggufFit.classifyGgufFit(bytes, { gpuGb: gpu.gb, systemRamGb: 0 }),
+    fitVerdict: () => ({ hintKey: "exceeds memory" }),
+  },
+  "@/features/settings/api/vram-budget": { loadVramBudgetSettings: async () => null },
+  "@/hooks/use-gpu-info": { inferenceGpuInfo: () => ({ gb: gpuGb }) },
+  "@/hooks/use-system": { fetchSystemInfo: async () => ({}) },
+  "@/i18n": { translate: (key: string) => key },
+  "@/lib/gguf-fit": ggufFit,
+  "../lib/bench-math": math,
+});
+const loraFit = loadWithStubs<typeof LoraFit>(new URL("../src/features/benchmarks/lib/lora-fit.ts", import.meta.url), {
+  "@/features/model-picker": await import("../src/features/model-picker/model-config/lora-base-match.ts"),
+  "./bench-math": math,
+});
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
   "@/features/chat": chat,
+  "@/features/hub": modelIdentity,
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
   "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
@@ -135,7 +180,9 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
     assistantMessage: (id: string) => ({ id }),
   },
   "../lib/chat-hold": hold,
+  "../lib/lora-fit": loraFit,
   "./chat-base": chatBase,
+  "./quants": quants,
   "../lib/bench-math": math,
 });
 
@@ -178,10 +225,13 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  disk = { Q4_K_M: 1e9, Q8_0: 2e9 };
+  gpuGb = 24;
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
+  chatState.customContextLength = chatState.loadedCustomContextLength = null;
   status = {
     active_model: MODEL,
     gguf_variant: "Q4_K_M",
@@ -213,6 +263,21 @@ test("a model reloaded elsewhere is restored with its new settings, not the shee
   status = { ...status, cache_type_kv: "q8_0" };
   await run({ sweep: "context", variants: [{ label: "4K", load: { max_seq_length: 4096 } }] });
   assert.deepEqual(loads().map((c) => c.body.cache_type_kv), ["q8_0", "q8_0"]);
+});
+
+test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
+  const restored = () => loads().at(-1)?.body.max_seq_length;
+  status = { ...status, requested_context_length: 4096, context_length: 4096 };
+  await run();
+  assert.equal(restored(), 4096);
+  status = { ...status, requested_context_length: 0 };
+  await run();
+  assert.equal(restored(), 0);
+  // An edit made on the page and not loaded yet.
+  chatState.loadedCustomContextLength = 4096;
+  status = { ...status, requested_context_length: 4096 };
+  await run();
+  assert.equal(restored(), 0);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {
@@ -448,8 +513,7 @@ const ALPACA = { path: "C:\\loras\\alpaca.gguf", name: "alpaca", scale: 0.5 };
 test("a LoRA sweep runs only each row's adapters, and chat gets its own back", async () => {
   const own = ["--threads", "8", "--lora-scaled", "/mine/chat.gguf:0.75", "--lora", TLDR.path];
   chatState.loadedLlamaExtraArgs = own;
-  const variants = math.sweepVariants("lora", null, null, [TLDR, ALPACA]);
-  const { outcomes } = await run({ sweep: "lora", variants, loras: [TLDR, ALPACA] });
+  const { outcomes } = await run({ sweep: "none", variants: math.loraVariants([TLDR, ALPACA]) });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "done", "done", "done"]);
   const threads = ["--threads", "8"];
   const tldr = ["--lora", TLDR.path];
@@ -472,17 +536,17 @@ test("a stopped LoRA sweep still puts chat's adapters back", async () => {
     if (loads().length === 1) stop.abort();
     return loaded();
   };
-  await run({ sweep: "lora", variants: math.sweepVariants("lora", null, null, [TLDR]) }, stop.signal);
+  await run({ sweep: "none", variants: math.loraVariants([TLDR]) }, stop.signal);
   assert.deepEqual(loads().at(-1)?.body.llama_extra_args, ["--lora", "/mine/chat.gguf"]);
 });
 
-test("every other sweep keeps the adapters chat has loaded on every row", async () => {
+test("with no adapters picked every sweep keeps the adapters chat has loaded on every row", async () => {
   const own = ["--lora", TLDR.path, "--lora-scaled", `${ALPACA.path}:0.5`];
   chatState.loadedLlamaExtraArgs = own;
-  for (const sweep of math.SWEEP_KINDS.filter((k) => k !== "lora")) {
+  for (const sweep of math.SWEEP_KINDS) {
     calls = [];
     await run({ sweep, variants: math.sweepVariants(sweep, 8192).slice(0, 2) });
-    assert.ok(loads().length >= 2, sweep);
+    assert.ok(loads().length >= (sweep === "none" ? 1 : 2), sweep);
     for (const { body } of loads())
       assert.deepEqual((body.llama_extra_args as string[]).slice(0, own.length), own, sweep);
   }
@@ -490,9 +554,270 @@ test("every other sweep keeps the adapters chat has loaded on every row", async 
 
 test("a model that is itself a LoRA is refused, since its adapter would sit under every row", async () => {
   status = { ...status, gguf_lora: "tldr-lora-f16.gguf" };
-  const variants = math.sweepVariants("lora", null, null, [ALPACA]);
-  await assert.rejects(run({ sweep: "lora", variants }), /itself a LoRA adapter/);
+  await assert.rejects(run({ sweep: "none", variants: math.loraVariants([ALPACA]) }), /itself a LoRA adapter/);
   assert.equal(loads().length, 0);
   const { outcomes } = await run();
   assert.equal(outcomes[0].state, "done");
+});
+
+const quantRows = async () => math.quantVariants(await quants.listDownloadedQuants(MODEL));
+/** The server as it is after each load: the quant asked for, at the context asked for. */
+const servesQuants = async (body: Body) => {
+  status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant };
+  if (body.max_seq_length) status.context_length = body.max_seq_length;
+  return { model: String(body.model_path) };
+};
+const quantsLoaded = () => loads().map((c) => c.body.gguf_variant);
+
+test("comparing quants loads each downloaded quant with chat's settings, then chat's own back", async () => {
+  chatState.kvCacheDtype = "q8_0";
+  status = { ...status, cache_type_kv: "q8_0", context_length: 32768, parallel_slots: 2 };
+  onLoad = servesQuants;
+  const done = await run({ sweep: "none", variants: await quantRows() });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["Q4_K_M", "done"], ["Q8_0", "done"]]);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0", "Q4_K_M"]);
+  const [small, big, restore] = loads().map((c) => c.body);
+  for (const row of [small, big]) {
+    assert.equal(row.model_path, MODEL);
+    assert.equal(row.cache_type_kv, "q8_0");
+    assert.equal(row.chat_template_override, TEMPLATE);
+    // Auto would give the smaller file a bigger window.
+    assert.equal(row.max_seq_length, 32768);
+    assert.equal(row.n_parallel, 2);
+  }
+  // Chat's Auto context stays Auto, not the size the rows were held at.
+  assert.equal(restore.max_seq_length, 0);
+  assert.equal(restore.n_parallel ?? null, null);
+  assert.equal(done.ggufVariant, null);
+});
+
+test("each quant's prompts go to that quant, not to whichever the repo id last meant", async () => {
+  onLoad = servesQuants;
+  await run({ sweep: "none", variants: await quantRows() });
+  const asked = calls.filter((c) => c.path === "/v1/chat/completions").map((c) => c.body.model);
+  assert.deepEqual(asked, [`${MODEL}:Q4_K_M`, `${MODEL}:Q8_0`]);
+});
+
+test("Stop while comparing quants still puts chat's quant back", async () => {
+  status = { ...status, gguf_variant: "Q8_0" };
+  chatState.activeGgufVariant = "Q8_0";
+  const stop = new AbortController();
+  onLoad = async (body) => {
+    if (loads().length === 1) stop.abort();
+    return servesQuants(body);
+  };
+  try {
+    await run({ sweep: "none", variants: await quantRows() }, stop.signal);
+  } finally {
+    chatState.activeGgufVariant = "Q4_K_M";
+  }
+  assert.equal(quantsLoaded().at(-1), "Q8_0");
+});
+
+test("a quant deleted mid-run is skipped, never downloaded again", async () => {
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q4_K_M") delete disk.Q8_0;
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "none", variants });
+  assert.equal(outcomes[1].state, "skipped");
+  assert.match(outcomes[1].reason ?? "", /no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q4_K_M"]);
+});
+
+test("chat's own quant deleted mid-run is reported, not downloaded by the restore", async () => {
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q8_0") delete disk.Q4_K_M;
+    return servesQuants(body);
+  };
+  let failed = "";
+  await run({ sweep: "none", variants }, undefined, { onRestoreError: (m) => void (failed = m) });
+  assert.match(failed, /Q4_K_M is no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0"]);
+});
+
+test("a tab closed after chat's own quant was deleted doesn't download it as it goes", async () => {
+  disk = { Q4_K_M: 1e9, Q6_K: 1.5e9, Q8_0: 2e9 };
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q6_K") delete disk.Q4_K_M;
+    if (body.gguf_variant === "Q8_0") page.dispatchEvent(new Event("pagehide"));
+    return servesQuants(body);
+  };
+  await run({ sweep: "none", variants });
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q8_0"]);
+});
+
+test("a run that could only put chat's quant back by downloading it doesn't start", async () => {
+  const variants = await quantRows();
+  delete disk.Q4_K_M;
+  onLoad = servesQuants;
+  await assert.rejects(run({ sweep: "none", variants }), /Q4_K_M, which chat has loaded, is no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), []);
+  // Nothing to put back, so nothing to refuse.
+  await run({ sweep: "none", variants, restoreAfter: false });
+  assert.deepEqual(quantsLoaded(), ["Q8_0"]);
+});
+
+test("a quant too big for the machine is skipped with the picker's reason, before it loads", async () => {
+  gpuGb = 3;
+  onLoad = servesQuants;
+  const { outcomes } = await run({ sweep: "none", variants: await quantRows() });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
+  assert.equal(outcomes[1].reason, "exceeds memory");
+  assert.ok(!quantsLoaded().includes("Q8_0"));
+});
+
+test("once a quant runs out of memory, the bigger ones are not tried", async () => {
+  disk = { Q4_K_M: 1e9, Q6_K: 1.5e9, Q8_0: 2e9 };
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q6_K") throw new Error("CUDA out of memory");
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "none", variants: await quantRows() });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "error", "skipped"]);
+  assert.match(outcomes[2].reason ?? "", /smaller quant already ran out of memory/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q4_K_M"]);
+});
+
+test("comparing another model's quants switches on a downloaded quant and holds its context", async () => {
+  const other = "unsloth/other-GGUF";
+  onLoad = async (body) => {
+    await servesQuants(body);
+    status.context_length = body.max_seq_length || 8192;
+    return { model: String(body.model_path) };
+  };
+  // The picked quant was never downloaded.
+  await run({ sweep: "none", variants: await quantRows(), tuneModel: other, tuneVariant: "BF16" });
+  const sent = loads().map((c) => [c.body.model_path, c.body.gguf_variant, c.body.max_seq_length]);
+  assert.deepEqual(sent, [
+    [other, "Q4_K_M", 0],
+    [other, "Q4_K_M", 8192],
+    [other, "Q8_0", 8192],
+    [MODEL, "Q4_K_M", 0],
+  ]);
+});
+
+/** Every downloaded quant at each of these settings. */
+const quantsTimes = async (rows: math.Variant[]) => math.combineRows([await quantRows(), rows]);
+
+test("quants with a setting run every row of one quant before the next", async () => {
+  onLoad = servesQuants;
+  const variants = await quantsTimes([8192, 16384].map((n) => ({ label: `${n / 1024}K`, load: { max_seq_length: n } })));
+  const done = await run({ sweep: "context", variants });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [
+    ["Q4_K_M \u00b7 8K", "done"],
+    ["Q4_K_M \u00b7 16K", "done"],
+    ["Q8_0 \u00b7 8K", "done"],
+    ["Q8_0 \u00b7 16K", "done"],
+  ]);
+  assert.deepEqual(loads().map((c) => [c.body.gguf_variant, c.body.max_seq_length]), [
+    ["Q4_K_M", 8192],
+    ["Q4_K_M", 16384],
+    ["Q8_0", 8192],
+    ["Q8_0", 16384],
+    ["Q4_K_M", 0],
+  ]);
+});
+
+test("a setting that ran out of memory on a quant is skipped on bigger ones, the others still run", async () => {
+  onLoad = async (body) => {
+    if (body.max_seq_length === 16384) throw new Error("CUDA out of memory");
+    return servesQuants(body);
+  };
+  const variants = await quantsTimes([8192, 16384].map((n) => ({ label: `${n}`, load: { max_seq_length: n } })));
+  const { outcomes } = await run({ sweep: "context", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "error", "done", "skipped"]);
+  assert.match(outcomes[3].reason ?? "", /smaller quant already ran out of memory/);
+});
+
+test("whether a drafter can run is asked for each quant, not once for the model", async () => {
+  onLoad = async (body) => {
+    status = { ...status, speculative_type: body.speculative_type };
+    return servesQuants(body);
+  };
+  const variants = await quantsTimes([
+    { label: "Off", load: { speculative_type: "off" } },
+    { label: "DFlash", load: { speculative_type: "dflash" } },
+  ]);
+  const lacks = `${MODEL}:Q8_0`;
+  Object.defineProperty(caps, "toJSON", {
+    value: () => {
+      const asked = new URL(calls.at(-1)!.path, "http://x").searchParams.get("model");
+      return asked === lacks ? { drafters: { dflash: { available: false, reason: "no head" } } } : {};
+    },
+  });
+  const { outcomes } = await run({ sweep: "spec", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done", "done", "skipped"]);
+});
+
+test("one quant other than chat's is saved as that quant", async () => {
+  onLoad = servesQuants;
+  const variants = math.combineRows([(await quantRows()).slice(1), KV_ROWS]);
+  const done = await run({ variants });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["f16", "done"]]);
+  assert.equal(done.ggufVariant, "Q8_0");
+  assert.deepEqual(quantsLoaded(), ["Q8_0", "Q4_K_M"]);
+});
+
+const byQuant = async (loras: math.BenchLora[]) =>
+  math.combineRows([await quantRows(), math.loraVariants(loras), math.sweepVariants("none")]);
+
+test("two quants with two adapters load each quant with each choice, one quant at a time", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = servesQuants;
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([TLDR, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(8).fill("done"));
+  assert.deepEqual(quantsLoaded().slice(0, 8), [...Array(4).fill("Q4_K_M"), ...Array(4).fill("Q8_0")]);
+  const args = loads().map((c) => c.body.llama_extra_args);
+  assert.deepEqual(args.slice(0, 4), args.slice(4, 8));
+  assert.deepEqual(args[3], ["--lora", TLDR.path, "--lora-scaled", `${ALPACA.path}:0.5`]);
+});
+
+test("an adapter known to be for another model is never loaded, on any quant", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = servesQuants;
+  const other = { ...TLDR, baseModel: "Qwen/Qwen3-14B" };
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([other, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped", "done", "skipped"]).flat());
+  for (const o of outcomes.filter((x) => x.state === "skipped"))
+    assert.equal(o.reason, "tldr was made for Qwen3-14B, not this model");
+  assert.equal(loads().some((c) => JSON.stringify(c.body).includes(TLDR.path)), false);
+});
+
+test("an adapter llama.cpp turns down is tried once, then skipped on every quant", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = async (body) => {
+    if ((body.llama_extra_args as string[]).includes(TLDR.path))
+      throw new Error("llama-server failed to start. LoRA tensor 'blk.0' has unexpected shape (hint: maybe wrong base model?)");
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([TLDR, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped", "done", "skipped"]).flat());
+  assert.equal(outcomes[1].reason, "tldr was made for another model");
+  assert.equal(loads().filter((c) => (c.body.llama_extra_args as string[]).includes(TLDR.path)).length, 1);
+});
+
+test("a model picked in the header doesn't get the adapters of the one chat has loaded", async () => {
+  chatState.loadedLlamaExtraArgs = ["--threads", "8", "--lora", TLDR.path];
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant ?? null };
+    return { model: String(body.model_path) };
+  };
+  await run({ sweep: "kv", variants: math.sweepVariants("kv"), tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  const sent = loads().map((c) => c.body);
+  assert.ok(sent.length > 3);
+  for (const body of sent.slice(0, -1)) assert.deepEqual((body.llama_extra_args as string[]).slice(0, 3), ["--threads", "8"]);
+  assert.deepEqual(sent.at(-1)?.llama_extra_args, ["--threads", "8", "--lora", TLDR.path]);
+});
+
+test("a base is compared by name, and a file on disk is left for llama.cpp to judge", () => {
+  const { otherBase } = loraFit;
+  assert.equal(otherBase("Qwen/Qwen3-0.6B", "unsloth/Qwen3-0.6B-GGUF"), null);
+  assert.equal(otherBase("Qwen/Qwen3-4B", "unsloth/Qwen3-0.6B-GGUF"), "Qwen3-4B");
+  assert.equal(otherBase(null, "unsloth/Qwen3-0.6B-GGUF"), null);
+  for (const file of ["/models/mine.gguf", "~/mine.gguf", "C:\\models\\mine.gguf"])
+    assert.equal(otherBase("Qwen/Qwen3-0.6B", file), null, file);
 });

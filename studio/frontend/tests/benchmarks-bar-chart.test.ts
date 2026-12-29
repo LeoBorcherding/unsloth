@@ -10,6 +10,8 @@ import {
   TOP,
   barDensity,
   clampWhisker,
+  clipStart,
+  labelLines,
   layoutBars,
   niceMax,
   ticks,
@@ -62,4 +64,15 @@ test("the axis rounds up past the data and ticks it in fifths", () => {
   assert.equal(niceMax(131.3), 150);
   assert.equal(niceMax(0), 1);
   assert.deepEqual(ticks(100), [0, 20, 40, 60, 80, 100]);
+});
+
+test("a combined row's setting still shows when its name is too long for the chart", () => {
+  assert.deepEqual(labelLines("KV cache q8_0", 40), ["KV cache q8_0"]);
+  assert.deepEqual(labelLines("Q4_K_M \u00b7 a", 40), ["Q4_K_M \u00b7 a"]);
+  assert.deepEqual(labelLines("Q4_K_M \u00b7 alpaca-lora-F16 \u00d70.75 \u00b7 4 parallel slots", 40), [
+    "Q4_K_M \u00b7 alpaca-lora-F16 \u00d70.75",
+    "4 parallel slots",
+  ]);
+  assert.equal(clipStart("Q4_K_M \u00b7 alpaca-lora-F16 \u00b7 2 parallel slots", 30), "Q4_K_M \u00b7 a\u2026 \u00b7 2 parallel slots");
+  assert.equal(clipStart("a-very-long-name-without-a-join-in-it", 30).length, 30);
 });

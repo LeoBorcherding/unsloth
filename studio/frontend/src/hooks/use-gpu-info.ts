@@ -316,6 +316,11 @@ function toGpuInfo(
   };
 }
 
+/** For code outside React; components use `useInferenceGpuInfo`. */
+export function inferenceGpuInfo(data: SystemInfoResponse): GpuInfo {
+  return toGpuInfo(data, "inference_gpu");
+}
+
 function deviceFreeMemory(device: GpuDevice) {
   const freeBytes = finiteNonNegative(device.vram_free_bytes);
   const freeGb =

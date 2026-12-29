@@ -38,7 +38,7 @@ export {
   loraAdapterChoices,
   loraAdapterLabel,
 } from "./model-config/lora-adapter-args";
-export { splitLoraChoicesByBase } from "./model-config/lora-base-match";
+export { loraBaseKey, splitLoraChoicesByBase } from "./model-config/lora-base-match";
 export { modelLoras, useModelLorasStore } from "./model-config/model-loras-store";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
 export { fetchTemplateReasoningSupport } from "./api/templates";

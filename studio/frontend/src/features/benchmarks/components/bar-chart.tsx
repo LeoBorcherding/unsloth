@@ -27,6 +27,7 @@ import {
   barPath,
   clampWhisker,
   clip,
+  labelLines,
   layoutBars,
   tickText,
   ticks,
@@ -77,6 +78,30 @@ export function barRowsHeight(
     groups.map((g) => ({ labelled: !!g.label, rows: g.rows.length })),
     pending.length,
   ).plotH;
+}
+
+function RowLabel({
+  label,
+  cy,
+  fontSize,
+  fill,
+}: {
+  label: string;
+  cy: number;
+  fontSize: number;
+  fill: string;
+}): ReactElement {
+  const lines = labelLines(label, 40);
+  const two = lines.length > 1;
+  return (
+    <text x={LABEL_W - 14} fontSize={two ? 11.5 : fontSize} textAnchor="end" fill={fill}>
+      {lines.map((line, i) => (
+        <tspan key={line} x={LABEL_W - 14} y={cy + (two ? i * 13 - 2.5 : 4.5)}>
+          {line}
+        </tspan>
+      ))}
+    </text>
+  );
 }
 
 export function BarRows({
@@ -165,15 +190,7 @@ export function BarRows({
                     height={ROW_H}
                     fill="transparent"
                   />
-                  <text
-                    x={LABEL_W - 14}
-                    y={cy + 4.5}
-                    fontSize={FS}
-                    textAnchor="end"
-                    fill={r.quiet ? muted : ink}
-                  >
-                    {clip(r.label, 40)}
-                  </text>
+                  <RowLabel label={r.label} cy={cy} fontSize={FS} fill={r.quiet ? muted : ink} />
                   <path
                     d={barPath(
                       LABEL_W,
@@ -225,15 +242,7 @@ export function BarRows({
         const cy = y + BAR_H / 2;
         return (
           <g key={`pending-${p.label}`}>
-            <text
-              x={LABEL_W - 14}
-              y={cy + 4.5}
-              fontSize={FS}
-              textAnchor="end"
-              fill={p.active ? ink : muted}
-            >
-              {clip(p.label, 40)}
-            </text>
+            <RowLabel label={p.label} cy={cy} fontSize={FS} fill={p.active ? ink : muted} />
             <rect
               x={LABEL_W}
               y={y}

@@ -23,13 +23,20 @@ import {
   type BenchConfig,
   type BenchLora,
   type BenchRun,
+  type DownloadedQuant,
   type SweepKind,
   type Variant,
   aggregate,
   type ModelShape,
+  SWEEP_KINDS,
+  combineRows,
   defaultBaseline,
   loraRowKey,
+  loraVariants,
+  quantVariants,
+  sameQuant,
   sweepVariants,
+  tooManyRows,
   tuneVerdict,
 } from "../lib/bench-math";
 
@@ -39,10 +46,18 @@ export function presetConfig(
   sweep: SweepKind,
   maxContext?: number | null,
   shape?: ModelShape | null,
-  loras?: readonly BenchLora[],
 ): Pick<BenchConfig, "sweep" | "variants" | "baseline"> {
-  const variants = sweepVariants(sweep, maxContext, shape, loras);
+  const variants = sweepVariants(sweep, maxContext, shape);
   return { sweep, variants, baseline: defaultBaseline(variants) };
+}
+
+/** A sweep just picked: its rows all on, its own baseline. */
+function chosen(state: RowState, sweep: SweepKind, sweepRows: Variant[]): Partial<RowState> {
+  return rebuilt(
+    // No row has this name, so the star goes to the default.
+    { ...state, disabled: [], config: { ...state.config, sweep, baseline: "" } },
+    { sweepRows, disabled: [] },
+  );
 }
 
 export const DEFAULT_CONFIG: BenchConfig = {
@@ -63,7 +78,86 @@ interface LiveRun {
   progress: string;
 }
 
-interface BenchmarksState {
+/** What the rows are combined from. Another list of rows joins in `rowLists`. */
+interface RowSources {
+  /** The sweep's own rows, before they are combined with the ticked quants. */
+  sweepRows: Variant[];
+  /** The downloaded quants, and the model they were listed for. */
+  quants: DownloadedQuant[];
+  quantsOf: string | null;
+  /** The quants to compare; empty runs the one in use. */
+  tickedQuants: string[];
+  /** The quant chat has loaded, or the one picked in the header. */
+  currentQuant: string | null;
+  /** The adapters to compare. With none, and no row without any, every row runs what chat has loaded. */
+  loras: BenchLora[];
+  /** Whether a row runs without any adapter. */
+  noAdapter: boolean;
+  /** Whether the adapters also run together. */
+  stackLoras: boolean;
+}
+
+type LoraPicks = Pick<RowSources, "loras" | "noAdapter" | "stackLoras">;
+export const CHAT_LORAS: LoraPicks = { loras: [], noAdapter: false, stackLoras: true };
+
+/** The ticked quants as rows. None when only the one in use is ticked, so its rows name no quant. */
+export function quantRows(s: RowSources): Variant[] {
+  const rows = quantVariants(s.quants).filter((v) =>
+    s.tickedQuants.some((q) => sameQuant(q, v.load.gguf_variant)),
+  );
+  return rows.length === 1 && sameQuant(rows[0].load.gguf_variant, s.currentQuant) ? [] : rows;
+}
+
+/** The choices of adapters as rows. None while every row runs the ones chat has loaded. */
+export function loraRows(s: LoraPicks): Variant[] {
+  return loraVariants(s.loras, { none: s.noAdapter, stacks: s.stackLoras });
+}
+
+/** The lists whose combinations are the run's rows, slowest to change first. */
+function rowLists(s: RowSources, sweep: SweepKind): Variant[][] {
+  // Auto-tune looks for the best setting of one model.
+  return sweep === "tune" ? [s.sweepRows] : [quantRows(s), loraRows(s), s.sweepRows];
+}
+
+type RowState = RowSources & { config: BenchConfig; disabled: string[] };
+
+/** Rebuilds the rows after a change, keeping the ticks and the star of rows that are still there. */
+function rebuilt(state: RowState, change: Partial<RowState>): Partial<RowState> {
+  const next = { ...state, ...change };
+  const variants = combineRows(rowLists(next, next.config.sweep));
+  const labels = new Set(variants.map((v) => v.label));
+  const { baseline } = next.config;
+  const inUse = variants.filter((v) => sameQuant(v.load.gguf_variant, next.currentQuant));
+  return {
+    ...change,
+    config: {
+      ...next.config,
+      variants,
+      baseline:
+        baseline === null || labels.has(baseline)
+          ? baseline
+          : defaultBaseline(inUse.length ? inUse : variants),
+    },
+    disabled: next.disabled.filter((label) => labels.has(label)),
+  };
+}
+
+/** `rebuilt` for new adapters or scales: a scale is in the row's name, so rows are matched by what they run. */
+function withLoras(state: RowState, picks: LoraPicks): Partial<RowState> {
+  const before = new Map(state.config.variants.map((v) => [v.label, loraRowKey(v)]));
+  const next = rebuilt(state, picks);
+  const { config = state.config } = next;
+  const off = new Set(state.disabled.map((label) => before.get(label)));
+  const starred = state.config.baseline === null ? undefined : before.get(state.config.baseline);
+  const kept = config.variants.find((v) => loraRowKey(v) === starred);
+  return {
+    ...next,
+    config: { ...config, baseline: kept?.label ?? config.baseline },
+    disabled: config.variants.filter((v) => off.has(loraRowKey(v))).map((v) => v.label),
+  };
+}
+
+interface BenchmarksState extends RowSources {
   config: BenchConfig;
   disabled: string[];
   runs: BenchRunSummary[];
@@ -81,8 +175,11 @@ interface BenchmarksState {
     maxContext?: number | null,
     shape?: ModelShape | null,
   ) => void;
-  /** Rebuilds the LoRA sweep's rows; rows that run the same adapters keep their switch and star. */
-  setLoras: (loras: BenchLora[]) => void;
+  setQuants: (model: string, quants: DownloadedQuant[], current: string | null) => void;
+  /** Adds or removes a quant. The second one switches the sweep to None, so only the quants differ. */
+  toggleQuant: (quant: string) => void;
+  /** Changes the adapters. Going from one choice to several switches the sweep to None, as with quants. */
+  pickLoras: (picks: Partial<LoraPicks>) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
   refreshRuns: () => Promise<void>;
@@ -126,6 +223,12 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     (set, get) => ({
       config: DEFAULT_CONFIG,
       disabled: [],
+      sweepRows: DEFAULT_CONFIG.variants,
+      quants: [],
+      quantsOf: null,
+      tickedQuants: [],
+      currentQuant: null,
+      ...CHAT_LORAS,
       runs: [],
       runsLoaded: false,
       loaded: {},
@@ -140,21 +243,48 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         if (kind === "sweep" && config.sweep === "tune") choosePreset("spec");
       },
       choosePreset: (sweep, maxContext, shape) =>
-        set((s) => ({
-          config: { ...s.config, ...presetConfig(sweep, maxContext, shape, s.config.loras) },
-          disabled: [],
-        })),
-      setLoras: (loras) =>
+        set((s) => chosen(s, sweep, sweepVariants(sweep, maxContext, shape))),
+      setQuants: (model, quants, current) =>
+        set((s) =>
+          rebuilt(s, {
+            quants,
+            quantsOf: model,
+            currentQuant: current,
+            // Another model has its own adapters.
+            ...(s.quantsOf !== null && s.quantsOf !== model ? CHAT_LORAS : {}),
+            tickedQuants:
+              s.quantsOf === model
+                ? s.tickedQuants.filter((q) => quants.some((x) => sameQuant(x.quant, q)))
+                : [],
+          }),
+        ),
+      toggleQuant: (quant) =>
         set((s) => {
-          const next = presetConfig("lora", null, null, loras);
-          const before = new Map(s.config.variants.map((v) => [v.label, loraRowKey(v)]));
-          const off = new Set(s.disabled.map((label) => before.get(label)));
-          const starred = s.config.baseline === null ? null : before.get(s.config.baseline);
-          const kept = next.variants.find((v) => loraRowKey(v) === starred);
-          return {
-            config: { ...s.config, ...next, loras, baseline: kept?.label ?? next.baseline },
-            disabled: next.variants.filter((v) => off.has(loraRowKey(v))).map((v) => v.label),
+          const listed = (q: string) => s.quants.some((x) => sameQuant(x.quant, q));
+          const before = (
+            s.tickedQuants.length ? s.tickedQuants : s.currentQuant ? [s.currentQuant] : []
+          ).filter(listed);
+          const after = before.some((q) => sameQuant(q, quant))
+            ? before.filter((q) => !sameQuant(q, quant))
+            : [...before, quant];
+          if (after.length === 0) return s;
+          // Back to the one in use: follow it again when chat loads another.
+          if (after.length === 1 && sameQuant(after[0], s.currentQuant)) return rebuilt(s, { tickedQuants: [] });
+          const ticked = { ...s, tickedQuants: after };
+          return after.length > 1 && before.length < 2
+            ? { tickedQuants: after, ...chosen(ticked, "none", sweepVariants("none")) }
+            : rebuilt(s, { tickedQuants: after });
+        }),
+      pickLoras: (change) =>
+        set((s) => {
+          const picks: LoraPicks = {
+            loras: change.loras ?? s.loras,
+            noAdapter: change.noAdapter ?? s.noAdapter,
+            stackLoras: change.stackLoras ?? s.stackLoras,
           };
+          return loraRows(picks).length > 1 && loraRows(s).length < 2
+            ? { ...picks, ...chosen({ ...s, ...picks }, "none", sweepVariants("none")) }
+            : withLoras(s, picks);
         }),
       applyToChat: async (run) => {
         // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
@@ -233,6 +363,11 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         );
         if (variants.length === 0) {
           set({ error: "Switch on at least one setting to run." });
+          return;
+        }
+        const tooMany = tooManyRows(variants.length);
+        if (tooMany) {
+          set({ error: tooMany });
           return;
         }
         const holder = `sweep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -404,13 +539,37 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     {
       name: "unsloth_benchmarks",
       version: 2,
-      partialize: (s) => ({ config: s.config, disabled: s.disabled }),
+      partialize: (s) => ({
+        config: s.config,
+        disabled: s.disabled,
+        sweepRows: s.sweepRows,
+        quants: s.quants,
+        quantsOf: s.quantsOf,
+        tickedQuants: s.tickedQuants,
+        currentQuant: s.currentQuant,
+        loras: s.loras,
+        noAdapter: s.noAdapter,
+        stackLoras: s.stackLoras,
+      }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<BenchmarksState>;
+        const config = { ...DEFAULT_CONFIG, ...(saved.config ?? {}) };
+        // A sweep this build doesn't have has no rows to show.
+        if (config.sweep !== "tune" && !SWEEP_KINDS.includes(config.sweep))
+          return { ...current, config: { ...config, ...presetConfig("spec") } };
         return {
           ...current,
-          config: { ...DEFAULT_CONFIG, ...(saved.config ?? {}) },
+          config,
           disabled: Array.isArray(saved.disabled) ? saved.disabled : [],
+          // Saved before rows were combined, the config's rows are the sweep's own.
+          sweepRows: saved.sweepRows ?? config.variants,
+          quants: saved.quants ?? [],
+          quantsOf: saved.quantsOf ?? null,
+          tickedQuants: saved.tickedQuants ?? [],
+          currentQuant: saved.currentQuant ?? null,
+          loras: saved.loras ?? [],
+          noAdapter: saved.noAdapter ?? false,
+          stackLoras: saved.stackLoras ?? true,
         };
       },
     },
