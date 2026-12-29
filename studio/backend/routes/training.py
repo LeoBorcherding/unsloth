@@ -1972,6 +1972,8 @@ def _prepare_resume_resource_provenance(
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
     overrides: dict[str, Any] = {}
+    if stored.get("auto_vision_targets") is True:
+        overrides["auto_vision_targets"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.
@@ -4808,6 +4810,22 @@ def _preflight_diffusion_resume(
         config["resume_from_checkpoint"] = path
 
 
+def _diffusion_start_refusal(cfg) -> Optional[str]:
+    from core.training.diffusion_block_swap import block_swap_start_error
+    from core.training.diffusion_train_common import (
+        h3_train_unsupported_reason,
+        training_pipeline_import_error,
+        training_precision_preflight_error,
+    )
+    return (
+        h3_train_unsupported_reason(cfg)
+        or training_precision_preflight_error(cfg.resolved_family, cfg.base_precision, cfg = cfg)
+        or block_swap_start_error(cfg)
+        # The trainer child uses this interpreter: refuse a broken import before GPU teardown.
+        or training_pipeline_import_error(cfg.resolved_family)
+    )
+
+
 @router.post(
     "/diffusion/start",
     response_model = DiffusionTrainingStartResponse,
@@ -4941,32 +4959,9 @@ async def start_diffusion_training(
         default_cache = default_cond_cache_dir()
         config["cond_cache_dir"] = str(default_cache) if default_cache is not None else "off"
 
-    from core.training.diffusion_train_common import h3_train_unsupported_reason
-
-    _h3_reason = h3_train_unsupported_reason(normalized_cfg)
-    if _h3_reason:
-        raise HTTPException(status_code = 400, detail = _h3_reason)
-
-    from core.training.diffusion_train_common import training_precision_preflight_error
-
-    _precision_reason = training_precision_preflight_error(
-        normalized_cfg.resolved_family, normalized_cfg.base_precision, cfg = normalized_cfg
-    )
-    if _precision_reason:
-        raise HTTPException(status_code = 400, detail = _precision_reason)
-
-    from core.training.diffusion_block_swap import block_swap_start_error
-
-    _swap_reason = block_swap_start_error(normalized_cfg)
-    if _swap_reason:
-        raise HTTPException(status_code = 400, detail = _swap_reason)
-
-    # The trainer child uses this interpreter, so refuse a broken pipeline import before GPU teardown.
-    from core.training.diffusion_train_common import training_pipeline_import_error
-
-    _pipeline_reason = training_pipeline_import_error(normalized_cfg.resolved_family)
-    if _pipeline_reason:
-        raise HTTPException(status_code = 400, detail = _pipeline_reason)
+    _refusal = await asyncio.to_thread(_diffusion_start_refusal, normalized_cfg)
+    if _refusal:
+        raise HTTPException(status_code = 400, detail = _refusal)
 
     from core.training.diffusion_checkpoint import (
         ResumeError,
@@ -4977,7 +4972,9 @@ async def start_diffusion_training(
 
     resuming = bool(normalized_cfg.resume_from_checkpoint)
     # Resume only: identity_for_config scans the local Hub cache.
-    resume_identity = identity_for_config(normalized_cfg) if resuming else None
+    resume_identity = (
+        await asyncio.to_thread(identity_for_config, normalized_cfg) if resuming else None
+    )
     if resuming:
         try:
             # Resolve a relative resume path here, not against the trainer subprocess cwd.
@@ -5004,7 +5001,8 @@ async def start_diffusion_training(
 
     try:
         # A local MiniMax-H3 pipeline is modular (modular_model_index.json, no model_index.json).
-        _assert_trusted_base_model(
+        await asyncio.to_thread(
+            _assert_trusted_base_model,
             config.get("base_model", ""),
             allow_modular = normalized_cfg.resolved_family in MODULAR_BASE_FAMILIES,
             family = normalized_cfg.resolved_family,
