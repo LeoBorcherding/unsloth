@@ -94,7 +94,10 @@ def _without_lora_paths(config: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(loras, list):
             return loras
         return [
-            {**{k: v for k, v in l.items() if k != "baseModel"}, "path": cache_reference(l.get("path"))}
+            {
+                **{k: v for k, v in l.items() if k != "baseModel"},
+                "path": cache_reference(l.get("path")),
+            }
             if isinstance(l, dict)
             else l
             for l in loras

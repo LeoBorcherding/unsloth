@@ -72,7 +72,10 @@ def test_every_adapter_is_listed_and_models_are_not(cache):
 @pytest.mark.parametrize(
     "keys, base",
     [
-        ({"general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3-0.6B"}, "Qwen/Qwen3-0.6B"),
+        (
+            {"general.base_model.0.repo_url": "https://huggingface.co/Qwen/Qwen3-0.6B"},
+            "Qwen/Qwen3-0.6B",
+        ),
         ({"adapter.unsloth.base_gguf.repo": "unsloth/Qwen3-0.6B-GGUF"}, "unsloth/Qwen3-0.6B-GGUF"),
         ({"general.base_model.0.repo_url": "https://example.com/a/b"}, None),
         ({"adapter.unsloth.base_gguf.repo": "/home/someone/model"}, None),

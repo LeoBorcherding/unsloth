@@ -1085,7 +1085,12 @@ def test_api_key_callers_get_outcome_reasons_without_host_paths():
 
 
 def test_api_key_callers_get_a_run_without_its_adapter_paths():
-    lora = {"path": "/home/someone/exports/tldr.gguf", "name": "tldr", "scale": 0.5, "baseModel": "/home/someone/base"}
+    lora = {
+        "path": "/home/someone/exports/tldr.gguf",
+        "name": "tldr",
+        "scale": 0.5,
+        "baseModel": "/home/someone/base",
+    }
     other = {"path": "/home/someone/exports/alpaca.gguf", "name": "alpaca", "scale": 1}
     run = _run()
     run["config"] = {
