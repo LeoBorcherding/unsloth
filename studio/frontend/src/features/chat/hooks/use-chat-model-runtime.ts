@@ -582,6 +582,7 @@ function toLoraSummary(lora: {
   audio_type?: string | null;
   gguf_base?: string | null;
   gguf_adapter?: string | null;
+  source_checkpoint?: string | null;
 }): ChatLoraSummary {
   const idTail = lora.adapter_path.split("/").filter(Boolean).at(-1) ?? "";
   const updatedAt =
@@ -598,6 +599,7 @@ function toLoraSummary(lora: {
     audioType: lora.audio_type ?? null,
     ggufBase: lora.gguf_base ?? null,
     ggufAdapter: lora.gguf_adapter ?? null,
+    sourceCheckpoint: lora.source_checkpoint ?? null,
   };
 }
 

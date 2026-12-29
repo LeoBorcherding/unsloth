@@ -55,6 +55,7 @@ export interface BackendLoraInfo {
   is_decision?: boolean;
   gguf_base?: string | null;
   gguf_adapter?: string | null;
+  source_checkpoint?: string | null;
 }
 
 export interface ListLorasResponse {

@@ -941,7 +941,7 @@ async def list_cached_gguf_response(hf_token: Optional[str] = None):
 def _scan_cached_lora_adapters(
     *, cache_scans: Optional[list] = None, active_hub_cache: Optional[Path] = None
 ) -> list[dict]:
-    from utils.models.gguf_lora import is_adapter_gguf
+    from utils.models.gguf_lora import adapter_gguf_base, is_adapter_gguf
 
     revisions = [
         (repo_info.repo_id, revision)
@@ -965,10 +965,13 @@ def _scan_cached_lora_adapters(
                 and file_contents_available_locally(f.file_path)
                 and is_adapter_gguf(f.file_path)
             ):
+                base_model, architecture = adapter_gguf_base(f.file_path)
                 adapters[key] = {
                     "repo_id": repo_id,
                     "filename": filename,
                     "path": str(f.file_path),
+                    "base_model": base_model,
+                    "architecture": architecture,
                 }
     return [adapters[key] for key in sorted(adapters)]
 

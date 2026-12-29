@@ -117,4 +117,6 @@ export interface ChatLoraSummary {
   audioType?: string | null;
   ggufBase?: string | null;
   ggufAdapter?: string | null;
+  /** An export's training run (its adapter_path). */
+  sourceCheckpoint?: string | null;
 }

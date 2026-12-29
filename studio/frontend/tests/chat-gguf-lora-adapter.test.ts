@@ -5,15 +5,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   attachedLoraAdapters,
-  downloadedLoraRows,
-  loraAdapterChoices,
   loraAdapterLabel,
   withLoraAdapter,
   withoutLoraAdapter,
 } from "../src/features/model-picker/model-config/lora-adapter-args.ts";
 
 import { enText } from "./helpers/en-text.ts";
-import { readSrc } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
+
+registerBundlerResolver();
+const { loraOptions } = await import("../src/features/model-picker/model-config/lora-picker-options.ts");
 
 const A = "/home/me/exports/run/run-adapter-peft/Qwen3-0.6B-lora-q8_0.gguf";
 const B = "C:\\Users\\me\\exports\\other-lora-f16.gguf";
@@ -72,48 +73,45 @@ test("detaching drops only that adapter and stores null when nothing is left", (
   );
 });
 
-test("labels and picker choices come from the scan rows that hold an adapter GGUF", () => {
+test("labels and picker options come from the scan rows that hold an adapter", () => {
   assert.equal(loraAdapterLabel(A), "Qwen3-0.6B-lora-q8_0");
   assert.equal(loraAdapterLabel(B), "other-lora-f16");
-  const choices = loraAdapterChoices([
-    {
-      name: "unsloth_Qwen3-0.6B",
-      baseModel: "unsloth/Qwen3-0.6B",
-      ggufAdapter: A,
-    },
-    { name: "merged", baseModel: "x", ggufAdapter: null },
-    { name: "dupe", ggufAdapter: A },
-  ]);
-  assert.deepEqual(choices, [
-    {
-      path: A,
-      label: "unsloth_Qwen3-0.6B (Qwen3-0.6B-lora-q8_0)",
-      baseModel: "unsloth/Qwen3-0.6B",
-    },
-  ]);
+  const options = loraOptions(
+    [
+      { id: "/out/run", name: "unsloth_Qwen3-0.6B", baseModel: "unsloth/Qwen3-0.6B", ggufAdapter: A },
+      { id: "/exports/merged", name: "merged", baseModel: "x", exportType: "merged", ggufAdapter: null },
+      { id: "/out/dupe", name: "dupe", ggufAdapter: A },
+    ],
+    [],
+    "unsloth/Qwen3-0.6B-GGUF",
+  );
+  assert.deepEqual(
+    options.map((o) => [o.path, o.name, o.file, o.fit]),
+    [[A, "unsloth_Qwen3-0.6B", "Qwen3-0.6B-lora-q8_0", "match"]],
+  );
 });
 
-test("Hub downloads join the choices, told apart by repo and folder", () => {
-  const downloaded = downloadedLoraRows([
-    { repo_id: "org/one", filename: "one-f16.gguf", path: "/hf/one-f16.gguf" },
-    { repo_id: "org/styles", filename: "a/lora.gguf", path: "/hf/a/lora.gguf" },
-    { repo_id: "org/styles", filename: "b/lora.gguf", path: "/hf/b/lora.gguf" },
-  ]);
-  assert.deepEqual(
-    loraAdapterChoices([{ name: "run", ggufAdapter: A }, ...downloaded]).map(
-      (c) => [c.path, c.label],
-    ),
+test("Hub downloads join the options, told apart by repo and folder", () => {
+  const options = loraOptions(
+    [{ id: "/out/run", name: "run", ggufAdapter: A }],
     [
-      [A, "run (Qwen3-0.6B-lora-q8_0)"],
-      ["/hf/one-f16.gguf", "org/one (one-f16)"],
-      ["/hf/a/lora.gguf", "org/styles/a (lora)"],
-      ["/hf/b/lora.gguf", "org/styles/b (lora)"],
+      { repo_id: "org/one", filename: "one-f16.gguf", path: "/hf/one-f16.gguf" },
+      { repo_id: "org/styles", filename: "a/lora.gguf", path: "/hf/a/lora.gguf" },
+      { repo_id: "org/styles", filename: "b/lora.gguf", path: "/hf/b/lora.gguf" },
+    ],
+    null,
+  );
+  assert.deepEqual(
+    options.map((o) => [o.path, o.name, o.source]),
+    [
+      ["/hf/one-f16.gguf", "org/one", "downloaded"],
+      ["/hf/a/lora.gguf", "org/styles/a", "downloaded"],
+      ["/hf/b/lora.gguf", "org/styles/b", "downloaded"],
+      [A, "run", "trained"],
     ],
   );
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  assert.match(page, /\.\.\.loras, \.\.\.downloadedLoraRows\(downloaded\)/);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /loraOptions\(trained, downloaded, modelKey\)/);
 });
 
 test("the scan's gguf_adapter reaches the chat store", () => {
@@ -125,12 +123,11 @@ test("the scan's gguf_adapter reaches the chat store", () => {
   );
 });
 
-test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
+test("GGUF run settings offer the LoRA manager inside Advanced", () => {
   const page = readSrc(
     "features/model-picker/components/model-config-page.tsx",
   );
-  assert.match(page, /function LoraAdapterRow\(/);
-  const row = page.indexOf("<LoraAdapterRow");
+  const row = page.indexOf("<LoraManager");
   const toggle = page.lastIndexOf("<AdvancedSettingsToggle", row);
   assert.ok(
     toggle > 0 && row > toggle,
@@ -138,11 +135,12 @@ test("GGUF run settings offer a LoRA Adapter row inside Advanced", () => {
   );
   assert.match(
     page,
-    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraAdapterRow/,
+    /\{showAdvanced && isAccountOwner && !target\.meta\.isLora && !resolvedIsDiffusion && !onManagedEngine && \(\s*<LoraManager\s+key=\{configId\}\s+config=\{config\}\s+update=\{update\}\s+modelKey=\{configId\}/,
     "managed accounts are refused --lora, so only the owner sees the row",
   );
-  assert.match(page, /withLoraAdapter\(config\.llamaExtraArgs/);
-  assert.match(page, /withoutLoraAdapter\(config\.llamaExtraArgs/);
+  const manager = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(manager, /withLoraScale\(args, path, scale\)/);
+  assert.match(manager, /withoutLoraAdapter\(args, path\)/);
 });
 
 test("the composer model chip shows an attached adapter", () => {
@@ -173,22 +171,11 @@ test("a --lora-scaled comma list is one adapter per entry, and detaching keeps t
   );
 });
 
-test("the LoRA row has one control: the dropdown ends in Other path to LoRA, and with nothing to pick it is the path field", () => {
-  const page = readSrc(
-    "features/model-picker/components/model-config-page.tsx",
-  );
-  const row = page.slice(page.indexOf("function LoraAdapterRow("));
-  assert.match(
-    row,
-    /<SelectItem value=\{OTHER_LORA_PATH\}>\{t\("modelConfigPage\.lora\.otherPath"\)\}<\/SelectItem>/,
-  );
-  assert.equal(enText("modelConfigPage.lora.otherPath"), "Other path to LoRA");
-  assert.equal(enText("modelConfigPage.lora.path"), "Path to LoRA");
-  assert.match(row, /const pathMode = available\.length === 0 \|\| otherOpen;/);
-  assert.match(
-    row,
-    /hasChoices\s*\? t\("modelConfigPage\.lora\.otherPath"\)\s*: t\("modelConfigPage\.lora\.path"\)/,
-  );
-  // The field no longer sits beside the dropdown; it replaces it.
-  assert.match(row, /\{pathMode \? \(/);
+test("the LoRA row has one control: Add opens the list, which ends in a path field for anything else", () => {
+  const row = readSrc("features/model-picker/components/lora-manager.tsx");
+  assert.match(row, /data-lora-enter-path=""/);
+  assert.equal(enText("modelConfigPage.lora.enterPath"), "Enter a file path\u2026");
+  // With nothing found the list says why instead of leaving a bare path box.
+  assert.match(row, /data-lora-empty=""[^]*t\("modelConfigPage\.lora\.empty"\)/);
+  assert.match(row, /aria-expanded=\{pickerOpen\}/);
 });

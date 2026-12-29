@@ -30,8 +30,8 @@ test("the LoRA adapter path placeholder follows the server's path style", () => 
   assert.equal(loraAdapterPathPlaceholder("windows"), "C:\\path\\to\\adapter-lora.gguf");
   assert.equal(loraAdapterPathPlaceholder("linux"), "/path/to/adapter-lora.gguf");
   assert.equal(loraAdapterPathPlaceholder("mac"), "/path/to/adapter-lora.gguf");
-  const src = readSrc("features/model-picker/components/model-config-page.tsx");
-  // The field says "Path to LoRA"; the server's path style is its tooltip.
-  assert.match(src, /title=\{loraAdapterPathPlaceholder\(deviceType\)\}/);
+  const src = readSrc("features/model-picker/components/lora-manager.tsx");
+  // "Enter a file path…" opens the field, which shows the server's path style.
+  assert.match(src, /placeholder=\{loraAdapterPathPlaceholder\(deviceType\)\}/);
   assert.doesNotMatch(src, /placeholder="\/path\/to\/adapter-lora\.gguf"/);
 });

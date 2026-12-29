@@ -448,8 +448,8 @@ def test_active_model_config_round_trips_gpu_fields():
     assert "export function loadedConfigSignature" in shared
     draft = _read("features/model-picker/model-config/model-config-draft.ts")
     assert "export function primeModelConfigDraft" in draft
-    sidebar = _read("features/model-picker/components/sidebar-model-config.tsx")
-    assert "modelConfigInstanceKey(" in sidebar
+    picker = _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx")
+    assert "modelConfigInstanceKey(" in picker
     reexport = _read("features/model-picker/model-config/apply-per-model-config.ts")
     assert "export { gpuFieldsSignature };" in reexport
 
@@ -1994,8 +1994,10 @@ def test_parallel_slots_setting_wired_end_to_end():
     assert "nParallel: status.requested_parallel_slots," not in status
     signature = _read("features/model-picker/model-config/config-signature.ts")
     assert 'config.nParallel ?? "",' in signature
-    sidebar = " ".join(_read("features/model-picker/components/sidebar-model-config.tsx").split())
-    assert "key={modelConfigInstanceKey(modelId, target.ggufVariant, loadedConfig)}" in sidebar
+    picker = " ".join(
+        _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx").split()
+    )
+    assert "configTarget.ggufVariant, runSettings.loadedConfig ?? null, )}" in picker
 
 
 def test_parallel_slots_reach_an_api_load_through_the_server_mirror():
@@ -2732,9 +2734,12 @@ def test_public_model_identity_matches_the_backend_for_path_loaded_models():
     assert "def public_model_id(" in backend, "the rule this mirrors"
 
 
-def test_the_sidebar_settings_editor_reseeds_when_the_live_config_lands():
-    sidebar = " ".join(_read("features/model-picker/components/sidebar-model-config.tsx").split())
-    assert "key={modelConfigInstanceKey(modelId, target.ggufVariant, loadedConfig)}" in sidebar
+def test_the_run_settings_editor_reseeds_when_the_live_config_lands():
+    """ModelConfigPage primes the shared draft when loadedConfigSignature changes."""
+    picker = " ".join(
+        _read("components/assistant-ui/composer-model-picker/composer-model-picker.tsx").split()
+    )
+    assert "configTarget.ggufVariant, runSettings.loadedConfig ?? null, )}" in picker
 
     signature = " ".join(_read("features/model-picker/model-config/config-signature.ts").split())
     assert 'if (!config) { return "none"; }' in signature
