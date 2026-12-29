@@ -203,7 +203,28 @@ async function readEngine(
   return { engine, version: str(versions?.[status.is_mlx ? "mlx" : "transformers"]) };
 }
 
-async function readMeta(status: InferenceStatusResponse, signal: AbortSignal): Promise<RunMeta> {
+/** On Vulkan the cards holding the model, which need not be the one torch lists first. */
+function vulkanCards(
+  sys: Record<string, unknown> | null,
+  held: InferenceStatusResponse["resident_vulkan_mib"],
+): { name: string; gb: number } | null {
+  const inventory = sys?.inference_gpu as SystemInfoResponse["inference_gpu"];
+  const cards = (inventory?.devices ?? []).filter(
+    (d) => (held?.[String(d.index)] ?? 0) > 0,
+  );
+  const names = cards.map((d) => d.name ?? "GPU");
+  if (!names.length) return null;
+  const same = names.every((n) => n === names[0]);
+  return {
+    name: same && names.length > 1 ? `${names.length}× ${names[0]}` : names.join(" + "),
+    gb: cards.reduce((sum, d) => sum + (d.memory_total_gb ?? 0), 0),
+  };
+}
+
+async function readMeta(
+  status: InferenceStatusResponse,
+  signal: AbortSignal,
+): Promise<RunMeta> {
   const [llama, hw, health, sys] = await Promise.all([
     getJson("/api/llama/backend", signal),
     getJson("/api/system/hardware", signal),
@@ -211,6 +232,10 @@ async function readMeta(status: InferenceStatusResponse, signal: AbortSignal): P
     getJson("/api/system", signal),
   ]);
   const gpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
+  const held = status.resident_vulkan_mib;
+  const cards = vulkanCards(sys, held);
+  // Held on Vulkan by a card it couldn't look up: torch's name may be another card's.
+  const unnamed = !cards && Object.values(held ?? {}).some((mib) => mib > 0);
   const versions = (hw?.versions ?? null) as Record<string, unknown> | null;
   const cpu = (sys?.cpu ?? null) as Record<string, unknown> | null;
   const memory = (sys?.memory ?? null) as Record<string, unknown> | null;
@@ -226,8 +251,11 @@ async function readMeta(status: InferenceStatusResponse, signal: AbortSignal): P
   // The managed engines carry their own torch, so this environment's CUDA or ROCm isn't theirs.
   const ownTorch = !status.is_npu && !isManagedEngineId(status.engine);
   return {
-    gpu: status.is_npu ? (engine?.npu ?? null) : str(gpu?.gpu_name),
-    vramGb: status.is_npu ? null : num(gpu?.vram_total_gb),
+    gpu: status.is_npu
+      ? (engine?.npu ?? null)
+      : (cards?.name ?? (unnamed ? null : str(gpu?.gpu_name))),
+    vramGb:
+      status.is_npu || unnamed ? null : cards ? cards.gb || null : num(gpu?.vram_total_gb),
     ...(engine
       ? { engine: engine.engine, engineVersion: engine.version }
       : { backend: str(llama?.backend), llamaTag: str(llama?.installed_tag) }),
