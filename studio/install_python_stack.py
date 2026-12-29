@@ -1820,15 +1820,23 @@ def _hip_sdk_hipinfo() -> str | None:
     return None
 
 
-def _hipinfo_gfx_arches() -> list[str]:
+def _hipinfo_gfx_arches(ignore_visible_masks: bool = False) -> list[str]:
     hipinfo = _hip_sdk_hipinfo()
     if not hipinfo:
         return []
+    _env = None
+    if ignore_visible_masks:
+        _env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES")
+        }
     result = subprocess.run(
         [hipinfo],
         stdout = subprocess.PIPE,
         stderr = subprocess.DEVNULL,
         timeout = 10,
+        env = _env,
     )
     # Accept partial output when hipinfo crashes (0xC0000005 on some RDNA 4).
     text = result.stdout.decode(errors = "replace")
@@ -2270,11 +2278,11 @@ def _index_url_join(base: str, leaf: str) -> str:
 def _amd_arch_index_url(gfx_arch: str | None) -> str | None:
     # Drop rocminfo suffixes like :sramecc-; tables key on the bare arch.
     gfx_arch = (gfx_arch or "").strip().split(":")[0] or None
-    if IS_WINDOWS:
-        return _windows_rocm_index_url(gfx_arch)
     # gfx1033 miscomputes under ROCm (studio/ROCM_RDNA2_APU.md); do not reinstall what install.sh avoids.
     if (gfx_arch or "").lower() in _ROCM_MISCOMPUTING_GFX:
         return None
+    if IS_WINDOWS:
+        return _windows_rocm_index_url(gfx_arch)
     arch_family = _GFX_TO_AMD_INDEX_ARCH.get(gfx_arch or "")
     if arch_family is None:
         return None
@@ -2286,6 +2294,13 @@ def _amd_arch_index_url(gfx_arch: str | None) -> str | None:
 
 def _physical_amd_gfx_archs() -> "list[str]":
     """Ignores override and masks; UNSLOTH_ROCM_GFX_ARCH is last so a stale value can't win."""
+    if IS_WINDOWS:
+        try:
+            _archs = _hipinfo_gfx_arches(ignore_visible_masks = True)
+        except Exception:
+            _archs = []
+        _env_gfx = (os.environ.get("UNSLOTH_ROCM_GFX_ARCH") or "").strip().lower().split(":")[0]
+        return _archs or ([_env_gfx] if _env_gfx else [])
     _archs = [
         _code.strip().lower().split(":")[0]
         for _code in _detect_amd_gfx_codes(ignore_hsa_override = True, ignore_visible_masks = True)
@@ -2303,7 +2318,7 @@ def _physical_amd_gfx_archs() -> "list[str]":
 
 def _miscomputing_arch_host() -> bool:
     """All, not any: a miscomputing iGPU may precede a healthy dGPU (#7776)."""
-    if IS_WINDOWS or IS_MACOS:
+    if IS_MACOS:
         return False
     _archs = _physical_amd_gfx_archs()
     return bool(_archs) and all(_arch in _ROCM_MISCOMPUTING_GFX for _arch in _archs)
@@ -2311,7 +2326,7 @@ def _miscomputing_arch_host() -> bool:
 
 def _rocm_miscomputing_host() -> bool:
     """A ROCm venv is never demoted elsewhere, so updates would keep the wrong build."""
-    if IS_WINDOWS or IS_MACOS:
+    if IS_MACOS:
         return False
     # An unusable pin installed nothing: only a ROCm one may still overrule demotion.
     if _explicit_torch_index_url() is not None or _is_pip_rocm_family_leaf(
@@ -2320,10 +2335,24 @@ def _rocm_miscomputing_host() -> bool:
         return False
     if "+rocm" not in _installed_torch_label_on_disk():
         return False
-    return _miscomputing_arch_host()
+    if _miscomputing_arch_host():
+        return True
+    # Install sends a mask that selects only Van Gogh to CPU; an update must agree.
+    if IS_WINDOWS and any(
+        os.environ.get(k) for k in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    ):
+        try:
+            _visible = [a.strip().lower().split(":")[0] for a in _hipinfo_gfx_arches()]
+        except Exception:
+            _visible = []
+        # Under a mask install keeps the first visible arch, so judge the same one.
+        return bool(_visible) and _visible[0] in _ROCM_MISCOMPUTING_GFX
+    return False
 
 
 def _windows_rocm_index_url(gfx_arch: str | None) -> str | None:
+    if _bare_gfx(gfx_arch) in _ROCM_MISCOMPUTING_GFX:
+        return None
     if _windows_routes_multiarch(gfx_arch):
         _base = _ROCM_WINDOWS_MULTIARCH_INDEX_BASE
         _cut = min([_base.index(_c) for _c in "?#" if _c in _base] or [len(_base)])
@@ -4938,6 +4967,14 @@ def _ensure_rocm_torch() -> "bool | None":
             return
         gfx_arch = _detect_windows_gfx_arch()
         if not gfx_arch and _win_rocm_pin is None:
+            return
+        _win_gfx = (gfx_arch or "").split(":")[0].lower()
+        if _win_rocm_pin is None and _win_gfx in _ROCM_MISCOMPUTING_GFX:
+            _safe_print(
+                f"   AMD {_win_gfx} (Van Gogh) computes incorrect results under ROCm "
+                "(studio/ROCM_RDNA2_APU.md) -- keeping CPU torch. Override with "
+                "UNSLOTH_TORCH_INDEX_URL if you want ROCm anyway.\n"
+            )
             return
         _ran, _importable, _version, _hip, _cuda = _probe_torch_runtime()
         _torch_already_rocm = (
