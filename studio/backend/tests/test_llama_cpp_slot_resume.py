@@ -1142,7 +1142,6 @@ def test_long_chat_with_many_checkpoints_is_saved_when_the_disk_has_room(
     _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 105000}])
     posts = _record_posts(monkeypatch, n_saved = 105000)
     assert (backend.save_slots_for_resume() is not None) is saves
-    # Over the cap is known before anything is written.
     assert bool(posts) is saves
 
 
@@ -1249,6 +1248,26 @@ def test_saves_of_other_models_stay_while_all_fit_the_cap(
         slots = [{"id": 0, "filename": path.name, "n_saved": 5}]
         kw.stash_unload_kv({"dir": str(tmp_path), "gguf": f"/m/{i}.gguf", "slots": slots})
     assert [i for i, path in enumerate(paths) if path.exists()] == kept
+
+
+def test_a_save_may_take_the_room_of_an_older_one(monkeypatch, tmp_path):
+    from core.inference import llama_keepwarm as kw
+
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    backend._prompt_tokens_per_s = lambda: 160.0
+    _default_cap(monkeypatch)
+    monkeypatch.setattr(kw, "_unload_kv", [])
+    monkeypatch.setattr(kw, "_kv_resume", None)
+    _fake_disk(monkeypatch, free = 24 << 30)
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 200000}])
+    _record_posts(monkeypatch, n_saved = 200000)
+    assert backend.save_slots_for_resume() is None
+
+    with open(tmp_path / "resume-old.bin", "wb") as f:
+        extend_sparse(f, 20 << 30)
+    slots = [{"id": 0, "filename": "resume-old.bin", "n_saved": 5}]
+    kw._unload_kv.append({"dir": str(tmp_path), "gguf": "/m/old.gguf", "slots": slots})
+    assert backend.save_slots_for_resume() is not None
 
 
 @pytest.mark.parametrize("size_mib, timeout", [(None, 30.0), (100, 30.0), (3000, 60.0)])
