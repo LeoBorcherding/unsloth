@@ -30,7 +30,6 @@ def stored_quantized(model: str) -> Optional[bool]:
         path: Any = Path(model) / "config.json"
         if not path.is_file():
             from huggingface_hub import try_to_load_from_cache
-
             path = try_to_load_from_cache(model, "config.json")
         if not isinstance(path, (str, Path)):
             return None
@@ -76,7 +75,12 @@ def _default_sweeps(status: Any, entry: dict, quantized: Optional[bool]) -> list
     return list(DEFAULT_BENCH_SWEEPS)
 
 
-def offered(status: Any, entry: dict, *, npu_flm: bool = False) -> dict[str, Any]:
+def offered(
+    status: Any,
+    entry: dict,
+    *,
+    npu_flm: bool = False,
+) -> dict[str, Any]:
     """`engine` is None on llama.cpp, whose sweeps the page builds itself."""
     if not getattr(status, "active_model", None) or getattr(status, "is_gguf", False):
         return {"engine": None, "name": None, "sweeps": []}

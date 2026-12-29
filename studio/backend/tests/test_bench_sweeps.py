@@ -12,17 +12,27 @@ from models.inference import LoadRequest
 
 
 def _status(**fields):
-    return SimpleNamespace(**{"active_model": "org/model", "is_gguf": False, "engine": "auto", **fields})
+    return SimpleNamespace(
+        **{"active_model": "org/model", "is_gguf": False, "engine": "auto", **fields}
+    )
 
 
-def _fields(status, entry = None, **kw):
+def _fields(
+    status,
+    entry = None,
+    **kw,
+):
     offer = bench_sweeps.offered(status, entry or {}, **kw)
     return {sweep["field"]: sweep["values"] for sweep in offer["sweeps"]}
 
 
 @pytest.fixture
 def stack(monkeypatch):
-    def use(precisions, version = None, quantized = False):
+    def use(
+        precisions,
+        version = None,
+        quantized = False,
+    ):
         monkeypatch.setattr(engine_install, "profile", lambda engine: {"precisions": precisions})
         monkeypatch.setattr(engine_install, "installed", lambda engine: {"version": version})
         monkeypatch.setattr(bench_sweeps, "stored_quantized", lambda model: quantized)
@@ -59,7 +69,12 @@ def test_precision_follows_the_profile_the_checkpoint_and_the_installed_version(
     every = ("auto", "bf16", "fp16", "int4", "int8", "fp8")
     stack(every)
     assert _fields(_status(engine = "vllm"))["engine_precision"] == [
-        "auto", "bf16", "fp16", "fp8", "int8", "int4",
+        "auto",
+        "bf16",
+        "fp16",
+        "fp8",
+        "int8",
+        "int4",
     ]
     stack(every, version = "0.5.20")
     assert _fields(_status(engine = "sglang"))["engine_precision"] == ["auto", "bf16", "fp16", "fp8"]
@@ -69,7 +84,6 @@ def test_precision_follows_the_profile_the_checkpoint_and_the_installed_version(
 
 def test_strata_declares_only_what_its_command_line_takes():
     from core.inference.engine_specs import server_engine
-
     fields = dict(server_engine("strata").bench_sweeps)
     assert set(fields) == {"engine_mtp", "engine_parallel_requests", "max_seq_length"}
 
