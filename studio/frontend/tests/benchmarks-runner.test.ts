@@ -8,6 +8,9 @@ import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
+import * as gpuDisplay from "../src/hooks/gpu-memory-display.ts";
+import * as gpuVram from "../src/hooks/gpu-vram.ts";
+import type * as MachineGpu from "../src/features/benchmarks/lib/machine-gpu.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Body = Record<string, unknown>;
@@ -39,6 +42,8 @@ let adopted: Body[] = [];
 let snapshots = 0;
 let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
+let system: Body = {};
+let hardware: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
@@ -100,6 +105,8 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     keepalive: init.keepalive,
   });
   if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
+  if (path === "/api/system") return Response.json(system);
+  if (path === "/api/system/hardware") return Response.json(hardware);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
@@ -116,6 +123,10 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
+const machineGpu = loadWithStubs<typeof MachineGpu>(
+  new URL("../src/features/benchmarks/lib/machine-gpu.ts", import.meta.url),
+  { "@/hooks/gpu-memory-display": gpuDisplay, "@/hooks/gpu-vram": gpuVram },
+);
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
   "@/features/chat": chat,
@@ -137,6 +148,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
     assistantMessage: (id: string) => ({ id }),
   },
   "../lib/chat-hold": hold,
+  "../lib/machine-gpu": machineGpu,
   "./chat-base": chatBase,
   "../lib/bench-math": math,
 });
@@ -180,6 +192,8 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  system = {};
+  hardware = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -231,6 +245,27 @@ test("a context this tab forgot is restored, and one set back to Auto is not", a
   status = { ...status, requested_context_length: 4096 };
   await run();
   assert.equal(restored(), 0);
+});
+
+test("a run records the cards llama.cpp uses, not torch's first one", async () => {
+  const card = (name: string, gb: number) => ({ name, memory_total_gb: gb });
+  const small = card("AMD Radeon RX 6500 XT", 4);
+  const big = card("AMD Radeon RX 5700 XT", 8);
+  const recorded = async () => {
+    const { meta } = await run();
+    return [meta.gpu, meta.vramGb];
+  };
+  hardware = { gpu: { gpu_name: small.name, vram_total_gb: 4 } };
+  system = {
+    gpu: { available: true, devices: [small] },
+    inference_gpu: { available: true, devices: [big] },
+  };
+  assert.deepEqual(await recorded(), [big.name, 8]);
+  system = { gpu: { available: true, devices: [big, big] } };
+  assert.deepEqual(await recorded(), [`2× ${big.name}`, 16]);
+  // No device list: torch's summary is still better than nothing.
+  system = {};
+  assert.deepEqual(await recorded(), [small.name, 4]);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {

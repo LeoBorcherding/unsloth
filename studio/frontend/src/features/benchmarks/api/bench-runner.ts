@@ -66,6 +66,7 @@ import {
   variantLoad,
   withPin,
 } from "../lib/bench-math";
+import { machineGpu } from "../lib/machine-gpu";
 
 export interface RunnerEvents {
   /** The runner's page-close listener is in place, before anything loads; one added now runs after it. */
@@ -169,7 +170,8 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
     getJson("/api/health", signal),
     getJson("/api/system", signal),
   ]);
-  const gpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
+  const torchGpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
+  const gpu = sys ? machineGpu(sys as unknown as SystemInfoResponse) : null;
   const versions = (hw?.versions ?? null) as Record<string, unknown> | null;
   const cpu = (sys?.cpu ?? null) as Record<string, unknown> | null;
   const memory = (sys?.memory ?? null) as Record<string, unknown> | null;
@@ -182,8 +184,8 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
       ? `CUDA ${str(versions?.cuda)}`
       : null;
   return {
-    gpu: str(gpu?.gpu_name),
-    vramGb: num(gpu?.vram_total_gb),
+    gpu: gpu?.label ?? str(torchGpu?.gpu_name),
+    vramGb: gpu?.label ? gpu.totalGb || null : num(torchGpu?.vram_total_gb),
     backend: str(llama?.backend),
     runtime,
     llamaTag: str(llama?.installed_tag),
