@@ -128,7 +128,12 @@ def _run(
 
 CPU_CACHE = "GGML_CUDA:BOOL=OFF\nGGML_NATIVE:BOOL=ON\n"
 NVIDIA = {"_setup_nvidia_usable": "true", "_setup_nvidia_physical": "true"}
-_HOST_HAS_ROCM = Path("/opt/rocm/bin/hipcc").exists() or any(Path("/opt").glob("rocm-*/bin/hipcc"))
+# The test PATH keeps /usr/bin for coreutils, so a distro hipcc there would answer too.
+_HOST_HAS_ROCM = (
+    Path("/opt/rocm/bin/hipcc").exists()
+    or any(Path("/opt").glob("rocm-*/bin/hipcc"))
+    or shutil.which("hipcc", path = "/usr/bin:/bin") is not None
+)
 
 
 def test_a_cpu_tree_is_rebuilt_once_a_usable_nvcc_is_installed(tmp_path):
@@ -152,7 +157,7 @@ def test_a_cpu_tree_is_reused_while_no_toolkit_is_installed(tmp_path):
     assert "RESULT=REUSE" in out and "skipping rebuild" in out, out
 
 
-@pytest.mark.skipif(_HOST_HAS_ROCM, reason = "this host has a ROCm hipcc outside PATH")
+@pytest.mark.skipif(_HOST_HAS_ROCM, reason = "this host has a real hipcc the test PATH can reach")
 def test_a_cpu_tree_is_reused_on_an_amd_host_without_hipcc(tmp_path):
     out = _run(tmp_path, cache = CPU_CACHE, driver = None, _setup_amd_detected = "true")
     assert "RESULT=REUSE" in out, out
