@@ -9,6 +9,7 @@ import type * as Quants from "../src/features/benchmarks/api/quants.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
 import * as modelIdentity from "../src/features/hub/lib/model-identity.ts";
+import * as localPath from "../src/lib/local-path.ts";
 import * as ggufFit from "../src/lib/gguf-fit.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -121,6 +122,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
 let disk: Record<string, number> = {};
 let gpuGb = 24;
 const quants = loadWithStubs<typeof Quants>(api("quants"), {
+  "@/features/hub": localPath,
   "@/features/chat": {
     listGgufVariants: async (_: string, __: unknown, options: { localOnly?: boolean }) => {
       // Anything but the local list would offer quants a load has to download.
@@ -554,6 +556,17 @@ test("chat's own quant deleted mid-run is reported, not downloaded by the restor
   await run({ sweep: "quant", variants }, undefined, { onRestoreError: (m) => void (failed = m) });
   assert.match(failed, /Q4_K_M is no longer downloaded/);
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0"]);
+});
+
+test("a sweep that could only put chat's quant back by downloading it doesn't start", async () => {
+  const variants = await quantRows();
+  delete disk.Q4_K_M;
+  onLoad = servesQuants;
+  await assert.rejects(run({ sweep: "quant", variants }), /Q4_K_M, which chat has loaded, is no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), []);
+  // Nothing to put back, so nothing to refuse.
+  await run({ sweep: "quant", variants, restoreAfter: false });
+  assert.deepEqual(quantsLoaded(), ["Q8_0"]);
 });
 
 test("a quant too big for the machine is skipped with the picker's reason, before it loads", async () => {

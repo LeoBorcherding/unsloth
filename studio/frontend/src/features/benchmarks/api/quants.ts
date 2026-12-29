@@ -5,6 +5,7 @@
 // quant sweep offers only these and looks again before each row.
 
 import { type GgufVariantDetail, listGgufVariants } from "@/features/chat";
+import { looksLikeLocalPath } from "@/features/hub";
 import { chatGgufFit, fitVerdict } from "@/features/model-picker";
 import { loadVramBudgetSettings } from "@/features/settings/api/vram-budget";
 import { inferenceGpuInfo } from "@/hooks/use-gpu-info";
@@ -33,13 +34,15 @@ export async function listDownloadedQuants(
   }));
 }
 
-/** Null when the list could not be read. */
-export async function isDownloaded(
+/** Whether loading this quant would download it: its files were deleted while chat had it loaded. */
+export async function needsDownload(
   model: string,
   quant: string | null | undefined,
-): Promise<boolean | null> {
+): Promise<boolean> {
+  // A model loaded from a folder is never downloaded, and one opened as a single file has no list to check.
+  if (!quant || isSingleFile(model) || looksLikeLocalPath(model)) return false;
   const quants = await onDisk(model).catch(() => null);
-  return quants && quants.some((v) => sameQuant(v.quant, quant));
+  return quants !== null && !quants.some((v) => sameQuant(v.quant, quant));
 }
 
 /** The model picker's own verdict and words for a file this machine has no room for. */

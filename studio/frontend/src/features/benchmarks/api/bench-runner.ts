@@ -39,7 +39,7 @@ import {
   getChatModelStatus,
   loadedModelKey,
 } from "./chat-base";
-import { isDownloaded, quantSkipReason } from "./quants";
+import { needsDownload, quantSkipReason } from "./quants";
 import {
   type BenchConfig,
   type BenchRun,
@@ -450,7 +450,6 @@ export async function runBenchmark(
   // Setup lives inside the restore scope below: a Stop during it must still put chat back.
   let run: BenchRun | null = null;
   let swapped = false;
-  let originalOnDisk: boolean | null = false;
   // One per conversation that could run tools, deleted with their files once the sweep ends.
   const sandboxes: string[] = [];
   let conversations = 0;
@@ -472,6 +471,7 @@ export async function runBenchmark(
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
   const chatHold = holdChatSettings(useChatRuntimeStore);
+  const originalGone = () => needsDownload(originalLoad.model_path, originalLoad.gguf_variant);
   const mayRestore = () =>
     config.restoreAfter &&
     Boolean(original.active_model) &&
@@ -484,8 +484,10 @@ export async function runBenchmark(
   window.addEventListener("pagehide", onPageHide);
   events.onCloseHandled?.();
   try {
-    if (quantSweep && config.restoreAfter && original.active_model)
-      originalOnDisk = await isDownloaded(originalLoad.model_path, originalLoad.gguf_variant);
+    if (quantSweep && config.restoreAfter && original.active_model && (await originalGone()))
+      throw new BenchSetupError(
+        `${originalLoad.gguf_variant}, which chat has loaded, is no longer downloaded, so a sweep can't put it back afterwards. Download it again, or turn off "Restore chat's settings after", then run again.`,
+      );
     if (config.tuneModel && picksOther) {
       // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
       if (config.restoreAfter && original.active_model && !onLlamaCpp(original))
@@ -868,7 +870,7 @@ export async function runBenchmark(
       // The model chat had open, not the one a tuneModel run swapped in.
       const restore = async () => {
         // Deleted mid-run, the load would download it again.
-        if (originalOnDisk && (await isDownloaded(originalLoad.model_path, originalLoad.gguf_variant)) === false)
+        if (quantSweep && (await originalGone()))
           throw new Error(`${originalLoad.gguf_variant} is no longer downloaded`);
         await loadModel(originalLoad, {
           runtime: "chat",
