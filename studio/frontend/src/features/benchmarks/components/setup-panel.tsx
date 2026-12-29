@@ -410,7 +410,8 @@ export function SetupPanel({
     <fieldset
       ref={fitRef}
       disabled={locked}
-      style={{ maxHeight: fitHeight ?? undefined }}
+      // The adapters leave Compare too little of the window, so this sweep scrolls with the page.
+      style={{ maxHeight: config.sweep === "lora" ? undefined : (fitHeight ?? undefined) }}
       className="corner-squircle flex min-w-0 flex-col gap-6 rounded-3xl bg-card px-5 pb-5 pt-4 ring-1 ease-out [&>*]:shrink-0 motion-safe:transition-[max-height] motion-safe:duration-300 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-60"
     >
         <Tabs
