@@ -52,6 +52,8 @@ import {
   lanePromptIndex,
   looksOutOfMemory,
   looksOutOfVram,
+  type MemoryFailure,
+  memorySkipReason,
   offloadDemand,
   canonicalSpec,
   completionTokens,
@@ -61,6 +63,7 @@ import {
   heldMismatch,
   pinFromServed,
   promptsFor,
+  rowQuants,
   sameQuant,
   SESSION_PROMPT_ID,
   SESSION_THREADS,
@@ -431,8 +434,8 @@ export async function runBenchmark(
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
   const originalLoad = restorePayload(original, chatBaseLoad(original));
-  const quantSweep = config.sweep === "quant";
-  // A quant sweep's rows bring their own quant, so only another model is a swap.
+  // Rows that name a quant bring their own, so only another model is a swap.
+  const quantSweep = rowQuants(config.variants).length > 0;
   const picksOther =
     Boolean(config.tuneModel) &&
     (config.tuneModel !== status.active_model ||
@@ -460,14 +463,9 @@ export async function runBenchmark(
   };
 
   let fastest = 0;
-  // Once a context size runs out of memory, every larger one will too.
-  let failedContext: number | null = null;
-  // Same for offload: a placement that ran out means every hungrier one will.
-  let failedDemand: number | null = null;
-  // And for quants: a file that ran out means every bigger one will.
-  let failedSize: number | null = null;
-  // F16 against a 2-bit quant can be that far apart without spilling.
-  const relativeFloor = config.sweep !== "offload" && !quantSweep;
+  // Rows that ran out of memory: whatever asks for at least as much will too.
+  const failures: MemoryFailure[] = [];
+  const relativeFloor = config.sweep !== "offload";
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
   const chatHold = holdChatSettings(useChatRuntimeStore);
@@ -491,7 +489,7 @@ export async function runBenchmark(
   try {
     if (quantSweep && config.restoreAfter && original.active_model && (await originalGone()))
       throw new BenchSetupError(
-        `${originalLoad.gguf_variant}, which chat has loaded, is no longer downloaded, so a sweep can't put it back afterwards. Download it again, or turn off "Restore chat's settings after", then run again.`,
+        `${originalLoad.gguf_variant}, which chat has loaded, is no longer downloaded, so a run can't put it back afterwards. Download it again, or turn off "Restore chat's settings after", then run again.`,
       );
     if (config.tuneModel && picksOther) {
       // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
@@ -499,10 +497,13 @@ export async function runBenchmark(
         throw new BenchSetupError(
           "The model loaded in chat runs on another backend, so a sweep can't put it back afterwards. Unload it, or turn off \"Restore chat's settings after\", then run again.",
         );
-      const swap = quantSweep
+      const swapQuant = quantSweep
         ? await firstLoadable(config, signal)
-        : switchVariant(config.sweep, config.variants);
-      const swapQuant = swap.load.gguf_variant ?? config.tuneVariant ?? null;
+        : (config.tuneVariant ?? null);
+      const swap = switchVariant(
+        config.sweep,
+        quantSweep ? config.variants.filter((v) => sameQuant(v.load.gguf_variant, swapQuant)) : config.variants,
+      );
       events.onProgress(`Loading ${config.tuneModel}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
@@ -519,7 +520,7 @@ export async function runBenchmark(
         gguf_variant: swapQuant,
       };
       await benchLoad(
-        variantLoad(picked, swap),
+        { ...variantLoad(picked, swap), gguf_variant: swapQuant },
         signal,
         events.leaseHolder,
       );
@@ -539,7 +540,7 @@ export async function runBenchmark(
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
     const base = chatBaseLoad(status, sameModel);
-    const benched = loadedModelKey(base.model_path, base.gguf_variant);
+    const quants = rowQuants(config.variants);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     const chatTurn = session ? await snapshotChatTurn() : null;
@@ -548,7 +549,7 @@ export async function runBenchmark(
       createdAt: Date.now(),
       finishedAt: null,
       model: status.active_model,
-      ggufVariant: quantSweep ? null : (status.gguf_variant ?? null),
+      ggufVariant: quants.length > 1 ? null : (quants[0] ?? status.gguf_variant ?? null),
       kv: status.cache_type_kv ?? null,
       context: status.context_length ?? null,
       config,
@@ -560,22 +561,30 @@ export async function runBenchmark(
     const benchRun = run;
     events.onStart(run);
     const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
+    const readCaps = (quant: string | null) =>
+      getJson(
+        `/api/benchmarks/capabilities${wantsDrafter ? `?drafters=true&model=${encodeURIComponent(loadedModelKey(base.model_path, quant))}` : ""}`,
+        signal,
+      );
+    // One quant of a model can carry a drafter that another lacks.
+    let noDrafter = new Map<string, string>();
+    const readDrafters = (caps: Awaited<ReturnType<typeof readCaps>>) => {
+      noDrafter = new Map();
+      const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
+      for (const [kind, o] of Object.entries(offered))
+        if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
+    };
+    let lastQuant = config.variants[0]?.load.gguf_variant ?? base.gguf_variant ?? null;
     const caps =
       config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter || config.sweep === "ngram"
-        ? await getJson(
-            `/api/benchmarks/capabilities${wantsDrafter ? `?drafters=true&model=${encodeURIComponent(benched)}` : ""}`,
-            signal,
-          )
+        ? await readCaps(lastQuant)
         : null;
+    readDrafters(caps);
     const draftCacheType = caps?.draft_cache_type ?? null;
     // Older builds drop the ngram floor beside MTP, so those rows would all run the same settings.
     const fixedCombined = config.sweep === "ngram" && caps?.ngram_mod_flavor === "legacy";
-    const noDrafter = new Map<string, string>();
-    const offered = (caps?.drafters ?? {}) as Record<string, { available?: boolean | null; reason?: string | null }>;
-    for (const [kind, o] of Object.entries(offered))
-      if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
     // Held from what chat served when the sweep measures chat's own model, else from the first row.
-    // A quant sweep holds what the quant already loaded runs, or the smallest one would set an Auto
+    // Rows of several quants hold what the quant already loaded runs, or the smallest would set an Auto
     // context too big for the rest.
     const chatHeld =
       sameModel || quantSweep
@@ -587,30 +596,17 @@ export async function runBenchmark(
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
-      if (failedContext !== null && ctx !== undefined && ctx >= failedContext) {
-        setOutcome({
-          label: variant.label,
-          state: "skipped",
-          reason: `a smaller context already ran out of memory`,
-        });
-        continue;
-      }
       const demand = offloadDemand(variant.load);
-      if (failedDemand !== null && demand !== null && demand >= failedDemand) {
-        setOutcome({
-          label: variant.label,
-          state: "skipped",
-          reason: "a lighter placement already ran out of memory",
-        });
-        continue;
-      }
-      const size = quantSweep ? (variant.sizeBytes ?? null) : null;
-      if (failedSize !== null && size !== null && size >= failedSize) {
-        setOutcome({
-          label: variant.label,
-          state: "skipped",
-          reason: "a smaller quant already ran out of memory",
-        });
+      const { gguf_variant: _, ...setting } = variant.load;
+      const need: MemoryFailure = {
+        size: quantSweep ? (variant.sizeBytes ?? null) : null,
+        setting: JSON.stringify(setting),
+        context: contextSweep && demand === null ? (ctx ?? null) : null,
+        demand,
+      };
+      const memoryReason = memorySkipReason(need, failures);
+      if (memoryReason) {
+        setOutcome({ label: variant.label, state: "skipped", reason: memoryReason });
         continue;
       }
       const rowQuant = variant.load.gguf_variant ?? base.gguf_variant ?? null;
@@ -621,6 +617,12 @@ export async function runBenchmark(
         if (reason) {
           setOutcome({ label: variant.label, state: "skipped", reason });
           continue;
+        }
+        if (!sameQuant(rowQuant, lastQuant)) {
+          lastQuant = rowQuant;
+          // F16 against a 2-bit quant can be far apart without spilling, so the floor is per quant.
+          fastest = 0;
+          if (wantsDrafter) readDrafters(await readCaps(rowQuant));
         }
       }
       const kind = drafterKind(variant.load.speculative_type);
@@ -651,11 +653,7 @@ export async function runBenchmark(
         const message = err instanceof Error ? err.message : String(err);
         // A load past its time limit says nothing about memory: later rows still get their turn.
         const oom = looksOutOfMemory(message);
-        if (oom && ctx !== undefined && demand === null && contextSweep)
-          failedContext = Math.min(failedContext ?? ctx, ctx);
-        if (demand !== null && looksOutOfVram(message))
-          failedDemand = Math.min(failedDemand ?? demand, demand);
-        if (oom && size !== null) failedSize = size;
+        if (oom) failures.push({ ...need, demand: looksOutOfVram(message) ? demand : null });
         setOutcome({
           label: variant.label,
           state: "error",
@@ -837,11 +835,8 @@ export async function runBenchmark(
       }
       if (rowFailure) {
         if (rowFailureLimited) {
-          if (ctx !== undefined && demand === null && contextSweep)
-            failedContext = Math.min(failedContext ?? ctx, ctx);
-          if (demand !== null && !rowFloorStop && looksOutOfVram(rowFailure))
-            failedDemand = Math.min(failedDemand ?? demand, demand);
-          if (size !== null && !rowFloorStop) failedSize = size;
+          const slow = rowFloorStop;
+          failures.push({ ...need, slow, demand: !slow && looksOutOfVram(rowFailure) ? demand : null });
         }
         setOutcome({
           label: variant.label,
@@ -898,14 +893,15 @@ export async function runBenchmark(
   return run;
 }
 
-/** The row a picked model is switched on: the quant that was picked if it can load, else the smallest that can. */
-async function firstLoadable(config: BenchConfig, signal: AbortSignal): Promise<Variant> {
-  const picked = config.variants.filter((v) => sameQuant(v.load.gguf_variant, config.tuneVariant));
+/** The quant a picked model is switched on: the one that was picked if it can load, else the smallest that can. */
+async function firstLoadable(config: BenchConfig, signal: AbortSignal): Promise<string> {
+  const quants = rowQuants(config.variants);
+  const picked = quants.filter((q) => sameQuant(q, config.tuneVariant));
   let reason = "";
-  for (const v of [...picked, ...config.variants.filter((v) => !picked.includes(v))]) {
-    const skip = await quantSkipReason(config.tuneModel ?? "", v.load.gguf_variant ?? null, signal);
+  for (const quant of new Set([...picked, ...quants])) {
+    const skip = await quantSkipReason(config.tuneModel ?? "", quant, signal);
     if (signal.aborted) throw abortError();
-    if (!skip) return v;
+    if (!skip) return quant;
     reason ||= skip;
   }
   throw new BenchSetupError(`None of these quants can be loaded: ${reason}`);

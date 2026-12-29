@@ -38,7 +38,7 @@ import { ago } from "./lib/ago";
 import {
   type BenchRun,
   type ModelShape,
-  SWEEP_TITLE,
+  runTitle,
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
@@ -362,8 +362,8 @@ function useModelShape(
   };
 }
 
-/** Keeps the quant sweep's rows to what is on disk, looking again once a run ends. */
-function useQuantRows(
+/** Keeps the quants on offer to what is on disk, looking again once a run ends. */
+function useQuantList(
   on: boolean,
   model: string | null,
   current: string | null,
@@ -375,9 +375,13 @@ function useQuantRows(
     setRead(null);
     setAttempt((a) => a + 1);
   }, []);
-  // Only names the baseline: a new quant of the same model must not read the disk again.
+  // Switching to another quant of the same model must not read the disk again.
   const currentRef = useRef(current);
   currentRef.current = current;
+  useEffect(() => {
+    const s = useBenchmarksStore.getState();
+    if (on && model && s.quantsOf === model) s.setQuants(model, s.quants, current);
+  }, [on, model, current]);
   useEffect(() => {
     if (!on || !model) return;
     const controller = new AbortController();
@@ -445,9 +449,8 @@ export function BenchmarksPage(): ReactElement {
       choosePreset("context", maxContext, shape);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
-  const quantSweep = config.sweep === "quant";
-  const quantRows = useQuantRows(
-    quantSweep && !live,
+  const quantList = useQuantList(
+    config.sweep !== "tune" && !live,
     config.tuneModel ?? status?.active_model ?? null,
     (config.tuneModel ? config.tuneVariant : status?.gguf_variant) ?? null,
   );
@@ -476,12 +479,14 @@ export function BenchmarksPage(): ReactElement {
     !shown || live
       ? null
       : config.sweep !== shown.config.sweep
-        ? `${SWEEP_TITLE[config.sweep]}${nextModel ? ` on ${nextModel}` : ""}`
+        ? `${runTitle(config)}${nextModel ? ` on ${nextModel}` : ""}`
         : nextModel && nextModel !== modelShort(shown.model)
           ? nextModel
           : null;
 
   // Offload and context rows follow the picked model's header, so Run waits for it.
+  // Without ticks the rows run the quant in use, list or no list.
+  const quantsTicked = useBenchmarksStore((s) => s.tickedQuants.length > 0) && config.sweep !== "tune";
   const rowsPending = pickedPending && (offloadSweep || contextSweep);
   // Without its context window the rows would be built on the resident model's (maxContext above).
   const pickedContextMissing =
@@ -499,9 +504,9 @@ export function BenchmarksPage(): ReactElement {
   const preview = (
     <RunPreviewCard
       status={status}
-      metadataPending={rowsPending || quantRows.pending}
-      metadataError={rowsError ?? quantRows.error}
-      onRetryMetadata={quantSweep ? quantRows.retry : retryShape}
+      metadataPending={rowsPending || (quantsTicked && quantList.pending)}
+      metadataError={rowsError ?? (quantsTicked ? quantList.error : null)}
+      onRetryMetadata={rowsError ? retryShape : quantList.retry}
       onRun={() => void start()}
       onViewRun={showResults}
     />
@@ -549,13 +554,13 @@ export function BenchmarksPage(): ReactElement {
             {/* Setup, chart and run preview stay side by side; the side columns give up width
                 before the preview would drop. Only a phone-width container stacks them. */}
             <div className="@container/bench">
-              <div className="grid grid-cols-1 items-start gap-6 @3xl/bench:grid-cols-[clamp(calc(200px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))_minmax(0,1fr)_clamp(calc(200px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))]">
+              <div className="grid grid-cols-1 items-start gap-6 @3xl/bench:grid-cols-[clamp(calc(236px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))_minmax(0,1fr)_clamp(calc(200px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))]">
                 <div className="flex min-w-0 flex-col gap-6 @3xl/bench:col-start-1 @3xl/bench:row-start-1 @3xl/bench:sticky @3xl/bench:top-6">
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
                     model={config.tuneModel ?? status?.active_model ?? null}
-                    listing={quantRows}
+                    listing={quantList}
                     locked={Boolean(live)}
                   />
                   <div className="@3xl/bench:hidden">{preview}</div>

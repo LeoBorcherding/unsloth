@@ -507,11 +507,11 @@ const servesQuants = async (body: Body) => {
 };
 const quantsLoaded = () => loads().map((c) => c.body.gguf_variant);
 
-test("a quant sweep loads each downloaded quant with chat's settings, then chat's own back", async () => {
+test("comparing quants loads each downloaded quant with chat's settings, then chat's own back", async () => {
   chatState.kvCacheDtype = "q8_0";
   status = { ...status, cache_type_kv: "q8_0", context_length: 32768, parallel_slots: 2 };
   onLoad = servesQuants;
-  const done = await run({ sweep: "quant", variants: await quantRows() });
+  const done = await run({ sweep: "none", variants: await quantRows() });
   assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["Q4_K_M", "done"], ["Q8_0", "done"]]);
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0", "Q4_K_M"]);
   const [small, big, restore] = loads().map((c) => c.body);
@@ -531,12 +531,12 @@ test("a quant sweep loads each downloaded quant with chat's settings, then chat'
 
 test("each quant's prompts go to that quant, not to whichever the repo id last meant", async () => {
   onLoad = servesQuants;
-  await run({ sweep: "quant", variants: await quantRows() });
+  await run({ sweep: "none", variants: await quantRows() });
   const asked = calls.filter((c) => c.path === "/v1/chat/completions").map((c) => c.body.model);
   assert.deepEqual(asked, [`${MODEL}:Q4_K_M`, `${MODEL}:Q8_0`]);
 });
 
-test("Stop during a quant sweep still puts chat's quant back", async () => {
+test("Stop while comparing quants still puts chat's quant back", async () => {
   status = { ...status, gguf_variant: "Q8_0" };
   chatState.activeGgufVariant = "Q8_0";
   const stop = new AbortController();
@@ -545,7 +545,7 @@ test("Stop during a quant sweep still puts chat's quant back", async () => {
     return servesQuants(body);
   };
   try {
-    await run({ sweep: "quant", variants: await quantRows() }, stop.signal);
+    await run({ sweep: "none", variants: await quantRows() }, stop.signal);
   } finally {
     chatState.activeGgufVariant = "Q4_K_M";
   }
@@ -558,7 +558,7 @@ test("a quant deleted mid-run is skipped, never downloaded again", async () => {
     if (body.gguf_variant === "Q4_K_M") delete disk.Q8_0;
     return servesQuants(body);
   };
-  const { outcomes } = await run({ sweep: "quant", variants });
+  const { outcomes } = await run({ sweep: "none", variants });
   assert.equal(outcomes[1].state, "skipped");
   assert.match(outcomes[1].reason ?? "", /no longer downloaded/);
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q4_K_M"]);
@@ -571,7 +571,7 @@ test("chat's own quant deleted mid-run is reported, not downloaded by the restor
     return servesQuants(body);
   };
   let failed = "";
-  await run({ sweep: "quant", variants }, undefined, { onRestoreError: (m) => void (failed = m) });
+  await run({ sweep: "none", variants }, undefined, { onRestoreError: (m) => void (failed = m) });
   assert.match(failed, /Q4_K_M is no longer downloaded/);
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0"]);
 });
@@ -584,25 +584,25 @@ test("a tab closed after chat's own quant was deleted doesn't download it as it 
     if (body.gguf_variant === "Q8_0") page.dispatchEvent(new Event("pagehide"));
     return servesQuants(body);
   };
-  await run({ sweep: "quant", variants });
+  await run({ sweep: "none", variants });
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q8_0"]);
 });
 
-test("a sweep that could only put chat's quant back by downloading it doesn't start", async () => {
+test("a run that could only put chat's quant back by downloading it doesn't start", async () => {
   const variants = await quantRows();
   delete disk.Q4_K_M;
   onLoad = servesQuants;
-  await assert.rejects(run({ sweep: "quant", variants }), /Q4_K_M, which chat has loaded, is no longer downloaded/);
+  await assert.rejects(run({ sweep: "none", variants }), /Q4_K_M, which chat has loaded, is no longer downloaded/);
   assert.deepEqual(quantsLoaded(), []);
   // Nothing to put back, so nothing to refuse.
-  await run({ sweep: "quant", variants, restoreAfter: false });
+  await run({ sweep: "none", variants, restoreAfter: false });
   assert.deepEqual(quantsLoaded(), ["Q8_0"]);
 });
 
 test("a quant too big for the machine is skipped with the picker's reason, before it loads", async () => {
   gpuGb = 3;
   onLoad = servesQuants;
-  const { outcomes } = await run({ sweep: "quant", variants: await quantRows() });
+  const { outcomes } = await run({ sweep: "none", variants: await quantRows() });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.equal(outcomes[1].reason, "exceeds memory");
   assert.ok(!quantsLoaded().includes("Q8_0"));
@@ -614,13 +614,13 @@ test("once a quant runs out of memory, the bigger ones are not tried", async () 
     if (body.gguf_variant === "Q6_K") throw new Error("CUDA out of memory");
     return servesQuants(body);
   };
-  const { outcomes } = await run({ sweep: "quant", variants: await quantRows() });
+  const { outcomes } = await run({ sweep: "none", variants: await quantRows() });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "error", "skipped"]);
   assert.match(outcomes[2].reason ?? "", /smaller quant already ran out of memory/);
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q4_K_M"]);
 });
 
-test("a quant sweep on another model switches on a downloaded quant and holds its context", async () => {
+test("comparing another model's quants switches on a downloaded quant and holds its context", async () => {
   const other = "unsloth/other-GGUF";
   onLoad = async (body) => {
     await servesQuants(body);
@@ -628,7 +628,7 @@ test("a quant sweep on another model switches on a downloaded quant and holds it
     return { model: String(body.model_path) };
   };
   // The picked quant was never downloaded.
-  await run({ sweep: "quant", variants: await quantRows(), tuneModel: other, tuneVariant: "BF16" });
+  await run({ sweep: "none", variants: await quantRows(), tuneModel: other, tuneVariant: "BF16" });
   const sent = loads().map((c) => [c.body.model_path, c.body.gguf_variant, c.body.max_seq_length]);
   assert.deepEqual(sent, [
     [other, "Q4_K_M", 0],
@@ -636,4 +636,66 @@ test("a quant sweep on another model switches on a downloaded quant and holds it
     [other, "Q8_0", 8192],
     [MODEL, "Q4_K_M", 0],
   ]);
+});
+
+/** Every downloaded quant at each of these settings. */
+const quantsTimes = async (rows: math.Variant[]) => math.combineRows([await quantRows(), rows]);
+
+test("quants with a setting run every row of one quant before the next", async () => {
+  onLoad = servesQuants;
+  const variants = await quantsTimes([8192, 16384].map((n) => ({ label: `${n / 1024}K`, load: { max_seq_length: n } })));
+  const done = await run({ sweep: "context", variants });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [
+    ["Q4_K_M \u00b7 8K", "done"],
+    ["Q4_K_M \u00b7 16K", "done"],
+    ["Q8_0 \u00b7 8K", "done"],
+    ["Q8_0 \u00b7 16K", "done"],
+  ]);
+  assert.deepEqual(loads().map((c) => [c.body.gguf_variant, c.body.max_seq_length]), [
+    ["Q4_K_M", 8192],
+    ["Q4_K_M", 16384],
+    ["Q8_0", 8192],
+    ["Q8_0", 16384],
+    ["Q4_K_M", 0],
+  ]);
+});
+
+test("a setting that ran out of memory on a quant is skipped on bigger ones, the others still run", async () => {
+  onLoad = async (body) => {
+    if (body.max_seq_length === 16384) throw new Error("CUDA out of memory");
+    return servesQuants(body);
+  };
+  const variants = await quantsTimes([8192, 16384].map((n) => ({ label: `${n}`, load: { max_seq_length: n } })));
+  const { outcomes } = await run({ sweep: "context", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "error", "done", "skipped"]);
+  assert.match(outcomes[3].reason ?? "", /smaller quant already ran out of memory/);
+});
+
+test("whether a drafter can run is asked for each quant, not once for the model", async () => {
+  onLoad = async (body) => {
+    status = { ...status, speculative_type: body.speculative_type };
+    return servesQuants(body);
+  };
+  const variants = await quantsTimes([
+    { label: "Off", load: { speculative_type: "off" } },
+    { label: "DFlash", load: { speculative_type: "dflash" } },
+  ]);
+  const lacks = `${MODEL}:Q8_0`;
+  Object.defineProperty(caps, "toJSON", {
+    value: () => {
+      const asked = new URL(calls.at(-1)!.path, "http://x").searchParams.get("model");
+      return asked === lacks ? { drafters: { dflash: { available: false, reason: "no head" } } } : {};
+    },
+  });
+  const { outcomes } = await run({ sweep: "spec", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done", "done", "skipped"]);
+});
+
+test("one quant other than chat's is saved as that quant", async () => {
+  onLoad = servesQuants;
+  const variants = math.combineRows([(await quantRows()).slice(1), KV_ROWS]);
+  const done = await run({ variants });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["f16", "done"]]);
+  assert.equal(done.ggufVariant, "Q8_0");
+  assert.deepEqual(quantsLoaded(), ["Q8_0", "Q4_K_M"]);
 });

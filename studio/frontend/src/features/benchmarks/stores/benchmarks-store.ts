@@ -27,10 +27,13 @@ import {
   type Variant,
   aggregate,
   type ModelShape,
+  SWEEP_KINDS,
+  combineRows,
   defaultBaseline,
   quantVariants,
   sameQuant,
   sweepVariants,
+  tooManyRows,
   tuneVerdict,
 } from "../lib/bench-math";
 
@@ -43,6 +46,15 @@ export function presetConfig(
 ): Pick<BenchConfig, "sweep" | "variants" | "baseline"> {
   const variants = sweepVariants(sweep, maxContext, shape);
   return { sweep, variants, baseline: defaultBaseline(variants) };
+}
+
+/** A sweep just picked: its rows all on, its own baseline. */
+function chosen(state: RowState, sweep: SweepKind, sweepRows: Variant[]): Partial<RowState> {
+  return rebuilt(
+    // No row has this name, so the star goes to the default.
+    { ...state, disabled: [], config: { ...state.config, sweep, baseline: "" } },
+    { sweepRows, disabled: [] },
+  );
 }
 
 export const DEFAULT_CONFIG: BenchConfig = {
@@ -63,11 +75,59 @@ interface LiveRun {
   progress: string;
 }
 
-interface BenchmarksState {
+/** What the rows are combined from. Another list of rows joins in `rowLists`. */
+interface RowSources {
+  /** The sweep's own rows, before they are combined with the ticked quants. */
+  sweepRows: Variant[];
+  /** The downloaded quants, and the model they were listed for. */
+  quants: DownloadedQuant[];
+  quantsOf: string | null;
+  /** The quants to compare; empty runs the one in use. */
+  tickedQuants: string[];
+  /** The quant chat has loaded, or the one picked in the header. */
+  currentQuant: string | null;
+}
+
+/** The ticked quants as rows. None when only the one in use is ticked, so its rows name no quant. */
+export function quantRows(s: RowSources): Variant[] {
+  const rows = quantVariants(s.quants).filter((v) =>
+    s.tickedQuants.some((q) => sameQuant(q, v.load.gguf_variant)),
+  );
+  return rows.length === 1 && sameQuant(rows[0].load.gguf_variant, s.currentQuant) ? [] : rows;
+}
+
+/** The lists whose combinations are the run's rows, slowest to change first. */
+function rowLists(s: RowSources, sweep: SweepKind): Variant[][] {
+  // Auto-tune looks for the best setting of one model.
+  return sweep === "tune" ? [s.sweepRows] : [quantRows(s), s.sweepRows];
+}
+
+type RowState = RowSources & { config: BenchConfig; disabled: string[] };
+
+/** Rebuilds the rows after a change, keeping the ticks and the star of rows that are still there. */
+function rebuilt(state: RowState, change: Partial<RowState>): Partial<RowState> {
+  const next = { ...state, ...change };
+  const variants = combineRows(rowLists(next, next.config.sweep));
+  const labels = new Set(variants.map((v) => v.label));
+  const { baseline } = next.config;
+  const inUse = variants.filter((v) => sameQuant(v.load.gguf_variant, next.currentQuant));
+  return {
+    ...change,
+    config: {
+      ...next.config,
+      variants,
+      baseline:
+        baseline === null || labels.has(baseline)
+          ? baseline
+          : defaultBaseline(inUse.length ? inUse : variants),
+    },
+    disabled: next.disabled.filter((label) => labels.has(label)),
+  };
+}
+
+interface BenchmarksState extends RowSources {
   config: BenchConfig;
   disabled: string[];
-  /** The model the quant rows were listed for. */
-  quantsOf: string | null;
   runs: BenchRunSummary[];
   runsLoaded: boolean;
   loaded: Record<string, BenchRun>;
@@ -83,8 +143,9 @@ interface BenchmarksState {
     maxContext?: number | null,
     shape?: ModelShape | null,
   ) => void;
-  /** The quant sweep's rows. `current` is the quant in use, the baseline until another is starred. */
   setQuants: (model: string, quants: DownloadedQuant[], current: string | null) => void;
+  /** Adds or removes a quant. The second one switches the sweep to None, so only the quants differ. */
+  toggleQuant: (quant: string) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
   refreshRuns: () => Promise<void>;
@@ -128,7 +189,11 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     (set, get) => ({
       config: DEFAULT_CONFIG,
       disabled: [],
+      sweepRows: DEFAULT_CONFIG.variants,
+      quants: [],
       quantsOf: null,
+      tickedQuants: [],
+      currentQuant: null,
       runs: [],
       runsLoaded: false,
       loaded: {},
@@ -143,25 +208,35 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         if (kind === "sweep" && config.sweep === "tune") choosePreset("spec");
       },
       choosePreset: (sweep, maxContext, shape) =>
-        set((s) => ({
-          config: { ...s.config, ...presetConfig(sweep, maxContext, shape) },
-          disabled: [],
-        })),
+        set((s) => chosen(s, sweep, sweepVariants(sweep, maxContext, shape))),
       setQuants: (model, quants, current) =>
-        set((s) => {
-          const variants = quantVariants(quants);
-          const kept = s.quantsOf === model;
-          const loaded = variants.find((v) => sameQuant(v.load.gguf_variant, current));
-          const starred = kept && variants.some((v) => v.label === s.config.baseline);
-          return {
-            config: {
-              ...s.config,
-              variants,
-              baseline: starred ? s.config.baseline : (loaded?.label ?? defaultBaseline(variants)),
-            },
-            disabled: kept ? s.disabled : [],
+        set((s) =>
+          rebuilt(s, {
+            quants,
             quantsOf: model,
-          };
+            currentQuant: current,
+            tickedQuants:
+              s.quantsOf === model
+                ? s.tickedQuants.filter((q) => quants.some((x) => sameQuant(x.quant, q)))
+                : [],
+          }),
+        ),
+      toggleQuant: (quant) =>
+        set((s) => {
+          const listed = (q: string) => s.quants.some((x) => sameQuant(x.quant, q));
+          const before = (
+            s.tickedQuants.length ? s.tickedQuants : s.currentQuant ? [s.currentQuant] : []
+          ).filter(listed);
+          const after = before.some((q) => sameQuant(q, quant))
+            ? before.filter((q) => !sameQuant(q, quant))
+            : [...before, quant];
+          if (after.length === 0) return s;
+          // Back to the one in use: follow it again when chat loads another.
+          if (after.length === 1 && sameQuant(after[0], s.currentQuant)) return rebuilt(s, { tickedQuants: [] });
+          const ticked = { ...s, tickedQuants: after };
+          return after.length > 1 && before.length < 2
+            ? { tickedQuants: after, ...chosen(ticked, "none", sweepVariants("none")) }
+            : rebuilt(s, { tickedQuants: after });
         }),
       applyToChat: async (run) => {
         // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
@@ -240,6 +315,11 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         );
         if (variants.length === 0) {
           set({ error: "Switch on at least one setting to run." });
+          return;
+        }
+        const tooMany = tooManyRows(variants.length);
+        if (tooMany) {
+          set({ error: tooMany });
           return;
         }
         const holder = `sweep-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -411,14 +491,31 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     {
       name: "unsloth_benchmarks",
       version: 2,
-      partialize: (s) => ({ config: s.config, disabled: s.disabled, quantsOf: s.quantsOf }),
+      partialize: (s) => ({
+        config: s.config,
+        disabled: s.disabled,
+        sweepRows: s.sweepRows,
+        quants: s.quants,
+        quantsOf: s.quantsOf,
+        tickedQuants: s.tickedQuants,
+        currentQuant: s.currentQuant,
+      }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<BenchmarksState>;
+        const config = { ...DEFAULT_CONFIG, ...(saved.config ?? {}) };
+        // A sweep this build doesn't have has no rows to show.
+        if (config.sweep !== "tune" && !SWEEP_KINDS.includes(config.sweep))
+          return { ...current, config: { ...config, ...presetConfig("spec") } };
         return {
           ...current,
-          config: { ...DEFAULT_CONFIG, ...(saved.config ?? {}) },
+          config,
           disabled: Array.isArray(saved.disabled) ? saved.disabled : [],
+          // Saved before rows were combined, the config's rows are the sweep's own.
+          sweepRows: saved.sweepRows ?? config.variants,
+          quants: saved.quants ?? [],
           quantsOf: saved.quantsOf ?? null,
+          tickedQuants: saved.tickedQuants ?? [],
+          currentQuant: saved.currentQuant ?? null,
         };
       },
     },

@@ -29,9 +29,14 @@ import {
   heldFromChat,
   heldMismatch,
   runSeries,
+  runTitle,
+  SWEEP_KINDS,
+  tooManyRows,
   sessionTurns,
   baseLine,
   canonicalSpec,
+  combineRows,
+  combinedText,
   contextSteps,
   depthSeries,
   familyOf,
@@ -39,6 +44,8 @@ import {
   headline,
   highlights,
   looksOutOfMemory,
+  MAX_ROWS,
+  memorySkipReason,
   looksOutOfVram,
   ngramArgs,
   offloadDemand,
@@ -671,7 +678,7 @@ test("quant rows run smallest first, one per file, and export their size", () =>
   ]);
   assert.deepEqual(variants.map((v) => v.label), ["a/Q4_K_M", "b/Q4_K_M", "Q8_0"]);
   const run = {
-    config: { sweep: "quant", variants },
+    config: { sweep: "none", variants },
     meta: {},
     createdAt: 0,
     model: "unsloth/LFM3-1.7B-GGUF",
@@ -688,7 +695,7 @@ test("a load that ran another quant or changed the projector is not charted as t
   assert.match(servedMismatch(q8, { gguf_variant: "Q4_K_M" }) ?? "", /ran Q4_K_M instead of Q8_0/);
   assert.equal(servedMismatch(q8, { gguf_variant: "q8_0" }), null);
   const held = (first: boolean, now: boolean) =>
-    heldMismatch("quant", {}, q8, { is_vision: first }, { is_vision: now });
+    heldMismatch("none", {}, q8, { is_vision: first }, { is_vision: now });
   assert.match(held(true, false) ?? "", /without the vision projector/);
   assert.match(held(false, true) ?? "", /with a vision projector/);
   assert.equal(held(true, true), null);
@@ -1285,4 +1292,81 @@ test("a row must match the first measured one in every setting it doesn't vary",
 test("a context the server clamped is held where it landed", () => {
   assert.equal(pinFromServed("kv", { max_seq_length: 131072 }, { context_length: 61440 }).max_seq_length, 61440);
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { context_length: 8192 }).max_seq_length, undefined);
+});
+
+const TWO_QUANTS = quantVariants([
+  { quant: "Q8_0", label: "Q8_0", sizeBytes: 2e9 },
+  { quant: "Q4_K_M", label: "Q4_K_M", sizeBytes: 1e9 },
+]);
+
+test("lists of rows combine with the first one changing slowest", () => {
+  const rows = combineRows([
+    TWO_QUANTS,
+    [
+      { label: "none", load: { llama_extra_args: ["--a"] } },
+      { label: "x", load: { llama_extra_args: ["--a", "--b"] } },
+    ],
+    [{ label: "8K", load: { max_seq_length: 8192, llama_extra_args: ["--c"] } }],
+  ]);
+  assert.deepEqual(rows.map((r) => r.label), ["Q4_K_M · none", "Q4_K_M · x", "Q8_0 · none", "Q8_0 · x"]);
+  assert.deepEqual(rows.map((r) => r.group), ["Q4_K_M", "Q4_K_M", "Q8_0", "Q8_0"]);
+  assert.deepEqual(rows[1], {
+    label: "Q4_K_M · x",
+    load: { gguf_variant: "Q4_K_M", max_seq_length: 8192, llama_extra_args: ["--a", "--b", "--c"] },
+    sizeBytes: 1e9,
+    group: "Q4_K_M",
+  });
+  assert.deepEqual(combineRows([[], []]), []);
+});
+
+test("with one quant every sweep's rows are the ones it always had", () => {
+  for (const kind of SWEEP_KINDS) {
+    const rows = sweepVariants(kind, 32768, null);
+    assert.deepEqual(combineRows([[], rows]), rows, kind);
+  }
+  // With nothing else to sweep, the rows are the quants themselves.
+  assert.deepEqual(combineRows([TWO_QUANTS, sweepVariants("none")]), TWO_QUANTS);
+});
+
+test("the row count is spelled out once two lists multiply, and has a limit", () => {
+  const count = (quants: number, settings: number) =>
+    combinedText([
+      { count: quants, noun: "quants" },
+      { count: settings, noun: "settings" },
+    ]);
+  assert.equal(count(2, 3), "2 quants × 3 settings = 6 rows");
+  assert.equal(count(2, 1), null);
+  assert.equal(count(0, 3), null);
+  assert.equal(tooManyRows(MAX_ROWS), null);
+  assert.match(tooManyRows(MAX_ROWS + 1) ?? "", /49 rows is over the limit of 48/);
+});
+
+test("a run is titled by its sweep, with the quants only when there are several", () => {
+  const spec = sweepVariants("spec");
+  assert.equal(runTitle({ sweep: "spec", variants: spec }), "Speculative decoding");
+  assert.equal(runTitle({ sweep: "spec", variants: combineRows([TWO_QUANTS, spec]) }), "Speculative decoding · 2 quants");
+  assert.equal(runTitle({ sweep: "none", variants: TWO_QUANTS }), "Quants");
+  assert.equal(runTitle({ sweep: "none", variants: sweepVariants("none") }), "Current settings");
+});
+
+test("running out of memory rules out what asks for more, being slow only the same quant", () => {
+  const row = (size: number | null, context: number) => ({ size, setting: `${context}`, context, demand: null });
+  const failed = [row(2, 16)];
+  assert.match(memorySkipReason(row(2, 32), failed) ?? "", /smaller context/);
+  assert.match(memorySkipReason(row(3, 16), failed) ?? "", /smaller quant/);
+  assert.equal(memorySkipReason(row(1, 32), failed), null);
+  assert.equal(memorySkipReason(row(3, 8), failed), null);
+  assert.match(memorySkipReason(row(null, 32), [row(null, 16)]) ?? "", /smaller context/);
+  const slow = [{ ...row(2, 16), slow: true }];
+  assert.equal(memorySkipReason(row(3, 16), slow), null);
+  assert.match(memorySkipReason(row(2, 32), slow) ?? "", /smaller context/);
+});
+
+test("draft depth draws one line per quant", () => {
+  const variants = combineRows([TWO_QUANTS, sweepVariants("draft")]);
+  const rows = aggregate(variants.map((v) => result(v.label, 1, 50)), variants, null);
+  assert.deepEqual(depthSeries(rows, variants).map((s) => s.label), ["Q4_K_M · MTP", "Q8_0 · MTP"]);
+  const plain = sweepVariants("draft");
+  const one = depthSeries(aggregate(plain.map((v) => result(v.label, 1, 50)), plain, null), plain);
+  assert.deepEqual(one.map((s) => s.label), ["MTP"]);
 });

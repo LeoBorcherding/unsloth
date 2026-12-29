@@ -13,7 +13,6 @@ import {
   acceptText,
   type DepthSeries,
   type Family,
-  FAMILY_LABEL,
   type RunSeries,
   fmtMs,
   fmtRate,
@@ -353,7 +352,7 @@ export const BenchChart = memo(function BenchChart({
           </g>
         )}
         {depth.map((s, si) => (
-          <g key={s.family}>
+          <g key={s.label}>
             {s.points.map(
               (p) =>
                 p.max > p.min && (
@@ -395,7 +394,7 @@ export const BenchChart = memo(function BenchChart({
               fontSize={12}
               fill={ink}
             >
-              {FAMILY_LABEL[s.family]}
+              {clip(s.label, 30)}
             </text>
           </g>
         ))}

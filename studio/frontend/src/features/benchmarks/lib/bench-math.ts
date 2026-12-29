@@ -28,8 +28,10 @@ export interface ModelShape {
 export interface Variant {
   label: string;
   load: VariantLoad;
-  /** The quant sweep: the size of the row's file, all its shards together. */
+  /** The size of the quant the row names, all its shards together. */
   sizeBytes?: number;
+  /** What the row shares with its neighbours when lists are combined, e.g. its quant. */
+  group?: string;
 }
 
 /** A quant of the model that is already on the server's disk. */
@@ -40,6 +42,7 @@ export interface DownloadedQuant {
 }
 
 export type SweepKind =
+  | "none"
   | "spec"
   | "draft"
   | "ngram"
@@ -48,9 +51,9 @@ export type SweepKind =
   | "context"
   | "parallel"
   | "offload"
-  | "quant"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
+  "none",
   "spec",
   "draft",
   "ngram",
@@ -59,10 +62,10 @@ export const SWEEP_KINDS: SweepKind[] = [
   "context",
   "parallel",
   "offload",
-  "quant",
 ];
 
 export const SWEEP_TITLE: Record<SweepKind, string> = {
+  none: "None",
   spec: "Speculative decoding",
   draft: "MTP draft depth",
   ngram: "Ngram tuning",
@@ -71,11 +74,11 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
   context: "Context length",
   parallel: "Parallel slots",
   offload: "RAM offload",
-  quant: "Quant",
   tune: "Auto-tune",
 };
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
+  none: "No setting changes: every row runs at chat's current settings. Pick this to compare quants as they are.",
   spec: "Every speculation mode, from off to MTP + ngram. Modes this model can't run are skipped with the reason.",
   draft:
     "Speculation off against MTP at 1 to 8 draft tokens. Finds the depth where drafting stops paying.",
@@ -90,8 +93,6 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
     "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
-  quant:
-    "The downloaded quants of this model, smallest first, each with chat's other settings. It measures speed, not the quality of the answers.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
 };
 
@@ -198,6 +199,8 @@ function ngramTag(s: NgramStep): string {
   return `match ${s.match}, min ${s.min}${stock ? " (stock)" : ""}`;
 }
 
+const CURRENT_SETTINGS = "Current settings";
+
 const OFF: Variant = {
   label: "Speculation off",
   load: { speculative_type: "off", spec_draft_n_max: null },
@@ -209,9 +212,8 @@ export function sweepVariants(
   shape?: ModelShape | null,
 ): Variant[] {
   switch (kind) {
-    // Built from what is on disk: see quantVariants.
-    case "quant":
-      return [];
+    case "none":
+      return [{ label: CURRENT_SETTINGS, load: {} }];
     case "offload":
       return offloadVariants(shape);
     case "spec":
@@ -351,6 +353,62 @@ export function quantVariants(quants: readonly DownloadedQuant[]): Variant[] {
     }));
 }
 
+/**
+ * Every combination of the lists, e.g. quants with a sweep's rows. The first list changes slowest, so all of
+ * one quant's rows run before the next is loaded. A list of one changes its rows but not their names.
+ */
+export function combineRows(lists: readonly (readonly Variant[])[]): Variant[] {
+  const used = lists.filter((list) => list.length > 0);
+  if (used.length === 0) return [];
+  const combined = used.reduce<Variant[][]>(
+    (rows, list) => rows.flatMap((row) => list.map((v) => [...row, v])),
+    [[]],
+  );
+  return combined.map((parts) => {
+    const named = parts.filter((_, i) => used[i].length > 1);
+    const names = (named.length ? named : parts.slice(-1)).map((v) => v.label);
+    const load: VariantLoad = Object.assign({}, ...parts.map((v) => v.load));
+    const extra = parts.flatMap((v) => v.load.llama_extra_args ?? []);
+    if (extra.length) load.llama_extra_args = extra;
+    const sizeBytes = parts.find((v) => v.sizeBytes)?.sizeBytes;
+    return {
+      label: names.join(" · "),
+      load,
+      ...(sizeBytes ? { sizeBytes } : {}),
+      ...(names.length > 1 ? { group: names.slice(0, -1).join(" · ") } : {}),
+    };
+  });
+}
+
+/** "2 quants × 3 settings = 6 rows", or null while only one list has more than one entry. */
+export function combinedText(lists: readonly { count: number; noun: string }[]): string | null {
+  const many = lists.filter((l) => l.count > 1);
+  if (many.length < 2) return null;
+  const total = many.reduce((n, l) => n * l.count, 1);
+  return `${many.map((l) => `${l.count} ${l.noun}`).join(" × ")} = ${total} rows`;
+}
+
+/** Each row loads the model again, so past this a run takes hours. */
+export const MAX_ROWS = 48;
+
+export function tooManyRows(count: number): string | null {
+  return count > MAX_ROWS
+    ? `${count} rows is over the limit of ${MAX_ROWS}, since each one loads the model again. Untick some to run.`
+    : null;
+}
+
+/** The quants a run's rows name; none when every row runs the one already picked. */
+export function rowQuants(variants: readonly Variant[]): string[] {
+  return [...new Set(variants.flatMap((v) => v.load.gguf_variant ?? []))];
+}
+
+/** What a run is called: its sweep, plus how many quants it covered. */
+export function runTitle(config: Pick<BenchConfig, "sweep" | "variants">): string {
+  const quants = rowQuants(config.variants).length;
+  if (config.sweep === "none") return quants > 1 ? "Quants" : CURRENT_SETTINGS;
+  return quants > 1 ? `${SWEEP_TITLE[config.sweep]} · ${quants} quants` : SWEEP_TITLE[config.sweep];
+}
+
 export const sameQuant = (a: string | null | undefined, b: string | null | undefined): boolean =>
   (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 
@@ -409,6 +467,36 @@ export function offloadVariants(shape?: ModelShape | null): Variant[] {
 export function offloadDemand(load: VariantLoad): number | null {
   if (load.gpu_memory_mode !== "manual") return null;
   return (load.gpu_layers ?? 999) * 1000 - (load.n_cpu_moe ?? 0);
+}
+
+/** What a row asks of memory. Null where a row doesn't compare on it. */
+export interface MemoryFailure {
+  /** Its quant's file size. */
+  size: number | null;
+  /** Everything it loads with but the quant. */
+  setting: string;
+  context: number | null;
+  demand: number | null;
+  /** The row was too slow rather than out of memory, which says nothing about another quant. */
+  slow?: boolean;
+}
+
+/** Why a row can't fit, going by the rows that ran out of memory before it: a bigger file, at a setting as hungry. */
+export function memorySkipReason(
+  need: MemoryFailure,
+  failures: readonly MemoryFailure[],
+): string | null {
+  for (const f of failures) {
+    if (f.size !== null && need.size !== null && need.size < f.size) continue;
+    if (f.slow && f.size !== need.size) continue;
+    if (f.size !== null && need.size !== null && f.setting === need.setting)
+      return "a smaller quant already ran out of memory";
+    if (f.context !== null && need.context !== null && need.context >= f.context)
+      return "a smaller context already ran out of memory";
+    if (f.demand !== null && need.demand !== null && need.demand >= f.demand)
+      return "a lighter placement already ran out of memory";
+  }
+  return null;
 }
 
 /** How much a setting asks of the machine: the tie-break when two rows run alike. */
@@ -759,7 +847,7 @@ export function heldMismatch(
 ): string | null {
   const own = variant.load;
   if (
-    sweep === "quant" &&
+    own.gguf_variant != null &&
     first.is_vision != null &&
     st.is_vision != null &&
     first.is_vision !== st.is_vision
@@ -1502,6 +1590,8 @@ export interface DepthPoint {
 }
 export interface DepthSeries {
   family: Family;
+  /** The family, after the quant when several ran. */
+  label: string;
   points: DepthPoint[];
 }
 
@@ -1509,23 +1599,24 @@ export function depthSeries(
   rows: AggRow[],
   variants: Variant[],
 ): DepthSeries[] {
-  const byFamily = new Map<Family, DepthPoint[]>();
+  const lines = new Map<string, DepthSeries>();
   for (const r of rows) {
-    const load = variants.find((v) => v.label === r.label)?.load;
+    const variant = variants.find((v) => v.label === r.label);
+    const load = variant?.load;
     const n = load?.spec_draft_n_max;
     if (r.family === "off" || typeof n !== "number") continue;
     // Plain rows only: tuned ngram and draft-cache variants share their depth.
     if (load?.llama_extra_args?.length || load?.spec_draft_cache_type) continue;
-    const list = byFamily.get(r.family) ?? [];
-    list.push({ n, mean: r.mean, min: r.min, max: r.max, label: r.label });
-    byFamily.set(r.family, list);
+    const label = [variant?.group, FAMILY_LABEL[r.family]].filter(Boolean).join(" · ");
+    const line = lines.get(label) ?? { family: r.family, label, points: [] };
+    line.points.push({ n, mean: r.mean, min: r.min, max: r.max, label: r.label });
+    lines.set(label, line);
   }
   const out: DepthSeries[] = [];
-  for (const family of FAMILIES) {
-    const points = byFamily.get(family);
-    if (points && points.length > 1)
-      out.push({ family, points: points.sort((a, b) => a.n - b.n) });
-  }
+  for (const family of FAMILIES)
+    for (const line of lines.values())
+      if (line.family === family && line.points.length > 1)
+        out.push({ ...line, points: line.points.sort((a, b) => a.n - b.n) });
   return out;
 }
 
@@ -1539,8 +1630,9 @@ export function fmtPct(p: number | null): string {
   return `${p > 0 ? "+" : ""}${Math.round(p)}%`;
 }
 
-/** Each row's file size, for a sweep whose rows are different files. */
+/** Each row's file size, when the rows run more than one quant. */
 export function fileSizes(variants: readonly Variant[]): Map<string, number> | null {
+  if (rowQuants(variants).length < 2) return null;
   const sizes = new Map(variants.flatMap((v) => (v.sizeBytes ? [[v.label, v.sizeBytes] as const] : [])));
   return sizes.size ? sizes : null;
 }
@@ -1786,17 +1878,22 @@ export function sessionTurns(results: RunResult[]): TurnStat[] {
 
 export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
   const lines = [
-    `### ${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model)}`,
+    `### ${runTitle(run.config)} · ${modelShort(run.model)}`,
     "",
   ];
   const concurrent = rows.some((r) => r.perStream !== null);
   const sizes = fileSizes(run.config.variants);
-  lines.push(
-    concurrent
-      ? "| Setting | Throughput, all streams | Per stream | vs baseline | Runs | TTFT | Load | Draft accept |"
-      : `| Setting |${sizes ? " File size |" : ""} Throughput | vs baseline | Runs | TTFT | Load | Draft accept |`,
-    concurrent || sizes ? "|---|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|",
-  );
+  const heads = [
+    "Setting",
+    ...(sizes ? ["File size"] : []),
+    ...(concurrent ? ["Throughput, all streams", "Per stream"] : ["Throughput"]),
+    "vs baseline",
+    "Runs",
+    "TTFT",
+    "Load",
+    "Draft accept",
+  ];
+  lines.push(`| ${heads.join(" | ")} |`, `|${"---|".repeat(heads.length)}`);
   for (const r of rows) {
     const spread = r.n > 1 ? ` (${r.min.toFixed(1)}–${r.max.toFixed(1)})` : "";
     const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;

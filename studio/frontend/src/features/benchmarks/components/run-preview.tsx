@@ -26,6 +26,8 @@ import {
   modelShort,
   SESSION_PROMPT_ID,
   pinnedFields,
+  rowQuants,
+  tooManyRows,
   variedFields,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
@@ -184,8 +186,8 @@ export function RunPreviewCard({
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const tune = config.sweep === "tune";
-  const quantSweep = (live?.run.config.sweep ?? config.sweep) === "quant";
-  const rows = live?.run.config.variants ?? active;
+  const quants = rowQuants(live?.run.config.variants ?? active);
+  const tooMany = live ? null : tooManyRows(active.length);
   const tuneModel = config.tuneModel ?? null;
 
   const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
@@ -203,7 +205,7 @@ export function RunPreviewCard({
       : status?.gguf_variant;
   const hasModel = Boolean(modelPath);
   const ready =
-    hasModel && active.length > 0 && !metadataPending && !metadataError;
+    hasModel && active.length > 0 && !tooMany && !metadataPending && !metadataError;
   const perRow = config.warmup + config.repetitions;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session = (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
@@ -249,9 +251,9 @@ export function RunPreviewCard({
         </p>
         <p className="truncate font-mono text-ui-12 text-muted-foreground">
           {hasModel
-            ? quantSweep
-              ? `${rows.length} quant${rows.length === 1 ? "" : "s"}`
-              : `${variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
+            ? quants.length > 1
+              ? `${quants.length} quants`
+              : `${quants[0] ?? variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
             : live
               ? " "
               : "Pick one under Setup"}
@@ -290,6 +292,10 @@ export function RunPreviewCard({
       </section>
 
       <div className="-mx-6 h-px bg-[color-mix(in_oklab,var(--foreground)_calc(7%*var(--contrast-wash-gain,1)),transparent)] dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))]" />
+
+      {tooMany && (
+        <p className="-mt-2 text-ui-12 leading-relaxed text-muted-foreground">{tooMany}</p>
+      )}
 
       {metadataError && !live && (
         <div className="-mt-2 flex flex-col gap-2 rounded-xl bg-destructive/10 px-3 py-2.5 text-ui-12 text-destructive">
