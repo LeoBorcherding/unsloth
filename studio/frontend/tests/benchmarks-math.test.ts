@@ -49,6 +49,9 @@ import {
   residentContextTop,
   servedMismatch,
   switchVariant,
+  clientTimedNote,
+  replySpeeds,
+  sweepsFor,
   servedNote,
   sweepVariants,
   osShort,
@@ -652,7 +655,7 @@ test("the CSV carries each row's VRAM and what it ran with", () => {
       },
     },
   ];
-  const run = { results: [result(MTP3.label, 1, 35)], outcomes } as unknown as BenchRun;
+  const run = { results: [result(MTP3.label, 1, 35)], outcomes, meta: {} } as unknown as BenchRun;
   const [head, row] = toCsv(run).split("\n");
   const cols = head.split(",");
   const cells = row.split(",");
@@ -1247,4 +1250,61 @@ test("a row must match the first measured one in every setting it doesn't vary",
 test("a context the server clamped is held where it landed", () => {
   assert.equal(pinFromServed("kv", { max_seq_length: 131072 }, { context_length: 61440 }).max_seq_length, 61440);
   assert.equal(pinFromServed("kv", { max_seq_length: 8192 }, { context_length: 8192 }).max_seq_length, undefined);
+});
+
+test("a speed the backend timed is never filed as the engine's own", () => {
+  const own = { predicted_per_second: 80, prompt_per_second: 900 };
+  assert.deepEqual(replySpeeds(own, 100, 2000), { tps: 80, promptTps: 900, clientTps: 50 });
+  const timed = { source: "studio", predicted_per_second: 62, prompt_per_second: 900 };
+  assert.deepEqual(replySpeeds(timed, 100, 2000), { tps: null, promptTps: null, clientTps: 62 });
+  assert.equal(replySpeeds({ source: "studio" }, 100, 2000).clientTps, 50);
+  assert.deepEqual(replySpeeds({}, 100, 2000), { tps: null, promptTps: null, clientTps: 50 });
+});
+
+test("rows timed by the client are not ranked or compared with engine-reported ones", () => {
+  const timed = (label: string, rep: number, clientTps: number) => result(label, rep, null, { clientTps });
+  const rows = aggregate(
+    [result(OFF.label, 0, 50), timed(MTP3.label, 0, 90), result(MTP4.label, 0, 60)],
+    [OFF, MTP3, MTP4],
+    OFF.label,
+  );
+  const by = (v: Variant) => rows.find((r) => r.label === v.label);
+  assert.equal(by(MTP3)?.pct, null);
+  assert.equal(Math.round(by(MTP4)?.pct ?? 0), 20);
+  assert.match(headline(rows) ?? "", /^MTP · 4 draft tokens runs 1\.2×/);
+  assert.equal(highlights(rows).best?.label, MTP4.label);
+  // One reply of two without a server speed: the mean blends both, so it compares with neither.
+  const mixed = aggregate(
+    [result(OFF.label, 0, 50), result(MTP3.label, 0, 80), timed(MTP3.label, 1, 90)],
+    [OFF, MTP3],
+    OFF.label,
+  ).find((r) => r.label === MTP3.label);
+  assert.equal(mixed?.timedBy, "mixed");
+  assert.equal(mixed?.pct, null);
+});
+
+test("an as-loaded run names its engine and who timed it", () => {
+  const variants = sweepVariants("loaded");
+  assert.deepEqual(variants.map((v) => v.load), [{}]);
+  const run = {
+    model: "Qwen/Qwen3.8-4B",
+    createdAt: 0,
+    config: { sweep: "loaded", variants, repetitions: 1, warmup: 0 },
+    meta: { engine: "vLLM", engineVersion: "0.30.0" },
+    outcomes: [],
+    results: [result("As loaded", 0, null, { clientTps: 62 })],
+  } as unknown as BenchRun;
+  const rows = aggregate(run.results, variants, null);
+  assert.equal(headline(rows), "62.0 tok/s, first token in 120 ms.");
+  const text = toMarkdown(run, rows);
+  assert.match(text, /As loaded \*\(client-timed\)\*/);
+  assert.match(text, /vLLM 0\.30\.0/);
+  assert.match(text, /vLLM reports no speed of its own, so Unsloth timed the stream/);
+  assert.doesNotMatch(text, /llama\.cpp/);
+  assert.equal(clientTimedNote({ meta: {}, results: [result("As loaded", 0, 50)] }), "");
+});
+
+test("only the as-loaded run is offered off llama.cpp", () => {
+  assert.deepEqual(sweepsFor(false), ["loaded"]);
+  assert.ok(sweepsFor(true).includes("offload"));
 });

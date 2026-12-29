@@ -28,7 +28,10 @@ import { type ReactElement, useMemo, useState } from "react";
 import type { BenchRunSummary } from "../api/bench-runs-api";
 import {
   type Family,
+  type TimedBy,
   SWEEP_TITLE,
+  rankable,
+  timedByTag,
   familyOf,
   ctxNote,
   simplestTied,
@@ -52,7 +55,10 @@ interface Scored {
   label: string;
   family: Family;
   tps: number;
-  isBase: boolean;
+  isBaseline: boolean;
+  timedBy: TimedBy;
+  /** Set on concurrent rows, which compare however they were timed. */
+  perStream: number | null;
   mean: number;
   min: number;
   max: number;
@@ -76,16 +82,18 @@ function scoreRun(run: BenchRunSummary): {
       min: run.rowRanges?.[label]?.[0] ?? tps,
       max: run.rowRanges?.[label]?.[1] ?? tps,
       family: families.get(label) ?? ("other" as Family),
-      isBase: label === run.config.baseline,
+      isBaseline: label === run.config.baseline,
+      timedBy: run.rowTimedBy?.[label] ?? ("engine" as TimedBy),
+      perStream: run.config.sweep === "parallel" ? 0 : null,
     }))
     .sort((a, b) => b.tps - a.tps);
   // Only a row that ran every rep can win; a partial one stays in `rows`, unranked.
   const done = new Set(
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );
-  const ranked = rows.filter((r) => done.has(r.label));
-  const base = ranked.find((r) => r.isBase) ?? null;
-  const challenger = ranked.find((r) => !r.isBase) ?? null;
+  const ranked = rankable(rows.filter((r) => done.has(r.label)));
+  const base = ranked.find((r) => r.isBaseline) ?? null;
+  const challenger = ranked.find((r) => !r.isBaseline) ?? null;
   // The fastest row, which can be the baseline, or the simplest tied with it.
   const best = simplestTied(ranked, run.config.variants)?.pick ?? null;
   // The best challenger measured against the baseline, below 1× when nothing beat it.
@@ -106,8 +114,8 @@ function MiniBars({ rows }: { rows: Scored[] }): ReactElement | null {
           className="min-w-[3px] flex-1 rounded-t-[2px]"
           style={{
             height: `${Math.max(8, (r.tps / top) * 100)}%`,
-            background: r.isBase ? "var(--muted-foreground)" : colors[r.family],
-            opacity: r.isBase ? 0.45 : 0.9,
+            background: r.isBaseline ? "var(--muted-foreground)" : colors[r.family],
+            opacity: r.isBaseline ? 0.45 : 0.9,
           }}
         />
       ))}
@@ -261,6 +269,7 @@ export function HistoryGrid({
                   </span>
                   <span className="block truncate text-xs text-muted-foreground/80">
                     {[
+                      run.meta.engine,
                       run.kv && `KV ${run.kv}`,
                       ctxNote(run),
                       run.meta.gpu,
@@ -279,6 +288,9 @@ export function HistoryGrid({
                       <span className="truncate" title={best.label}>
                         {best.label}
                       </span>
+                      {timedByTag(best) && (
+                        <span className="shrink-0">· {timedByTag(best)}</span>
+                      )}
                     </span>
                   ) : (
                     <span>No measured rows</span>

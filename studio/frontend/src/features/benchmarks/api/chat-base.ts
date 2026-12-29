@@ -15,8 +15,10 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { servedCheckpoint } from "@/features/hub";
+import { isStackEngine } from "@/lib/managed-engine";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens } from "../lib/bench-math";
+import { onLlamaCpp } from "../lib/bench-engine";
+import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -156,6 +158,55 @@ export function chatSettings(s: ChatState): BaseSetting[] {
     },
   );
   return rows;
+}
+
+const SAMPLING_FIELDS = new Set([
+  "temperature",
+  "top_p",
+  "top_k",
+  "min_p",
+  "repetition_penalty",
+  "presence_penalty",
+]);
+
+/** For a run that reloads nothing: what the server says the model runs with, since chat's sheet can hold
+ *  unsaved edits or another engine's settings, plus the sampling each request does take from chat. */
+export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[]): BaseSetting[] {
+  const ran = st as ServedStatus;
+  const rows: [string, string, unknown][] = [
+    ["max_seq_length", "Context Length", st.context_length ? fmtTokens(st.context_length) : null],
+  ];
+  if (st.is_npu)
+    rows.push(
+      ["npu_power_mode", "Power Mode", st.npu_power_mode],
+      ["npu_prefill_chunk_len", "Prefill Chunk", st.npu_prefill_chunk_len],
+    );
+  else if (isStackEngine(st.engine))
+    rows.push(
+      ["engine_precision", "Precision", st.engine_precision],
+      ["engine_kv_cache_dtype", "KV Cache Dtype", st.engine_kv_cache_dtype],
+      ["engine_gpu_memory_utilization", "GPU Memory Share", st.engine_gpu_memory_utilization],
+    );
+  else if (st.engine === "strata")
+    rows.push(
+      ["engine_mtp", "Draft Layer", st.engine_mtp],
+      ["engine_parallel_requests", "Parallel Requests", st.engine_parallel_requests],
+    );
+  else if (st.is_mlx) rows.push(["mlx_kv_quant", "KV Cache Quant", st.mlx_kv_quant]);
+  else if (onLlamaCpp(st))
+    rows.push(
+      ["cache_type_kv", "KV Cache Dtype", ran.cache_type_kv_served ?? st.cache_type_kv],
+      ["speculative_type", "Speculative Decoding", ran.speculative_type_served ?? st.speculative_type],
+      ["n_parallel", "Parallel Slots", st.parallel_slots],
+    );
+  return [
+    ...rows.flatMap(([field, label, value]) =>
+      value === null || value === undefined || value === ""
+        ? []
+        : [{ field, label, value: String(value) }],
+    ),
+    ...chat.filter((b) => SAMPLING_FIELDS.has(b.field)),
+  ];
 }
 
 export function useChatSettings(): BaseSetting[] {

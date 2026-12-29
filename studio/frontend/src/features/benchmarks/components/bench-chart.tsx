@@ -17,6 +17,7 @@ import {
   type RunSeries,
   fmtMs,
   fmtRate,
+  timedByTag,
   vsBaselineText,
 } from "../lib/bench-math";
 import { BarRows, type BarRow, barRowsHeight } from "./bar-chart";
@@ -121,7 +122,7 @@ export const BenchChart = memo(function BenchChart({
                 .join(" · "),
               r.acceptRate !== null ? `draft accept ${acceptText(r)}` : "",
               r.draftNote,
-              r.clientOnly ? "No server timings; timed in the browser" : "",
+              r.timedBy === "engine" ? "" : `${timedByTag(r)}: timed by Unsloth, not reported by the engine`,
             ].filter(Boolean),
           }),
         ),

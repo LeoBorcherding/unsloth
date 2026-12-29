@@ -17,8 +17,9 @@ import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
-import { useChatSettings } from "../api/chat-base";
+import { loadedSettings, useChatSettings } from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
+import { engineLabel, onLlamaCpp } from "../lib/bench-engine";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -135,7 +136,9 @@ export function SettingsPopover({
         align="end"
         className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
       >
-        <p className="mb-2 text-xs font-semibold">From chat's Run Settings</p>
+        <p className="mb-2 text-xs font-semibold">
+          {varied.size ? "From chat's Run Settings" : "What the model runs with"}
+        </p>
         <div className="flex flex-col gap-1">
           {settings.map((b) => (
             <div key={b.field} className="flex justify-between gap-4 text-xs">
@@ -179,14 +182,25 @@ export function RunPreviewCard({
   const live = useBenchmarksStore((s) => s.live);
   const models = useChatRuntimeStore((s) => s.models);
   const chatSettings = useChatSettings();
-  const settings = live?.run.base ?? chatSettings;
   const active = config.variants.filter((v) => !disabled.includes(v.label));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const tune = config.sweep === "tune";
   const tuneModel = config.tuneModel ?? null;
 
-  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
+  const asLoaded = config.sweep === "loaded";
+  const loaded =
+    status?.active_model && (asLoaded || onLlamaCpp(status)) ? status : null;
+  const settings =
+    live?.run.base ??
+    (asLoaded && loaded && !tuneModel
+      ? loadedSettings(loaded, chatSettings)
+      : chatSettings);
+  const engine = live
+    ? live.run.meta.engine
+    : loaded && !tuneModel && !onLlamaCpp(loaded)
+      ? engineLabel(loaded)
+      : null;
   const modelPath = live
     ? live.run.model
     : tuneModel
@@ -243,11 +257,11 @@ export function RunPreviewCard({
             ? modelShort(modelPath)
             : live
               ? "Reading the model"
-              : "No GGUF loaded"}
+              : "No model loaded"}
         </p>
         <p className="truncate font-mono text-ui-12 text-muted-foreground">
           {hasModel
-            ? `${variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
+            ? `${engine ?? variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
             : live
               ? " "
               : "Pick one under Setup"}

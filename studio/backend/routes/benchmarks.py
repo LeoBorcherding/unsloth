@@ -339,6 +339,8 @@ LOAD_PATHS = (
     "/v1/unload",
     "/models/load",
     "/models/unload",
+    # Not a load, but installing or repairing the NPU runtime stops the one serving the loaded model.
+    "/api/npu/enable",
 )
 # Matched by _is_inference_path but never generate on the server.
 _NOT_GENERATIONS = ("/count_tokens", "/embeddings")

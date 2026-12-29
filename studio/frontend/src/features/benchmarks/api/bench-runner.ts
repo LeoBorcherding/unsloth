@@ -12,11 +12,12 @@ import {
   deleteChatThreads,
   getInferenceStatus,
   loadModel,
+  resolveInferenceCheckpointId,
   unloadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
 import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
-import { ggufOnManagedEngine } from "@/lib/managed-engine";
+import { isManagedEngineId } from "@/lib/managed-engine";
 import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
@@ -28,6 +29,7 @@ import {
   snapshotChatTurn,
   userMessage,
 } from "./chat-session";
+import { engineLabel, onLlamaCpp } from "../lib/bench-engine";
 import { holdChatSettings } from "../lib/chat-hold";
 import {
   type ChatSampling,
@@ -37,6 +39,7 @@ import {
   chatSettings,
   getChatModelStatus,
   loadedModelKey,
+  loadedSettings,
 } from "./chat-base";
 import {
   type BenchConfig,
@@ -53,6 +56,7 @@ import {
   canonicalSpec,
   completionTokens,
   repRate,
+  replySpeeds,
   spilled,
   heldFromChat,
   heldMismatch,
@@ -162,7 +166,34 @@ async function getJson(
   }
 }
 
-async function readMeta(signal: AbortSignal): Promise<RunMeta> {
+/** Which engine served the run, for the fine print. Null on llama.cpp, which readMeta covers. */
+async function readEngine(
+  status: InferenceStatusResponse,
+  versions: Record<string, unknown> | null,
+  signal: AbortSignal,
+): Promise<{ engine: string; version: string | null; npu?: string | null } | null> {
+  if (onLlamaCpp(status)) return null;
+  const str = (v: unknown) => (typeof v === "string" && v ? v : null);
+  const engine = engineLabel(status);
+  if (status.is_npu) {
+    const npu = await getJson("/api/npu/status", signal);
+    const hardware = (npu?.hardware ?? null) as Record<string, unknown> | null;
+    const lemonade = str((npu?.versions as Record<string, unknown> | null)?.lemonade);
+    return {
+      engine,
+      version: lemonade && `(Lemonade ${lemonade})`,
+      npu: str(hardware?.name),
+    };
+  }
+  if (isManagedEngineId(status.engine)) {
+    const rows = (await getJson("/api/engines", signal)) as unknown;
+    const row = (Array.isArray(rows) ? rows : []).find((r) => r?.engine === status.engine);
+    return { engine: str(row?.name) ?? engine, version: str(row?.installed_version) };
+  }
+  return { engine, version: str(versions?.[status.is_mlx ? "mlx" : "transformers"]) };
+}
+
+async function readMeta(status: InferenceStatusResponse, signal: AbortSignal): Promise<RunMeta> {
   const [llama, hw, health, sys] = await Promise.all([
     getJson("/api/llama/backend", signal),
     getJson("/api/system/hardware", signal),
@@ -181,12 +212,16 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
     : str(versions?.cuda)
       ? `CUDA ${str(versions?.cuda)}`
       : null;
+  const engine = await readEngine(status, versions, signal);
+  // The managed engines carry their own torch, so this environment's CUDA or ROCm isn't theirs.
+  const ownTorch = !status.is_npu && !isManagedEngineId(status.engine);
   return {
-    gpu: str(gpu?.gpu_name),
-    vramGb: num(gpu?.vram_total_gb),
-    backend: str(llama?.backend),
-    runtime,
-    llamaTag: str(llama?.installed_tag),
+    gpu: status.is_npu ? (engine?.npu ?? null) : str(gpu?.gpu_name),
+    vramGb: status.is_npu ? null : num(gpu?.vram_total_gb),
+    ...(engine
+      ? { engine: engine.engine, engineVersion: engine.version }
+      : { backend: str(llama?.backend), llamaTag: str(llama?.installed_tag) }),
+    runtime: engine && !ownTorch ? null : runtime,
     studioVersion: str(health?.studio_version) ?? str(health?.version),
     os: str(sys?.platform),
     cpuThreads: num(cpu?.logical_count) ?? num(sys?.cpu_count),
@@ -303,7 +338,7 @@ async function streamOnce(
       max_tokens: config.maxTokens,
       ...sampling,
       // Chat's seed or none: a fixed seed turns llama-server's prompt cache off.
-      ...(chatFields ? (chatFields.seed == null ? {} : { seed: chatFields.seed }) : { seed: config.seed }),
+      ...((chatFields ?? config).seed == null ? {} : { seed: (chatFields ?? config).seed }),
     }),
     signal,
   });
@@ -430,7 +465,8 @@ export async function runBenchmark(
     (config.tuneModel !== status.active_model ||
       (config.tuneVariant ?? null) !== (status.gguf_variant ?? null));
   // Its file grant lasts minutes and each load spends one, so its rows or its restore would fail.
-  if (original.native_load_id && (!picksOther || config.restoreAfter))
+  const asLoaded = config.sweep === "loaded";
+  if (original.native_load_id && (picksOther ? config.restoreAfter : !asLoaded))
     throw new BenchSetupError(
       "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
     );
@@ -463,7 +499,7 @@ export async function runBenchmark(
   const mayRestore = () =>
     config.restoreAfter &&
     Boolean(original.active_model) &&
-    (run !== null || swapped) &&
+    (swapped || (run !== null && !asLoaded)) &&
     events.ownsServer?.() !== false;
   // A closed or reloaded tab never reaches the restore below, so the request goes out as it closes.
   const onPageHide = () => {
@@ -502,11 +538,11 @@ export async function runBenchmark(
     }
     if (!status.active_model)
       throw new BenchSetupError(
-        "Load a GGUF model in chat first. Benchmarks measure the model that is loaded.",
+        "Load a model in chat first. Benchmarks measure the model that is loaded.",
       );
-    if (!onLlamaCpp(status))
+    if (!asLoaded && !onLlamaCpp(status))
       throw new BenchSetupError(
-        "Benchmarks run on GGUF models. The loaded model runs on another backend.",
+        `This sweep changes llama.cpp settings, and the loaded model runs on ${engineLabel(status)}. Pick "As loaded" to measure it as it is.`,
       );
 
     const sameModel =
@@ -516,7 +552,8 @@ export async function runBenchmark(
     const base = chatBaseLoad(status, sameModel);
     const benched = loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
-    config = { ...config, temperature: sampling.temperature };
+    // FastFlowLM refuses a request that carries a seed.
+    config = { ...config, temperature: sampling.temperature, ...(status.is_npu ? { seed: null } : {}) };
     const chatTurn = session ? await snapshotChatTurn() : null;
     run = {
       id: `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
@@ -527,8 +564,10 @@ export async function runBenchmark(
       kv: status.cache_type_kv ?? null,
       context: status.context_length ?? null,
       config,
-      meta: { ...(await readMeta(signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: chatSettings(useChatRuntimeStore.getState()),
+      meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
+      base: asLoaded
+        ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState()))
+        : chatSettings(useChatRuntimeStore.getState()),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
@@ -587,33 +626,36 @@ export async function runBenchmark(
         });
         continue;
       }
-      setOutcome({ label: variant.label, state: "loading" });
-      events.onProgress(`Loading ${variant.label}`);
       const loadStarted = performance.now();
-      let modelId: string;
-      try {
-        const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
-        );
-        modelId = loaded.model;
-      } catch (err) {
-        if (signal.aborted) throw abortError();
-        const message = err instanceof Error ? err.message : String(err);
-        // A load past its time limit says nothing about memory: later rows still get their turn.
-        const oom = looksOutOfMemory(message);
-        if (oom && ctx !== undefined && demand === null && contextSweep)
-          failedContext = Math.min(failedContext ?? ctx, ctx);
-        if (demand !== null && looksOutOfVram(message))
-          failedDemand = Math.min(failedDemand ?? demand, demand);
-        setOutcome({
-          label: variant.label,
-          state: "error",
-          reason: oom ? `out of memory: ${message}` : message,
-        });
-        continue;
+      // The name chat sends for the resident model, when no row load answers with one.
+      let modelId = resolveInferenceCheckpointId(status) ?? status.active_model;
+      if (!asLoaded) {
+        setOutcome({ label: variant.label, state: "loading" });
+        events.onProgress(`Loading ${variant.label}`);
+        try {
+          const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
+            benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
+          );
+          modelId = loaded.model;
+        } catch (err) {
+          if (signal.aborted) throw abortError();
+          const message = err instanceof Error ? err.message : String(err);
+          // A load past its time limit says nothing about memory: later rows still get their turn.
+          const oom = looksOutOfMemory(message);
+          if (oom && ctx !== undefined && demand === null && contextSweep)
+            failedContext = Math.min(failedContext ?? ctx, ctx);
+          if (demand !== null && looksOutOfVram(message))
+            failedDemand = Math.min(failedDemand ?? demand, demand);
+          setOutcome({
+            label: variant.label,
+            state: "error",
+            reason: oom ? `out of memory: ${message}` : message,
+          });
+          continue;
+        }
       }
-      const loadMs = performance.now() - loadStarted;
-      const served = await getInferenceStatus(signal, benched);
+      const loadMs = asLoaded ? null : performance.now() - loadStarted;
+      const served = asLoaded ? status : await getInferenceStatus(signal, benched);
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
       const mismatch =
         servedMismatch(withPin(variant, pin), {
@@ -631,7 +673,7 @@ export async function runBenchmark(
         });
         continue;
       }
-      const vram = await readVramUsedGb(signal);
+      const vram = status.is_npu ? null : await readVramUsedGb(signal);
       const servedInfo = {
         ...servedSubset(served),
         ...(vram !== null ? { vram_used_gb: vram } : {}),
@@ -735,16 +777,11 @@ export async function runBenchmark(
               rep,
               warmup,
               promptIndex: pi,
-              tps: num(t.predicted_per_second),
-              promptTps: num(t.prompt_per_second),
+              ...replySpeeds(t, genTokens, decodeMs),
               promptTokens: num(t.prompt_n),
               genTokens,
               ttftMs: c.ttftMs,
               wallMs: c.wallMs,
-              clientTps:
-                genTokens !== null && decodeMs && decodeMs > 0
-                  ? (genTokens / decodeMs) * 1000
-                  : null,
               draftN: num(t.draft_n),
               draftAccepted: num(t.draft_n_accepted),
               loadMs: rep === 0 && k === 0 && !turn ? loadMs : null,
@@ -775,7 +812,8 @@ export async function runBenchmark(
                 return { rate, decode: rate };
               });
         for (const { rate, decode } of rates) {
-          if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
+          // Nothing was reloaded, so a slow model is just slow: an NPU or a CPU can run under the floor.
+          if (!asLoaded && !rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
             rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
             rowFailureLimited = true;
             rowFloorStop = true;
@@ -838,10 +876,6 @@ export async function runBenchmark(
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();
   return run;
-}
-
-function onLlamaCpp(status: InferenceStatusResponse): boolean {
-  return status.is_gguf !== false && !ggufOnManagedEngine(true, status.engine);
 }
 
 function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {

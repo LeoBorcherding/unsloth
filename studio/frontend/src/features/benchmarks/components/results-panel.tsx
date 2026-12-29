@@ -54,6 +54,9 @@ import {
   fmtRate,
   ngramIdle,
   ngramIdleNote,
+  promptSpeedText,
+  clientTimedNote,
+  timedByTag,
   servedNote,
   footerLines,
   headline,
@@ -138,9 +141,9 @@ function ResultsTable({
                   aria-hidden={true}
                 />
                 <span className="truncate">{r.label}</span>
-                {r.clientOnly && (
+                {timedByTag(r) && (
                   <span className="text-ui-10 text-muted-foreground">
-                    client-timed
+                    {timedByTag(r)}
                   </span>
                 )}
                 {r.draftNote && (
@@ -323,6 +326,8 @@ export function RunResults({
   const hl = highlights(ranked, run.config.variants);
   const idleNote = ngramIdleNote(run, rows);
   const ramping = rampingRows(rows);
+  const timedNote = clientTimedNote(run);
+  const asLoaded = run.config.sweep === "loaded";
   const skipped = run.outcomes.filter(
     (o) => (o.state === "skipped" || o.state === "error") && o.reason,
   );
@@ -473,33 +478,43 @@ export function RunResults({
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <StatTile
-          label="Fastest"
+          label={asLoaded ? "Generation" : "Fastest"}
           value={hl.best ? fmtRate(hl.best.mean) : "—"}
           detail={
             !hl.best
               ? "Waiting on the first row"
               : hl.fastest
                 ? `${hl.best.label} · ties ${inSentence(hl.fastest.label)} (${fmtRate(hl.fastest.mean)}), so the simpler setting wins`
-                : hl.best.label
+                : asLoaded
+                  ? (timedByTag(hl.best) || `reported by ${run.meta.engine ?? "llama.cpp"}`)
+                  : hl.best.label
           }
         />
-        <StatTile
-          label="Speedup"
-          value={
-            hl.speedup
-              ? `${hl.speedup.toFixed(hl.speedup >= 10 ? 0 : 2)}×`
-              : "—"
-          }
-          detail={
-            !hl.baseline
-              ? "Star a row to compare against it"
-              : hl.speedup !== null && hl.speedup < 1
-                ? `nothing beat ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
-                : ranked.find((r) => !r.isBaseline)?.tie
-                  ? `within the run-to-run spread of ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
-                : `vs ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
-          }
-        />
+        {asLoaded ? (
+          <StatTile
+            label="First token"
+            value={fmtMs(rows[0]?.ttftMs ?? null) || "—"}
+            detail={promptSpeedText(run)}
+          />
+        ) : (
+          <StatTile
+            label="Speedup"
+            value={
+              hl.speedup
+                ? `${hl.speedup.toFixed(hl.speedup >= 10 ? 0 : 2)}×`
+                : "—"
+            }
+            detail={
+              !hl.baseline
+                ? "Star a row to compare against it"
+                : hl.speedup !== null && hl.speedup < 1
+                  ? `nothing beat ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
+                  : ranked.find((r) => !r.isBaseline)?.tie
+                    ? `within the run-to-run spread of ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
+                  : `vs ${inSentence(hl.baseline.label)} · ${fmtRate(hl.baseline.mean)}`
+            }
+          />
+        )}
       </div>
 
       {/* Fits the window and scrolls inside; grows as the page scrolls it up. */}
@@ -527,6 +542,11 @@ export function RunResults({
           <div className="flex-1" />
           {/* One group, so the actions wrap together rather than leaving Export on a line alone. */}
           <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+          {timedNote && (
+            <NoteChip tone="info" label="Client-timed" title="Timed by Unsloth">
+              {timedNote}. It includes the time the reply spends in the server.
+            </NoteChip>
+          )}
           {ramping.length > 0 && (
             <NoteChip
               tone="warn"

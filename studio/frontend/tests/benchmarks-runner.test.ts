@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
+import type * as Engine from "../src/features/benchmarks/lib/bench-engine.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
@@ -39,6 +40,7 @@ let adopted: Body[] = [];
 let snapshots = 0;
 let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
+let answers: Record<string, unknown> = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
@@ -73,7 +75,7 @@ const record = (path: string, body: Body, init: { headers?: unknown; keepalive?:
   });
 const chat = {
   useChatRuntimeStore: { getState: () => chatState, setState() {}, subscribe: () => () => {} },
-  resolveInferenceCheckpointId: (st: Body) => st.active_model,
+  resolveInferenceCheckpointId: (st: Body) => st.model_identifier ?? st.active_model,
   isExternalModelId: (id: string) => id.startsWith("external::"),
   isSpeechOnlyStatus: () => false,
   applyActiveModelStatusToStore: (st: Body) => {
@@ -98,6 +100,7 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     keepalive: init.keepalive,
   });
   if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
+  if (path in answers) return Response.json(answers[path]);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
@@ -108,10 +111,16 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
 };
 
 const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
+const engine = loadWithStubs<typeof Engine>(
+  new URL("../src/features/benchmarks/lib/bench-engine.ts", import.meta.url),
+  { "@/lib/managed-engine": managedEngine },
+);
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
   "zustand/react/shallow": {},
+  "@/lib/managed-engine": managedEngine,
+  "../lib/bench-engine": engine,
   "../lib/bench-math": math,
 });
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
@@ -134,6 +143,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
     userMessage: (id: string) => ({ id }),
     assistantMessage: (id: string) => ({ id }),
   },
+  "../lib/bench-engine": engine,
   "../lib/chat-hold": hold,
   "./chat-base": chatBase,
   "../lib/bench-math": math,
@@ -178,6 +188,7 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  answers = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -320,7 +331,7 @@ test("a sweep never replaces a model on another backend that it could not put ba
   for (const other of [{ is_gguf: false, load_in_4bit: false }, { engine: "strata" }]) {
     status = { active_model: MODEL, gguf_variant: null, is_gguf: true, ...other };
     await assert.rejects(run(swap), /can't put it back/);
-    await assert.rejects(run(), /runs on another backend/);
+    await assert.rejects(run(), /changes llama\.cpp settings/);
     assert.equal(loads().length, 0);
   }
   onLoad = async (body) => {
@@ -440,4 +451,72 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   const { outcomes } = await run({ sweep: "context", variants: rows });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});
+
+const AS_LOADED = { sweep: "loaded" as const, variants: math.sweepVariants("loaded") };
+const reply = (timings: Body) => () => {
+  const chunk = {
+    choices: [{ delta: { content: "hi" }, finish_reason: "stop" }],
+    usage: { completion_tokens: 8 },
+    timings,
+  };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
+};
+const completions = () => calls.filter((c) => c.path === "/v1/chat/completions");
+
+test("a vLLM model is measured as loaded, with no reload, and its speed is marked client-timed", async () => {
+  status = { active_model: "Qwen/Qwen3.8-4B", is_gguf: false, engine: "vllm", context_length: 32768, engine_precision: "bf16" };
+  answers["/api/engines"] = [{ engine: "vllm", name: "vLLM", installed_version: "0.30.0" }];
+  answers["/api/llama/backend"] = { backend: "cuda", installed_tag: "b9999" };
+  onChat = reply({ source: "studio", predicted_per_second: 62, predicted_n: 8 });
+  const { outcomes, results, meta, base } = await run(AS_LOADED);
+  assert.equal(outcomes[0].state, "done");
+  assert.equal(calls.filter((c) => c.path === LOAD || c.path === UNLOAD).length, 0);
+  assert.equal(completions()[0].body.model, "Qwen/Qwen3.8-4B");
+  assert.equal(completions()[0].headers["X-Unsloth-Bench-Lease"], HOLDER);
+  assert.deepEqual([results[0].tps, results[0].clientTps, results[0].loadMs], [null, 62, null]);
+  assert.deepEqual([meta.engine, meta.engineVersion, meta.llamaTag], ["vLLM", "0.30.0", undefined]);
+  const shown = Object.fromEntries((base ?? []).map((b) => [b.field, b.value]));
+  assert.equal(shown.engine_precision, "bf16");
+  assert.equal(shown.max_seq_length, "32K");
+  // Chat's llama.cpp sheet says nothing about this run.
+  assert.equal(shown.cache_type_kv, undefined);
+});
+
+test("an NPU model gets no seed, goes by its load path, and may be slow", async () => {
+  status = { active_model: "qwen3.8-4b-FLM", model_identifier: "lemonade:qwen3.8-4b-FLM", is_npu: true, is_gguf: false };
+  answers["/api/npu/status"] = { hardware: { name: "XDNA 2" }, versions: { lemonade: "10.1.0" } };
+  answers["/api/system/hardware"] = { gpu: { gpu_name: "Radeon 8060S", vram_total_gb: 96 } };
+  onChat = reply({ predicted_per_second: 1.5, prompt_per_second: 200, predicted_n: 8 });
+  const { outcomes, results, meta } = await run(AS_LOADED);
+  assert.equal(outcomes[0].state, "done");
+  assert.equal("seed" in completions()[0].body, false);
+  assert.equal(completions()[0].body.model, "lemonade:qwen3.8-4b-FLM");
+  assert.equal(results[0].tps, 1.5);
+  assert.deepEqual([meta.engine, meta.gpu, meta.vramGb], ["AMD NPU", "XDNA 2", null]);
+});
+
+test("a GGUF from the desktop file picker can be measured as loaded", async () => {
+  status = { ...status, native_load_id: "abc" };
+  const { outcomes } = await run(AS_LOADED);
+  assert.equal(outcomes[0].state, "done");
+  assert.equal(completions()[0].body.seed, 1);
+  assert.equal(loads().length, 0);
+});
+
+test("another model measured as loaded is loaded once, and chat's comes back", async () => {
+  const other = "unsloth/other-GGUF";
+  kept[`${other}:Q8_0`] = { active_model: other, gguf_variant: "Q8_0", is_gguf: true };
+  const { outcomes } = await run({ ...AS_LOADED, tuneModel: other, tuneVariant: "Q8_0" });
+  assert.equal(outcomes[0].state, "done");
+  assert.deepEqual(loads().map((c) => c.body.model_path), [other, MODEL]);
+});
+
+test("closing the tab during an as-loaded run reloads nothing", async () => {
+  onChat = () => {
+    page.dispatchEvent(new Event("pagehide"));
+    return reply({ predicted_per_second: 50 })();
+  };
+  await run(AS_LOADED);
+  assert.equal(calls.filter((c) => c.path === LOAD).length, 0);
 });

@@ -42,9 +42,9 @@ import {
   type ModelShape,
   PROMPT_SETS,
   SWEEP_BLURB,
-  SWEEP_KINDS,
   SWEEP_TITLE,
   type SweepKind,
+  sweepsFor,
   type Variant,
   familyOf,
 } from "../lib/bench-math";
@@ -315,7 +315,7 @@ export function SweepsModelPicker({
   const config = useBenchmarksStore((s) => s.config);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
   const models = useChatRuntimeStore((s) => s.models);
-  // Benchmarks load through llama-server, so only GGUFs are offered.
+  // A model picked here loads through llama-server, so only GGUFs are offered.
   const pickable = useMemo(
     () =>
       models
@@ -359,10 +359,13 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
+  otherEngine,
   locked,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
+  /** The engine the loaded model runs on when it isn't llama.cpp, whose settings the sweeps change. */
+  otherEngine: string | null;
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -404,19 +407,21 @@ export function SetupPanel({
       style={{ maxHeight: fitHeight ?? undefined }}
       className="corner-squircle flex min-w-0 flex-col gap-6 rounded-3xl bg-card px-5 pb-5 pt-4 ring-1 ease-out [&>*]:shrink-0 motion-safe:transition-[max-height] motion-safe:duration-300 ring-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-edge-gain,1)),transparent)] disabled:opacity-60"
     >
-        <Tabs
-          value={kind}
-          onValueChange={(v) => chooseKind(v as BenchKind)}
-          className="contents"
-        >
-          <SegmentedTabsList
+        {!otherEngine && (
+          <Tabs
             value={kind}
-            options={KIND_OPTIONS}
-            ariaLabel="Benchmark type"
-            size="compact"
-            className="w-full"
-          />
-        </Tabs>
+            onValueChange={(v) => chooseKind(v as BenchKind)}
+            className="contents"
+          >
+            <SegmentedTabsList
+              value={kind}
+              options={KIND_OPTIONS}
+              ariaLabel="Benchmark type"
+              size="compact"
+              className="w-full"
+            />
+          </Tabs>
+        )}
 
         {kind === "sweep" ? (
           <Field
@@ -433,13 +438,20 @@ export function SetupPanel({
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {SWEEP_KINDS.map((k) => (
+                {sweepsFor(!otherEngine).map((k) => (
                   <SelectItem key={k} value={k}>
                     {SWEEP_TITLE[k]}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
+            {config.sweep === "loaded" && (
+              <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
+                {otherEngine
+                  ? `Measures the model as ${otherEngine} runs it now. The other sweeps change llama.cpp settings.`
+                  : "Measures the loaded model as it is, with no reload."}
+              </p>
+            )}
           </Field>
         ) : (
           <p className="-mt-3 text-ui-11p5 leading-relaxed text-muted-foreground">
@@ -447,7 +459,7 @@ export function SetupPanel({
           </p>
         )}
 
-        <Field
+        {config.sweep !== "loaded" && <Field
           label="Compare"
           className="!shrink min-h-[calc(140px*var(--ui-space-scale,1))]"
           hint="Each row is one model load. The star marks the baseline the others are measured against."
@@ -546,7 +558,7 @@ export function SetupPanel({
               );
             })}
           </ul>
-        </Field>
+        </Field>}
 
         <Field
           label="Prompt"
@@ -620,13 +632,15 @@ export function SetupPanel({
             />
             Rotate prompts
           </label>
-          <label className="flex items-center gap-2.5 text-ui-12p5 text-foreground">
-            <Checkbox
-              checked={config.restoreAfter}
-              onCheckedChange={(v) => setConfig({ restoreAfter: v === true })}
-            />
-            Restore chat's settings after
-          </label>
+          {(config.sweep !== "loaded" || config.tuneModel) && (
+            <label className="flex items-center gap-2.5 text-ui-12p5 text-foreground">
+              <Checkbox
+                checked={config.restoreAfter}
+                onCheckedChange={(v) => setConfig({ restoreAfter: v === true })}
+              />
+              Restore chat's settings after
+            </label>
+          )}
         </Field>
     </fieldset>
   );

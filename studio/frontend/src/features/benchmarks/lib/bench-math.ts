@@ -30,6 +30,7 @@ export interface Variant {
 }
 
 export type SweepKind =
+  | "loaded"
   | "spec"
   | "draft"
   | "ngram"
@@ -40,6 +41,7 @@ export type SweepKind =
   | "offload"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
+  "loaded",
   "spec",
   "draft",
   "ngram",
@@ -50,7 +52,13 @@ export const SWEEP_KINDS: SweepKind[] = [
   "offload",
 ];
 
+/** Every sweep but "loaded" changes llama.cpp settings. */
+export function sweepsFor(llamaCpp: boolean): SweepKind[] {
+  return llamaCpp ? SWEEP_KINDS : ["loaded"];
+}
+
 export const SWEEP_TITLE: Record<SweepKind, string> = {
+  loaded: "As loaded",
   spec: "Speculative decoding",
   draft: "MTP draft depth",
   ngram: "Ngram tuning",
@@ -63,6 +71,8 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
 };
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
+  loaded:
+    "The loaded model exactly as it is, with no reload. Works on every engine: llama.cpp, vLLM, SGLang, Strata, MLX and the AMD NPU.",
   spec: "Every speculation mode, from off to MTP + ngram. Modes this model can't run are skipped with the reason.",
   draft:
     "Speculation off against MTP at 1 to 8 draft tokens. Finds the depth where drafting stops paying.",
@@ -194,6 +204,8 @@ export function sweepVariants(
   shape?: ModelShape | null,
 ): Variant[] {
   switch (kind) {
+    case "loaded":
+      return [{ label: SWEEP_TITLE.loaded, load: {} }];
     case "offload":
       return offloadVariants(shape);
     case "spec":
@@ -445,7 +457,7 @@ export function tuneVerdict(
   rows: AggRow[],
   variants: Variant[],
 ): TuneVerdict | null {
-  const chosen = simplestTied(rows, variants);
+  const chosen = simplestTied(rankable(rows), variants);
   if (!chosen) return null;
   const { pick, fastest } = chosen;
   const byLabel = new Map(variants.map((v) => [v.label, v]));
@@ -457,7 +469,7 @@ export function tuneVerdict(
     fastest,
     off,
     gain:
-      off && off.mean > 0 ? ((pick.mean - off.mean) / off.mean) * 100 : null,
+      off && off.mean > 0 && comparable(pick, off) ? ((pick.mean - off.mean) / off.mean) * 100 : null,
   };
 }
 
@@ -495,6 +507,7 @@ export function fmtTokens(n: number): string {
 }
 
 export function defaultBaseline(variants: Variant[]): string | null {
+  if (variants.length < 2) return null;
   const auto = variants.find((v) => v.load.gpu_memory_mode === "auto");
   if (auto) return auto.label;
   const off = variants.find((v) => familyOf(v.load) === "off");
@@ -1041,14 +1054,14 @@ export interface RunResult {
   rep: number;
   warmup: boolean;
   promptIndex: number;
-  /** Server decode rate (llama-server timings.predicted_per_second). */
+  /** The engine's own decode rate (llama-server timings.predicted_per_second). */
   tps: number | null;
   promptTps: number | null;
   promptTokens: number | null;
   genTokens: number | null;
   ttftMs: number | null;
   wallMs: number;
-  /** Client-side decode rate, the stand-in when the server sent no timings. */
+  /** Decode rate Unsloth timed from the stream, the stand-in when the engine reported none. */
   clientTps: number | null;
   draftN: number | null;
   draftAccepted: number | null;
@@ -1076,6 +1089,9 @@ export interface VariantOutcome {
 }
 
 export interface RunMeta {
+  /** The engine that served the run and its version; null on llama.cpp, which has `llamaTag`. */
+  engine?: string | null;
+  engineVersion?: string | null;
   gpu?: string | null;
   vramGb?: number | null;
   backend?: string | null;
@@ -1120,7 +1136,8 @@ export interface BenchConfig {
   warmup: number;
   repetitions: number;
   temperature: number;
-  seed: number;
+  /** Null on an engine that refuses one. */
+  seed: number | null;
   restoreAfter: boolean;
 }
 
@@ -1146,6 +1163,8 @@ export interface BenchRun {
   outcomes: VariantOutcome[];
   results: RunResult[];
 }
+
+export type TimedBy = "engine" | "client" | "mixed";
 
 export interface AggRow {
   label: string;
@@ -1173,6 +1192,8 @@ export interface AggRow {
   /** The first measured run, which the ngram cache has not seen yet. */
   first: number | null;
   clientOnly: boolean;
+  /** Who timed the row's completions. Only like compares with like (see `comparable`). */
+  timedBy: TimedBy;
   /** Most requests this row had in flight at once. */
   streams: number;
   /** In a run with concurrent rows, `mean` is all streams' tokens over wall time and this is one stream's decode rate. */
@@ -1185,6 +1206,37 @@ function mean(xs: number[]): number | null {
 
 function finite(x: number | null): x is number {
   return x !== null && Number.isFinite(x);
+}
+
+/** The speeds of one reply. The backend times engines that report none (vLLM, SGLang) and marks those
+ *  timings, so they are never filed as the engine's own. */
+export function replySpeeds(
+  timings: Record<string, unknown>,
+  genTokens: number | null,
+  decodeMs: number | null,
+): Pick<RunResult, "tps" | "promptTps" | "clientTps"> {
+  const rate = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  const streamed =
+    genTokens !== null && decodeMs !== null && decodeMs > 0 ? (genTokens / decodeMs) * 1000 : null;
+  const decode = rate(timings.predicted_per_second);
+  if (timings.source === "studio")
+    return { tps: null, promptTps: null, clientTps: decode ?? streamed };
+  return { tps: decode, promptTps: rate(timings.prompt_per_second), clientTps: streamed };
+}
+
+type Timed = Pick<AggRow, "timedBy" | "perStream" | "isBaseline">;
+
+/** A stream timed from outside carries the server's overhead, so it is no match for an engine's own
+ *  figure. Concurrent rows all count tokens over wall time, whoever timed the decode. */
+export function comparable(a: Timed, b: Timed): boolean {
+  if (a === b || (a.perStream !== null && b.perStream !== null)) return true;
+  return a.timedBy === b.timedBy && a.timedBy !== "mixed";
+}
+
+/** The rows that can be ranked together: those timed as the baseline was, else as the fastest. */
+export function rankable<T extends Timed>(rows: T[]): T[] {
+  const ref = rows.find((r) => r.isBaseline) ?? rows[0];
+  return ref ? rows.filter((r) => comparable(r, ref)) : rows;
 }
 
 /** The server's own rate per variant; the client rate stands in when timings are missing, and the row says so. */
@@ -1270,6 +1322,8 @@ export function aggregate(
       byTurn: list.some((r) => r.turn !== null && r.turn !== undefined),
       first: shown[0] ?? null,
       clientOnly: server.length === 0,
+      timedBy:
+        server.length === 0 ? "client" : list.every((r) => finite(r.tps)) ? "engine" : "mixed",
       streams: Math.max(1, ...list.map((r) => r.streams ?? 1)),
       perStream: throughput !== null ? decodeRate : null,
     });
@@ -1277,7 +1331,7 @@ export function aggregate(
   const base = rows.find((r) => r.isBaseline);
   if (base && base.mean > 0) {
     for (const r of rows) {
-      if (r.isBaseline) continue;
+      if (r.isBaseline || !comparable(r, base)) continue;
       r.pct = ((r.mean - base.mean) / base.mean) * 100;
       r.tie = tied(r, base);
     }
@@ -1287,11 +1341,14 @@ export function aggregate(
   return rows;
 }
 
-export function headline(rows: AggRow[]): string | undefined {
+export function headline(all: AggRow[]): string | undefined {
+  const rows = rankable(all);
   const base = rows.find((r) => r.isBaseline);
   const others = rows.filter((r) => !r.isBaseline);
   if (others.length === 0) return undefined;
   const best = others[0];
+  if (!base && rows.length === 1)
+    return `${fmtRate(best.mean)}${best.ttftMs === null ? "" : `, first token in ${fmtMs(best.ttftMs)}`}.`;
   if (!base) return `${best.label} is fastest at ${fmtRate(best.mean)}.`;
   if (best.mean <= base.mean)
     return `Nothing beats ${inSentence(base.label)} on this model.`;
@@ -1311,7 +1368,8 @@ export interface Highlights {
   bestAccept: AggRow | null;
 }
 
-export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights {
+export function highlights(all: AggRow[], variants: Variant[] = []): Highlights {
+  const rows = rankable(all);
   const baseline = rows.find((r) => r.isBaseline) ?? null;
   const others = rows.filter((r) => !r.isBaseline);
   // The fastest row, which can be the baseline, or the simplest tied with it.
@@ -1571,6 +1629,36 @@ export function inSentence(label: string): string {
   return label.startsWith("Speculation ") ? label.toLowerCase() : label;
 }
 
+/** Why a run's speeds aren't the engine's own, or "" when every one is. */
+export function clientTimedNote(run: Pick<BenchRun, "results" | "meta">): string {
+  const measured = run.results.filter((r) => !r.warmup && (r.tps !== null || r.clientTps !== null));
+  const timed = measured.filter((r) => r.tps === null).length;
+  if (!timed) return "";
+  const engine = run.meta.engine ?? "The engine";
+  return timed === measured.length
+    ? `${engine} reports no speed of its own, so Unsloth timed the stream. Don't compare it with speeds an engine reported`
+    : `${engine} reported no speed for ${timed} of ${measured.length} replies, so Unsloth timed those from the stream`;
+}
+
+/** The engine's prompt speed over the measured replies, or that it reports none. */
+export function promptSpeedText(run: Pick<BenchRun, "results">): string {
+  let tokens = 0;
+  let seconds = 0;
+  const measured = run.results.filter((r) => !r.warmup);
+  for (const r of measured) {
+    if (!r.promptTps || !r.promptTokens) continue;
+    tokens += r.promptTokens;
+    seconds += r.promptTokens / r.promptTps;
+  }
+  if (seconds > 0) return `prompt read at ${fmtRate(tokens / seconds)}`;
+  return measured.length ? "the engine reports no prompt speed" : "Waiting on the first reply";
+}
+
+/** The tag beside a row whose speed isn't all the engine's own. */
+export function timedByTag(r: Pick<AggRow, "timedBy">): string {
+  return r.timedBy === "client" ? "client-timed" : r.timedBy === "mixed" ? "partly client-timed" : "";
+}
+
 /** What ran, where and on which build: the chart's footer and the export's provenance. */
 export function footerLines(run: BenchRun): string[] {
   const c = run.config;
@@ -1592,6 +1680,7 @@ export function footerLines(run: BenchRun): string[] {
     m.ramGb ? `${Math.round(m.ramGb)} GB RAM` : "",
   ].filter(Boolean);
   const build = [
+    m.engine ? [m.engine, m.engineVersion].filter(Boolean).join(" ") : "",
     m.llamaTag ? `llama.cpp ${m.llamaTag}` : "",
     m.studioVersion ? `Unsloth ${m.studioVersion}` : "",
     new Date(run.createdAt).toISOString().slice(0, 10),
@@ -1602,6 +1691,7 @@ export function footerLines(run: BenchRun): string[] {
     baseLine(run.base, run.config.variants),
     machine.join(" · "),
     build.join(" · "),
+    clientTimedNote(run),
     outside > 0
       ? `${outside} other request${outside === 1 ? "" : "s"} reached the server during this run, so some rows may read slow`
       : "",
@@ -1735,7 +1825,8 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
   );
   for (const r of rows) {
     const spread = r.n > 1 ? ` (${r.min.toFixed(1)}–${r.max.toFixed(1)})` : "";
-    const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;
+    const tag = timedByTag(r);
+    const label = tag ? `${r.label} *(${tag})*` : r.label;
     const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
       `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
@@ -1821,6 +1912,11 @@ function csvCell(v: unknown): string {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+const CSV_META_COLS = [
+  ["engine", "engine"],
+  ["engineVersion", "engineVersion"],
+] as const;
+
 const CSV_SERVED_COLS = [
   ["vramUsedGb", "vram_used_gb"],
   ["servedContext", "context_length"],
@@ -1832,12 +1928,13 @@ const CSV_SERVED_COLS = [
 export function toCsv(run: BenchRun): string {
   const served = new Map(run.outcomes.map((o) => [o.label, o.served ?? {}]));
   return [
-    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name)].join(","),
+    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name), ...CSV_META_COLS.map(([name]) => name)].join(","),
     ...run.results.map((r) => {
       const s = served.get(r.variant) ?? {};
       return [
         ...CSV_COLS.map((c) => csvCell(r[c])),
         ...CSV_SERVED_COLS.map(([, key]) => csvCell(s[key])),
+        ...CSV_META_COLS.map(([, key]) => csvCell(run.meta[key])),
       ].join(",");
     }),
   ].join("\n");

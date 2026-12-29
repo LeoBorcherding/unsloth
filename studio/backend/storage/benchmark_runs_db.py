@@ -223,6 +223,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
         counts: dict[str, int] = {}
         means: dict[str, dict[str, float]] = {}
         ranges: dict[str, dict[str, list[float]]] = {}
+        timed_by: dict[str, dict[str, str]] = {}
         run_ids = [row["id"] for row in rows]
         sweeps = {row["id"]: row["sweep"] for row in rows}
         # The row's rate is total tokens over total decode time, as the page's aggregate; a parallel
@@ -248,6 +249,10 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
             for r in results:
                 by_variant.setdefault(r["variant"], []).append(r)
             for variant, rows_v in by_variant.items():
+                own = {r["tps"] is not None for r in rows_v}
+                timed_by.setdefault(run_id, {})[variant] = (
+                    "mixed" if len(own) > 1 else "engine" if own.pop() else "client"
+                )
                 rate = _row_rate(rows_v, concurrent)
                 if rate is not None:
                     means.setdefault(run_id, {})[variant] = round(rate, 3)
@@ -268,6 +273,7 @@ def list_runs(limit: int = 100) -> list[dict[str, Any]]:
             summary["resultCount"] = counts.get(row["id"], 0)
             summary["rowMeans"] = means.get(row["id"], {})
             summary["rowRanges"] = ranges.get(row["id"], {})
+            summary["rowTimedBy"] = timed_by.get(row["id"], {})
             out.append(summary)
         return out
     finally:
