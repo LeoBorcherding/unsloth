@@ -16,6 +16,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { modelReadsSamplingSeed } from "@/features/chat/types/runtime";
+import { isNpuModelId } from "@/features/npu";
 import { type ChatFeatures, SESSION_THREADS, sessionRequestBody } from "../lib/bench-math";
 
 export function userMessage(id: string, text: string): ThreadMessage {
@@ -97,7 +98,10 @@ export async function snapshotChatTurn(): Promise<ChatTurnSnapshot> {
   );
   const state = useChatRuntimeStore.getState();
   const activeModel = state.models.find((m) => m.id === state.params.checkpoint);
-  const seed = modelReadsSamplingSeed(activeModel, state.loadedEngine) ? state.params.seed : null;
+  // FastFlowLM refuses a request that carries a seed.
+  const readsSeed =
+    !isNpuModelId(state.params.checkpoint) && modelReadsSamplingSeed(activeModel, state.loadedEngine);
+  const seed = readsSeed ? state.params.seed : null;
   const fields = sessionRequestBody({
     replay,
     extras,

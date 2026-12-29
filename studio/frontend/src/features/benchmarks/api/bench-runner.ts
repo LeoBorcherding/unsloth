@@ -488,9 +488,11 @@ export async function runBenchmark(
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
   const originalLoad = restorePayload(original, await chatBaseLoad(original));
+  // A pick is a GGUF for llama.cpp, so the same file on another engine still has to be loaded there.
   const picksOther =
     Boolean(config.tuneModel) &&
     (config.tuneModel !== status.active_model ||
+      !onLlamaCpp(status) ||
       (config.tuneVariant ?? null) !== (status.gguf_variant ?? null));
   // Its file grant lasts minutes and each load spends one, so its rows or its restore would fail.
   const asLoaded = config.sweep === "loaded";
