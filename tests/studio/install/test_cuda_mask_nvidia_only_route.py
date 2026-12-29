@@ -37,7 +37,7 @@ def _extract(src: str, name: str) -> str:
     return src[start + 1 : end + 2]
 
 
-def _host(tmp_path: Path, *, amd: bool) -> Path:
+def _host(tmp_path: Path, *, amd: bool, amd_class: str = "0x030000", gfx: str = "gfx1100") -> Path:
     root = tmp_path / "host"
     (root / "bin").mkdir(parents = True)
     (root / "rocm").mkdir()
@@ -50,9 +50,9 @@ def _host(tmp_path: Path, *, amd: bool) -> Path:
         dev = pci / "0000:03:00.0"
         dev.mkdir()
         (dev / "vendor").write_text("0x1002\n")
-        (dev / "class").write_text("0x030000\n")
+        (dev / "class").write_text(f"{amd_class}\n")
         rocminfo = root / "bin" / "rocminfo"
-        rocminfo.write_text("#!/bin/sh\necho '  Name:                    gfx1100'\n")
+        rocminfo.write_text(f"#!/bin/sh\necho '  Name:                    {gfx}'\n")
         rocminfo.chmod(0o755)
         (root / "rocm" / ".info").mkdir()
         (root / "rocm" / ".info" / "version").write_text("6.4.0\n")
@@ -136,6 +136,14 @@ def test_visible_nvidia_unchanged(tmp_path, cvd):
 def test_mask_on_mixed_host_still_routes_rocm(tmp_path, cvd):
     # #10450: the mask hides NVIDIA so ROCm torch is chosen for the AMD card.
     url, err = _route(_host(tmp_path, amd = True), cvd)
+    assert "/rocm" in url, (url, err)
+    assert _WARN not in err
+
+
+@pytest.mark.parametrize("cvd", ["", "-1"])
+def test_mask_with_an_amd_compute_accelerator_still_routes_rocm(tmp_path, cvd):
+    # MI300-class parts report PCI class 0x12, which the display-class PCI probe misses.
+    url, err = _route(_host(tmp_path, amd = True, amd_class = "0x120000", gfx = "gfx942"), cvd)
     assert "/rocm" in url, (url, err)
     assert _WARN not in err
 

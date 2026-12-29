@@ -4631,6 +4631,8 @@ _amd_hardware_corroborated() {
 _cvd_hides_lone_nvidia() {
     _cvd_hides_nvidia || return 1
     _amd_hardware_corroborated && return 1
+    # PCI class 0x12 accelerators (MI300) miss the PCI probe; the ROCm runtime still sees them.
+    _has_amd_rocm_gpu ignore-nvidia && return 1
     _chln_saved=$CUDA_VISIBLE_DEVICES
     unset CUDA_VISIBLE_DEVICES
     _chln_rc=0
