@@ -30,7 +30,7 @@ import {
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
-import { loraSkipReason, refusedLoras } from "../lib/lora-fit";
+import { loraSkipReason, refusedLoras, runsChatLoras } from "../lib/lora-fit";
 import {
   type ChatSampling,
   adoptLoadedModel,
@@ -939,9 +939,8 @@ function onLlamaCpp(status: InferenceStatusResponse): boolean {
   return status.is_gguf !== false && !ggufOnManagedEngine(true, status.engine);
 }
 
-/** Chat's adapters fit chat's model, so another one runs without them. */
 function withModelArgs(load: LoadPayload, chat: InferenceStatusResponse): LoadPayload {
-  return load.model_path === chat.active_model
+  return runsChatLoras(load.model_path, chat.active_model ?? null)
     ? load
     : { ...load, llama_extra_args: withOnlyLoras(load.llama_extra_args ?? [], []) };
 }

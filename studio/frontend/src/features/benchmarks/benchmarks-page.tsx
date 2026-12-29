@@ -559,6 +559,7 @@ export function BenchmarksPage(): ReactElement {
                     maxContext={maxContext}
                     shape={shape}
                     model={config.tuneModel ?? status?.active_model ?? null}
+                    chatModel={status?.active_model ?? null}
                     listing={quantList}
                     locked={Boolean(live)}
                   />

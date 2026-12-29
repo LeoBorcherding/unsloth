@@ -19,6 +19,9 @@ export function otherBase(baseModel: string | null | undefined, model: string | 
 
 const names = (loras: readonly BenchLora[]) => loras.map((l) => modelShort(l.name)).join(" or ");
 
+/** Chat's adapters fit chat's model, any quant of it, so another model runs without them. */
+export const runsChatLoras = (model: string | null, chatModel: string | null): boolean => model === chatModel;
+
 /** Why a row's adapters can't run on MODEL. REFUSED holds the adapters loads have already turned down, together. */
 export function loraSkipReason(
   loras: readonly BenchLora[] | undefined,

@@ -31,7 +31,8 @@ scale in every row; stacked rows leave the scales out of their names, and the ru
   ([`lib/lora-fit.ts`](lib/lora-fit.ts)). When nothing names it, llama.cpp's refusal is the check:
   the adapter is tried once, then skipped on every quant with the reason.
 - Chat gets its own adapters back after the run, also after Stop, unless "Restore chat's settings
-  after" is off. A model picked in the header instead of chat's runs without chat's adapters.
+  after" is off. Another model picked in the header runs without chat's adapters; another quant of
+  chat's model keeps them.
 - A loaded model that is itself a LoRA run is refused once adapters are picked, because Unsloth
   Studio adds that adapter to every load. Load its base GGUF instead.
 - Only the account owner sees the dropdown, as with the LoRA row in Run settings.

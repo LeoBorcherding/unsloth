@@ -826,6 +826,15 @@ test("a model picked in the header doesn't get the adapters of the one chat has 
   assert.deepEqual(sent.at(-1)?.llama_extra_args, ["--threads", "8", "--lora", TLDR.path]);
 });
 
+test("another quant of chat's model, picked in the header, keeps chat's adapters", async () => {
+  chatState.loadedLlamaExtraArgs = ["--lora", TLDR.path];
+  onLoad = servesQuants;
+  assert.ok(loraFit.runsChatLoras(MODEL, status.active_model as string));
+  await run({ sweep: "none", variants: math.sweepVariants("none"), tuneModel: MODEL, tuneVariant: "Q8_0" });
+  assert.ok(quantsLoaded().includes("Q8_0"));
+  for (const { body } of loads()) assert.deepEqual(body.llama_extra_args, ["--lora", TLDR.path]);
+});
+
 test("a base is compared by name, and a file on disk is left for llama.cpp to judge", () => {
   const { otherBase } = loraFit;
   assert.equal(otherBase("Qwen/Qwen3-0.6B", "unsloth/Qwen3-0.6B-GGUF"), null);

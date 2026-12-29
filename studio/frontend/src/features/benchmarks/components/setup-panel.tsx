@@ -54,6 +54,7 @@ import {
   fmtSize,
   sameQuant,
 } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 import { isSingleFile } from "../api/quants";
 import { type BenchKind, loraRows, quantRows, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
@@ -444,6 +445,7 @@ export function SetupPanel({
   maxContext,
   shape,
   model,
+  chatModel,
   listing,
   locked,
 }: {
@@ -451,6 +453,8 @@ export function SetupPanel({
   shape: ModelShape | null;
   /** The model the rows will run. */
   model: string | null;
+  /** The model chat has loaded. */
+  chatModel: string | null;
   /** The read of its downloaded quants. */
   listing: { pending: boolean; error: string | null; retry: () => void };
   locked: boolean;
@@ -535,7 +539,7 @@ export function SetupPanel({
         )}
 
         {kind === "sweep" && (isOwner || loraRowCount > 0) && (
-          <LoraField model={model} ownModel={!config.tuneModel} />
+          <LoraField model={model} ownModel={runsChatLoras(model, chatModel)} />
         )}
 
         {kind === "sweep" ? (
