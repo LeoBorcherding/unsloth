@@ -2668,10 +2668,15 @@ function voiceShapesRun(sideChat = false): boolean {
   return !sideChat && getVoiceMode() === "active";
 }
 
+/** In voice agent mode the chat model works as usual: the speech model does the talking. */
+function voiceShapesReply(sideChat = false): boolean {
+  return voiceShapesRun(sideChat) && !useVoiceSettingsStore.getState().voiceAgent;
+}
+
 function turnReasoning(enabled: boolean, sideChat = false): boolean {
   return reasoningForTurn({
     enabled,
-    voiceModeOn: voiceShapesRun(sideChat),
+    voiceModeOn: voiceShapesReply(sideChat),
     voiceThinking: useVoiceSettingsStore.getState().voiceThinking,
   });
 }
@@ -2973,7 +2978,7 @@ async function withProjectInstructions(
     systemPrompt,
   });
   // Model-bound only, like AGENTS.md; copies and exports keep the chat's own.
-  return opts?.agentsMd && voiceShapesRun(opts.sideChat) ? await withVoiceReplyShaping(instructions) : instructions;
+  return opts?.agentsMd && voiceShapesReply(opts.sideChat) ? await withVoiceReplyShaping(instructions) : instructions;
 }
 
 async function instructionParts(
@@ -3010,7 +3015,7 @@ async function withVoiceReplyShaping(instructions: string): Promise<string> {
 }
 
 function shouldShapeVoiceReply(sideChat: boolean): boolean {
-  return voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().replyInstruction !== "none";
+  return voiceShapesReply(sideChat) && useVoiceSettingsStore.getState().replyInstruction !== "none";
 }
 
 // Speech waits for the first non-thinking token, so use the lowest level unless voice thinking is on.
@@ -8163,6 +8168,8 @@ export function createOpenAIStreamAdapter(
           };
         };
 
+        // Decided once per run: a retry rebuilds the payload but the speech model already heard the turn.
+        let voiceHop: import("../voice/voice-agent-client").VoiceHop | null | undefined;
         let retriedWithRefreshedKey = false;
         while (true) {
           try {
@@ -8204,6 +8211,11 @@ export function createOpenAIStreamAdapter(
               throw error;
             }
             clearSelectedImageEditReference();
+            if (voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().voiceAgent) {
+              const { applyVoiceHop, decideVoiceTurn } = await import("../voice/voice-agent-client");
+              if (voiceHop === undefined) voiceHop = await decideVoiceTurn(requestPayload, runSignal);
+              requestPayload = applyVoiceHop(requestPayload, voiceHop);
+            }
             requestedMaxTokens = requestPayload.max_tokens;
             servedContextLength = isExternalRequest
               ? externalStopWindow(

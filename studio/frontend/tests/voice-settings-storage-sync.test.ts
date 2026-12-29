@@ -11,6 +11,7 @@ import * as sttContext from "../src/features/settings/stores/stt-context.ts";
 import * as sttVocabulary from "../src/features/settings/stores/stt-vocabulary.ts";
 import * as sttModelCatalog from "../src/features/settings/stores/stt-model-catalog.ts";
 import * as voiceModeOptions from "../src/features/chat/voice/voice-mode-options.ts";
+import * as voiceAgent from "../src/features/chat/voice/voice-agent.ts";
 import * as voiceOrbOverlayPrefs from "../src/features/settings/stores/voice-orb-overlay-prefs.ts";
 import * as openAIModelCatalog from "../src/features/settings/api/openai-model-catalog.ts";
 import { installLocalStorageFake } from "./helpers/kit.ts";
@@ -31,6 +32,7 @@ const { useVoiceSettingsStore } = loadWithStubs<
     "./stt-model-catalog": sttModelCatalog,
     "./voice-orb-overlay-prefs": voiceOrbOverlayPrefs,
     "../../chat/voice/voice-mode-options": voiceModeOptions,
+    "../../chat/voice/voice-agent": voiceAgent,
     "./stt-context": sttContext,
     "./stt-vocabulary": sttVocabulary,
     "../api/stt-device": { syncSttDevicePreference: () => undefined },

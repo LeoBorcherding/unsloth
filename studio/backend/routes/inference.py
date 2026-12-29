@@ -21736,7 +21736,7 @@ async def load_model_gated(
     if request.voice and not await asyncio.to_thread(_is_voice_model, voice_probe):
         raise HTTPException(
             status_code = 400,
-            detail = "Only an audio.cpp speech or transcription model can load as voice mode's voice.",
+            detail = "Only an audio.cpp speech or transcription model, or an LFM3 speech model as the voice agent, can load as voice mode's voice.",
         )
     extra = None
     quant_pinned_to_repo_gpus = False
@@ -22373,10 +22373,31 @@ def _primary_model_label() -> Optional[str]:
     return getattr(_peek_inference_backend(), "active_model_name", None)
 
 
+_VOICE_AGENT_NAME = re.compile(r"lfm3[\w.]*-(?:audio|omni)\b", re.IGNORECASE)
+
+
+def _voice_agent_task(request: LoadRequest) -> Optional[str]:
+    """``agent`` for a safetensors LFM3 speech model: voice agent mode hears and speaks with it beside the chat model."""
+    path = str(request.model_path or "")
+    if request.gguf_variant or "gguf" in path.lower():
+        return None
+    local = Path(path).expanduser()
+    if local.is_dir():
+        try:
+            model_type = json.loads((local / "config.json").read_text(encoding = "utf-8")).get("model_type")
+        except (OSError, ValueError, AttributeError):
+            return None
+        return "agent" if model_type in ("lfm3_omni", "lfm3_audio") else None
+    return "agent" if _VOICE_AGENT_NAME.search(path) else None
+
+
 def _voice_task(request: LoadRequest) -> Optional[str]:
-    """``tts`` or ``asr`` for an audio.cpp model voice mode can load, else None."""
+    """``tts`` or ``asr`` for an audio.cpp model voice mode can load, ``agent`` for its speech agent, else None."""
     from core.inference.audio_cpp_models import resolve
 
+    # Before the resolver: it may ask the Hub, and a safetensors LFM3 repo is never audio.cpp's.
+    if (agent := _voice_agent_task(request)) is not None:
+        return agent
     try:
         model = resolve(request.model_path, request.gguf_variant, request.hf_token)
     except Exception:  # noqa: BLE001 - unresolvable is not a voice

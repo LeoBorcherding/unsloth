@@ -1119,7 +1119,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         if (
           transcript &&
           epoch === heldEpoch &&
-          voiceHearsAudio(rt, ports.settings().micTarget)
+          (voiceHearsAudio(rt, ports.settings().micTarget) || ports.settings().voiceAgent === true)
         ) {
           turnAudio.add(analysis.samples, sampleRate);
         }

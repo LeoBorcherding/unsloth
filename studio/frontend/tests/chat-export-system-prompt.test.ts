@@ -202,6 +202,7 @@ function loadExporters(
     },
     isThreadIncognito: () => false,
     voiceShapesRun: () => false,
+    voiceShapesReply: () => false,
     settleThreadScopedSettingsForCopy: async () => {},
     threadScopedDefault: (key: string) => INSTALLATION_DEFAULTS[key],
     composerProjectByPendingThread: new Map(),

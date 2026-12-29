@@ -221,6 +221,9 @@ const VoicePanelView: FC<VoicePanelProps> = ({
   // Voice thinking needs the chat model's Thinking on, or the switch does nothing.
   const chatThinks = useChatRuntimeStore((s) => s.reasoningEnabled);
   const voiceThinking = useVoiceSettingsStore((s) => s.voiceThinking);
+  const voiceAgent = useVoiceSettingsStore((s) => s.voiceAgent);
+  const voiceAgentModel = useVoiceSettingsStore((s) => s.voiceAgentModel);
+  const setVoiceAgent = useVoiceSettingsStore((s) => s.setVoiceAgent);
   const setVoiceThinking = useVoiceSettingsStore((s) => s.setVoiceThinking);
   useEffect(() => {
     if (!open || started || sttLoaded) return;
@@ -327,7 +330,11 @@ const VoicePanelView: FC<VoicePanelProps> = ({
       unset: decideUnset,
     },
     speak: {
-      name: isChatModelVoice(ttsModelId) ? t("voicePanel.chatModelVoice") : shortName(ttsModelId),
+      name: voiceAgent
+        ? t("voicePanel.voiceAgentSpeaks", { model: shortName(voiceAgentModel) })
+        : isChatModelVoice(ttsModelId)
+          ? t("voicePanel.chatModelVoice")
+          : shortName(ttsModelId),
       state: ttsState,
       enabled: true,
     },
@@ -657,6 +664,22 @@ const VoicePanelView: FC<VoicePanelProps> = ({
                 />
               </label>
             )}
+            <label className="mt-1 flex cursor-pointer items-center gap-3 border-t border-border/60 py-2 pl-2.5 pr-2">
+              <span className="min-w-0 flex-1">
+                <span id={`${uid}-agent`} className="block text-sm">
+                  {t("voicePanel.voiceAgent")}
+                </span>
+                <span id={`${uid}-agent-hint`} className="block text-xs leading-snug text-muted-foreground">
+                  {t("voicePanel.voiceAgentHint", { model: shortName(voiceAgentModel) })}
+                </span>
+              </span>
+              <Switch
+                aria-labelledby={`${uid}-agent`}
+                aria-describedby={`${uid}-agent-hint`}
+                checked={voiceAgent}
+                onCheckedChange={setVoiceAgent}
+              />
+            </label>
             {!started && (
               <div className="mt-1 flex items-center gap-3 border-t border-border/60 pb-1 pl-2.5 pr-1 pt-2">
                 <p id={`${uid}-start-hint`} className="min-w-0 flex-1 text-xs leading-snug text-muted-foreground">

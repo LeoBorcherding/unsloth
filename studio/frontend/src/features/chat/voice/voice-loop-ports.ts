@@ -25,6 +25,8 @@ export interface VoiceLoopSettings {
   dictationLanguage: string;
   turnEnding: VoiceTurnEnding;
   turnJudgeBar: number;
+  // Voice agent mode keeps the turn's audio for the speech model whatever the chat model hears.
+  voiceAgent?: boolean;
 }
 
 export interface VoiceLoopPorts {

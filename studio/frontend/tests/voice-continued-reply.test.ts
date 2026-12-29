@@ -63,6 +63,7 @@ function player() {
         },
       },
       "../voice/aside-warm": asideWarm,
+      "../voice/voice-agent": { voiceAgentReady: () => false },
       "../voice/speech-normalize": {},
       "../voice/tts-chunk-plan": chunkPlan,
       "../voice/tts-clip-clean": { cleanTtsClip: (channels: unknown) => channels },

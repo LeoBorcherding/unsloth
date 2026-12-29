@@ -15,6 +15,7 @@ import type { PlayedChunk, PlayedEntry } from "../voice/heard-cut";
 import { cleanTtsClip } from "../voice/tts-clip-clean";
 import { firstClauseCut, pauseAfterChunk, planTtsChunk, spokenChunk } from "../voice/tts-chunk-plan";
 import { useVoiceSettingsStore, voiceTtsOptionsKey } from "../../settings/stores/voice-settings-store";
+import { voiceAgentReady } from "../voice/voice-agent";
 import { detectTranslateLanguage } from "../../translate/detect-language";
 import { voiceModeRequestOptions } from "../voice/voice-tts-options";
 import { normalizeForSpeech } from "../voice/speech-normalize";
@@ -171,8 +172,10 @@ function currentVoiceKey(): string {
     useChatRuntimeStore.getState();
   // Fillers cached at another speed or language must not play.
   const options = JSON.stringify(voiceModeTtsOptions(selectedVoiceModelId) ?? {});
+  const { voiceAgent: agentOn, voiceAgentModel } = useVoiceSettingsStore.getState();
+  const voiceAgent = agentOn && voiceAgentReady();
   // A model with no preset speaker redraws its voice each session.
-  return [selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker, voicePinGeneration(), options]
+  return [voiceAgent ? voiceAgentModel : "", selectedVoiceModelId, selectedVoiceVariant, selectedVoiceId, selectedVoiceSpeaker, voicePinGeneration(), options]
     .map((part) => part ?? "")
     .join("\u0000");
 }
@@ -317,24 +320,30 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker, params } =
           useChatRuntimeStore.getState();
         // Normalized for the request only; the reply and heard-cut log keep the original.
-        const { speechNormalize, dictationLanguage } = useVoiceSettingsStore.getState();
+        const { speechNormalize, dictationLanguage, voiceAgent: agentOn, voiceAgentModel } =
+          useVoiceSettingsStore.getState();
+        const voiceAgent = agentOn && voiceAgentReady();
         const language = dictationLanguage === "auto" ? replyLanguage(sentence, reqId) : dictationLanguage;
         const spoken = speechNormalize ? normalizeForSpeech(sentence, language) : sentence;
         const signal = abortRef.current?.signal;
-        // The chat model's voice uses params.checkpoint, which may be a kept slot.
-        const model = isChatModelVoice(selectedVoiceModelId) ? params.checkpoint : selectedVoiceModelId;
-        const voiceId = voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "";
-        const speaker = voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker);
+        // The chat model's voice uses params.checkpoint, which may be a kept slot; a voice agent speaks for itself.
+        const model = voiceAgent
+          ? voiceAgentModel
+          : isChatModelVoice(selectedVoiceModelId)
+            ? params.checkpoint
+            : selectedVoiceModelId;
+        const voiceId = !voiceAgent && voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "";
+        const speaker = voiceAgent ? "" : voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker);
         const speak = (reference: VoiceReference | null) =>
           generateStudioTtsClip(spoken, signal, {
             model,
             voiceId,
             speaker,
             reference: reference ?? undefined,
-            audioOptions: voiceModeTtsOptions(selectedVoiceModelId),
+            audioOptions: voiceAgent ? undefined : voiceModeTtsOptions(selectedVoiceModelId),
           });
         const clip =
-          !voiceId && !speaker && voiceVariesPerSentence(selectedVoiceModelId)
+          !voiceAgent && !voiceId && !speaker && voiceVariesPerSentence(selectedVoiceModelId)
             ? await withVoicePin(model, speak, async () => {
                 // Not on the reply's signal: a barge-in must not lose the session voice.
                 const drawn = await generateStudioTtsClip(VOICE_REFERENCE_TEXT, undefined, {

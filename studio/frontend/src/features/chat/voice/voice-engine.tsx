@@ -123,6 +123,16 @@ import {
 } from "@/features/chat/voice/voice-models-client";
 import { chatModelSpeaks, isChatModelVoice, voiceHearsAudio } from "@/features/chat/voice/voice-models";
 import { voiceServing } from "@/features/chat/voice/voice-slot";
+import {
+  type AgentRun,
+  agentRun,
+  fallbackSummary,
+  noteAgentRun,
+  stashAgentTurn,
+  summarizesReply,
+  takeAgentRun,
+} from "./voice-agent";
+import { agentInterject, ensureVoiceAgentLoaded, spokenSummary, voiceAgentOn } from "./voice-agent-client";
 import { storeVoiceLoopPorts } from "./voice-loop-store";
 import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -408,6 +418,8 @@ export const VoiceEngine: FC = () => {
   playedLogRef.current = playedLog;
   const heardSnapshotRef = useRef<HeardSnapshot | null>(null);
   const heardCutRecorderRef = useRef<() => void>(() => {});
+  // The last reply was spoken as a voice agent summary, so its played offsets are not offsets into the reply.
+  const agentSummaryRef = useRef(false);
   const spokenRunRef = useRef(false);
   const spokenClipsRef = useRef(0);
   const streamBegunRef = useRef(false);
@@ -558,7 +570,10 @@ export const VoiceEngine: FC = () => {
         computerUseToolsForTurn().length > 0 ||
         localMediaToolsForTurn({ ...rt, createImageEnabled: useCreateImageStore.getState().enabled }).length > 0,
     });
+    const agentOn = voiceAgentOn();
+    const agentAudio = agentOn ? taken : null;
     const turnAudio =
+      !agentOn &&
       !visual &&
       !toolsOn &&
       !(attachedAudio && (usingChatModelVoice() || rt.loadedIsMlx === true)) &&
@@ -580,7 +595,7 @@ export const VoiceEngine: FC = () => {
       return;
     }
     const cutRun = thread.getState().isRunning;
-    if (cutRun || isSpeakingRef.current || isPlayingRef.current) heardCutRecorderRef.current();
+    if ((cutRun || isSpeakingRef.current || isPlayingRef.current) && !agentSummaryRef.current) heardCutRecorderRef.current();
     else heardSnapshotRef.current = null;
     if (cutRun || isSpeakingRef.current || isPlayingRef.current) endTurns("barged", true);
     if (isSpeakingRef.current || isPlayingRef.current) stop();
@@ -614,6 +629,7 @@ export const VoiceEngine: FC = () => {
     };
     const sendNow = (say = text) => {
       composer.setText(say);
+      if (agentOn) stashAgentTurn(agentAudio, say);
       markChatSent();
       composer.send();
       composer.setText("");
@@ -985,6 +1001,11 @@ export const VoiceEngine: FC = () => {
       commitUtterance(text);
       return;
     }
+    // The agent keeps working through a barge-in: the speech model queues it, answers it, or stops the run.
+    if (!typed && voiceAgentOn() && thread.getState().isRunning) {
+      agentInterjectTurn(text, meta);
+      return;
+    }
     // Speech during thinking is not always a barge-in: the interject model decides. Typed text is never held.
     if (!typed && thread.getState().isRunning && (latestAssistantIsReasoning() || replyNotStarted())) {
       const elapsedS = (Date.now() - runStartedAtRef.current) / 1000;
@@ -1045,6 +1066,73 @@ export const VoiceEngine: FC = () => {
     commitUtterance(text, meta?.confirmedEarly);
   }
   sendTranscriptRef.current = sendTranscriptImpl;
+
+  function agentSay(text: string) {
+    if (auiRef.current.thread().getState().isRunning) sayAsideRef.current(text);
+    else speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
+  }
+
+  function agentInterjectTurn(text: string, meta?: VoiceSubmitMeta) {
+    const fromThread = useChatRuntimeStore.getState().activeThreadId;
+    const turn = voiceNotesEpoch();
+    const run = agentRun();
+    auiRef.current.composer().setText("");
+    heardSnapshotRef.current = null;
+    resumePlayback();
+    resumeListen();
+    void agentInterject(run?.task ?? lastUserPrompt(), text, currentReplyText()).then((decision) => {
+      voiceTrace("agent.interject", { kind: decision.kind, text });
+      if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
+      if (useChatRuntimeStore.getState().activeThreadId !== fromThread) return;
+      const running = auiRef.current.thread().getState().isRunning;
+      if (decision.kind === "queue") {
+        if (!running && !isSpeakingRef.current && !isPlayingRef.current) {
+          commitUtterance(decision.text);
+          return;
+        }
+        if (!queuedUtteranceRef.current.includes(decision.text)) queuedUtteranceRef.current.push(decision.text);
+        parkVoiceTurnAudio();
+        agentSay("Got it, I'll do that next.");
+        return;
+      }
+      dropVoiceUtteranceAudio();
+      if (dropVoiceTurn(meta?.turnId)) voiceTrace("turn.end", { turnId: meta?.turnId, reason: "cancelled" });
+      if (decision.kind === "say") {
+        agentSay(decision.text);
+        return;
+      }
+      if (!running) {
+        agentSay("Okay.");
+        return;
+      }
+      // Run end speaks this instead of a summary of work the user called off.
+      if (run) noteAgentRun({ ...run, ack: "Okay, I stopped it." });
+      try {
+        auiRef.current.thread().cancelRun();
+      } catch {
+        // The run ended while the speech model decided.
+      }
+    });
+  }
+
+  const speakAgentSummary = (run: AgentRun, reply: string) => {
+    const gen = streamGenRef.current;
+    agentSummaryRef.current = true;
+    const said = run.ack
+      ? Promise.resolve(run.ack)
+      : spokenSummary(run.task, reply).then(
+          (summary) => summary || fallbackSummary(reply),
+          () => fallbackSummary(reply),
+        );
+    void said.then((summary) => {
+      voiceTrace("agent.summary", { chars: summary.length });
+      // A new run or a barge-in owns the stream now.
+      if (gen !== streamGenRef.current || voiceModeRef.current !== "active") return;
+      endStreamRef.current(summary);
+    });
+  };
+  const speakAgentSummaryRef = useRef(speakAgentSummary);
+  speakAgentSummaryRef.current = speakAgentSummary;
 
   function overrideInterject(text: string, verdict: InterjectAction | null) {
     const repeated = queuedUtteranceRef.current.includes(text);
@@ -1266,6 +1354,7 @@ export const VoiceEngine: FC = () => {
       } catch {
       }
     }
+    if (voiceAgentOn()) void ensureVoiceAgentLoaded();
     if (!hasChatModelRef.current) return;
     if (useChatRuntimeStore.getState().sttSlotDownload !== null) return;
     if (useChatRuntimeStore.getState().voiceSlotLoading) return;
@@ -1367,6 +1456,7 @@ export const VoiceEngine: FC = () => {
         spokenRunRef.current =
           usingChatModelVoice() && lastUserTurnHasAudio(auiRef.current.thread().getState().messages);
         spokenClipsRef.current = 0;
+        agentSummaryRef.current = false;
         _voicedThreadId = useChatRuntimeStore.getState().activeThreadId;
         runStartedAtRef.current = Date.now();
         spokenThisTurnRef.current = false;
@@ -1396,7 +1486,7 @@ export const VoiceEngine: FC = () => {
             _firstTokenTurn = live;
             voiceTrace("turn.firstToken", { turnId: live, approxMs: STREAM_POLL_MS });
           }
-          if (!(f && !f.queued) && !spokenRunRef.current) {
+          if (!(f && !f.queued) && !spokenRunRef.current && !summarizesReply(agentRun())) {
             feedTextRef.current(text);
           }
           const now = Date.now();
@@ -1519,6 +1609,8 @@ export const VoiceEngine: FC = () => {
           // A Regenerate in the beat owns the stream: finalizing would drop its clips.
           if (gen === streamGenRef.current && voiceModeRef.current === "active") endClipsRef.current();
         }, 150);
+      } else if (streamBegun && voiceAgentOn() && summarizesReply(agentRun())) {
+        speakAgentSummaryRef.current(takeAgentRun()!, text);
       } else if (streamBegun) {
         // A run with no answer text still closes its stream, or listening never resumes.
         endStreamRef.current(replyAfter(text, spokenBeforeRef.current));

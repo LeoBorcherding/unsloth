@@ -41,18 +41,25 @@ test("voice mode in the main chat leaves a side chat's request alone", async () 
     assert.ok(at > 0, name);
     return src.slice(at, src.indexOf("\n}\n", at) + 3);
   };
-  const names = ["voiceShapesRun", "turnReasoning", "shouldShapeVoiceReply", "requestReasoningEffort", "withProjectInstructions"];
+  const names = ["voiceShapesRun", "voiceShapesReply", "turnReasoning", "shouldShapeVoiceReply", "requestReasoningEffort", "withProjectInstructions"];
+  let agent = false;
   const js = ts.transpile(`${names.map(fn).join("\n")}; return { ${names.join(", ")} };`, { target: ts.ScriptTarget.ES2022 });
   const f = new Function(
     "getVoiceMode", "reasoningForTurn", "useVoiceSettingsStore", "composeChatInstructions", "instructionParts", "withVoiceReplyShaping", js,
   )(
     () => "active",
     reasoningForTurn,
-    { getState: () => ({ voiceThinking: false, replyInstruction: "conversation" }) },
+    { getState: () => ({ voiceThinking: false, replyInstruction: "conversation", voiceAgent: agent }) },
     ({ systemPrompt }: { systemPrompt: string }) => systemPrompt,
     async () => ({}),
     async (text: string) => `${text} Speak briefly.`,
   );
+  agent = true;
+  // Voice agent mode: the chat model reasons and answers as typed chat; the speech model does the talking.
+  assert.equal(f.turnReasoning(true), true);
+  assert.equal(f.requestReasoningEffort("high", ["low", "high"]), "high");
+  assert.equal(await f.withProjectInstructions("t", "Help.", undefined, { agentsMd: true }), "Help.");
+  agent = false;
   const levels = ["low", "high"];
   assert.equal(f.turnReasoning(true), false);
   assert.equal(f.turnReasoning(true, true), true);

@@ -37,6 +37,7 @@ const { queueSentences } = loadWithStubs<Player>(
         "../voice/voice-trace",
         "../voice/voice-models",
         "../voice/voice-pin",
+        "../voice/voice-agent",
         "../voice/tts-clip-ledger",
         "../voice/speech-normalize",
         "../voice/voice-tts-options",

@@ -30,6 +30,7 @@ import {
   type VoiceReplyInstruction,
   type VoiceRolloutSetting,
 } from "../../chat/voice/voice-mode-options";
+import { VOICE_AGENT_DEFAULT_MODEL } from "../../chat/voice/voice-agent";
 import { syncSttDevicePreference } from "../api/stt-device";
 import { speechModelKey } from "../api/openai-model-catalog";
 
@@ -168,6 +169,11 @@ export interface VoiceSettingsState extends VoiceOrbOverlayPrefs {
 
   voiceThinking: boolean;
   setVoiceThinking: (value: boolean) => void;
+
+  // Voice agent mode: this speech model hears and speaks, the chat model does the work. Off by default.
+  voiceAgent: boolean;
+  setVoiceAgent: (value: boolean) => void;
+  voiceAgentModel: string;
 
   voiceTtsOptions: Record<string, VoiceTtsOptionValues>;
   setVoiceTtsOption: (modelId: string, name: string, value: VoiceTtsOptionValue | undefined) => void;
@@ -398,6 +404,9 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
       setAutoReadAloud: (autoReadAloud) => set({ autoReadAloud }),
       voiceThinking: false,
       setVoiceThinking: (voiceThinking) => set({ voiceThinking }),
+      voiceAgent: false,
+      setVoiceAgent: (voiceAgent) => set({ voiceAgent }),
+      voiceAgentModel: VOICE_AGENT_DEFAULT_MODEL,
       voiceTtsOptions: {},
       setVoiceTtsOption: (modelId, name, value) =>
         set((s) => {
@@ -542,6 +551,8 @@ export const useVoiceSettingsStore = create<VoiceSettingsState>()(
             typeof saved?.ttsEnabled === "boolean" ? saved.ttsEnabled : true,
           autoReadAloud: saved?.autoReadAloud === true,
           voiceThinking: saved?.voiceThinking === true,
+          voiceAgent: saved?.voiceAgent === true,
+          voiceAgentModel: asString(saved?.voiceAgentModel, VOICE_AGENT_DEFAULT_MODEL) || VOICE_AGENT_DEFAULT_MODEL,
           voiceTtsOptions: normalizeVoiceTtsOptions(saved?.voiceTtsOptions),
           ttsEngine:
             saved?.ttsEngine === "studio" || saved?.ttsEngine === "custom"

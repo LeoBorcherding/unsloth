@@ -408,6 +408,65 @@ def test_only_voice_models_may_load_as_the_voice(monkeypatch):
     assert refused.value.status_code == 400 and not picked
 
 
+def test_an_lfm3_speech_model_loads_as_the_voice_agent(monkeypatch, tmp_path):
+    import json
+
+    import core.inference.audio_cpp_models as audio_cpp_models
+
+    asked = []
+    monkeypatch.setattr(
+        audio_cpp_models, "resolve", lambda path, *a, **k: asked.append(path) or None
+    )
+    agent = lambda path, variant = None: inf._voice_task(  # noqa: E731
+        LoadRequest(model_path = path, gguf_variant = variant, voice = True)
+    )
+    assert agent("LiquidAI/LFM3-Omni-2B") == "agent"
+    assert agent("LiquidAI/LFM3-Audio-1.5B") == "agent"
+    # Named repos never reach the resolver, which may ask the Hub.
+    assert asked == []
+    # GGUF speech models speak only through audio.cpp, never as the agent.
+    assert agent("LiquidAI/LFM3-Omni-2B-GGUF") is None
+    assert agent("LiquidAI/LFM3-Omni-2B", "Q4_K_M") is None
+    assert agent("unsloth/Qwen4-35B-A3B") is None
+    local = tmp_path / "my-omni"
+    local.mkdir()
+    (local / "config.json").write_text(json.dumps({"model_type": "lfm3_omni"}))
+    assert agent(str(local)) == "agent"
+    (local / "config.json").write_text(json.dumps({"model_type": "qwen3"}))
+    assert agent(str(local)) is None
+    (local / "config.json").write_text("not json")
+    assert agent(str(local)) is None
+
+
+def test_the_voice_agent_keeps_its_own_slot_beside_the_spoken_voice(backends, monkeypatch):
+    import core.inference.audio_cpp_models as audio_cpp_models
+
+    _, extra = backends
+    monkeypatch.setattr(
+        audio_cpp_models,
+        "resolve",
+        lambda path, *a, **k: SimpleNamespace(task = "tts", unsupported = None)
+        if path.startswith("audio-cpp/")
+        else None,
+    )
+
+    def kept(path):
+        request = LoadRequest(model_path = path, voice = True)
+        slot = _selected(request)
+        assert slot is not None and slot.voice
+        slot.request = request
+        slot.orchestrator = FakeOrchestrator(path)
+        model_slots.slots.append(slot)
+        return slot
+
+    kokoro = kept("audio-cpp/Kokoro-82M-GGUF")
+    omni = kept("LiquidAI/LFM3-Omni-2B")
+    # A different role: the agent never retires the spoken voice, nor the voice the agent.
+    assert model_slots.slots == [extra, kokoro, omni]
+    audio = kept("LiquidAI/LFM3-Audio-1.5B")
+    assert model_slots.slots == [extra, kokoro, audio]
+
+
 def test_a_voice_load_never_replaces_the_chat_model(backends, monkeypatch):
     import core.inference.audio_cpp_models as audio_cpp_models
 
