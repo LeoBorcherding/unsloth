@@ -39,6 +39,8 @@ let adopted: Body[] = [];
 let snapshots = 0;
 let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
+let system: Body = {};
+let hardware: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
@@ -50,10 +52,20 @@ const chatState = {
   engramPrecision: "Q8_0",
   loadedLlamaExtraArgs: null as string[] | null,
   kvCacheDtype: null as string | null,
+  customContextLength: null as number | null,
+  loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
   gpuLayers: -1,
   reasoningBudget: -1,
+  loadedReasoningBudget: -1,
+  loadedReasoningBudgetRequested: -1,
+  reasoningBudgetMessage: "",
+  loadedReasoningBudgetMessage: "",
+  loadedReasoningBudgetMessageRequested: "",
+  nParallel: null as number | null,
+  loadedParallelSlots: null as number | null,
+  loadedEffectiveKvCacheDtype: null as string | null,
   params: {
     checkpoint: MODEL,
     temperature: 0.7,
@@ -98,6 +110,8 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     keepalive: init.keepalive,
   });
   if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
+  if (path === "/api/system") return Response.json(system);
+  if (path === "/api/system/hardware") return Response.json(hardware);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
@@ -108,9 +122,25 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
 };
 
 const api = (name: string) => new URL(`../src/features/benchmarks/api/${name}.ts`, import.meta.url);
+const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
+  new URL("../src/features/model-picker/model-config/apply-per-model-config.ts", import.meta.url),
+  {
+    "@/features/chat/stores/chat-runtime-store": {
+      ...chat,
+      normalizeSpeculativeType: (v: string | null) => v,
+    },
+    "@/hooks/gpu-tensor-split": {},
+    "@/features/chat/presets/preset-policy": {},
+    "./config-signature": {},
+    "./per-model-config": {},
+  },
+);
+let flags: Body | null = null;
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
+  "@/features/model-picker": runSettings,
+  "@/features/model-picker/api/llama-flags": { loadManagedLlamaFlags: async () => flags },
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
@@ -178,10 +208,20 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  system = {};
+  hardware = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
+  chatState.nParallel = null;
+  chatState.customContextLength = chatState.loadedCustomContextLength = null;
+  chatState.kvCacheDtype = null;
+  chatState.loadedParallelSlots = null;
+  chatState.loadedEffectiveKvCacheDtype = null;
+  chatState.reasoningBudget = chatState.loadedReasoningBudget = -1;
+  chatState.reasoningBudgetMessage = chatState.loadedReasoningBudgetMessage = "";
+  flags = { defaultParallelSlots: 2, parallelSlotsClamped: false };
   status = {
     active_model: MODEL,
     gguf_variant: "Q4_K_M",
@@ -213,6 +253,44 @@ test("a model reloaded elsewhere is restored with its new settings, not the shee
   status = { ...status, cache_type_kv: "q8_0" };
   await run({ sweep: "context", variants: [{ label: "4K", load: { max_seq_length: 4096 } }] });
   assert.deepEqual(loads().map((c) => c.body.cache_type_kv), ["q8_0", "q8_0"]);
+});
+
+test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
+  const restored = () => loads().at(-1)?.body.max_seq_length;
+  status = { ...status, requested_context_length: 4096, context_length: 4096 };
+  await run();
+  assert.equal(restored(), 4096);
+  status = { ...status, requested_context_length: 0 };
+  await run();
+  assert.equal(restored(), 0);
+  // An edit made on the page and not loaded yet.
+  chatState.loadedCustomContextLength = 4096;
+  status = { ...status, requested_context_length: 4096 };
+  await run();
+  assert.equal(restored(), 0);
+});
+
+test("a run on Vulkan records the card that held the model", async () => {
+  // Read off a PC with both cards: Vulkan lists the small one first, torch may list either first.
+  const card = (index: number, name: string, gb: number) => ({ index, name, memory_total_gb: gb });
+  const small = card(0, "AMD Radeon RX6500 XT", 3.98);
+  const big = card(1, "AMD Radeon RX 5700 XT", 7.98);
+  const recorded = async (held: Body | null) => {
+    status = { ...status, resident_vulkan_mib: held };
+    const { meta } = await run();
+    return [meta.gpu, meta.vramGb];
+  };
+  hardware = { gpu: { gpu_name: small.name, vram_total_gb: small.memory_total_gb } };
+  system = { inference_gpu: { available: true, devices: [small, big] } };
+  assert.deepEqual(await recorded({ "1": 973 }), [big.name, 7.98]);
+  assert.deepEqual((await recorded({ "0": 200, "1": 973 }))[0], `${small.name} + ${big.name}`);
+  system = { inference_gpu: { available: true, devices: [big, { ...big, index: 2 }] } };
+  assert.deepEqual(await recorded({ "1": 500, "2": 500 }), [`2× ${big.name}`, 15.96]);
+  // The card list failed to load: no name beats the wrong one.
+  system = {};
+  assert.deepEqual(await recorded({ "1": 973 }), [null, null]);
+  // Off Vulkan nothing says which card, so torch's name stays.
+  assert.deepEqual(await recorded(null), [small.name, 3.98]);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {
@@ -440,4 +518,60 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   const { outcomes } = await run({ sweep: "context", variants: rows });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});
+
+const recorded = (r: math.BenchRun) => Object.fromEntries(r.base!.map((b) => [b.field, b.value]));
+
+test("a reasoning budget the environment set stays unset on every row and the restore", async () => {
+  // The Run settings page shows what was asked for: unlimited.
+  chatState.reasoningBudget = chatState.loadedReasoningBudget = 2048;
+  chatState.reasoningBudgetMessage = chatState.loadedReasoningBudgetMessage = "Wrap up.";
+  const finished = await run();
+  assert.equal(loads().length, 2);
+  for (const { body } of loads()) {
+    assert.equal(body.reasoning_budget, -1);
+    assert.equal(body.reasoning_budget_message, "");
+  }
+  assert.equal(recorded(finished).reasoning_budget, "unlimited");
+  assert.equal("reasoning_budget_message" in recorded(finished), false);
+});
+
+test("a slot count this tab forgot is kept on every row and the restore", async () => {
+  status = { ...status, requested_parallel_slots: 4, parallel_slots: 4 };
+  await run();
+  assert.deepEqual(loads().map((c) => c.body.n_parallel), [4, 4]);
+});
+
+test("default slots are restored as Auto, and so is a count nothing can tell from the default", async () => {
+  // The row holds the served count, so only the restore says what the model goes back to.
+  const restored = () => loads().at(-1)?.body.n_parallel;
+  status = { ...status, requested_parallel_slots: 2, parallel_slots: 2 };
+  await run();
+  assert.equal(restored(), null);
+  status = { ...status, requested_parallel_slots: 4 };
+  for (flags of [null, { defaultParallelSlots: 1, parallelSlotsClamped: true }]) {
+    await run();
+    assert.equal(restored(), null);
+  }
+});
+
+test("a run records blank settings as the Run settings page shows them", async () => {
+  chatState.loadedEffectiveKvCacheDtype = "q8_0";
+  chatState.loadedParallelSlots = 2;
+  const own = recorded(await run());
+  assert.equal(own.cache_type_kv, "Auto (q8_0)");
+  assert.equal(own.n_parallel, "Auto (2)");
+  assert.equal(own.load_mode, "Auto");
+  assert.equal(own.chat_template_override, "Custom");
+  assert.equal(own.engram_precision, "Q8_0");
+  // Another model loads without them, and chat's server says nothing about it.
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path };
+    return loaded();
+  };
+  const other = recorded(await run({ tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" }));
+  assert.equal(other.cache_type_kv, "Auto");
+  assert.equal(other.n_parallel, "Auto");
+  assert.equal("chat_template_override" in other, false);
+  assert.equal("engram_precision" in other, false);
 });
