@@ -22384,7 +22384,9 @@ def _voice_agent_task(request: LoadRequest) -> Optional[str]:
     local = Path(path).expanduser()
     if local.is_dir():
         try:
-            model_type = json.loads((local / "config.json").read_text(encoding = "utf-8")).get("model_type")
+            model_type = json.loads((local / "config.json").read_text(encoding = "utf-8")).get(
+                "model_type"
+            )
         except (OSError, ValueError, AttributeError):
             return None
         return "agent" if model_type in ("lfm3_omni", "lfm3_audio") else None
