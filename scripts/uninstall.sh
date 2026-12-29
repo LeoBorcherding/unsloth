@@ -71,9 +71,24 @@ _kill_pid_file() {
             sleep 0.5
             _i=$((_i + 1))
         done
-        kill -0 "$_pid" 2>/dev/null && kill -KILL "$_pid" 2>/dev/null || true
+        # The pid can be reused while we waited: only KILL what still checks out.
+        if kill -0 "$_pid" 2>/dev/null && _pid_still_wanted "$_pid" "$_pid_want" "${3:-}" "${4:-}"; then
+            kill -KILL "$_pid" 2>/dev/null || true
+        fi
     fi
     rm -f "$_pid_file" 2>/dev/null || true
+}
+
+_pid_still_wanted() {
+    if [ -n "$3" ]; then
+        _llama_pid_identity_matches "$1" "$3" "$4"
+        return
+    fi
+    [ -z "$2" ] && return 0
+    case "$(ps -o command= -p "$1" 2>/dev/null || true)" in
+        *"$2"*) return 0 ;;
+    esac
+    return 1
 }
 
 # BRE-escape a path so it can be embedded in a pkill -f regex.
@@ -200,7 +215,7 @@ _kill_llama_server_pid_files() {
         _lpid=$(sed -n '1{s/:.*//;s/[^0-9]//g;p;}' "$_lpf" 2>/dev/null || true)
         _lwant=$(sed -n '1{s/^[^:]*://p;}' "$_lpf" 2>/dev/null || true)
         if [ -n "$_lpid" ] && _llama_pid_identity_matches "$_lpid" "$_lwant" "$_root"; then
-            _kill_pid_file "$_lpf" llama-server
+            _kill_pid_file "$_lpf" llama-server "$_lwant" "$_root"
         else
             rm -f "$_lpf" 2>/dev/null || true
         fi

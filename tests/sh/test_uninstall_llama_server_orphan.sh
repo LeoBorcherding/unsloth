@@ -114,6 +114,16 @@ assert_alive "a recycled pid in a stale record is left running" "$DECOY"
 [ ! -e "$ROOT/llama-server.pid" ] && { echo "  PASS: stale record removed"; PASS=$((PASS + 1)); } \
     || { echo "  FAIL: stale record removed"; FAIL=$((FAIL + 1)); }
 
+echo "=== a pid reused during the TERM wait is not KILLed ==="
+# Ignores TERM, and its identity changes after the first check: the pid now names someone else.
+STUBBORN=$(spawn sh -c 'trap "" TERM; exec "$0" 3600' "$_TMP_ROOT/custom-llama/llama-server")
+sleep 0.3
+printf '#!/bin/sh\nif [ -e "%s/checked" ]; then echo start-reused; else : > "%s/checked"; echo "start-$3"; fi\n' \
+    "$_TMP_ROOT" "$_TMP_ROOT" > "$ROOT/unsloth_studio/bin/python"
+printf '%s:start-%s' "$STUBBORN" "$STUBBORN" > "$ROOT/llama-server.pid"
+_pkill_studio > "$_TMP_ROOT/out3.log" 2>&1 || true
+assert_alive "a pid whose identity changed before KILL is left running" "$STUBBORN"
+
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
 [ "$FAIL" = 0 ]
