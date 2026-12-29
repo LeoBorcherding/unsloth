@@ -622,18 +622,29 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
+def _kept_bytes() -> int:
+    """Caller holds _lock."""
+    resume = _resume_bytes(_kv_resume) if _kv_resume else 0
+    return resume + sum(map(_resume_bytes, _unload_kv))
+
+
+def kept_kv_bytes() -> int:
+    with _lock:
+        return _kept_bytes()
+
+
 def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
     """Caller holds _lock."""
     global _kv_resume
-    from core.inference.llama_cpp import _SLOT_SAVE_MAX_BYTES
+    from core.inference.llama_cpp import _free_disk_bytes, _slot_save_cap
 
-    def _kept_bytes() -> int:
-        resume = _resume_bytes(_kv_resume) if _kv_resume else 0
-        return resume + sum(map(_resume_bytes, _unload_kv))
-
-    while len(_unload_kv) > (1 if keep_newest else 0) and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
+    newest = _unload_kv[-1] if keep_newest else _kv_resume
+    free = _free_disk_bytes((newest or {}).get("dir") or ".")
+    # The saves already on the disk were part of its room.
+    cap = _slot_save_cap(None if free is None else free + _kept_bytes())
+    while len(_unload_kv) > (1 if keep_newest else 0) and _kept_bytes() > cap:
         stale.append(_unload_kv.pop(0))
-    if keep_newest and _kv_resume is not None and _kept_bytes() > _SLOT_SAVE_MAX_BYTES:
+    if keep_newest and _kv_resume is not None and _kept_bytes() > cap:
         stale.append(_kv_resume)
         _kv_resume = None
 
@@ -710,7 +721,7 @@ def restore_kv_resume(backend, manifest) -> None:
             logger.info("Restoring saved slot KV onto the reloaded model")
             backend.restore_slots_for_resume(manifest)
     except Exception as exc:
-        logger.debug("slot restore after reload failed: %s", exc)
+        logger.info("slot restore after reload failed: %s", exc)
     finally:
         _delete_resume_files(manifest)
 
