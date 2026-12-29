@@ -655,3 +655,10 @@ test("the tab of the engine already loaded reloads nothing", async () => {
   await run({ ...AS_LOADED, engine: "vllm" });
   assert.equal(loads().length, 0);
 });
+
+test("weights the other engine can't read are refused before anything loads", async () => {
+  status = engineStatus({ engine: "tabbyapi" });
+  answers.sweeps = { engine: "vllm", name: "vLLM", sweeps: [], readable: false };
+  await assert.rejects(run({ ...AS_LOADED, engine: "vllm" }), /can't read this model's weights/);
+  assert.equal(loads().length, 0);
+});

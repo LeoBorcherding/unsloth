@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -33,8 +34,8 @@ MLX_BENCH_SWEEPS = (
 DEFAULT_BENCH_SWEEPS = (("load_in_4bit", (True, False)),)
 
 
-def stored_quantized(model: str) -> Optional[bool]:
-    """Whether the checkpoint carries its own quantization; None when its config isn't on disk."""
+def _stored_quantization(model: str) -> Optional[dict]:
+    """The checkpoint's own quantization settings, {} without any; None when its config isn't on disk."""
     try:
         path: Any = Path(model) / "config.json"
         if not path.is_file():
@@ -44,9 +45,29 @@ def stored_quantized(model: str) -> Optional[bool]:
             return None
         config = json.loads(Path(path).read_text(encoding = "utf-8"))
         text = config.get("text_config") or {}
-        return bool(config.get("quantization_config") or text.get("quantization_config"))
+        found = config.get("quantization_config") or text.get("quantization_config")
+        return dict(found) if found else {}
     except Exception:  # noqa: BLE001 -- unknown, never an error for the page
         return None
+
+
+def stored_quantized(model: str) -> Optional[bool]:
+    found = _stored_quantization(model)
+    return None if found is None else bool(found)
+
+
+def readable(engine: str, model: Optional[str]) -> bool:
+    """False when the checkpoint is EXL3 and `engine` doesn't list that format.
+    A model not downloaded yet only has its name to go by."""
+    found = _stored_quantization(model) if model else {}
+    if found is None:
+        exl3 = re.search(r"(?:^|[-_/.])exl3(?:[-_/.]|$)", model or "", re.I) is not None
+    else:
+        exl3 = str(found.get("quant_method")).lower() == "exl3"
+    if not exl3:
+        return True
+    server = server_engine(engine)
+    return server is not None and "exl3" in server.formats
 
 
 def _stack_sweeps(engine: str, quantized: Optional[bool]) -> list[tuple]:
@@ -174,7 +195,7 @@ def offered_on(engine: str, model: Optional[str]) -> dict[str, Any]:
     if engine == LLAMA_CPP:
         return {"engine": None, "name": None, "sweeps": []}
     own = engine in ("npu", "mlx", "transformers")
-    return offered(
+    offer = offered(
         SimpleNamespace(
             active_model = model or "-",
             is_gguf = False,
@@ -184,3 +205,4 @@ def offered_on(engine: str, model: Optional[str]) -> dict[str, Any]:
         ),
         {},
     )
+    return {**offer, "readable": readable(engine, model)}

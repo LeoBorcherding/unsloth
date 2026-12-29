@@ -50,8 +50,8 @@ import {
 } from "../lib/bench-math";
 import {
   type BenchEngine,
-  canMove,
   engineIdOf,
+  sameFiles,
   takesGguf,
 } from "../lib/bench-engine";
 import { type EngineOffer, engineBlurb, offeredKinds } from "../lib/engine-sweeps";
@@ -343,9 +343,7 @@ export function SweepsModelPicker({
   // NPU models load from chat, which sets the NPU up.
   if (engine.engine === "npu") return null;
   const resident =
-    status?.active_model && canMove(status.active_model, engineIdOf(status), engine)
-      ? status
-      : null;
+    status?.active_model && sameFiles(engineIdOf(status), engine.engine) ? status : null;
   return (
     <BenchModelPicker
       models={pickable}

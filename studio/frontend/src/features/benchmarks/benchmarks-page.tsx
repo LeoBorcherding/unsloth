@@ -36,10 +36,10 @@ import { useLocale } from "@/i18n";
 import {
   type BenchEngine,
   LLAMA_CPP,
-  canMove,
   engineIdOf,
   engineTabs,
   ranOn,
+  sameFiles,
   takesGguf,
 } from "./lib/bench-engine";
 import { ago } from "./lib/ago";
@@ -460,15 +460,7 @@ export function BenchmarksPage(): ReactElement {
   const onEngine = resident === engine.engine;
   const loadsFirst = Boolean(config.tuneModel) || !onEngine;
   const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
-  const usable = resident !== null && canMove(status?.active_model, resident, engine);
-  const noModel =
-    config.tuneModel || usable
-      ? null
-      : engine.engine === "npu"
-        ? "Load an NPU model in chat to benchmark it here."
-        : resident
-          ? `The model in chat doesn't run on ${engine.name}. Pick one above.`
-          : "Pick one above.";
+  const usable = resident !== null && sameFiles(resident, engine.engine);
   const {
     shape,
     contextLength: pickedContext,
@@ -502,6 +494,17 @@ export function BenchmarksPage(): ReactElement {
   const offer = useEngineOffer(
     otherEngine ? JSON.stringify([engine.engine, offerModel, resident]) : null,
   );
+  const unreadable = offer?.readable === false;
+  const noModel =
+    !unreadable && (config.tuneModel || usable)
+      ? null
+      : engine.engine === "npu"
+        ? "Load an NPU model in chat to benchmark it here."
+        : config.tuneModel
+          ? `${engine.name} can't read this model's weights. Pick another above.`
+          : resident
+            ? `The model in chat doesn't run on ${engine.name}. Pick one above.`
+            : "Pick one above.";
   const contextSweep = config.sweep === "context";
   useEffect(() => {
     if (contextSweep && !live && maxContext && (!otherEngine || offer))
@@ -585,7 +588,7 @@ export function BenchmarksPage(): ReactElement {
           setHistory(v === HISTORY);
           const next = engines.find((e) => e.engine === v);
           if (next && next.engine !== engine.engine)
-            chooseEngine(next.engine, canMove(config.tuneModel, engine.engine, next));
+            chooseEngine(next.engine, sameFiles(engine.engine, next.engine));
         }}
         className="contents"
       >
@@ -707,7 +710,7 @@ export function BenchmarksPage(): ReactElement {
                 const run = runs.find((r) => r.id === id);
                 const own = run && engines.find((e) => ranOn(run, e));
                 if (own && own.engine !== engine.engine && !live)
-                  chooseEngine(own.engine, canMove(config.tuneModel, engine.engine, own));
+                  chooseEngine(own.engine, sameFiles(engine.engine, own.engine));
                 void selectRun(id);
                 showResults();
               }}

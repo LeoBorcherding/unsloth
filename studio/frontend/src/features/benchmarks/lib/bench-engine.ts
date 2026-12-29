@@ -51,16 +51,6 @@ export function sameFiles(a: string, b: string): boolean {
   return a === b || (a !== "npu" && b !== "npu" && takesGguf(a) === takesGguf(b));
 }
 
-const EXL3 = /(?:^|[-_/.])exl3(?:[-_/.]|$)/i;
-
-/** Whether a model on (or picked for) one engine can move to another tab. EXL3 weights look like any
- *  other non-GGUF model, but only an engine that lists the format reads them. */
-export function canMove(model: string | null | undefined, from: string, to: BenchEngine): boolean {
-  if (from === to.engine) return true;
-  if (!sameFiles(from, to.engine)) return false;
-  return !EXL3.test(model ?? "") || to.formats.includes("exl3");
-}
-
 /** What the load request calls it: only the installed engines have a name there. */
 export function loadEngine(engine: string): string {
   return [LLAMA_CPP, "mlx", "transformers", "npu"].includes(engine) ? "auto" : engine;

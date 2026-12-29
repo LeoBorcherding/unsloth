@@ -25,6 +25,8 @@ export interface EngineOffer {
   engine: string | null;
   name: string | null;
   sweeps: { field: string; values: Value[] | null }[];
+  /** False when the engine can't read this model's weights. Only sent for a model it hasn't loaded. */
+  readable?: boolean;
 }
 
 interface FieldInfo {

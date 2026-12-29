@@ -556,6 +556,17 @@ export async function runBenchmark(
         throw new BenchSetupError(
           "The model loaded in chat needed your approval to run its own code, so a sweep can't put it back afterwards. Unload it, or turn off \"Restore chat's settings after\", then run again.",
         );
+      if (target !== LLAMA_CPP) {
+        const query = new URLSearchParams({
+          engine: target,
+          model: loadedModelKey(other.model, other.variant),
+        });
+        const there = await getJson(`/api/benchmarks/sweeps?${query}`, signal);
+        if (there?.readable === false)
+          throw new BenchSetupError(
+            "This engine can't read this model's weights. Pick another model for it first.",
+          );
+      }
       events.onProgress(`Loading ${other.model}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;

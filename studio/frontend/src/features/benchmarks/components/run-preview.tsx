@@ -201,7 +201,7 @@ export function RunPreviewCard({
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const tune = config.sweep === "tune";
-  const tuneModel = config.tuneModel ?? null;
+  const tuneModel = noModel ? null : (config.tuneModel ?? null);
 
   const loaded = status?.active_model && !noModel ? status : null;
   const settings =

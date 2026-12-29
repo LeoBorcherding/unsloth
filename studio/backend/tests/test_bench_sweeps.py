@@ -186,7 +186,7 @@ def test_a_tab_offers_its_sweeps_before_its_engine_has_a_model(stack):
     stack(("auto", "bf16"))
     for engine in managed_engine_ids():
         there = bench_sweeps.offered_on(engine, "org/model")
-        assert there == bench_sweeps.offered(_status(engine = engine), {})
+        assert there == {**bench_sweeps.offered(_status(engine = engine), {}), "readable": True}
         assert bench_sweeps.offered_on(engine, None)["sweeps"] == there["sweeps"]
     assert bench_sweeps.offered_on("llama.cpp", "org/model")["engine"] is None
     assert bench_sweeps.offered_on("npu", None)["sweeps"] == []
@@ -202,3 +202,17 @@ def test_every_status_maps_to_the_tab_that_lists_its_engine():
         ({"active_model": None}, None),
     ):
         assert bench_sweeps.tab_of(_status(**fields)) == tab
+
+
+def test_exl3_weights_are_offered_only_to_an_engine_that_reads_them(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"quantization_config": {"quant_method": "exl3", "bits": 4}}))
+    model = str(tmp_path)
+    assert bench_sweeps.offered_on("tabbyapi", model)["readable"] is True
+    for engine in ("vllm", "sglang", "transformers", "mlx"):
+        assert bench_sweeps.readable(engine, model) is False
+    config.write_text(json.dumps({"quantization_config": {"quant_method": "awq"}}))
+    assert bench_sweeps.readable("vllm", model) is True
+    assert bench_sweeps.readable("vllm", "org/not-on-disk") is True
+    assert bench_sweeps.readable("vllm", "org/not-on-disk-exl3") is False
+    assert bench_sweeps.readable("tabbyapi", "org/not-on-disk-exl3") is True

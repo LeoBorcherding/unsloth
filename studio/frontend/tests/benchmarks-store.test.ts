@@ -42,13 +42,6 @@ test("a tab shows its own engine's runs, and picks move only between engines tha
   assert.equal(engine.sameFiles("vllm", "transformers"), true);
   assert.equal(engine.sameFiles("vllm", "llama.cpp"), false);
   assert.equal(engine.sameFiles("npu", "vllm"), false);
-  const exl = { engine: "tabbyapi", name: "ExLlamaV3", formats: ["exl3", "safetensors"] };
-  const own = { engine: "transformers", name: "Transformers", formats: ["safetensors"] };
-  assert.equal(engine.canMove("org/model-exl3", "tabbyapi", own), false);
-  assert.equal(engine.canMove("org/model-exl3", "tabbyapi", exl), true);
-  assert.equal(engine.canMove("org/model", "tabbyapi", own), true);
-  assert.equal(engine.canMove("org/model", "transformers", exl), true);
-  assert.equal(engine.canMove("org/model-GGUF", "llama.cpp", own), false);
 });
 
 test("logging out stops a run first, and its lease goes after a renewal still on its way", async () => {
