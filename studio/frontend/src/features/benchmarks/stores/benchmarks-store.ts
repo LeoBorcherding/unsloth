@@ -30,7 +30,6 @@ import {
   sweepVariants,
   tuneVerdict,
 } from "../lib/bench-math";
-import { sameFiles } from "../lib/bench-engine";
 import { type EngineOffer, engineVariants } from "../lib/engine-sweeps";
 
 export type BenchKind = "sweep" | "tune";
@@ -78,7 +77,8 @@ interface BenchmarksState {
   applying: string | null;
   setConfig: (patch: Partial<BenchConfig>) => void;
   chooseKind: (kind: BenchKind) => void;
-  chooseEngine: (engine: string, from: string) => void;
+  /** `keepPick`: the picked model also loads on this engine, so it stays to compare them. */
+  chooseEngine: (engine: string, keepPick: boolean) => void;
   choosePreset: (
     sweep: SweepKind,
     maxContext?: number | null,
@@ -136,13 +136,12 @@ export const useBenchmarksStore = create<BenchmarksState>()(
       error: null,
       applying: null,
       setConfig: (patch) => set((s) => ({ config: { ...s.config, ...patch } })),
-      chooseEngine: (engine, from) =>
+      chooseEngine: (engine, keepPick) =>
         set((s) => ({
-          // A pick carries over between engines that load the same files, to compare them.
           config: {
             ...s.config,
             engine,
-            ...(sameFiles(engine, from) ? {} : { tuneModel: null, tuneVariant: null }),
+            ...(keepPick ? {} : { tuneModel: null, tuneVariant: null }),
           },
           selectedRunId: null,
           error: null,

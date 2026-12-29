@@ -36,10 +36,10 @@ import { useLocale } from "@/i18n";
 import {
   type BenchEngine,
   LLAMA_CPP,
+  canMove,
   engineIdOf,
   engineTabs,
   ranOn,
-  sameFiles,
   takesGguf,
 } from "./lib/bench-engine";
 import { ago } from "./lib/ago";
@@ -455,12 +455,12 @@ export function BenchmarksPage(): ReactElement {
   const gone =
     available !== null && status !== null && Boolean(config.engine) && engine.engine !== config.engine;
   useEffect(() => {
-    if (gone && !live) chooseEngine(engine.engine, "");
+    if (gone && !live) chooseEngine(engine.engine, false);
   }, [gone, live, chooseEngine, engine.engine]);
   const onEngine = resident === engine.engine;
   const loadsFirst = Boolean(config.tuneModel) || !onEngine;
   const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
-  const usable = Boolean(resident) && sameFiles(resident ?? "", engine.engine);
+  const usable = resident !== null && canMove(status?.active_model, resident, engine);
   const noModel =
     config.tuneModel || usable
       ? null
@@ -583,7 +583,9 @@ export function BenchmarksPage(): ReactElement {
         value={history ? HISTORY : engine.engine}
         onValueChange={(v) => {
           setHistory(v === HISTORY);
-          if (v !== HISTORY && v !== engine.engine) chooseEngine(v, engine.engine);
+          const next = engines.find((e) => e.engine === v);
+          if (next && next.engine !== engine.engine)
+            chooseEngine(next.engine, canMove(config.tuneModel, engine.engine, next));
         }}
         className="contents"
       >
@@ -705,7 +707,7 @@ export function BenchmarksPage(): ReactElement {
                 const run = runs.find((r) => r.id === id);
                 const own = run && engines.find((e) => ranOn(run, e));
                 if (own && own.engine !== engine.engine && !live)
-                  chooseEngine(own.engine, engine.engine);
+                  chooseEngine(own.engine, canMove(config.tuneModel, engine.engine, own));
                 void selectRun(id);
                 showResults();
               }}
