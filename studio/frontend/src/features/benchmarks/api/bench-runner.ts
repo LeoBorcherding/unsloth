@@ -200,7 +200,10 @@ async function readMeta(
     getJson("/api/system", signal),
   ]);
   const gpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
-  const cards = vulkanCards(sys, status.resident_vulkan_mib);
+  const held = status.resident_vulkan_mib;
+  const cards = vulkanCards(sys, held);
+  // Held on Vulkan by a card it couldn't look up: torch's name may be another card's.
+  const unnamed = !cards && Object.values(held ?? {}).some((mib) => mib > 0);
   const versions = (hw?.versions ?? null) as Record<string, unknown> | null;
   const cpu = (sys?.cpu ?? null) as Record<string, unknown> | null;
   const memory = (sys?.memory ?? null) as Record<string, unknown> | null;
@@ -213,8 +216,8 @@ async function readMeta(
       ? `CUDA ${str(versions?.cuda)}`
       : null;
   return {
-    gpu: cards?.name ?? str(gpu?.gpu_name),
-    vramGb: cards ? cards.gb || null : num(gpu?.vram_total_gb),
+    gpu: cards?.name ?? (unnamed ? null : str(gpu?.gpu_name)),
+    vramGb: cards ? cards.gb || null : unnamed ? null : num(gpu?.vram_total_gb),
     backend: str(llama?.backend),
     runtime,
     llamaTag: str(llama?.installed_tag),
@@ -455,7 +458,7 @@ export async function runBenchmark(
   await adoptLoadedModel(status);
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
-  const originalLoad = restorePayload(original, chatBaseLoad(original));
+  const originalLoad = restorePayload(original, await chatBaseLoad(original));
   // Rows that name a quant bring their own, so only another model is a swap.
   const quantSweep = rowQuants(config.variants).length > 0;
   const picksOther =
@@ -530,14 +533,14 @@ export async function runBenchmark(
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
       const picked = {
-        ...chatBaseLoad(
+        ...(await chatBaseLoad(
           {
             ...status,
             active_model: config.tuneModel,
             gguf_variant: swapQuant,
           },
           false,
-        ),
+        )),
         // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: swapQuant,
       };
@@ -561,7 +564,7 @@ export async function runBenchmark(
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
-    const base = chatBaseLoad(status, sameModel);
+    const base = await chatBaseLoad(status, sameModel);
     const quants = rowQuants(config.variants);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
@@ -576,7 +579,7 @@ export async function runBenchmark(
       context: status.context_length ?? null,
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: chatSettings(useChatRuntimeStore.getState()),
+      base: chatSettings(useChatRuntimeStore.getState(), sameModel),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
