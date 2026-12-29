@@ -8628,6 +8628,22 @@ main()
         }
         return $Picked
     }
+    # All, not any: a healthy AMD peer beside a miscomputing arch keeps its ROCm route.
+    function Resolve-RocmMiscomputingPick {
+        param([AllowNull()][string]$Picked, [AllowNull()][string[]]$Arches)
+        if ($RocmMiscomputingGfx -notcontains $Picked) { return $Picked }
+        if ($null -ne $env:HIP_VISIBLE_DEVICES -or $null -ne $env:ROCR_VISIBLE_DEVICES) { return $Picked }
+        foreach ($arch in @($Arches | Where-Object { $_ })) {
+            if ($RocmMiscomputingGfx -notcontains $arch -and ($archFamilyMap.ContainsKey($arch) -or $multiArchGfx -contains $arch)) { return $arch }
+        }
+        return $Picked
+    }
+    function Write-RocmMiscomputingWarning {
+        param([string]$Arch)
+        Write-StudioLine "[WARN] AMD $Arch (Van Gogh) computes incorrect results under ROCm -- installing CPU-only PyTorch." -ForegroundColor Yellow
+        Write-StudioLine "[WARN] ROCm wheels install on it but training diverges to NaN and gradcheck fails; forward math is fine." -ForegroundColor Yellow
+        Write-StudioLine "[WARN] Details: studio/ROCM_RDNA2_APU.md. Override with UNSLOTH_TORCH_INDEX_URL if you want ROCm anyway." -ForegroundColor Yellow
+    }
     # Mirrors setup.ps1 ShadowingIntegratedGfx, plus Strix.
     function Get-MixedHostNoticeArch {
         param([AllowNull()][string[]]$Arches)
@@ -9032,6 +9048,13 @@ main()
     $MultiArchTorchVersion = "2.11.0"
     $MultiArchTorchvisionVersion = "0.26.0"
     $MultiArchTorchaudioVersion = "2.11.0"
+    # gfx1033 trains wrong under ROCm (studio/ROCM_RDNA2_APU.md); sync _ROCM_MISCOMPUTING_GFX.
+    $RocmMiscomputingGfx = @("gfx1033")
+    $_rocmPick = Resolve-RocmMiscomputingPick -Picked $ROCmGfxArch -Arches $_hipAllArches
+    if ($_rocmPick -and $_rocmPick -ne $ROCmGfxArch) {
+        substep "multiple AMD GPUs detected; installing for $_rocmPick, not $ROCmGfxArch (computes incorrectly under ROCm)" "Cyan"
+        $ROCmGfxArch = $_rocmPick; $ROCmGpuLabel = "AMD ROCm ($ROCmGfxArch)"; $ROCmGpuName = $null
+    }
     # "AMD gets GPU wheels here", not "AMD GPU present": unmapped arches install CPU torch.
     $AmdHasGpuWheels = [bool]($ROCmGfxArch -and ($archFamilyMap.ContainsKey($ROCmGfxArch) -or $multiArchGfx -contains $ROCmGfxArch))
 
@@ -9793,7 +9816,9 @@ main()
         $archFamily = if ($ROCmGfxArch -and $archFamilyMap.ContainsKey($ROCmGfxArch)) { $archFamilyMap[$ROCmGfxArch] } else { $null }
         $_familyMirrorPinned = [bool]($env:UNSLOTH_ROCM_WINDOWS_MIRROR) -and -not [bool]($env:UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR)
         $ROCmMultiArch = [bool]($ROCmGfxArch -and $multiArchGfx -contains $ROCmGfxArch -and -not ($archFamily -and $_familyMirrorPinned))
-        if ($ROCmMultiArch) {
+        if ($RocmMiscomputingGfx -contains $ROCmGfxArch) {
+            Write-RocmMiscomputingWarning -Arch $ROCmGfxArch
+        } elseif ($ROCmMultiArch) {
             $ROCmIndexUrl = "$MultiArchIndexBase/"
             $ROCmTorchFloor = "torch[device-$ROCmGfxArch]==$MultiArchTorchVersion+$MultiArchTag"
             $PinnedRocmVisionSpec = "torchvision[device-$ROCmGfxArch]==$MultiArchTorchvisionVersion+$MultiArchTag"
@@ -9845,7 +9870,8 @@ main()
     Write-TauriDiag -GpuBranch $GpuBranch -TorchIndexFamily $TorchIndexFamily -PythonVersionForDiag $DetectedPython.Version
 
     # CPU-only hint when no GPU detected
-    if (-not $SkipTorch -and -not $ROCmIndexUrl -and $TorchIndexUrl -like "*/cpu") {
+    if (-not $SkipTorch -and -not $ROCmIndexUrl -and $TorchIndexUrl -like "*/cpu" -and
+        -not ($ROCmGfxArch -and $RocmMiscomputingGfx -contains $ROCmGfxArch -and -not $TorchIndexPinned)) {
         Write-StudioLine ""
         if ($ROCmGfxArch) {
             substep "Installing CPU PyTorch -- no ROCm PyTorch wheels are available for $ROCmGfxArch." "Yellow"

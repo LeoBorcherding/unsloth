@@ -87,17 +87,11 @@ class TestDefaultRoute:
             f"torchaudio=={stack_mod._ROCM_MULTIARCH_TORCHAUDIO_VERSION}+{tag}",
         )
 
-    def test_van_gogh_and_cdna_keep_their_family(self, stock):
-        assert (
-            stack_mod._windows_rocm_index_url("gfx1033")
-            == "https://repo.amd.com/rocm/whl/gfx103X-all/"
-        )
+    def test_cdna_keeps_its_family_and_van_gogh_gets_none(self, stock):
+        # gfx1033 miscomputes under ROCm (studio/ROCM_RDNA2_APU.md), so it gets CPU torch.
+        assert stack_mod._windows_rocm_index_url("gfx1033") is None
         assert (
             stack_mod._windows_rocm_index_url("gfx90a") == "https://repo.amd.com/rocm/whl/gfx90a/"
-        )
-        assert (
-            stack_mod._windows_rocm_torch_pkg_specs("gfx1033")
-            == stack_mod._WINDOWS_ROCM_TORCH_PKG_SPECS["gfx1033"]
         )
 
     def test_unknown_stays_none(self, stock):

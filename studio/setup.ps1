@@ -4032,6 +4032,15 @@ $script:ShadowingIntegratedGfx = @(
     "gfx1153"   # Krackan Point 2
 )
 
+# gfx1033 trains wrong under ROCm (studio/ROCM_RDNA2_APU.md); sync _ROCM_MISCOMPUTING_GFX.
+$RocmMiscomputingGfx = @("gfx1033")
+function Write-RocmMiscomputingWarning {
+    param([string]$Arch)
+    Write-StudioLine "[WARN] AMD $Arch (Van Gogh) computes incorrect results under ROCm -- installing CPU-only PyTorch." -ForegroundColor Yellow
+    Write-StudioLine "[WARN] ROCm wheels install on it but training diverges to NaN and gradcheck fails; forward math is fine." -ForegroundColor Yellow
+    Write-StudioLine "[WARN] Details: studio/ROCM_RDNA2_APU.md. Override with UNSLOTH_TORCH_INDEX_URL if you want ROCm anyway." -ForegroundColor Yellow
+}
+
 # Keep in sync with _GFX_TO_AMD_INDEX_ARCH.
 $archFamilyMap = @{
     "gfx1201" = "gfx120X-all"; "gfx1200" = "gfx120X-all"
@@ -8046,7 +8055,10 @@ if (-not $TorchIndexPinned -and ($HasROCm -or $ROCmGfxArch) -and $CuTag -eq "cpu
     $ROCmAudioSpec  = if ($ROCmGfxArch -and $torchaudioFloorMap.ContainsKey($ROCmGfxArch))   { $torchaudioFloorMap[$ROCmGfxArch]   } else { "torchaudio" }
     $_familyMirrorPinned = [bool]($env:UNSLOTH_ROCM_WINDOWS_MIRROR) -and -not [bool]($env:UNSLOTH_ROCM_WINDOWS_MULTIARCH_MIRROR)
     $script:ROCmMultiArch = [bool]($ROCmGfxArch -and $multiArchGfx -contains $ROCmGfxArch -and -not ($archFamily -and $_familyMirrorPinned))
-    if ($script:ROCmMultiArch) {
+    if ($RocmMiscomputingGfx -contains $ROCmGfxArch) {
+        # install.ps1 (SKIP_STUDIO_BASE=1) already warned.
+        if ($env:SKIP_STUDIO_BASE -ne "1") { Write-RocmMiscomputingWarning -Arch $ROCmGfxArch }
+    } elseif ($script:ROCmMultiArch) {
         $ROCmIndexUrl   = "$MultiArchIndexBase/"
         $ROCmTorchSpec  = "torch[device-$ROCmGfxArch]==$MultiArchTorchVersion+$MultiArchTag"
         $ROCmVisionSpec = "torchvision[device-$ROCmGfxArch]==$MultiArchTorchvisionVersion+$MultiArchTag"
