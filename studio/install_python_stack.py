@@ -2338,7 +2338,9 @@ def _rocm_miscomputing_host() -> bool:
     if _miscomputing_arch_host():
         return True
     # Install sends a mask that selects only Van Gogh to CPU; an update must agree.
-    if IS_WINDOWS and any(os.environ.get(k) for k in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")):
+    if IS_WINDOWS and any(
+        os.environ.get(k) for k in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")
+    ):
         try:
             _visible = [a.strip().lower().split(":")[0] for a in _hipinfo_gfx_arches()]
         except Exception:
