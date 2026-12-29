@@ -1002,7 +1002,7 @@ export const VoiceEngine: FC = () => {
     clearFiller();
     fillerAnsweredRef.current = false;
     const notesEpoch = voiceNotesEpoch();
-    const fillerVerdict = usingChatModelVoice() || heardOnly
+    const fillerVerdict = usingChatModelVoice() || heardOnly || voiceAgentOn()
       ? Promise.resolve(null)
       : fillerFromModel(text, prevAskedQuestion);
     void fillerVerdict.then((fromModel) => {

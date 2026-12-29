@@ -5,17 +5,14 @@ import type { VoiceLoadState } from "./voice-decide-model";
 
 export type VoiceRole = "listen" | "transcribe" | "decide" | "speak" | "voice";
 
-/** Rows of the voice picker, grouped as its sections. A new role is one entry here plus its row and list. */
-export const VOICE_ROLE_GROUPS = [
-  { key: "hear", roles: ["listen", "transcribe", "decide"] },
-  { key: "answer", roles: ["speak", "voice"] },
-] as const satisfies readonly { key: string; roles: readonly VoiceRole[] }[];
-
-export type VoiceRoleGroup = (typeof VOICE_ROLE_GROUPS)[number]["key"];
-
-export const VOICE_ROLES: readonly VoiceRole[] = VOICE_ROLE_GROUPS.flatMap(
-  (g) => g.roles,
-);
+/** Rows of the voice picker, in order. A new role is one entry here plus its row and list. */
+export const VOICE_ROLES: readonly VoiceRole[] = [
+  "listen",
+  "transcribe",
+  "decide",
+  "speak",
+  "voice",
+];
 
 /** Roles whose list is a full model picker, drawn edge to edge. */
 export const VOICE_PICKER_ROLES: ReadonlySet<VoiceRole> = new Set([

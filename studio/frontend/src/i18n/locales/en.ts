@@ -1316,7 +1316,6 @@ export const en = {
     thinkNeedsChatThinking: "Turn on Thinking in the model menu first",
     voiceAgent: "Voice agent",
     voiceAgentHint: "{model} hears you and talks; the chat model does the work with its tools",
-    voiceAgentSpeaks: "{model} (voice agent)",
     voiceAgentShortHint: "Talks for the chat model",
     transcribeNotNeeded: "Not needed: {model} hears you",
     toolsOffWhileSpeaking: "Tools are off while the model talks for itself",
@@ -1342,11 +1341,7 @@ export const en = {
   },
   voicePicker: {
     allTab: "Voice mode",
-    tabsLabel: "Voice mode parts",
-    groups: {
-      hear: "Hearing you",
-      answer: "Answering",
-    },
+    hearAndSpeak: "Hear and speak",
     chooseRole: "Choose the {role} model",
   },
   chatFiles: {

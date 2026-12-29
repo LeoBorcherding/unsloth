@@ -32,6 +32,7 @@ import {
 } from "../voice/voice-pin";
 import {
   cutAbortsSpeechRequest,
+  VOICE_CHAT_MODEL_VOICE,
   isChatModelVoice,
   voiceSpeakerFor,
   voiceTtsCanClone,
@@ -333,7 +334,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
             ? params.checkpoint
             : selectedVoiceModelId;
         const voiceId = !voiceAgent && voiceTtsCanClone(selectedVoiceModelId) ? selectedVoiceId : "";
-        const speaker = voiceAgent ? "" : voiceSpeakerFor(selectedVoiceModelId, selectedVoiceSpeaker);
+        const speaker = voiceSpeakerFor(voiceAgent ? VOICE_CHAT_MODEL_VOICE : selectedVoiceModelId, selectedVoiceSpeaker);
         const speak = (reference: VoiceReference | null) =>
           generateStudioTtsClip(spoken, signal, {
             model,

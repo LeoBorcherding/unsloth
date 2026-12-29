@@ -104,14 +104,18 @@ test("a heard turn keeps its clip with tools on, and the judges sit it out", () 
   assert.match(loop, /!sttSkipped && ports\.runtime\(\)\.sttSlotDownload === null\s*\? loadOncePerSession/);
 });
 
-test("every picker variant shows the transcriber as not needed and the tools note", () => {
+test("a model that hears the turn leaves the transcriber and the decision model out", () => {
   const panel = readSrc("components/assistant-ui/voice-panel.tsx");
   assert.match(panel, /const hearer = voiceAgent \? voiceAgentModel : hearsItself \? chatModelId : null;/);
-  assert.match(panel, /transcribe: hearer\s*\? \{ name: t\("voicePanel\.transcribeNotNeeded"/);
+  assert.match(panel, /transcribe: notNeeded \|\| \{/);
+  assert.match(panel, /decide: notNeeded \|\| \{/);
+  const loop = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
+  assert.match(loop, /const turnWarm = sttSkipped\s*\? Promise\.resolve\(\)\s*: loadOncePerSession\("turn"/);
   assert.match(panel, /const downloadOnStart = !hearer && /);
   assert.match(panel, /\{stack\.toolsNote && \(/);
   const a = readSrc("components/assistant-ui/voice-picker-a.tsx");
   assert.match(a, /\{stack\.toolsNote \? \(/);
+  assert.match(a, /if \(row\.unused\) return null;/);
   const en = readSrc("i18n/locales/en.ts");
   assert.match(en, /transcribeNotNeeded: "Not needed: \{model\} hears you"/);
 });

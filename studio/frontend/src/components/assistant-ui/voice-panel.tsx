@@ -19,7 +19,7 @@ import { useChatModelStatus } from "@/features/chat/voice/chat-model-ready";
 import { useVadDetectors } from "@/features/chat/voice/use-vad-detectors";
 import { vadDisplayName } from "@/features/chat/voice/vad-client";
 import { primeVoiceCapture, requestVoiceOff } from "@/features/chat/voice/voice-loop-bridge";
-import { chatModelHearsItself, isChatModelVoice, splitVoiceRef, voiceRef } from "@/features/chat/voice/voice-models";
+import { chatModelHearsItself, isChatModelVoice, splitVoiceRef, VOICE_CHAT_MODEL_VOICE, voiceRef } from "@/features/chat/voice/voice-models";
 import { clearVoiceModelRest } from "@/features/chat/voice/voice-models-client";
 import { voicePillIconClass } from "@/features/chat/voice/voice-pill-tone";
 import { ORB_IDLE_GRADIENT } from "@/features/chat/voice/orb-config";
@@ -165,6 +165,8 @@ export interface VoiceRoleRow {
   enabled: boolean;
   title?: string;
   unset?: boolean;
+  /** This setup never runs the role. */
+  unused?: boolean;
   /** Null when the row has no load state to show (a failed decision route). */
   tag: { label: VoiceTagLabel; tone: VoiceTagTone } | null;
 }
@@ -178,6 +180,10 @@ export interface VoiceStack {
   chatSwitching: boolean;
   disabled: boolean;
   startHint: string;
+  /** The start hint, only when Start needs something first or downloads. */
+  startNote: string | null;
+  /** One model both hears the turn and speaks the reply. */
+  hearsAndSpeaks: boolean;
   /** Shown while voice mode runs without its transcriber on disk. */
   transcriberMissing: string | null;
   /** Shown when the chat model hears and speaks for itself with tools on: those turns skip tools. */
@@ -221,9 +227,12 @@ function useVoiceStack(
 ): VoiceStack {
   const t = useT();
   const decision = useVoiceDecision(open);
-  const preset = useVoicePreset(ttsModelId, ttsLoaded);
+  const voiceAgent = useVoiceSettingsStore((s) => s.voiceAgent);
+  // The voice agent speaks with the LFM3 speakers whatever the Speak pick is.
+  const spokenId = voiceAgent ? VOICE_CHAT_MODEL_VOICE : ttsModelId;
+  const preset = useVoicePreset(spokenId, ttsLoaded);
   const voiceSpeed = useVoiceSettingsStore(
-    (s) => s.voiceTtsOptions[voiceTtsOptionsKey(ttsModelId)]?.speed,
+    (s) => s.voiceTtsOptions[voiceTtsOptionsKey(spokenId)]?.speed,
   );
   const vadDetectors = useVadDetectors();
   const pickedDetector = splitVoiceRef(vadModelId);
@@ -233,7 +242,6 @@ function useVoiceStack(
   // Voice thinking needs the chat model's Thinking on, or the switch does nothing.
   const chatThinks = useChatRuntimeStore((s) => s.reasoningEnabled);
   const voiceThinking = useVoiceSettingsStore((s) => s.voiceThinking);
-  const voiceAgent = useVoiceSettingsStore((s) => s.voiceAgent);
   const voiceAgentModel = useVoiceSettingsStore((s) => s.voiceAgentModel);
   const setVoiceAgent = useVoiceSettingsStore((s) => s.setVoiceAgent);
   const setVoiceThinking = useVoiceSettingsStore((s) => s.setVoiceThinking);
@@ -301,12 +309,18 @@ function useVoiceStack(
   );
   const decideName = decision.status
     ? decision.status.current
-      ? (decideModel?.label ?? shortName(decision.status.current))
+      ? shortName(decideModel?.label ?? decision.status.current)
       : t("voicePanel.builtinClassifiers")
     : "";
   const decideUnset =
     decision.status?.current === null &&
     decision.status.builtin_configured === false;
+  const notNeeded = hearer && {
+    name: t("voicePanel.transcribeNotNeeded", { model: shortName(hearer) }),
+    state: null,
+    enabled: false,
+    unused: true,
+  };
   const base: Record<
     Role,
     Omit<VoiceRoleRow, "tag"> & { label?: VoiceTagLabel }
@@ -316,21 +330,20 @@ function useVoiceStack(
       state: vadLoaded ? "loaded" : "not_loaded",
       enabled: true,
     },
-    transcribe: hearer
-      ? { name: t("voicePanel.transcribeNotNeeded", { model: shortName(hearer) }), state: null, enabled: false }
-      : {
-          name: shortName(sttRepoForKey(sttModelId)),
-          state: sttLoadState,
-          enabled: true,
-          label: sttLoaded
-            ? undefined
-            : sttDownload === "downloading"
-              ? "voicePanel.state.downloading"
-              : sttDownload === "needed"
-                ? "settings.voice.dictation.sttNotDownloaded"
-                : undefined,
-        },
-    decide: {
+    transcribe: notNeeded || {
+      name: shortName(sttRepoForKey(sttModelId)),
+      state: sttLoadState,
+      enabled: true,
+      label: sttLoaded
+        ? undefined
+        : sttDownload === "downloading"
+          ? "voicePanel.state.downloading"
+          : sttDownload === "needed"
+            ? "settings.voice.dictation.sttNotDownloaded"
+            : undefined,
+    },
+    // It reads transcripts, so it has nothing to do either when the model hears the turn itself.
+    decide: notNeeded || {
       name: decision.failed
         ? t(
             decision.failed.ownerOnly
@@ -351,12 +364,12 @@ function useVoiceStack(
     },
     speak: {
       name: voiceAgent
-        ? t("voicePanel.voiceAgentSpeaks", { model: shortName(voiceAgentModel) })
+        ? shortName(voiceAgentModel)
         : isChatModelVoice(ttsModelId)
           ? t("voicePanel.chatModelVoice")
           : shortName(ttsModelId),
       state: ttsState,
-      enabled: true,
+      enabled: !voiceAgent,
     },
     voice: {
       name:
@@ -407,6 +420,14 @@ function useVoiceStack(
           : t("voicePanel.ready", {
             n: states.filter((s) => s === "loaded").length,
           });
+
+  const startNote = disabled
+    ? t("voicePanel.selectChatModelFirst")
+    : downloadOnStart
+      ? sttSize
+        ? t("voicePanel.startHintDownload", { size: sttSize })
+        : t("voicePanel.startHintDownloadUnsized")
+      : null;
 
   const renderRole = (role: Role, back: () => void): ReactNode => {
     const pickDecision = async (name: string | null) => {
@@ -494,13 +515,9 @@ function useVoiceStack(
     started,
     chatSwitching: chatModel === "switching",
     disabled,
-    startHint: disabled
-      ? t("voicePanel.selectChatModelFirst")
-      : downloadOnStart
-        ? sttSize
-          ? t("voicePanel.startHintDownload", { size: sttSize })
-          : t("voicePanel.startHintDownloadUnsized")
-        : t("voicePanel.startHint"),
+    startHint: startNote ?? t("voicePanel.startHint"),
+    startNote,
+    hearsAndSpeaks: hearer !== null,
     transcriberMissing:
       !hearer && started && sttDownload === "needed" && !sttLoaded
         ? t("voicePanel.transcriberMissing", { model: rows.transcribe.name })
@@ -551,7 +568,7 @@ export const VoicePanel: FC<{ anchor?: Anchor }> = ({ anchor = "header" }) => {
 /** The chat model picker's Voice tab (variant b). */
 export const VoicePickerVoiceTab: FC<{ onDone: () => void }> = ({ onDone }) => {
   const stack = useVoiceStack(useVoicePanelProps(), true);
-  return <VoiceStackBody stack={stack} nav="back" onStarted={onDone} />;
+  return <VoiceStackBody stack={stack} onStarted={onDone} />;
 };
 
 // Variant b: setting up voice opens the chat model picker on its Voice tab.

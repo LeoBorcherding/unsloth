@@ -1375,9 +1375,10 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           ports.setVoiceInputsLoading(false);
         } else {
           ports.setVoiceInputsLoading(true);
-          const turnWarm = loadOncePerSession("turn", () =>
-            warmTurnModel(() => voiceOffEpoch() === epoch),
-          );
+          // The decision model only reads transcripts, and a heard turn has none.
+          const turnWarm = sttSkipped
+            ? Promise.resolve()
+            : loadOncePerSession("turn", () => warmTurnModel(() => voiceOffEpoch() === epoch));
           void Promise.allSettled([sttLoad, turnWarm]).then(() => {
             if (voiceOffEpoch() !== epoch || inputsWantedKey !== inputsKey) return;
             inputsReadyKey = inputsKey;

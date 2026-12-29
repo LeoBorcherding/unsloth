@@ -11,7 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { ORB_IDLE_GRADIENT } from "@/features/chat/voice/orb-config";
 import {
   VOICE_PICKER_ROLES,
-  VOICE_ROLE_GROUPS,
+  VOICE_ROLES,
   type VoiceRole,
   type VoiceTagTone,
 } from "@/features/chat/voice/voice-picker";
@@ -26,7 +26,6 @@ import { AiSpeechIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import {
   AudioWave01Icon,
-  Layers01Icon,
   Route01Icon,
   SubtitleIcon,
   VoiceIdIcon,
@@ -36,11 +35,8 @@ import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type FC, type RefObject, useId, useState } from "react";
 import {
   LoadedDot,
-  SectionHeader,
-  type SourceTab,
   StatusTag,
   SwitchRow,
-  TabButton,
 } from "./composer-model-picker/composer-model-picker";
 import type { VoiceStack } from "./voice-panel";
 
@@ -63,150 +59,104 @@ const TAG_TONE: Record<VoiceTagTone, Parameters<typeof StatusTag>[0]["tone"]> =
 
 export type VoiceView = "all" | VoiceRole;
 
-const glyph = (icon: IconSvgElement) => (
-  <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-);
-
-/**
- * The voice stack in the chat model picker's look: grouped rows, then think and Start.
- * `nav="tabs"` moves between roles with a tab strip; `"back"` (inside the model picker, which has its own tabs) with a back row.
- */
+/** The voice stack in the chat model picker's look: what each part runs, then the switches and Start. */
 export const VoiceStackBody: FC<{
   stack: VoiceStack;
   onStarted: () => void;
-  nav?: "tabs" | "back";
+  /** Off inside the model picker, whose own tab already names it. */
+  titled?: boolean;
   view?: VoiceView;
   onViewChange?: (view: VoiceView) => void;
-}> = ({ stack, onStarted, nav = "tabs", view: controlled, onViewChange }) => {
+}> = ({ stack, onStarted, titled = false, view: controlled, onViewChange }) => {
   const t = useT();
   const uid = useId();
   const [own, setOwn] = useState<VoiceView>("all");
   const view = controlled ?? own;
   const setView = onViewChange ?? setOwn;
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
   const back = () => setView("all");
-  const tabs: SourceTab[] = [
-    { value: "all", label: t("voicePicker.allTab"), icon: glyph(Layers01Icon) },
-    ...VOICE_ROLE_GROUPS.flatMap((g) => g.roles).map((role) => ({
-      value: role,
-      label: t(`voicePanel.roles.${role}`),
-      icon: glyph(VOICE_ROLE_ICON[role]),
-    })),
-  ];
+  const roleLabel = (role: VoiceRole) =>
+    role === "speak" && stack.hearsAndSpeaks
+      ? t("voicePicker.hearAndSpeak")
+      : t(`voicePanel.roles.${role}`);
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      {nav === "back" ? (
-        view === "all" ? null : (
-          <button
-            type="button"
-            onClick={back}
-            className="flex shrink-0 items-center gap-1 self-start rounded-full py-1 pr-2.5 pl-1.5 text-ui-13 font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          >
-            <HugeiconsIcon
-              icon={ChevronLeftStandardIcon}
-              strokeWidth={1.75}
-              className="size-3.5"
-              aria-hidden={true}
-            />
-            {t(`voicePanel.roles.${view}`)}
-            <span className="sr-only">, {t("voicePanel.back")}</span>
-          </button>
-        )
-      ) : (
-        <div
-          role="tablist"
-          aria-label={t("voicePicker.tabsLabel")}
-          className="composer-tab-strip flex min-w-0 shrink-0 items-center gap-1 overflow-x-auto"
+      {view !== "all" ? (
+        <button
+          type="button"
+          onClick={back}
+          className="flex shrink-0 items-center gap-1 self-start rounded-full py-1 pr-2.5 pl-1.5 text-ui-13 font-medium text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground focus-visible:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          {tabs.map((tab) => {
-            const role = tab.value === "all" ? null : (tab.value as VoiceRole);
-            const enabled = !role || stack.rows[role].enabled;
-            return (
-              <span
-                key={tab.value}
-                className={cn(
-                  "contents",
-                  !enabled &&
-                    "[&>button]:pointer-events-none [&>button]:opacity-40",
-                )}
-              >
-                <TabButton
-                  tab={tab}
-                  shown={view === tab.value}
-                  onSelect={() => setView(tab.value as VoiceView)}
-                />
-              </span>
-            );
-          })}
-        </div>
-      )}
+          <HugeiconsIcon
+            icon={ChevronLeftStandardIcon}
+            strokeWidth={1.75}
+            className="size-3.5"
+            aria-hidden={true}
+          />
+          {roleLabel(view)}
+          <span className="sr-only">, {t("voicePanel.back")}</span>
+        </button>
+      ) : titled ? (
+        <h2 className="shrink-0 px-3 pt-1.5 pb-1 text-ui-13 font-medium text-muted-foreground">
+          {t("voicePicker.allTab")}
+        </h2>
+      ) : null}
       {view === "all" ? (
         <div
           role="list"
-          className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pt-[calc(9px*var(--ui-space-scale,1))] pb-[calc(10px*var(--ui-space-scale,1))]"
+          className="composer-model-list flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto overflow-x-hidden pb-[calc(6px*var(--ui-space-scale,1))]"
         >
-          {VOICE_ROLE_GROUPS.map((group, index) => {
-            const folded = collapsed.has(group.key);
+          {VOICE_ROLES.map((role) => {
+            const row = stack.rows[role];
+            if (row.unused) return null;
+            const loaded = row.state === "loaded" && !row.unset;
+            // Every idle part loads on Start: only what differs from that gets a tag.
+            const tag =
+              loaded || row.tag?.label === "voicePanel.state.loadsOnStart"
+                ? null
+                : row.tag;
             return (
-              <div key={group.key} className="flex shrink-0 flex-col gap-0.5">
-                <SectionHeader
-                  section={group.key}
-                  label={t(`voicePicker.groups.${group.key}`)}
-                  divider={index > 0}
-                  collapsed={folded}
-                  onToggle={() =>
-                    setCollapsed((old) => {
-                      const next = new Set(old);
-                      if (!next.delete(group.key)) next.add(group.key);
-                      return next;
-                    })
-                  }
-                />
-                {!folded &&
-                  group.roles.map((role) => {
-                    const row = stack.rows[role];
-                    const loaded = row.state === "loaded" && !row.unset;
-                    return (
-                      <div role="listitem" key={role} className="flex shrink-0">
-                        <button
-                          type="button"
-                          disabled={!row.enabled}
-                          onClick={() => setView(role)}
-                          aria-label={`${t(`voicePanel.roles.${role}`)}: ${row.name}`}
-                          title={row.title ?? row.name}
-                          className="group/row flex h-[calc(32px*var(--ui-space-scale,1))] min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-full pr-[calc(6px*var(--ui-space-scale,1))] pl-3 text-left text-ui-14 transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none disabled:cursor-default disabled:opacity-50 max-md:h-10"
-                        >
-                          <HugeiconsIcon
-                            icon={VOICE_ROLE_ICON[role]}
-                            strokeWidth={1.75}
-                            className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-                          />
-                          <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                            <span className="truncate">{row.name}</span>
-                            {loaded ? <LoadedDot /> : null}
-                          </span>
-                          {row.title ? (
-                            <span className="sr-only">{row.title}</span>
-                          ) : null}
-                          <span className="shrink-0 text-ui-12 text-muted-foreground">
-                            {t(`voicePanel.roles.${role}`)}
-                          </span>
-                          {row.tag && !loaded ? (
-                            <StatusTag
-                              tone={TAG_TONE[row.tag.tone]}
-                              label={t(row.tag.label)}
-                            />
-                          ) : null}
-                          <HugeiconsIcon
-                            icon={ChevronRightStandardIcon}
-                            strokeWidth={1.75}
-                            aria-hidden={true}
-                            className="size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
-                          />
-                        </button>
-                      </div>
-                    );
-                  })}
+              <div role="listitem" key={role} className="flex shrink-0">
+                <button
+                  type="button"
+                  disabled={!row.enabled}
+                  onClick={() => setView(role)}
+                  aria-label={`${roleLabel(role)}: ${row.name}${tag ? `, ${t(tag.label)}` : ""}`}
+                  title={row.title ?? row.name}
+                  className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-full pr-[calc(8px*var(--ui-space-scale,1))] pl-3 text-left text-ui-14 transition-colors hover:bg-sidebar-accent focus-visible:bg-sidebar-accent focus-visible:outline-none disabled:pointer-events-none max-md:h-10"
+                >
+                  <HugeiconsIcon
+                    icon={VOICE_ROLE_ICON[role]}
+                    strokeWidth={1.75}
+                    aria-hidden={true}
+                    className="size-[calc(16px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground"
+                  />
+                  <span className="shrink-0">{roleLabel(role)}</span>
+                  <span className="ml-auto flex min-w-0 items-center gap-1.5 pl-3">
+                    {tag ? (
+                      <StatusTag
+                        tone={TAG_TONE[tag.tone]}
+                        label={t(tag.label)}
+                      />
+                    ) : null}
+                    {loaded ? <LoadedDot /> : null}
+                    <span className="truncate text-ui-13 text-muted-foreground">
+                      {row.name}
+                    </span>
+                    {row.title ? (
+                      <span className="sr-only">{row.title}</span>
+                    ) : null}
+                  </span>
+                  <HugeiconsIcon
+                    icon={ChevronRightStandardIcon}
+                    strokeWidth={1.75}
+                    aria-hidden={true}
+                    className={cn(
+                      "size-[calc(14px*var(--ui-space-scale,1))] shrink-0 text-muted-foreground",
+                      // Kept as space so fixed rows line up with the ones that open.
+                      !row.enabled && "invisible",
+                    )}
+                  />
+                </button>
               </div>
             );
           })}
@@ -214,7 +164,7 @@ export const VoiceStackBody: FC<{
       ) : (
         <div
           role="tabpanel"
-          aria-label={t(`voicePanel.roles.${view}`)}
+          aria-label={roleLabel(view)}
           className={cn(
             "flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pt-1",
             VOICE_PICKER_ROLES.has(view) &&
@@ -266,19 +216,23 @@ export const VoiceStackBody: FC<{
           onChange={stack.agent.set}
         />
         {stack.started ? null : (
-          <div className="flex items-center gap-3 py-1 pr-1 pl-3">
-            <p
-              id={`${uid}-start-hint`}
-              className="min-w-0 flex-1 text-ui-12 leading-snug text-muted-foreground"
-            >
-              {stack.startHint}
-            </p>
+          <div className="flex flex-col gap-1.5 px-1 pt-1.5 pb-1">
+            {stack.startNote ? (
+              <p
+                id={`${uid}-start-note`}
+                className="px-2 text-ui-12 leading-snug text-muted-foreground"
+              >
+                {stack.startNote}
+              </p>
+            ) : null}
             <Button
               type="button"
               variant="primary"
-              size="sm"
+              className="w-full"
               disabled={stack.disabled}
-              aria-describedby={`${uid}-start-hint`}
+              aria-describedby={
+                stack.startNote ? `${uid}-start-note` : undefined
+              }
               onClick={() => {
                 stack.start();
                 setView("all");
@@ -393,6 +347,7 @@ export const VoicePickerA: FC<{
       >
         <VoiceStackBody
           stack={stack}
+          titled={true}
           view={view}
           onViewChange={setView}
           onStarted={() => onOpenChange(false)}

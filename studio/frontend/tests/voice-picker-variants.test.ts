@@ -8,7 +8,6 @@ import {
   VOICE_PICKER_ROLES,
   VOICE_PICKER_VARIANT_KEY,
   VOICE_ROLES,
-  VOICE_ROLE_GROUPS,
   parseVoicePickerVariant,
   voiceRoleTag,
 } from "../src/features/chat/voice/voice-picker.ts";
@@ -26,7 +25,7 @@ test("the variant key reads a, b or legacy and falls back to a", () => {
   assert.equal(parseVoicePickerVariant(2), "a");
 });
 
-test("every role sits in exactly one section, in the panel's order", () => {
+test("the roles keep the panel's order", () => {
   assert.deepEqual(VOICE_ROLES, [
     "listen",
     "transcribe",
@@ -34,9 +33,6 @@ test("every role sits in exactly one section, in the panel's order", () => {
     "speak",
     "voice",
   ]);
-  const grouped = VOICE_ROLE_GROUPS.flatMap((g) => g.roles);
-  assert.equal(new Set(grouped).size, grouped.length);
-  assert.deepEqual(grouped, VOICE_ROLES);
   assert.ok(!VOICE_PICKER_ROLES.has("voice"));
   for (const role of VOICE_PICKER_ROLES) assert.ok(VOICE_ROLES.includes(role));
 });
