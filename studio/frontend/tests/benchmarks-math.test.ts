@@ -45,6 +45,7 @@ import {
   offloadVariants,
   pinFromServed,
   promptsFor,
+  quantVariants,
   rampingRows,
   residentContextTop,
   servedMismatch,
@@ -660,6 +661,40 @@ test("the CSV carries each row's VRAM and what it ran with", () => {
   assert.equal(cells[cols.indexOf("servedContext")], "148992");
   assert.equal(cells[cols.indexOf("servedSpec")], "draft-mtp");
   assert.equal(cells[cols.indexOf("servedDraftDepth")], "3");
+});
+
+test("quant rows run smallest first, one per file, and export their size", () => {
+  const variants = quantVariants([
+    { quant: "Q8_0", label: "Q8_0", sizeBytes: 1_250_000_000 },
+    { quant: "a/Q4_K_M", label: "Q4_K_M", sizeBytes: 731_000_000 },
+    { quant: "b/Q4_K_M", label: "Q4_K_M", sizeBytes: 732_000_000 },
+  ]);
+  assert.deepEqual(variants.map((v) => v.label), ["a/Q4_K_M", "b/Q4_K_M", "Q8_0"]);
+  const run = {
+    config: { sweep: "quant", variants },
+    meta: {},
+    createdAt: 0,
+    model: "unsloth/LFM3-1.7B-GGUF",
+    outcomes: [],
+    results: [result("Q8_0", 1, 35)],
+  } as unknown as BenchRun;
+  assert.match(toMarkdown(run, aggregate(run.results, variants, null)), /\| Q8_0 \| 1\.3 GB \| 35\.0 tok\/s/);
+  const [head, row] = toCsv(run).split("\n");
+  assert.equal(row.split(",")[head.split(",").indexOf("fileBytes")], "1250000000");
+});
+
+test("a load that ran another quant or lost the projector is not charted as this one", () => {
+  const q8 = { label: "Q8_0", load: { gguf_variant: "Q8_0" } };
+  assert.match(servedMismatch(q8, { gguf_variant: "Q4_K_M" }) ?? "", /ran Q4_K_M instead of Q8_0/);
+  assert.equal(servedMismatch(q8, { gguf_variant: "q8_0" }), null);
+  const held = (now: boolean) => heldMismatch("quant", {}, q8, { is_vision: true }, { is_vision: now });
+  assert.match(held(false) ?? "", /vision projector/);
+  assert.equal(held(true), null);
+});
+
+test("a row that spilled out of VRAM says how much of it did", () => {
+  assert.equal(servedNote({ offloaded_layers: 20, offload_total_layers: 29 }), "20 of 29 layers on GPU");
+  assert.equal(servedNote({ offloaded_layers: 29, offload_total_layers: 29 }), "");
 });
 
 test("the context sweep's top never falls below the context the server runs", () => {

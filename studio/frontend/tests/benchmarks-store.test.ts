@@ -69,3 +69,30 @@ test("logging out stops a run first, and its lease goes after a renewal still on
   await settle();
   assert.deepEqual(order, ["renewed", "released"]);
 });
+
+test("quant rows keep the user's ticks and star for the same model, and start over for another", async () => {
+  const { useBenchmarksStore } = loadWithStubs<typeof Store>(
+    new URL("../src/features/benchmarks/stores/benchmarks-store.ts", import.meta.url),
+    {
+      zustand: await import("zustand"),
+      "zustand/middleware": { persist: (create: unknown) => create },
+      "@/features/auth": {},
+      "@/lib/toast": {},
+      "../api/apply-to-chat": {},
+      "../api/bench-runner": {},
+      "../api/bench-runs-api": {},
+      "../lib/bench-math": math,
+    },
+  );
+  const quants = ["Q8_0", "Q4_K_M", "Q6_K"].map((q, i) => ({ quant: q, label: q, sizeBytes: 3 - i }));
+  const store = () => useBenchmarksStore.getState();
+  store().choosePreset("quant");
+  store().setQuants("org/a-GGUF", quants, "q8_0");
+  assert.equal(store().config.baseline, "Q8_0");
+  store().toggleVariant("Q6_K");
+  store().setConfig({ baseline: "Q4_K_M" });
+  store().setQuants("org/a-GGUF", quants.slice(0, 2), "Q8_0");
+  assert.deepEqual([store().config.baseline, store().disabled], ["Q4_K_M", ["Q6_K"]]);
+  store().setQuants("org/b-GGUF", quants, "Q8_0");
+  assert.deepEqual([store().config.baseline, store().disabled], ["Q8_0", []]);
+});

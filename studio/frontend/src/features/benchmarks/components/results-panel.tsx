@@ -51,7 +51,9 @@ import {
   familyOf,
   fmtMs,
   acceptText,
+  fileSizes,
   fmtRate,
+  fmtSize,
   ngramIdle,
   ngramIdleNote,
   servedNote,
@@ -100,10 +102,12 @@ function Legend({ families }: { families: Family[] }): ReactElement | null {
 
 function ResultsTable({
   rows,
+  sizes,
   vram,
   served,
 }: {
   rows: AggRow[];
+  sizes: Map<string, number> | null;
   vram: Record<string, number>;
   served: Record<string, string>;
 }): ReactElement {
@@ -115,6 +119,7 @@ function ResultsTable({
         <thead>
           <tr className="text-left text-ui-10 uppercase tracking-wider text-muted-foreground [&>th]:px-3 [&>th]:py-2.5 [&>th]:font-medium">
             <th>Setting</th>
+            {sizes && <th className="text-right">File size</th>}
             <th>Ran with</th>
             <th className="text-right">Throughput</th>
             <th className="text-right">Range</th>
@@ -152,6 +157,11 @@ function ResultsTable({
                   </span>
                 )}
               </td>
+              {sizes && (
+                <td className="text-right text-muted-foreground">
+                  {fmtSize(sizes.get(r.label)) || "—"}
+                </td>
+              )}
               <td className="text-muted-foreground">{served[r.label] || "—"}</td>
               <td className="text-right font-semibold text-foreground">
                 {fmtRate(r.mean)}
@@ -653,6 +663,7 @@ export function RunResults({
           {isTable ? (
             <ResultsTable
               rows={rows}
+              sizes={fileSizes(run.config.variants)}
               vram={Object.fromEntries(
                 run.outcomes.flatMap((o) =>
                   typeof o.served?.vram_used_gb === "number"

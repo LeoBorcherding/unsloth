@@ -5,8 +5,11 @@ import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
+import type * as Quants from "../src/features/benchmarks/api/quants.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
+import * as modelIdentity from "../src/features/hub/lib/model-identity.ts";
+import * as ggufFit from "../src/lib/gguf-fit.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -114,9 +117,39 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
+/** What is downloaded, by quant, and the memory the fit check sees. */
+let disk: Record<string, number> = {};
+let gpuGb = 24;
+const quants = loadWithStubs<typeof Quants>(api("quants"), {
+  "@/features/chat": {
+    listGgufVariants: async (_: string, __: unknown, options: { localOnly?: boolean }) => {
+      // Anything but the local list would offer quants a load has to download.
+      assert.equal(options.localOnly, true);
+      return {
+        variants: [
+          ...Object.entries(disk).map(([quant, size_bytes]) => ({ quant, size_bytes, downloaded: true })),
+          { quant: "BF16", size_bytes: 9e9, downloaded: false },
+          { quant: "Q2_K", size_bytes: 1e8, downloaded: true, partial: true },
+        ],
+      };
+    },
+  },
+  "@/features/model-picker": {
+    chatGgufFit: (bytes: number, gpu: { gb: number }) =>
+      ggufFit.classifyGgufFit(bytes, { gpuGb: gpu.gb, systemRamGb: 0 }),
+    fitVerdict: () => ({ hintKey: "exceeds memory" }),
+  },
+  "@/features/settings/api/vram-budget": { loadVramBudgetSettings: async () => null },
+  "@/hooks/use-gpu-info": { inferenceGpuInfo: () => ({ gb: gpuGb }) },
+  "@/hooks/use-system": { fetchSystemInfo: async () => ({}) },
+  "@/i18n": { translate: (key: string) => key },
+  "@/lib/gguf-fit": ggufFit,
+  "../lib/bench-math": math,
+});
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
   "@/features/chat": chat,
+  "@/features/hub": modelIdentity,
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
   "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
@@ -136,6 +169,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   },
   "../lib/chat-hold": hold,
   "./chat-base": chatBase,
+  "./quants": quants,
   "../lib/bench-math": math,
 });
 
@@ -178,6 +212,8 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  disk = { Q4_K_M: 1e9, Q8_0: 2e9 };
+  gpuGb = 24;
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -440,4 +476,121 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   const { outcomes } = await run({ sweep: "context", variants: rows });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});
+
+const quantRows = async () => math.quantVariants(await quants.listDownloadedQuants(MODEL));
+/** The server as it is after each load: the quant asked for, at the context asked for. */
+const servesQuants = async (body: Body) => {
+  status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant };
+  if (body.max_seq_length) status.context_length = body.max_seq_length;
+  return { model: String(body.model_path) };
+};
+const quantsLoaded = () => loads().map((c) => c.body.gguf_variant);
+
+test("a quant sweep loads each downloaded quant with chat's settings, then chat's own back", async () => {
+  chatState.kvCacheDtype = "q8_0";
+  status = { ...status, cache_type_kv: "q8_0", context_length: 32768, parallel_slots: 2 };
+  onLoad = servesQuants;
+  const done = await run({ sweep: "quant", variants: await quantRows() });
+  assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["Q4_K_M", "done"], ["Q8_0", "done"]]);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0", "Q4_K_M"]);
+  const [small, big, restore] = loads().map((c) => c.body);
+  for (const row of [small, big]) {
+    assert.equal(row.model_path, MODEL);
+    assert.equal(row.cache_type_kv, "q8_0");
+    assert.equal(row.chat_template_override, TEMPLATE);
+    // Auto would give the smaller file a bigger window.
+    assert.equal(row.max_seq_length, 32768);
+    assert.equal(row.n_parallel, 2);
+  }
+  // Chat's Auto context stays Auto, not the size the rows were held at.
+  assert.equal(restore.max_seq_length, 0);
+  assert.equal(restore.n_parallel ?? null, null);
+  assert.equal(done.ggufVariant, null);
+});
+
+test("each quant's prompts go to that quant, not to whichever the repo id last meant", async () => {
+  onLoad = servesQuants;
+  await run({ sweep: "quant", variants: await quantRows() });
+  const asked = calls.filter((c) => c.path === "/v1/chat/completions").map((c) => c.body.model);
+  assert.deepEqual(asked, [`${MODEL}:Q4_K_M`, `${MODEL}:Q8_0`]);
+});
+
+test("Stop during a quant sweep still puts chat's quant back", async () => {
+  status = { ...status, gguf_variant: "Q8_0" };
+  chatState.activeGgufVariant = "Q8_0";
+  const stop = new AbortController();
+  onLoad = async (body) => {
+    if (loads().length === 1) stop.abort();
+    return servesQuants(body);
+  };
+  try {
+    await run({ sweep: "quant", variants: await quantRows() }, stop.signal);
+  } finally {
+    chatState.activeGgufVariant = "Q4_K_M";
+  }
+  assert.equal(quantsLoaded().at(-1), "Q8_0");
+});
+
+test("a quant deleted mid-run is skipped, never downloaded again", async () => {
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q4_K_M") delete disk.Q8_0;
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "quant", variants });
+  assert.equal(outcomes[1].state, "skipped");
+  assert.match(outcomes[1].reason ?? "", /no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q4_K_M"]);
+});
+
+test("chat's own quant deleted mid-run is reported, not downloaded by the restore", async () => {
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q8_0") delete disk.Q4_K_M;
+    return servesQuants(body);
+  };
+  let failed = "";
+  await run({ sweep: "quant", variants }, undefined, { onRestoreError: (m) => void (failed = m) });
+  assert.match(failed, /Q4_K_M is no longer downloaded/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0"]);
+});
+
+test("a quant too big for the machine is skipped with the picker's reason, before it loads", async () => {
+  gpuGb = 3;
+  onLoad = servesQuants;
+  const { outcomes } = await run({ sweep: "quant", variants: await quantRows() });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
+  assert.equal(outcomes[1].reason, "exceeds memory");
+  assert.ok(!quantsLoaded().includes("Q8_0"));
+});
+
+test("once a quant runs out of memory, the bigger ones are not tried", async () => {
+  disk = { Q4_K_M: 1e9, Q6_K: 1.5e9, Q8_0: 2e9 };
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q6_K") throw new Error("CUDA out of memory");
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "quant", variants: await quantRows() });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "error", "skipped"]);
+  assert.match(outcomes[2].reason ?? "", /smaller quant already ran out of memory/);
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q4_K_M"]);
+});
+
+test("a quant sweep on another model switches on a downloaded quant and holds its context", async () => {
+  const other = "unsloth/other-GGUF";
+  onLoad = async (body) => {
+    await servesQuants(body);
+    status.context_length = body.max_seq_length || 8192;
+    return { model: String(body.model_path) };
+  };
+  // The picked quant was never downloaded.
+  await run({ sweep: "quant", variants: await quantRows(), tuneModel: other, tuneVariant: "BF16" });
+  const sent = loads().map((c) => [c.body.model_path, c.body.gguf_variant, c.body.max_seq_length]);
+  assert.deepEqual(sent, [
+    [other, "Q4_K_M", 0],
+    [other, "Q4_K_M", 8192],
+    [other, "Q8_0", 8192],
+    [MODEL, "Q4_K_M", 0],
+  ]);
 });

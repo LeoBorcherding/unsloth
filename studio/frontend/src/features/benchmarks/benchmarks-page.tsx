@@ -23,6 +23,7 @@ import {
   useState,
 } from "react";
 import { adoptLoadedModel, getChatModelStatus } from "./api/chat-base";
+import { listDownloadedQuants } from "./api/quants";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
 import { RunPreviewCard } from "./components/run-preview";
@@ -361,6 +362,45 @@ function useModelShape(
   };
 }
 
+/** Keeps the quant sweep's rows to what is on disk, looking again once a run ends. */
+function useQuantRows(
+  on: boolean,
+  model: string | null,
+  current: string | null,
+): { pending: boolean; error: string | null; retry: () => void } {
+  const setQuants = useBenchmarksStore((s) => s.setQuants);
+  const [read, setRead] = useState<{ model: string; error: string | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setRead(null);
+    setAttempt((a) => a + 1);
+  }, []);
+  // Only names the baseline: a new quant of the same model must not read the disk again.
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  useEffect(() => {
+    if (!on || !model) return;
+    const controller = new AbortController();
+    listDownloadedQuants(model, controller.signal)
+      .then((quants) => {
+        if (controller.signal.aborted) return;
+        setQuants(model, quants, currentRef.current);
+        setRead({ model, error: null });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted)
+          setRead({ model, error: err instanceof Error ? err.message : String(err) });
+      });
+    return () => controller.abort();
+  }, [on, model, attempt, setQuants]);
+  const done = read?.model === model ? read : null;
+  return {
+    pending: on && Boolean(model) && !done,
+    error: on ? (done?.error ?? null) : null,
+    retry,
+  };
+}
+
 export function BenchmarksPage(): ReactElement {
   const live = useBenchmarksStore((s) => s.live);
   const runs = useBenchmarksStore((s) => s.runs);
@@ -405,6 +445,12 @@ export function BenchmarksPage(): ReactElement {
       choosePreset("context", maxContext, shape);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
+  const quantSweep = config.sweep === "quant";
+  const quantRows = useQuantRows(
+    quantSweep && !live,
+    config.tuneModel ?? status?.active_model ?? null,
+    (config.tuneModel ? config.tuneVariant : status?.gguf_variant) ?? null,
+  );
   const [tab, setTab] = useState<BenchTab>("benchmark");
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and below 72rem the chart sits above the preview, so bring it up.
@@ -453,9 +499,9 @@ export function BenchmarksPage(): ReactElement {
   const preview = (
     <RunPreviewCard
       status={status}
-      metadataPending={rowsPending}
-      metadataError={rowsError}
-      onRetryMetadata={retryShape}
+      metadataPending={rowsPending || quantRows.pending}
+      metadataError={rowsError ?? quantRows.error}
+      onRetryMetadata={quantSweep ? quantRows.retry : retryShape}
       onRun={() => void start()}
       onViewRun={showResults}
     />
@@ -508,6 +554,8 @@ export function BenchmarksPage(): ReactElement {
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
+                    model={config.tuneModel ?? status?.active_model ?? null}
+                    listing={quantRows.pending}
                     locked={Boolean(live)}
                   />
                   <div className="@3xl/bench:hidden">{preview}</div>

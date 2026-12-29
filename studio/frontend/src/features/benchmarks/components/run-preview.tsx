@@ -184,6 +184,8 @@ export function RunPreviewCard({
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const tune = config.sweep === "tune";
+  const quantSweep = (live?.run.config.sweep ?? config.sweep) === "quant";
+  const rows = live?.run.config.variants ?? active;
   const tuneModel = config.tuneModel ?? null;
 
   const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
@@ -247,7 +249,9 @@ export function RunPreviewCard({
         </p>
         <p className="truncate font-mono text-ui-12 text-muted-foreground">
           {hasModel
-            ? `${variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
+            ? quantSweep
+              ? `${rows.length} quant${rows.length === 1 ? "" : "s"}`
+              : `${variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
             : live
               ? " "
               : "Pick one under Setup"}

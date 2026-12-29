@@ -22,11 +22,14 @@ import {
 import {
   type BenchConfig,
   type BenchRun,
+  type DownloadedQuant,
   type SweepKind,
   type Variant,
   aggregate,
   type ModelShape,
   defaultBaseline,
+  quantVariants,
+  sameQuant,
   sweepVariants,
   tuneVerdict,
 } from "../lib/bench-math";
@@ -63,6 +66,8 @@ interface LiveRun {
 interface BenchmarksState {
   config: BenchConfig;
   disabled: string[];
+  /** The model the quant rows were listed for. */
+  quantsOf: string | null;
   runs: BenchRunSummary[];
   runsLoaded: boolean;
   loaded: Record<string, BenchRun>;
@@ -78,6 +83,8 @@ interface BenchmarksState {
     maxContext?: number | null,
     shape?: ModelShape | null,
   ) => void;
+  /** The quant sweep's rows. `current` is the quant in use, the baseline until another is starred. */
+  setQuants: (model: string, quants: DownloadedQuant[], current: string | null) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
   refreshRuns: () => Promise<void>;
@@ -121,6 +128,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     (set, get) => ({
       config: DEFAULT_CONFIG,
       disabled: [],
+      quantsOf: null,
       runs: [],
       runsLoaded: false,
       loaded: {},
@@ -139,6 +147,22 @@ export const useBenchmarksStore = create<BenchmarksState>()(
           config: { ...s.config, ...presetConfig(sweep, maxContext, shape) },
           disabled: [],
         })),
+      setQuants: (model, quants, current) =>
+        set((s) => {
+          const variants = quantVariants(quants);
+          const kept = s.quantsOf === model;
+          const loaded = variants.find((v) => sameQuant(v.load.gguf_variant, current));
+          const starred = kept && variants.some((v) => v.label === s.config.baseline);
+          return {
+            config: {
+              ...s.config,
+              variants,
+              baseline: starred ? s.config.baseline : (loaded?.label ?? defaultBaseline(variants)),
+            },
+            disabled: kept ? s.disabled : [],
+            quantsOf: model,
+          };
+        }),
       applyToChat: async (run) => {
         // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
         const done = new Set(
@@ -387,13 +411,14 @@ export const useBenchmarksStore = create<BenchmarksState>()(
     {
       name: "unsloth_benchmarks",
       version: 2,
-      partialize: (s) => ({ config: s.config, disabled: s.disabled }),
+      partialize: (s) => ({ config: s.config, disabled: s.disabled, quantsOf: s.quantsOf }),
       merge: (persisted, current) => {
         const saved = (persisted ?? {}) as Partial<BenchmarksState>;
         return {
           ...current,
           config: { ...DEFAULT_CONFIG, ...(saved.config ?? {}) },
           disabled: Array.isArray(saved.disabled) ? saved.disabled : [],
+          quantsOf: saved.quantsOf ?? null,
         };
       },
     },

@@ -47,7 +47,9 @@ import {
   type SweepKind,
   type Variant,
   familyOf,
+  fmtSize,
 } from "../lib/bench-math";
+import { isSingleFile } from "../api/quants";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import { useFamilyColors } from "./family-colors";
@@ -175,6 +177,7 @@ function shortLabel(label: string, family: Family): string {
 function VariantRow({
   label,
   title,
+  note,
   color,
   active,
   isBase,
@@ -183,6 +186,7 @@ function VariantRow({
 }: {
   label: string;
   title: string;
+  note?: string;
   color: string;
   active: boolean;
   isBase: boolean;
@@ -211,6 +215,9 @@ function VariantRow({
       >
         {label}
       </button>
+      {note && (
+        <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">{note}</span>
+      )}
       <button
         type="button"
         disabled={!active}
@@ -359,10 +366,16 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
+  model,
+  listing,
   locked,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
+  /** The model the rows will run. */
+  model: string | null;
+  /** Its downloaded quants are still being read. */
+  listing: boolean;
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -465,6 +478,15 @@ export function SetupPanel({
             </button>
           }
         >
+          {config.sweep === "quant" && !listing && config.variants.length < 2 && (
+            <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
+              {!model
+                ? "Load a GGUF model to see its downloaded quants."
+                : isSingleFile(model)
+                  ? "This model was opened as a single file, so its other quants can't be found. Pick it from the model list to compare them."
+                  : "Download another quant of this model to compare it here."}
+            </p>
+          )}
           <ul className="-mx-2 flex min-h-0 flex-col overflow-y-auto overscroll-contain">
             {groups.map((g) => {
               const rows = g.rows.map((v) => (
@@ -476,6 +498,7 @@ export function SetupPanel({
                       : shortLabel(v.label, g.family)
                   }
                   title={v.label}
+                  note={fmtSize(v.sizeBytes)}
                   color={colors[g.family]}
                   active={!disabled.includes(v.label)}
                   isBase={config.baseline === v.label}

@@ -16,6 +16,7 @@ export interface VariantLoad {
   n_cpu_moe?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
+  gguf_variant?: string | null;
 }
 
 /** What the offload sweep scales its rows by: the model's block and MoE layer counts. */
@@ -27,6 +28,15 @@ export interface ModelShape {
 export interface Variant {
   label: string;
   load: VariantLoad;
+  /** The quant sweep: the size of the row's file, all its shards together. */
+  sizeBytes?: number;
+}
+
+/** A quant of the model that is already on the server's disk. */
+export interface DownloadedQuant {
+  quant: string;
+  label: string;
+  sizeBytes: number;
 }
 
 export type SweepKind =
@@ -38,6 +48,7 @@ export type SweepKind =
   | "context"
   | "parallel"
   | "offload"
+  | "quant"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
   "spec",
@@ -48,6 +59,7 @@ export const SWEEP_KINDS: SweepKind[] = [
   "context",
   "parallel",
   "offload",
+  "quant",
 ];
 
 export const SWEEP_TITLE: Record<SweepKind, string> = {
@@ -59,6 +71,7 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
   context: "Context length",
   parallel: "Parallel slots",
   offload: "RAM offload",
+  quant: "Quant",
   tune: "Auto-tune",
 };
 
@@ -77,6 +90,8 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
     "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
+  quant:
+    "The downloaded quants of this model, smallest first, each with chat's other settings. It measures speed, not the quality of the answers.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
 };
 
@@ -194,6 +209,9 @@ export function sweepVariants(
   shape?: ModelShape | null,
 ): Variant[] {
   switch (kind) {
+    // Built from what is on disk: see quantVariants.
+    case "quant":
+      return [];
     case "offload":
       return offloadVariants(shape);
     case "spec":
@@ -319,6 +337,22 @@ export function sweepVariants(
       ];
   }
 }
+
+/** Smallest first, so the first out of memory row lets the runner skip the rest. */
+export function quantVariants(quants: readonly DownloadedQuant[]): Variant[] {
+  const labels = quants.map((q) => q.label);
+  return [...quants]
+    .sort((a, b) => a.sizeBytes - b.sizeBytes)
+    .map(({ quant, label, sizeBytes }) => ({
+      // Rows and results are keyed by label.
+      label: labels.filter((l) => l === label).length > 1 ? quant : label,
+      load: { gguf_variant: quant },
+      sizeBytes,
+    }));
+}
+
+export const sameQuant = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
 
 const ALL_EXPERTS_LABEL = "Experts on CPU · all";
 
@@ -528,6 +562,8 @@ export interface ServedStatus {
   n_cpu_moe?: number | null;
   /** The loaded model's MoE layer count, the ceiling llama.cpp clamps n_cpu_moe to. */
   n_moe_layers?: number | null;
+  gguf_variant?: string | null;
+  is_vision?: boolean | null;
   /** Whether llama-server takes a draft KV dtype; without the flags the backend drops it. */
   draft_cache_type?: boolean | null;
 }
@@ -642,6 +678,8 @@ export function servedMismatch(
   variant: Variant,
   st: ServedStatus,
 ): string | null {
+  if (variant.load.gguf_variant && st.gguf_variant && !sameQuant(variant.load.gguf_variant, st.gguf_variant))
+    return `The server ran ${st.gguf_variant} instead of ${variant.load.gguf_variant}`;
   // Every manual placement becomes gpu_layers=0 there.
   if (variant.load.gpu_memory_mode === "manual" && st.gpu_placement_paravirtual)
     return "this Mac's GPU is virtualised, so every load runs on the CPU";
@@ -720,6 +758,8 @@ export function heldMismatch(
   st: ServedStatus,
 ): string | null {
   const own = variant.load;
+  if (sweep === "quant" && first.is_vision && st.is_vision === false)
+    return "The server ran without the vision projector the other rows had";
   const differs = (what: string, ran: unknown, held: unknown) =>
     ran != null && held != null && ran !== held
       ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
@@ -906,6 +946,10 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
     // Off emits no --spec-type at all, so there is nothing launched to report.
     parts.push(RAN_LABEL.off);
   }
+  const onGpu = served.offloaded_layers;
+  const layers = served.offload_total_layers;
+  if (typeof onGpu === "number" && typeof layers === "number" && onGpu < layers)
+    parts.push(`${onGpu} of ${layers} layers on GPU`);
   return parts.join(" · ");
 }
 
@@ -1488,6 +1532,18 @@ export function fmtPct(p: number | null): string {
   return `${p > 0 ? "+" : ""}${Math.round(p)}%`;
 }
 
+/** Each row's file size, for a sweep whose rows are different files. */
+export function fileSizes(variants: readonly Variant[]): Map<string, number> | null {
+  const sizes = new Map(variants.flatMap((v) => (v.sizeBytes ? [[v.label, v.sizeBytes] as const] : [])));
+  return sizes.size ? sizes : null;
+}
+
+/** File size as the model picker prints it. */
+export function fmtSize(bytes: number | undefined): string {
+  if (!bytes) return "";
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
+}
+
 export function fmtMs(ms: number | null): string {
   if (ms === null) return "";
   if (ms < 1000) return `${Math.round(ms)} ms`;
@@ -1727,18 +1783,19 @@ export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
     "",
   ];
   const concurrent = rows.some((r) => r.perStream !== null);
+  const sizes = fileSizes(run.config.variants);
   lines.push(
     concurrent
       ? "| Setting | Throughput, all streams | Per stream | vs baseline | Runs | TTFT | Load | Draft accept |"
-      : "| Setting | Throughput | vs baseline | Runs | TTFT | Load | Draft accept |",
-    concurrent ? "|---|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|",
+      : `| Setting |${sizes ? " File size |" : ""} Throughput | vs baseline | Runs | TTFT | Load | Draft accept |`,
+    concurrent || sizes ? "|---|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|",
   );
   for (const r of rows) {
     const spread = r.n > 1 ? ` (${r.min.toFixed(1)}–${r.max.toFixed(1)})` : "";
     const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;
     const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
-      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
+      `| ${label} |${sizes ? ` ${fmtSize(sizes.get(r.label))} |` : ""} ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
         [acceptText(r), r.draftNote].filter(Boolean).join("; ")
       } |`,
     );
@@ -1831,13 +1888,15 @@ const CSV_SERVED_COLS = [
 
 export function toCsv(run: BenchRun): string {
   const served = new Map(run.outcomes.map((o) => [o.label, o.served ?? {}]));
+  const sizes = fileSizes(run.config?.variants ?? []);
   return [
-    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name)].join(","),
+    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name), ...(sizes ? ["fileBytes"] : [])].join(","),
     ...run.results.map((r) => {
       const s = served.get(r.variant) ?? {};
       return [
         ...CSV_COLS.map((c) => csvCell(r[c])),
         ...CSV_SERVED_COLS.map(([, key]) => csvCell(s[key])),
+        ...(sizes ? [csvCell(sizes.get(r.variant))] : []),
       ].join(",");
     }),
   ].join("\n");
