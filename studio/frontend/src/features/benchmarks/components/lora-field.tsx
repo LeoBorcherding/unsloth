@@ -110,9 +110,9 @@ export function LoraField({
           onCheckedChange={() => pick(CHAT_LORAS)}
           onSelect={keepOpen}
         >
-          <span className="min-w-0 flex-1 truncate">{ownModel ? "Same as chat" : "None picked"}</span>
-          <span className="max-w-[50%] shrink-0 truncate text-ui-11 text-muted-foreground" title={chatText}>
-            {chatText}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span>{ownModel ? "Same as chat" : "None picked"}</span>
+            <span className="break-words text-ui-11 text-muted-foreground">{chatText}</span>
           </span>
         </DropdownMenuCheckboxItem>
         <DropdownMenuCheckboxItem
