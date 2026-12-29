@@ -57,17 +57,26 @@ def stored_quantized(model: str) -> Optional[bool]:
 
 
 def readable(engine: str, model: Optional[str]) -> bool:
-    """False when the checkpoint is EXL3 and `engine` doesn't list that format.
+    """False when loading the model on `engine` would be refused for its stored quantization.
     A model not downloaded yet only has its name to go by."""
     found = _stored_quantization(model) if model else {}
     if found is None:
-        exl3 = re.search(r"(?:^|[-_/.])exl3(?:[-_/.]|$)", model or "", re.I) is not None
-    else:
-        exl3 = str(found.get("quant_method")).lower() == "exl3"
-    if not exl3:
+        if re.search(r"(?:^|[-_/.])exl3(?:[-_/.]|$)", model or "", re.I) is None:
+            return True
+        found = {"quant_method": "exl3"}
+    if not found:
         return True
+    method = str(found.get("quant_method") or "safetensors").strip().lower()
     server = server_engine(engine)
-    return server is not None and "exl3" in server.formats
+    if server is not None:
+        return method in server.formats
+    if method == "exl3":
+        return False
+    if engine not in STACK_ENGINES:
+        return True
+    from .managed_engine import stack_quantization_error
+
+    return stack_quantization_error(engine, found) is None
 
 
 def _stack_sweeps(engine: str, quantized: Optional[bool]) -> list[tuple]:

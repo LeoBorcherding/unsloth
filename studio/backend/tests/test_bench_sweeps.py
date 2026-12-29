@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.inference import bench_sweeps, engine_install
+from core.inference import bench_sweeps, engine_install, managed_engine
 from core.inference.engine_specs import Launch, managed_engine_ids, managed_server_engines
 from models.inference import LoadRequest
 
@@ -211,8 +211,29 @@ def test_exl3_weights_are_offered_only_to_an_engine_that_reads_them(tmp_path):
     assert bench_sweeps.offered_on("tabbyapi", model)["readable"] is True
     for engine in ("vllm", "sglang", "transformers", "mlx"):
         assert bench_sweeps.readable(engine, model) is False
-    config.write_text(json.dumps({"quantization_config": {"quant_method": "awq"}}))
-    assert bench_sweeps.readable("vllm", model) is True
     assert bench_sweeps.readable("vllm", "org/not-on-disk") is True
     assert bench_sweeps.readable("vllm", "org/not-on-disk-exl3") is False
     assert bench_sweeps.readable("tabbyapi", "org/not-on-disk-exl3") is True
+
+
+@pytest.mark.parametrize("platform", ["cuda", "rocm"])
+@pytest.mark.parametrize("method", ["exl3", "gptq", "awq", "bitsandbytes", None])
+def test_readable_agrees_with_what_the_load_refuses(tmp_path, monkeypatch, platform, method):
+    quant = {"quantization_config": {"quant_method": method}} if method else {}
+    (tmp_path / "config.json").write_text(json.dumps(quant))
+    monkeypatch.setattr(managed_engine, "_model_chat_template", lambda config, token: None)
+    monkeypatch.setattr(
+        managed_engine,
+        "profile",
+        lambda engine: {"platform": platform, "bitsandbytes": platform == "cuda"},
+    )
+    config = SimpleNamespace(
+        path = str(tmp_path), identifier = str(tmp_path), is_local = True, is_gguf = False
+    )
+    for engine in ("vllm", "sglang", "tabbyapi"):
+        try:
+            managed_engine.validate_model(config, engine = engine)
+            loads = True
+        except ValueError:
+            loads = False
+        assert bench_sweeps.readable(engine, str(tmp_path)) is loads, engine

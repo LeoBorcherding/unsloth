@@ -403,6 +403,21 @@ def _quant_method(quant) -> str:
     return method.strip().lower() if isinstance(method, str) else ""
 
 
+def stack_quantization_error(engine: str, quant: dict) -> str | None:
+    """Why vLLM or SGLang on this GPU can't load a checkpoint's stored quantization."""
+    if quant.get("quant_method") == "bitsandbytes" and not profile(engine)["bitsandbytes"]:
+        return (
+            f"{ENGINE_NAMES[engine]} on this GPU cannot load BitsAndBytes checkpoints. Choose an unquantized "
+            "or AWQ checkpoint."
+        )
+    if profile(engine)["platform"] == "rocm" and not rocm_loads_quantization(quant):
+        return (
+            f"{ENGINE_NAMES[engine]} on AMD GPUs cannot load this checkpoint's quantization. Choose an "
+            "unquantized, AWQ, or INT8 / INT4 compressed-tensors checkpoint."
+        )
+    return None
+
+
 def _validate_server_model(server, config, hf_token) -> dict:
     local = Path(config.path) if getattr(config, "is_local", False) else None
     found = model_format(local, str(getattr(config, "path", None) or config.identifier))
@@ -506,16 +521,9 @@ def validate_model(
         raise ValueError(
             "This checkpoint is already quantized. Choose Model default to use its stored precision."
         )
-    if quant.get("quant_method") == "bitsandbytes" and not profile(engine)["bitsandbytes"]:
-        raise ValueError(
-            f"{ENGINE_NAMES[engine]} on this GPU cannot load BitsAndBytes checkpoints. Choose an unquantized "
-            "or AWQ checkpoint."
-        )
-    if profile(engine)["platform"] == "rocm" and not rocm_loads_quantization(quant):
-        raise ValueError(
-            f"{ENGINE_NAMES[engine]} on AMD GPUs cannot load this checkpoint's quantization. Choose an "
-            "unquantized, AWQ, or INT8 / INT4 compressed-tensors checkpoint."
-        )
+    refused = stack_quantization_error(engine, quant)
+    if refused:
+        raise ValueError(refused)
     if (
         quant.get("quant_method") == "bitsandbytes"
         and len(gpu_ids or [0]) > 1
