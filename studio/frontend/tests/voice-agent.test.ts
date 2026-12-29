@@ -12,8 +12,11 @@ import {
   fallbackSummary,
   lastUserText,
   noteAgentRun,
-  parseFrontEnd,
-  parseInterject,
+  isChat,
+  routeMessages,
+  taskAck,
+  transcribePrompt,
+  wantsStop,
   stashAgentTurn,
   summarizesReply,
   summaryInput,
@@ -24,43 +27,28 @@ import {
   withLastUserText,
 } from "../src/features/chat/voice/voice-agent.ts";
 
-test("the front end's marker picks between answering and handing off", () => {
-  assert.deepEqual(parseFrontEnd("TASK: add a unit test for parse_args", "uh add a test"), {
-    kind: "task",
-    text: "add a unit test for parse_args",
-  });
-  assert.deepEqual(parseFrontEnd("SAY: Hi! What are we building today?", "hey there"), {
-    kind: "say",
-    text: "Hi! What are we building today?",
-  });
-  assert.deepEqual(parseFrontEnd("**task:** run the tests", "x"), { kind: "task", text: "run the tests" });
-  assert.deepEqual(parseFrontEnd("Sure.\nSAY - Doing well, thanks.", "x"), { kind: "say", text: "Doing well, thanks." });
+test("only a clear CHAT stays with the speech model", () => {
+  assert.equal(isChat("CHAT"), true);
+  assert.equal(isChat("**Chat.**"), true);
+  for (const reply of ["WORK", "", "PARIS", "I think this is CHAT"]) assert.equal(isChat(reply), false, reply);
+  assert.deepEqual(routeMessages("fix it").at(-1), { role: "user", content: "fix it" });
 });
 
-test("an unmarked or empty answer hands the user's words to the agent", () => {
-  assert.deepEqual(parseFrontEnd("I think you want the tests run.", " run the tests "), {
-    kind: "task",
-    text: "run the tests",
-  });
-  assert.deepEqual(parseFrontEnd("SAY:", "fix the build"), { kind: "task", text: "fix the build" });
-  assert.deepEqual(parseFrontEnd("", "fix the build"), { kind: "task", text: "fix the build" });
+test("only the user's own stop words stop a run", () => {
+  for (const words of ["Stop! Never mind.", "never mind", "okay, stop", "Can you cancel that?", "Stop, that's the wrong file"])
+    assert.equal(wantsStop(words), true, words);
+  for (const words of ["don't stop, keep going", "How are you doing?", "Now do the same for a list", "add a stop button", "How is it going?"])
+    assert.equal(wantsStop(words), false, words);
 });
 
-test("a barge-in queues by default and stops only on a clear stop", () => {
-  assert.deepEqual(parseInterject("STOP", "stop"), { kind: "stop" });
-  assert.deepEqual(parseInterject("QUEUE: also update the README", "and the readme"), {
-    kind: "queue",
-    text: "also update the README",
-  });
-  assert.deepEqual(parseInterject("SAY: It's running the tests now.", "how's it going"), {
-    kind: "say",
-    text: "It's running the tests now.",
-  });
-  // Model failed or mumbled: words decide, and anything but a stop is kept for later.
-  assert.deepEqual(parseInterject("", "Stop, that's the wrong file"), { kind: "stop" });
-  assert.deepEqual(parseInterject("", "never mind"), { kind: "stop" });
-  assert.deepEqual(parseInterject("hmm", "also add logging"), { kind: "queue", text: "also add logging" });
-  assert.deepEqual(parseInterject("", "don't stop, keep going"), { kind: "queue", text: "don't stop, keep going" });
+test("the transcription prompt names the language only when one is set", () => {
+  assert.equal(transcribePrompt("auto"), "Perform ASR.");
+  assert.equal(transcribePrompt("en"), "Perform ASR in English.");
+  assert.equal(transcribePrompt("not a tag"), "Perform ASR.");
+});
+
+test("the line said as work starts never claims a result", () => {
+  for (const r of [0, 0.5, 0.999, 1]) assert.doesNotMatch(taskAck(() => r), /done|finished|fixed/i);
 });
 
 test("the summary prompt carries the task and the reply, not its code", () => {
@@ -133,7 +121,7 @@ test("only a handed-off turn is summarized, and its note is taken once", () => {
 test("the mode is wired through the chat request, the loop, the player and the panel", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   // Once per run: a retried request must not ask the speech model again, its audio is already taken.
-  assert.match(adapter, /if \(voiceHop === undefined\) voiceHop = await decideVoiceTurn\(requestPayload, runSignal\);/);
+  assert.match(adapter, /if \(voiceHop === undefined\) \{\s*voiceHop = await decideVoiceTurn\(requestPayload, runSignal\);\s*if \(voiceHop\) noteHeardWords\(/);
   assert.match(adapter, /if \(voiceShapesRun\(sideChat\) && useVoiceSettingsStore\.getState\(\)\.voiceAgent\)/);
   // The chat model is not told to talk like a voice assistant in this mode.
   assert.match(adapter, /return voiceShapesRun\(sideChat\) && !useVoiceSettingsStore\.getState\(\)\.voiceAgent;/);

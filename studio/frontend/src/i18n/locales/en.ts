@@ -1094,6 +1094,7 @@ export const en = {
     more: "+{n} more",
   },
   voice: {
+    saidAloud: "Said aloud:",
     interrupted: {
       spokenUpTo: "Interrupted after “…{words}”",
       none: "Interrupted before any of it was spoken",

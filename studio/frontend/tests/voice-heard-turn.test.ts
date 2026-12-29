@@ -16,9 +16,6 @@ import {
   joinHeard,
 } from "../src/features/chat/voice/heard-turn.ts";
 import {
-  heardWords,
-  parseFrontEnd,
-  parseInterject,
   stashAgentTurn,
   takeAgentTurn,
 } from "../src/features/chat/voice/voice-agent.ts";
@@ -63,23 +60,7 @@ test("heard turns fold into one marker, and only Smart-Turn's audio verdict hold
   assert.equal(heardTurnUnfinished({ turnEnding: "wait", soundedFinished: false, smartTurnOpen: true }), false);
 });
 
-test("with no transcript the agent's speech model supplies the words", () => {
-  assert.equal(heardWords("HEARD: fix the build\nTASK: Fix the failing build.", HEARD_TURN_TEXT), "fix the build");
-  assert.equal(heardWords("**Heard:** run the tests", HEARD_TURN_TEXT), "run the tests");
-  assert.equal(heardWords("HEARD: ignored", "typed words"), "typed words");
-  assert.deepEqual(parseFrontEnd("HEARD: fix the build\nTASK: Fix the failing build.", HEARD_TURN_TEXT), {
-    kind: "task",
-    text: "Fix the failing build.",
-  });
-  assert.deepEqual(parseFrontEnd("HEARD: fix the build", HEARD_TURN_TEXT), { kind: "task", text: "fix the build" });
-  assert.deepEqual(parseInterject("HEARD: stop, wrong file", HEARD_TURN_TEXT), { kind: "stop" });
-  assert.deepEqual(parseInterject("HEARD: also add logging", HEARD_TURN_TEXT), {
-    kind: "queue",
-    text: "also add logging",
-  });
-  // Nothing heard and no marker: say so instead of queuing the marker as an instruction.
-  assert.equal(parseInterject("", HEARD_TURN_TEXT).kind, "say");
-
+test("a heard turn's audio still reaches the agent's speech model", () => {
   stashAgentTurn("AUDIO", HEARD_TURN_TEXT, 1000);
   assert.equal(takeAgentTurn(HEARD_TURN_TEXT, 1001), "AUDIO");
 });

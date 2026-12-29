@@ -23,6 +23,7 @@ import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
 import { joinWavBase64 } from "../utils/wav-chunks";
 import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridge";
+import { noteHeardWords } from "../voice/heard-words";
 import { chatModelHearsItself, reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
 import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
 import { isVoiceClip } from "@/features/chat/voice/voice-clip";
@@ -8224,7 +8225,10 @@ export function createOpenAIStreamAdapter(
             }
             if (voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().voiceAgent) {
               const { applyVoiceHop, decideVoiceTurn } = await import("../voice/voice-agent-client");
-              if (voiceHop === undefined) voiceHop = await decideVoiceTurn(requestPayload, runSignal);
+              if (voiceHop === undefined) {
+                voiceHop = await decideVoiceTurn(requestPayload, runSignal);
+                if (voiceHop) noteHeardWords(rawMessages.filter((m) => m.role === "user").at(-1)?.id, voiceHop.words);
+              }
               requestPayload = applyVoiceHop(requestPayload, voiceHop);
             }
             requestedMaxTokens = requestPayload.max_tokens;

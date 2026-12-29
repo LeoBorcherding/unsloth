@@ -4,32 +4,62 @@
 // Voice agent mode: a speech model (LFM3-Omni) hears the user and talks, the chat model does the work.
 // Pure: prompts, the marker parsers and the per-turn hand-off state. Requests live in voice-agent-client.ts.
 
-import { isHeardTurn } from "./heard-turn.ts";
-
 export const VOICE_AGENT_DEFAULT_MODEL = "LiquidAI/LFM3-Omni-2B";
 
-// No transcriber runs in this mode: HEARD is the speech model's own transcript, the fallback when it gives no marker.
-export const FRONT_END_PROMPT = [
-  "You are the voice front end of a coding agent. You hear the user; the agent reads files, runs code and searches the web.",
-  "First write HEARD: <the user's words, as said>. Then answer with exactly one line:",
-  "TASK: <the user's request as one clear instruction for the agent>",
-  "SAY: <a one or two sentence spoken answer>",
-  "Use SAY only for small talk, greetings or a question you can answer without tools. Anything that needs code, files, the web or the earlier work is a TASK.",
-].join("\n");
+// Small single-purpose requests: asked to transcribe, sort and answer at once, LFM3-Omni sorted small talk as
+// work and said STOP to anything spoken over a run.
 
-export const INTERJECT_PROMPT = [
-  "You are the voice front end of a coding agent that is still working on the task below. The user just spoke.",
-  "First write HEARD: <the user's words, as said>. Then answer with exactly one line:",
-  "STOP (only if the user wants the agent stopped or cancelled)",
-  "QUEUE: <a follow-up instruction for the agent to do after this task>",
-  "SAY: <a one sentence spoken reply, such as how the work is going>",
-].join("\n");
+/** LFM3's own transcription instruction (its model card); a free-form one gets answered instead of written down. */
+export function transcribePrompt(language: string): string {
+  let name: string | undefined;
+  try {
+    name = language && language !== "auto" ? new Intl.DisplayNames(["en"], { type: "language" }).of(language) : undefined;
+  } catch {
+    // Not a language tag: let the model tell.
+  }
+  return name ? `Perform ASR in ${name}.` : "Perform ASR.";
+}
 
-export const SAY_PROMPT = "You are a friendly voice assistant. Answer in one or two short spoken sentences.";
+export const ROUTE_PROMPT =
+  "Decide what the user's message is. Reply with one word. " +
+  "WORK: it asks for code, files, a command, the web, or a change to earlier work. " +
+  "CHAT: it is a greeting, thanks, small talk, or a simple question.";
+
+const ROUTE_EXAMPLES: readonly [string, "WORK" | "CHAT"][] = [
+  ["Hi there!", "CHAT"],
+  ["Fix the failing test in utils.py", "WORK"],
+  ["Thank you!", "CHAT"],
+  ["Search the web for flights to Tokyo", "WORK"],
+  ["Make it shorter", "WORK"],
+  ["Who wrote Hamlet?", "CHAT"],
+];
+
+export function routeMessages(words: string): { role: "user" | "assistant"; content: string }[] {
+  return [
+    ...ROUTE_EXAMPLES.flatMap(([user, answer]) => [
+      { role: "user" as const, content: user },
+      { role: "assistant" as const, content: answer },
+    ]),
+    { role: "user", content: words },
+  ];
+}
+
+/** Anything but a clear CHAT is work: a request must never be dropped. */
+export function isChat(reply: string): boolean {
+  return /^\W*CHAT\b/i.test(reply);
+}
+
+// One assistant to the user: the voice speaks as the one doing the work, never about "the agent".
+export const BUSY_PROMPT =
+  "You are a coding assistant, still working on the task below, and the user just spoke to you. " +
+  "Answer in one short spoken sentence, in the first person. Never say the work is finished.";
+
+export const SAY_PROMPT =
+  "You are a friendly coding assistant talking with the user. Answer in one or two short spoken sentences.";
 
 export const SUMMARY_PROMPT =
-  "You are the voice of a coding agent. In one to three short spoken sentences, tell the user what the agent did and what came of it. " +
-  "Never read code, commands or long paths aloud; say the answer is in the chat instead.";
+  "You are a coding assistant and you just finished the work below. In one to three short spoken sentences, tell the user what you did and what came of it. " +
+  "Speak in the first person, as in 'I fixed it'. Never mention an agent. Never read code, commands or long paths aloud; say the answer is in the chat instead.";
 
 // Appended to the chat model's instructions on a handed-off turn.
 export const AGENT_NOTE =
@@ -50,42 +80,19 @@ export function voiceAgentReady(): boolean {
 export type FrontEndDecision = { kind: "task" | "say"; text: string };
 export type InterjectDecision = { kind: "stop" } | { kind: "queue" | "say"; text: string };
 
-const MARKER = /^\s*[*_`>#-]*\s*(TASK|SAY|QUEUE|STOP)\b\s*[*_`]*\s*[:-]?\s*[*_`]*\s*/i;
-const STOP_WORDS = /^\s*(?:please\s+)?(?:stop|cancel|abort|halt|never ?mind|forget it)\b/i;
+const STOP_WORDS =
+  /^\W*(?:(?:ok(?:ay)?|no|hey|wait|please|just|can you|could you)\b\W*)*(?:stop|cancel|abort|halt|never ?mind|forget it)\b/i;
 
-function markedLine(reply: string): { marker: string; text: string } | null {
-  for (const line of reply.split(/\r?\n/)) {
-    const m = MARKER.exec(line);
-    if (m) return { marker: m[1].toUpperCase(), text: line.slice(m[0].length).replace(/[*_`]+$/, "").trim() };
-  }
-  return null;
+/** Read from the words, not asked of the model: a wrong answer would throw the work away. */
+export function wantsStop(words: string): boolean {
+  return STOP_WORDS.test(words);
 }
 
-const HEARD_LINE = /^\s*[*_`>#-]*\s*HEARD\b\s*[*_`]*\s*[:-]?\s*[*_`]*\s*(.*)$/im;
+const ACKS = ["Okay, I'm on it.", "Sure, working on that now.", "Got it, give me a moment."] as const;
 
-/** The user's words: the transcript when one was taken, else the speech model's own HEARD line. */
-export function heardWords(reply: string, heard: string): string {
-  if (!isHeardTurn(heard)) return heard.trim();
-  return HEARD_LINE.exec(reply)?.[1]?.replace(/[*_`]+$/, "").trim() ?? "";
-}
-
-/** A missing or empty marker hands the user's own words to the agent: work is never dropped. */
-export function parseFrontEnd(reply: string, heard: string): FrontEndDecision {
-  const line = markedLine(reply);
-  if (line?.marker === "SAY" && line.text) return { kind: "say", text: line.text };
-  if (line?.marker === "TASK" && line.text) return { kind: "task", text: line.text };
-  return { kind: "task", text: heardWords(reply, heard) || heard.trim() };
-}
-
-/** Barge-in keeps the agent running unless someone clearly says stop. */
-export function parseInterject(reply: string, heard: string): InterjectDecision {
-  const line = markedLine(reply);
-  if (line?.marker === "STOP") return { kind: "stop" };
-  if (line?.marker === "SAY" && line.text) return { kind: "say", text: line.text };
-  if (line?.marker === "QUEUE" && line.text) return { kind: "queue", text: line.text };
-  const words = heardWords(reply, heard);
-  if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
-  return STOP_WORDS.test(words) ? { kind: "stop" } : { kind: "queue", text: words };
+/** Said as the work starts. Fixed: the speech model's own line claimed the work was already done. */
+export function taskAck(random: () => number = Math.random): string {
+  return ACKS[Math.floor(random() * ACKS.length) % ACKS.length];
 }
 
 const SUMMARY_REPLY_CHARS = 4000;
@@ -96,7 +103,7 @@ export function summaryInput(task: string, reply: string): string {
     .replace(/\n{3,}/g, "\n\n")
     .trim();
   const clipped = body.length > SUMMARY_REPLY_CHARS ? `${body.slice(0, SUMMARY_REPLY_CHARS)}...` : body;
-  return `Task: ${task}\n\nAgent's answer:\n${clipped || "(no answer text)"}`;
+  return `Task: ${task}\n\nYour answer in the chat:\n${clipped || "(no answer text)"}`;
 }
 
 /** Spoken when the summary request fails: the reply's opening, never its code. */
@@ -201,6 +208,16 @@ export function takeAgentRun(): AgentRun | null {
   const run = latestRun;
   latestRun = null;
   return run;
+}
+
+let sayAck: ((text: string) => void) | null = null;
+
+export function registerAgentAck(say: ((text: string) => void) | null): void {
+  sayAck = say;
+}
+
+export function speakAgentAck(text: string): void {
+  sayAck?.(text);
 }
 
 /** The agent's reply is summarized, not read: only a handed-off turn is. */

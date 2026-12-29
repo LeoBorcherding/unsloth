@@ -133,6 +133,7 @@ import { voiceServing } from "@/features/chat/voice/voice-slot";
 import {
   type AgentRun,
   agentRun,
+  registerAgentAck,
   fallbackSummary,
   noteAgentRun,
   stashAgentTurn,
@@ -146,7 +147,8 @@ import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings
 import { pauseOutputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { ChatMessageProtectedError } from "../api/chat-api";
-import { setThreadMessageVoiceHeard } from "../utils/update-thread-message";
+import { saveThreadMessageVoiceWords, setThreadMessageVoiceHeard } from "../utils/update-thread-message";
+import { noteSpokenLine, subscribeHeardWords, withVoiceWords } from "./heard-words";
 import { type PlayedChunk, heardCut, joinTextParts, laterCut, playedOffset, savedHeardCut } from "./heard-cut";
 import { splitSpoken } from "./speech-text";
 import { useT } from "@/i18n";
@@ -1085,6 +1087,11 @@ export const VoiceEngine: FC = () => {
   }
   sendTranscriptRef.current = sendTranscriptImpl;
 
+  function latestReplyId(): string | undefined {
+    const tail = lastOf(auiRef.current.thread().getState().messages);
+    return tail?.role === "assistant" ? tail.id : undefined;
+  }
+
   function agentSay(text: string) {
     if (auiRef.current.thread().getState().isRunning) sayAsideRef.current(text);
     else speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
@@ -1137,6 +1144,7 @@ export const VoiceEngine: FC = () => {
 
   const speakAgentSummary = (run: AgentRun, reply: string) => {
     const gen = streamGenRef.current;
+    const replyId = latestReplyId();
     agentSummaryRef.current = true;
     const said = run.ack
       ? Promise.resolve(run.ack)
@@ -1146,6 +1154,7 @@ export const VoiceEngine: FC = () => {
         );
     void said.then((summary) => {
       voiceTrace("agent.summary", { chars: summary.length });
+      noteSpokenLine(replyId, summary);
       // A new run or a barge-in owns the stream now.
       if (gen !== streamGenRef.current || voiceModeRef.current !== "active") return;
       endStreamRef.current(summary);
@@ -1880,6 +1889,62 @@ export const VoiceEngine: FC = () => {
     const tail = lastOf(msgs);
     if (!played || tail?.role !== "assistant") return null;
     return { messageId: tail.id, position: playbackPositionRef.current(), ...played };
+  }, []);
+
+  useEffect(() => {
+    registerAgentAck((text) => {
+      if (voiceModeRef.current !== "active" || !auiRef.current.thread().getState().isRunning) return;
+      spokenThisTurnRef.current = true;
+      noteSpokenLine(latestReplyId(), text);
+      sayAsideRef.current(text);
+    });
+    return () => registerAgentAck(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- reads refs only
+  }, []);
+
+  // What was heard and said lands in the saved chat once no run is live, as the heard cut does below.
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let saving = false;
+    const later = (ms: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => void save(), ms);
+    };
+    const save = async () => {
+      timer = null;
+      const thread = auiRef.current.thread();
+      if (saving || thread.getState().isRunning) return later(500);
+      saving = true;
+      try {
+        const remoteId =
+          auiRef.current.threadListItem().getState().remoteId ||
+          useChatRuntimeStore.getState().activeThreadId ||
+          undefined;
+        for (const { message } of thread.export().messages) {
+          if (withVoiceWords(message) === message) continue;
+          await saveThreadMessageVoiceWords({
+            thread: { export: () => thread.export(), import: (data) => thread.import(data) },
+            messageId: message.id,
+            remoteId,
+            isIncognito: useChatRuntimeStore.getState().incognito,
+            change: withVoiceWords,
+          });
+          // A turn that started meanwhile finishes first; the rest is saved after it.
+          if (thread.getState().isRunning) return later(500);
+        }
+      } catch (error) {
+        // Kept in memory, and tried again with the next spoken turn.
+        voiceTrace("voice.wordsSaveFailed", { message: error instanceof Error ? error.message : String(error) });
+      } finally {
+        saving = false;
+      }
+    };
+    const stop = subscribeHeardWords(() => later(500));
+    later(500);
+    return () => {
+      stop();
+      if (timer) clearTimeout(timer);
+    };
   }, []);
 
   // Saved once no run is live, so a thread import never lands mid-run.

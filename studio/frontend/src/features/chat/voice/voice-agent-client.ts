@@ -5,21 +5,26 @@ import { getHfToken, hfApiToken } from "@/features/hub";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { completeChat, getInferenceStatus, loadModel } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
+import { isHeardTurn } from "./heard-turn";
 import {
-  FRONT_END_PROMPT,
-  INTERJECT_PROMPT,
+  BUSY_PROMPT,
+  ROUTE_PROMPT,
   SAY_PROMPT,
   SUMMARY_PROMPT,
   type FrontEndDecision,
   type InterjectDecision,
+  isChat,
   lastUserText,
   noteAgentRun,
-  parseFrontEnd,
+  routeMessages,
   setVoiceAgentReady,
-  parseInterject,
+  speakAgentAck,
   summaryInput,
   takeAgentTurn,
+  taskAck,
+  transcribePrompt,
   voiceHistory,
+  wantsStop,
   withAgentNote,
   withLastUserText,
 } from "./voice-agent";
@@ -81,13 +86,14 @@ async function ask(
   signal: AbortSignal | undefined,
   maxTokens: number,
   audio?: string,
+  temperature = 0.3,
 ): Promise<string> {
   return completeChat(
     {
       model: voiceAgentModel(),
       messages: [{ role: "system", content: system }, ...messages],
       max_tokens: maxTokens,
-      temperature: 0.3,
+      temperature,
       enable_thinking: false,
       enable_tools: false,
       tool_choice: "none",
@@ -100,11 +106,24 @@ async function ask(
 
 const SAY_MAX_TOKENS = 200;
 
-export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string };
+/** The user's words: a transcript when one was taken, else the speech model's own. */
+async function wordsOf(heard: string, audio: string | null | undefined, signal?: AbortSignal): Promise<string> {
+  if (!isHeardTurn(heard)) return heard.trim();
+  if (!audio) return "";
+  const prompt = transcribePrompt(useVoiceSettingsStore.getState().dictationLanguage);
+  return (await ask(prompt, [{ role: "user", content: "" }], signal, 400, audio, 0)).trim();
+}
+
+async function isSmallTalk(words: string, signal?: AbortSignal): Promise<boolean> {
+  return isChat(await ask(ROUTE_PROMPT, routeMessages(words), signal, 5, undefined, 0));
+}
+
+/** `words` is what the user said, for the chat; empty when the speech model made none out. */
+export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string; words: string };
 
 /**
- * Runs before a voice turn goes out: the speech model hears it and either answers it itself
- * or hands the chat model one task line. Null for typed turns, which go to the agent as typed.
+ * Runs before a voice turn goes out: the speech model writes down what it heard, then either answers it
+ * itself or hands the chat model the words. Null for typed turns, which go to the chat model as typed.
  */
 export async function decideVoiceTurn(
   payload: OpenAIChatCompletionsRequest,
@@ -118,24 +137,22 @@ export async function decideVoiceTurn(
     return null;
   }
   let decision: FrontEndDecision = { kind: "task", text: heard };
+  let words = "";
   if (await ensureVoiceAgentLoaded()) {
     try {
-      const reply = await ask(
-        FRONT_END_PROMPT,
-        [...voiceHistory(payload.messages.slice(0, -1)), { role: "user", content: heard || "(spoken request)" }],
-        signal,
-        200,
-        audio,
-      );
-      decision = parseFrontEnd(reply, heard);
+      words = await wordsOf(heard, audio, signal);
+      // No words made out: the speech model answers the clip itself, and can ask again.
+      decision = !words || (await isSmallTalk(words, signal)) ? { kind: "say", text: words } : { kind: "task", text: words };
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (words) decision = { kind: "task", text: words };
       voiceTrace("agent.frontEndFailed", { message: String(error) });
     }
   }
   voiceTrace("agent.decision", { kind: decision.kind, text: decision.text });
   noteAgentRun({ kind: decision.kind, task: decision.text });
-  return { decision, audio, heard };
+  if (decision.kind === "task") speakAgentAck(taskAck());
+  return { decision, audio, heard, words };
 }
 
 export function applyVoiceHop(
@@ -152,7 +169,7 @@ export function applyVoiceHop(
     messages: [
       { role: "system", content: SAY_PROMPT },
       ...voiceHistory(payload.messages.slice(0, -1)),
-      { role: "user", content: hop.heard || "(spoken request)" },
+      { role: "user", content: hop.words || hop.heard || "(spoken request)" },
     ],
     stream: true,
     stream_options: payload.stream_options,
@@ -161,10 +178,11 @@ export function applyVoiceHop(
     temperature: 0.6,
     enable_thinking: false,
     enable_tools: false,
-    audio_base64: hop.audio,
+    ...(hop.words ? {} : { audio_base64: hop.audio }),
   };
 }
 
+/** Speech over a run: only a clear stop stops it, small talk is answered, and anything else waits its turn. */
 export async function agentInterject(
   task: string,
   heard: string,
@@ -172,19 +190,24 @@ export async function agentInterject(
   signal?: AbortSignal,
   audio?: string | null,
 ): Promise<InterjectDecision> {
+  let words = isHeardTurn(heard) ? "" : heard.trim();
   try {
-    const progress = replySoFar.trim() ? `\nAgent's progress so far: ${replySoFar.trim().slice(-600)}` : "";
-    const reply = await ask(
-      `${INTERJECT_PROMPT}\n\nTask: ${task || "(unknown)"}${progress}`,
-      [{ role: "user", content: heard }],
+    words = await wordsOf(heard, audio, signal);
+    if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
+    if (wantsStop(words)) return { kind: "stop" };
+    if (!(await isSmallTalk(words, signal))) return { kind: "queue", text: words };
+    const progress = replySoFar.trim() ? `\nWhat you have written so far: ${replySoFar.trim().slice(-600)}` : "";
+    const said = await ask(
+      `${BUSY_PROMPT}\n\nTask: ${task || "(unknown)"}${progress}`,
+      [{ role: "user", content: words }],
       signal,
-      120,
-      audio ?? undefined,
+      80,
     );
-    return parseInterject(reply, heard);
+    return { kind: "say", text: said.trim() || "I'm still working on it." };
   } catch (error) {
     voiceTrace("agent.interjectFailed", { message: String(error) });
-    return parseInterject("", heard);
+    if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
+    return wantsStop(words) ? { kind: "stop" } : { kind: "queue", text: words };
   }
 }
 

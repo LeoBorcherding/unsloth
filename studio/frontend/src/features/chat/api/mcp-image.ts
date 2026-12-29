@@ -3,6 +3,7 @@
 
 import type { McpImageInputMapping, McpServerConfig } from "./mcp-servers-api";
 import { applyHeardCut, heardNote, laterCut, savedHeardCut, type HeardCut } from "../voice/heard-cut.ts";
+import { withHeardWords } from "../voice/heard-words.ts";
 import { pendingHeardCut } from "../voice/voice-loop-bridge.ts";
 
 export type ImageDisclosure = {
@@ -67,7 +68,7 @@ export function withHeardNotes<T extends Message & { role: string }>(messages: r
 }
 
 export function modelVisibleMessage<T extends Message>(message: T): T {
-  message = withHeardCut(message);
+  message = withHeardWords(withHeardCut(message));
   if (
     !message.attachments?.some(isMcpToolOnly) &&
     !message.content.some(isMcpToolOnly)

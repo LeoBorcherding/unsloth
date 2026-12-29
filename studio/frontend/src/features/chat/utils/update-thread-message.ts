@@ -287,6 +287,44 @@ export async function updateThreadMessage(args: {
   return (updatedMessages.find(m => m.message.id === messageId)?.message.content) || [];
 }
 
+/** Saves what was heard or said aloud for a message. Saved first: a failed save leaves the thread as it was. */
+export async function saveThreadMessageVoiceWords(args: {
+  thread: ThreadImportExport;
+  messageId: string;
+  remoteId: string | undefined;
+  isIncognito: boolean;
+  change: <T extends ExportedMessageRepository["messages"][number]["message"]>(message: T) => T;
+}): Promise<void> {
+  const { thread, messageId, remoteId, isIncognito, change } = args;
+  const entry = thread.export().messages.find((m) => m.message.id === messageId);
+  if (!entry) return;
+  const message = change(entry.message);
+  if (message === entry.message) return;
+  let revision = 0;
+  if (remoteId && !isIncognito) {
+    const saved = await saveChatMessage(
+      withoutServerOwnership(exportedItemToRecord(remoteId, entry.parentId, message)),
+      { allowGenerationEdit: true },
+    );
+    revision = revisionOf(saved.metadata);
+  }
+  const now = thread.export();
+  // A run that started meanwhile must not be replaced mid-stream; the words still apply from memory.
+  if (now.messages.some((m) => m.message.status?.type === "running")) return;
+  thread.import({
+    ...now,
+    messages: now.messages.map((m) => {
+      if (m.message !== entry.message) return m;
+      const custom = m.message.metadata?.custom;
+      if (revision <= revisionOf(custom)) return { ...m, message };
+      return {
+        ...m,
+        message: { ...message, metadata: { ...message.metadata, custom: { ...custom, revision } } } as typeof m.message,
+      };
+    }),
+  });
+}
+
 /** Sets or clears the cut via the edit save path, which detaches a finished row. */
 export async function setThreadMessageVoiceHeard(args: {
   thread: ThreadImportExport;

@@ -80,6 +80,7 @@ import {
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { SentMessageText } from "@/components/assistant-ui/sent-message-text";
+import { SpokenLine, useHeardWords } from "@/components/assistant-ui/voice-words";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
@@ -151,6 +152,7 @@ import {
   isRewindCommand,
   isSkillsCommand,
   savedHeardCut,
+  isHeardTurn,
   askUserDrafts,
   awaitsUserAnswer,
   takeAskUserLiteralReply,
@@ -9441,6 +9443,7 @@ const AssistantMessage: FC = () => {
                 <GeneratingIndicator />
                 <CancelledIndicator />
                 <DiffusionCanvas />
+                <SpokenLine />
 
                 <PartsWithRoundTail>
                   <MessagePrimitive.Parts
@@ -10302,6 +10305,10 @@ const UserMessage: FC = () => {
   const hasContent = useAuiState(({ message }) =>
     message.content.some((part) => part.type !== "text" || part.text.trim() !== ""),
   );
+  const marker = useAuiState(({ message }) =>
+    message.content.some((part) => part.type === "text" && isHeardTurn(part.text)),
+  );
+  const heard = useHeardWords(id);
   const characterParts = useCharacterUserParts();
   const plain = useChatPreferencesStore((s) => s.plainTextComposer);
   return (
@@ -10326,7 +10333,11 @@ const UserMessage: FC = () => {
               <div
                 dir="auto"
                 className="aui-user-message-content wrap-break-word [&>p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                <MessagePrimitive.Parts components={plain ? undefined : FORMATTED_USER_PARTS} />
+                {marker && heard ? (
+                  <p>{heard}</p>
+                ) : (
+                  <MessagePrimitive.Parts components={plain ? undefined : FORMATTED_USER_PARTS} />
+                )}
               </div>
             ) : null}
             <UserMessageFooter>
