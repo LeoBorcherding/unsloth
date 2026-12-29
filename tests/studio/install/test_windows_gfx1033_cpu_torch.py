@@ -116,6 +116,16 @@ class TestPythonRoute:
         ):
             assert stack_mod._rocm_miscomputing_host() is True
 
+    def test_a_mixed_mask_led_by_van_gogh_is_demoted_on_update(self, windows):
+        windows.setenv("HIP_VISIBLE_DEVICES", "0,1")
+        with (
+            patch.object(stack_mod, "_hipinfo_gfx_arches", return_value = ["gfx1033", "gfx1201"]),
+            patch.object(
+                stack_mod, "_installed_torch_label_on_disk", return_value = "2.11.0+rocm7.13.0"
+            ),
+        ):
+            assert stack_mod._rocm_miscomputing_host() is True
+
     def test_a_mask_selecting_the_dgpu_keeps_rocm_on_update(self, windows):
         windows.setenv("HIP_VISIBLE_DEVICES", "1")
 

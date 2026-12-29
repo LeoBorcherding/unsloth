@@ -2345,7 +2345,8 @@ def _rocm_miscomputing_host() -> bool:
             _visible = [a.strip().lower().split(":")[0] for a in _hipinfo_gfx_arches()]
         except Exception:
             _visible = []
-        return bool(_visible) and all(a in _ROCM_MISCOMPUTING_GFX for a in _visible)
+        # Under a mask install keeps the first visible arch, so judge the same one.
+        return bool(_visible) and _visible[0] in _ROCM_MISCOMPUTING_GFX
     return False
 
 
