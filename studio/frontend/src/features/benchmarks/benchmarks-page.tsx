@@ -448,9 +448,9 @@ export function BenchmarksPage(): ReactElement {
   const chooseEngine = useBenchmarksStore((s) => s.chooseEngine);
   const followContext = useBenchmarksStore((s) => s.followContext);
   const available = useBenchEngines();
-  const engines = engineTabs(available ?? [], status);
   const resident = status?.active_model ? engineIdOf(status) : null;
   const wanted = config.engine ?? (config.tuneModel ? LLAMA_CPP : resident);
+  const engines = engineTabs(available, status, wanted);
   const engine = engines.find((e) => e.engine === wanted) ?? engines[0];
   // An engine removed since: the runner would still ask for it.
   const gone =
@@ -459,6 +459,8 @@ export function BenchmarksPage(): ReactElement {
     if (gone && !live) chooseEngine(engine.engine, false);
   }, [gone, live, chooseEngine, engine.engine]);
   const onEngine = resident === engine.engine;
+  // It may have been removed since, so Run waits for the list.
+  const unconfirmed = available === null && !onEngine && engine.engine !== LLAMA_CPP;
   const loadsFirst = Boolean(config.tuneModel) || !onEngine;
   const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
   const usable = resident !== null && sameFiles(resident, engine.engine);
@@ -570,7 +572,7 @@ export function BenchmarksPage(): ReactElement {
       engineName={otherEngine}
       loadsFirst={loadsFirst}
       noModel={noModel}
-      metadataPending={rowsPending}
+      metadataPending={rowsPending || unconfirmed}
       metadataError={rowsError}
       onRetryMetadata={retryShape}
       onRun={() => {

@@ -32,6 +32,21 @@ test("there is a tab per engine, plus the loaded model's own if the list lacks i
   assert.deepEqual(ids({ active_model: "m", is_gguf: true, engine: "auto" }, []), ["llama.cpp"]);
 });
 
+test("the picked engine keeps its tab while the engine list loads, and loses it if it was removed", () => {
+  const status = { active_model: "m", is_gguf: true, engine: "auto" };
+  const tab = (list: Engine.BenchEngine[] | null, picked: string) =>
+    engine.engineTabs(list, status, picked).find((e) => e.engine === picked)?.name;
+  assert.equal(tab(null, "strata"), "Strata");
+  assert.equal(tab(null, "tabbyapi"), "ExLlamaV3");
+  assert.equal(tab(null, "vllm"), "vLLM");
+  assert.equal(tab(null, "npu"), "AMD NPU");
+  assert.deepEqual(
+    engine.engineTabs(null, status, "llama.cpp").map((e) => e.engine),
+    ["llama.cpp"],
+  );
+  assert.equal(tab([{ engine: "llama.cpp", name: "llama.cpp", formats: ["gguf"] }], "strata"), undefined);
+});
+
 test("a tab shows its own engine's runs, and picks move only between engines that load the same files", () => {
   const vllm = { engine: "vllm", name: "vLLM", formats: [] };
   const llama = { engine: "llama.cpp", name: "llama.cpp", formats: [] };

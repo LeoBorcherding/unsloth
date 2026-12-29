@@ -56,18 +56,33 @@ export function loadEngine(engine: string): string {
   return [LLAMA_CPP, "mlx", "transformers", "npu"].includes(engine) ? "auto" : engine;
 }
 
-/** One tab per engine, with the loaded model's own even when the list doesn't have it (yet). */
+/** The names that list gives them, for a tab shown before it answers. */
+const TAB_NAMES: Record<string, string> = {
+  mlx: "MLX",
+  transformers: "Transformers",
+  npu: "AMD NPU",
+  strata: "Strata",
+  tabbyapi: "ExLlamaV3",
+};
+
+/** One tab per engine, with the loaded model's own even when the list doesn't have it (yet).
+ *  Until the list answers (null), `picked` keeps its tab, or the page would fall back to llama.cpp. */
 export function engineTabs(
-  available: readonly BenchEngine[],
+  available: readonly BenchEngine[] | null,
   status: (EngineStatus & { active_model?: string | null }) | null,
+  picked?: string | null,
 ): BenchEngine[] {
-  const rows = available.length
+  const rows = available?.length
     ? [...available]
     : [{ engine: LLAMA_CPP, name: LLAMA_CPP, formats: ["gguf"] }];
   if (status?.active_model) {
     const id = engineIdOf(status);
     if (!rows.some((r) => r.engine === id))
       rows.push({ engine: id, name: engineLabel(status), formats: [] });
+  }
+  if (!available && picked && !rows.some((r) => r.engine === picked)) {
+    const name = TAB_NAMES[picked] ?? engineDisplayName(picked);
+    rows.push({ engine: picked, name, formats: [] });
   }
   return rows;
 }
