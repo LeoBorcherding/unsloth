@@ -325,10 +325,7 @@ export function RunPreviewCard({
 
       {metadataError && !live && (
         <div className="-mt-2 flex flex-col gap-2 rounded-xl bg-destructive/10 px-3 py-2.5 text-ui-12 text-destructive">
-          <span className="break-words">
-            The model's details could not be read, so the rows can't be built:{" "}
-            {metadataError}
-          </span>
+          <span className="break-words">{metadataError}</span>
           {onRetryMetadata && (
             <button
               type="button"

@@ -50,7 +50,7 @@ import {
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
-import { type EngineOffer, sweepFits } from "./lib/engine-sweeps";
+import { type EngineOffer, offerHold, sweepFits } from "./lib/engine-sweeps";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
 
 function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
@@ -105,8 +105,17 @@ function useBenchEngines(): BenchEngine[] | null {
 }
 
 /** The sweeps a tab's engine takes for a model; null while unknown and on llama.cpp. */
-function useEngineOffer(key: string | null): EngineOffer | null {
-  const [found, setFound] = useState<{ key: string; offer: EngineOffer } | null>(null);
+function useEngineOffer(key: string | null): {
+  offer: EngineOffer | null;
+  failed: boolean;
+  retry: () => void;
+} {
+  const [found, setFound] = useState<{ key: string; offer: EngineOffer | null } | null>(null);
+  const [asked, setAsked] = useState(0);
+  const retry = useCallback(() => {
+    setFound(null);
+    setAsked((n) => n + 1);
+  }, []);
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
@@ -117,12 +126,15 @@ function useEngineOffer(key: string | null): EngineOffer | null {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((offer: EngineOffer | null) => {
-        if (offer?.sweeps) setFound({ key, offer });
+        setFound({ key, offer: offer?.sweeps ? offer : null });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setFound({ key, offer: null });
+      });
     return () => controller.abort();
-  }, [key]);
-  return key && found?.key === key ? found.offer : null;
+  }, [key, asked]);
+  const answered = key && found?.key === key ? found : null;
+  return { offer: answered?.offer ?? null, failed: answered?.offer === null, retry };
 }
 
 interface Backend {
@@ -494,7 +506,7 @@ export function BenchmarksPage(): ReactElement {
     : usable && status?.active_model
       ? loadedModelKey(status.active_model, status.gguf_variant)
       : null;
-  const offer = useEngineOffer(
+  const { offer, failed: offerFailed, retry: retryOffer } = useEngineOffer(
     otherEngine ? JSON.stringify([engine.engine, offerModel, resident]) : null,
   );
   const unreadable = offer?.readable === false;
@@ -566,15 +578,19 @@ export function BenchmarksPage(): ReactElement {
       : pickedContextMissing
         ? "Couldn't read this model's context window. Retry, or pick another model."
         : null;
+  const hold = offerHold(loadsFirst ? otherEngine : null, offer, offerFailed);
   const preview = (
     <RunPreviewCard
       status={status}
       engineName={otherEngine}
       loadsFirst={loadsFirst}
       noModel={noModel}
-      metadataPending={rowsPending || unconfirmed}
-      metadataError={rowsError}
-      onRetryMetadata={retryShape}
+      metadataPending={rowsPending || unconfirmed || hold.pending}
+      metadataError={
+        hold.error ??
+        (rowsError && `The model's details could not be read, so the rows can't be built: ${rowsError}`)
+      }
+      onRetryMetadata={hold.error ? retryOffer : retryShape}
       onRun={() => {
         // Named, so the tab stays put if the page is reopened mid-run.
         setConfig({ engine: engine.engine });

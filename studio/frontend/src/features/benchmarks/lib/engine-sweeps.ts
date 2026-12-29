@@ -236,3 +236,15 @@ export function rowStreams(sweep: SweepKind, load: VariantLoad): number {
     ? Math.max(1, load.n_parallel ?? load.engine_parallel_requests ?? 1)
     : 1;
 }
+
+/** What holds Run while another engine (`loadsOn`, null when nothing loads) hasn't said it can read the model. */
+export function offerHold(
+  loadsOn: string | null,
+  offer: EngineOffer | null,
+  failed: boolean,
+): { pending: boolean; error: string | null } {
+  if (!loadsOn || offer) return { pending: false, error: null };
+  return failed
+    ? { pending: false, error: `Couldn't check this model on ${loadsOn}. Try again, or pick another model.` }
+    : { pending: true, error: null };
+}

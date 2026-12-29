@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SWEEP_KINDS, sweepVariants } from "../src/features/benchmarks/lib/bench-math.ts";
 import {
+  offerHold,
   type EngineOffer,
   engineMismatch,
   engineTitle,
@@ -70,4 +71,13 @@ test("a row the server ran differently is not charted under its label", () => {
     /no drafter/,
   );
   assert.equal(engineMismatch(mtp, { speculative_type: "mtp", spec_drafter_kind: "mtp" }, null), null);
+});
+
+test("Run waits for the engine it would load on, and a failed answer is an error", () => {
+  const offer = { engine: "strata", name: "Strata", sweeps: [] };
+  assert.deepEqual(offerHold("Strata", null, false), { pending: true, error: null });
+  assert.match(offerHold("Strata", null, true).error ?? "", /Couldn't check this model on Strata/);
+  assert.deepEqual(offerHold("Strata", offer, false), { pending: false, error: null });
+  // Nothing to load: the model already runs there.
+  assert.deepEqual(offerHold(null, null, true), { pending: false, error: null });
 });
