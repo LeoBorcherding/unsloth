@@ -2335,7 +2335,16 @@ def _rocm_miscomputing_host() -> bool:
         return False
     if "+rocm" not in _installed_torch_label_on_disk():
         return False
-    return _miscomputing_arch_host()
+    if _miscomputing_arch_host():
+        return True
+    # Install sends a mask that selects only Van Gogh to CPU; an update must agree.
+    if IS_WINDOWS and any(os.environ.get(k) for k in ("HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")):
+        try:
+            _visible = [a.strip().lower().split(":")[0] for a in _hipinfo_gfx_arches()]
+        except Exception:
+            _visible = []
+        return bool(_visible) and all(a in _ROCM_MISCOMPUTING_GFX for a in _visible)
+    return False
 
 
 def _windows_rocm_index_url(gfx_arch: str | None) -> str | None:

@@ -102,6 +102,34 @@ class TestPythonRoute:
         ):
             assert stack_mod._rocm_miscomputing_host() is True
 
+    def test_a_mask_selecting_van_gogh_is_demoted_on_update(self, windows):
+        windows.setenv("HIP_VISIBLE_DEVICES", "0")
+
+        def probe(ignore_visible_masks = False):
+            return ["gfx1033", "gfx1201"] if ignore_visible_masks else ["gfx1033"]
+
+        with (
+            patch.object(stack_mod, "_hipinfo_gfx_arches", side_effect = probe),
+            patch.object(
+                stack_mod, "_installed_torch_label_on_disk", return_value = "2.11.0+rocm7.13.0"
+            ),
+        ):
+            assert stack_mod._rocm_miscomputing_host() is True
+
+    def test_a_mask_selecting_the_dgpu_keeps_rocm_on_update(self, windows):
+        windows.setenv("HIP_VISIBLE_DEVICES", "1")
+
+        def probe(ignore_visible_masks = False):
+            return ["gfx1033", "gfx1201"] if ignore_visible_masks else ["gfx1201"]
+
+        with (
+            patch.object(stack_mod, "_hipinfo_gfx_arches", side_effect = probe),
+            patch.object(
+                stack_mod, "_installed_torch_label_on_disk", return_value = "2.11.0+rocm7.13.0"
+            ),
+        ):
+            assert stack_mod._rocm_miscomputing_host() is False
+
     def test_a_rocm_pin_is_the_escape_hatch(self, windows):
         windows.setenv("UNSLOTH_TORCH_INDEX_URL", _PIN)
         with (
