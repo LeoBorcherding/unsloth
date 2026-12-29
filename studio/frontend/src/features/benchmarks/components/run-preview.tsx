@@ -180,8 +180,6 @@ export function RunPreviewCard({
   const disabled = useBenchmarksStore((s) => s.disabled);
   const live = useBenchmarksStore((s) => s.live);
   const models = useChatRuntimeStore((s) => s.models);
-  const chatSettings = useChatSettings();
-  const settings = live?.run.base ?? chatSettings;
   const active = config.variants.filter((v) => !disabled.includes(v.label));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
@@ -189,6 +187,13 @@ export function RunPreviewCard({
   const quants = rowQuants(live?.run.config.variants ?? active);
   const tooMany = live ? null : tooManyRows(active.length);
   const tuneModel = config.tuneModel ?? null;
+  const ownModel =
+    !tuneModel ||
+    (tuneModel === status?.active_model &&
+      (quants.length > 0 ||
+        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
+  const chatSettings = useChatSettings(ownModel);
+  const settings = live?.run.base ?? chatSettings;
 
   const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
   const modelPath = live
