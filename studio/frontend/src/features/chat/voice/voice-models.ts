@@ -105,6 +105,14 @@ export function voiceNeedsTranscriber(state: HearingState, voiceAgent: boolean):
   return !voiceAgent && !chatModelHearsItself(state);
 }
 
+/** The model that speaks in voice mode. The voice agent speaks for itself: a picked voice loaded beside it evicted it. */
+export function speakingVoiceRef(
+  pick: { selectedVoiceModelId: string; selectedVoiceVariant: string },
+  agent: { voiceAgent: boolean; voiceAgentModel: string },
+): string {
+  return agent.voiceAgent ? agent.voiceAgentModel : voiceRef(pick.selectedVoiceModelId, pick.selectedVoiceVariant);
+}
+
 /** In voice mode only the own-voice pick asks for speech: an audio.cpp voice would talk over it. */
 export function wantsSpokenReply(input: {
   speaks: boolean;

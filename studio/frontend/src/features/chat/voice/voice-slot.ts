@@ -9,6 +9,7 @@ import {
 import { useChatRuntimeStore } from "@/features/chat/stores/chat-runtime-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { translate } from "@/i18n";
+import { ensureVoiceAgentLoaded, voiceAgentModel, voiceAgentOn } from "./voice-agent-client";
 import {
   chatModelCannotSpeakKey,
   isChatModelVoice,
@@ -38,6 +39,8 @@ export async function voiceServing(ref: string): Promise<boolean> {
 }
 
 export async function servedVoice(): Promise<string | null> {
+  // The voice agent never hands over to another voice.
+  if (voiceAgentOn()) return null;
   const status = await getInferenceStatus();
   return servedVoiceTtsModel(servingList(status));
 }
@@ -49,6 +52,10 @@ export async function loadVoice(ref: string): Promise<void> {
     throw new Error(
       translate(chatModelCannotSpeakKey(useChatRuntimeStore.getState().params.checkpoint)),
     );
+  }
+  if (voiceAgentOn() && voiceIdServes(id, voiceAgentModel())) {
+    if (await ensureVoiceAgentLoaded()) return;
+    throw new Error(id);
   }
   // Two files of one voice load side by side under one id, and speech would reach either.
   if (await voiceServing(id)) await unloadModel({ model_path: id });

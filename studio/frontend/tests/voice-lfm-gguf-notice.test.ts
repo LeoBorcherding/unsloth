@@ -58,6 +58,7 @@ test("picking the chat model's voice on an LFM3 GGUF fails with the GGUF message
       },
       "@/features/hub/stores/hf-token-store": { getHfToken: () => null, hfApiToken: () => null },
       "@/i18n": { translate: (key: string) => key },
+      "./voice-agent-client": { ensureVoiceAgentLoaded: async () => true, voiceAgentModel: () => "", voiceAgentOn: () => false },
       "./voice-models": voiceModels,
     },
   );

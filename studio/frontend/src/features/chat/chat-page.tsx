@@ -58,8 +58,9 @@ import {
   VOICE_DEFAULT_TTS_MODEL,
   chatModelCannotSpeakKey,
   isChatModelVoice,
-  voiceRef,
+  speakingVoiceRef,
 } from "@/features/chat/voice/voice-models";
+import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { birthKeepsTurn } from "./voice/first-send";
 import { createVoiceSlotOwner } from "@/features/chat/voice/voice-slot-owner";
 import { unloadVadModel } from "@/features/chat/voice/vad-client";
@@ -3535,14 +3536,17 @@ export function ChatPage({
     (s) => s.selectedVoiceModelId,
   );
   const selectedVoiceVariant = useChatRuntimeStore((s) => s.selectedVoiceVariant);
-  const pickedVoice = voiceRef(selectedVoiceModelId, selectedVoiceVariant);
+  const voiceAgent = useVoiceSettingsStore((s) => s.voiceAgent);
+  const voiceAgentModel = useVoiceSettingsStore((s) => s.voiceAgentModel);
+  const pickedVoice = speakingVoiceRef(
+    { selectedVoiceModelId, selectedVoiceVariant },
+    { voiceAgent, voiceAgentModel },
+  );
   const [voiceSlot] = useState(() =>
     createVoiceSlotOwner({
       api: loadVoiceMode,
-      pickedVoice: () => {
-        const s = useChatRuntimeStore.getState();
-        return voiceRef(s.selectedVoiceModelId, s.selectedVoiceVariant);
-      },
+      pickedVoice: () =>
+        speakingVoiceRef(useChatRuntimeStore.getState(), useVoiceSettingsStore.getState()),
       pickVoice: (id) => useChatRuntimeStore.getState().setSelectedVoiceModelId(id),
       hasChatModel: () => Boolean(useChatRuntimeStore.getState().params.checkpoint),
       chatModelVoice: {

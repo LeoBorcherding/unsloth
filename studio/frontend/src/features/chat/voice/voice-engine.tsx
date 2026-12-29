@@ -125,6 +125,7 @@ import {
   chatModelHearsItself,
   chatModelSpeaks,
   isChatModelVoice,
+  speakingVoiceRef,
   voiceHearsAudio,
   voiceNeedsTranscriber,
 } from "@/features/chat/voice/voice-models";
@@ -958,7 +959,7 @@ export const VoiceEngine: FC = () => {
     }
     const sent = text;
     const turn = voiceNotesEpoch();
-    void voiceServing(store.selectedVoiceModelId).then(
+    void voiceServing(speakingVoiceRef(store, useVoiceSettingsStore.getState())).then(
       (serving) => {
         if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
         if (serving) {
