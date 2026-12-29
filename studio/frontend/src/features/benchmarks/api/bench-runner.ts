@@ -508,7 +508,7 @@ export async function runBenchmark(
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
   const originalLoad = onLlamaCpp(original)
-    ? restorePayload(original, chatBaseLoad(original))
+    ? restorePayload(original, await chatBaseLoad(original))
     : { ...engineBaseLoad(original), force_reload: true };
   const here = status.active_model ? engineIdOf(status) : null;
   // A pick with no engine named is a GGUF for llama.cpp, as runs saved before engines had tabs were.
@@ -603,10 +603,10 @@ export async function runBenchmark(
         target === LLAMA_CPP
           ? variantLoad(
               {
-                ...chatBaseLoad(
+                ...(await chatBaseLoad(
                   { ...status, active_model: other.model, gguf_variant: other.variant },
                   false,
-                ),
+                )),
                 // chatBaseLoad falls back to chat's quant, which belongs to another model here.
                 gguf_variant: other.variant,
               },
@@ -649,7 +649,7 @@ export async function runBenchmark(
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
-    const base = otherEngine ? engineBaseLoad(status) : chatBaseLoad(status, sameModel);
+    const base = otherEngine ? engineBaseLoad(status) : await chatBaseLoad(status, sameModel);
     const benched = otherEngine ? loadedKey : loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     // FastFlowLM refuses a request that carries a seed.
@@ -666,8 +666,8 @@ export async function runBenchmark(
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
       base: asLoaded || otherEngine
-        ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState()))
-        : chatSettings(useChatRuntimeStore.getState()),
+        ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState(), sameModel))
+        : chatSettings(useChatRuntimeStore.getState(), sameModel),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
