@@ -174,7 +174,7 @@ export function LoraField({
               data-bench-lora=""
               className="flex min-w-0 items-center gap-2 rounded-lg bg-primary/5 py-1 pl-2.5 pr-1"
             >
-              <span className="line-clamp-2 min-w-0 flex-1 break-all text-ui-12 leading-tight text-foreground">
+              <span className="line-clamp-3 min-w-0 flex-1 break-words text-ui-12 leading-tight text-foreground">
                 {modelShort(lora.name)}
               </span>
               <LoraScaleInput
