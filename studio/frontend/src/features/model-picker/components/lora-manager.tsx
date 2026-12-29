@@ -100,7 +100,7 @@ export function LoraScaleInput({
           commit();
         }
       }}
-      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0 text-ui-12 tabular-nums"
+      className="panel-field h-7 w-[calc(52px*var(--ui-space-scale,1))] shrink-0 px-2! text-ui-12 tabular-nums"
     />
   );
 }
