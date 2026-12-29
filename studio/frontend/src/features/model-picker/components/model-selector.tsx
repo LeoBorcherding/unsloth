@@ -70,6 +70,7 @@ import {
   artifactForRepoId,
   type CatalogGroup,
 } from "./model-selector/model-catalog";
+import type { FormatFilter } from "./model-selector/recommended-fit";
 import {
   HubModelPicker,
   hasDownloadedModels,
@@ -126,6 +127,8 @@ interface ModelSelectorProps {
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  /** The only format the Hub and On Device lists show, for a runtime that loads just one. */
+  format?: FormatFilter;
   rowNote?: (id: string) => ReactNode;
   leadIds?: readonly string[];
   cpuLoad?: boolean;
@@ -321,6 +324,7 @@ function ModelSelectorContent({
   opaqueKind,
   mediaCards,
   rowFilter,
+  format,
   rowNote,
   leadIds,
   cpuLoad,
@@ -348,6 +352,7 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  format?: FormatFilter;
   rowNote?: (id: string) => ReactNode;
   leadIds?: readonly string[];
   cpuLoad?: boolean;
@@ -602,6 +607,7 @@ function ModelSelectorContent({
               opaqueKind={opaqueKind}
               mediaCards={mediaCards}
               rowFilter={rowFilter}
+              format={format}
               rowNote={rowNote}
               leadIds={leadIds}
               cpuLoad={cpuLoad}
@@ -656,6 +662,7 @@ export function ModelSelector({
   opaqueKind,
   mediaCards,
   rowFilter,
+  format,
   rowNote,
   leadIds,
   cpuLoad,
@@ -848,6 +855,7 @@ export function ModelSelector({
         opaqueKind={opaqueKind}
         mediaCards={mediaCards}
         rowFilter={rowFilter}
+        format={format}
         rowNote={rowNote}
         leadIds={leadIds}
         cpuLoad={cpuLoad}
