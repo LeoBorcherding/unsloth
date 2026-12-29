@@ -51,10 +51,19 @@ Environment:
 EOF
 }
 
+# $2, if set, must appear in the pid's command line: a stale record can name a recycled pid.
 _kill_pid_file() {
     _pid_file="$1"
+    _pid_want="${2:-}"
     [ -f "$_pid_file" ] || return 0
-    _pid=$(sed -n '1s/[^0-9].*//p' "$_pid_file" 2>/dev/null || true)
+    # s///p alone prints nothing for a bare "1234": there is no suffix to substitute.
+    _pid=$(sed -n '1{s/[^0-9].*//;p;}' "$_pid_file" 2>/dev/null || true)
+    if [ -n "$_pid" ] && [ -n "$_pid_want" ]; then
+        case "$(ps -o command= -p "$_pid" 2>/dev/null || true)" in
+            *"$_pid_want"*) : ;;
+            *) _pid= ;;
+        esac
+    fi
     if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
         kill -TERM "$_pid" 2>/dev/null || true
         _i=0
@@ -109,6 +118,31 @@ _stop_owned_sd_cpp_processes() {
     done
 }
 
+# A llama-server outlives a killed server on macOS (no parent-death signal there).
+_owned_llama_cpp_roots() {
+    printf '%s\n' "$HOME/.unsloth/llama.cpp"
+    _custom_studio_roots 2>/dev/null | while IFS= read -r _root; do
+        [ -n "$_root" ] || continue
+        if _is_studio_root "$_root"; then
+            printf '%s\n' "$_root/llama.cpp"
+        fi
+    done
+    _llama_mr=$(_master_root 2>/dev/null || true)
+    if [ -n "$_llama_mr" ] && [ -f "$_llama_mr/llama.cpp/.unsloth-studio-owned" ]; then
+        printf '%s\n' "$_llama_mr/llama.cpp"
+    fi
+}
+
+_stop_owned_llama_cpp_processes() {
+    _signal="$1"
+    command -v pkill >/dev/null 2>&1 || return 0
+    _owned_llama_cpp_roots | while IFS= read -r _root; do
+        [ -d "$_root" ] || continue
+        _re=$(_pkill_escape "$_root")
+        pkill "-$_signal" -f "^${_re}/([^ ]*/)?llama-[^ /]*( |\$)" 2>/dev/null || true
+    done
+}
+
 # Owner of $HOME, not the caller: macOS sudo keeps HOME, so euid can be 0 here.
 _home_uid() {
     # -L: stat lstats by default, so a root-owned link to a user home would read as uid 0.
@@ -144,11 +178,28 @@ _studio_app_running() {
     return 1
 }
 
+# After the server is down: the record outlives it and can name a llama-server outside the owned dirs.
+_kill_llama_server_pid_files() {
+    printf '%s\n' "$_pid_roots" | while IFS= read -r _root; do
+        [ -d "$_root" ] || continue
+        _kill_pid_file "$_root/llama-server.pid" llama-server
+    done
+}
+
 _pkill_studio() {
     for _data_dir in "$HOME/.local/share/unsloth" $(_custom_studio_data_dirs); do
         [ -d "$_data_dir" ] || continue
         for _pf in "$_data_dir"/studio-*.pid; do
             [ -f "$_pf" ] && _kill_pid_file "$_pf"
+        done
+    done
+    # run.py writes its records into the studio root; TERM-and-wait lets it stop its llama-server.
+    _pid_roots="$HOME/.unsloth/studio
+$(_custom_studio_roots 2>/dev/null || true)"
+    printf '%s\n' "$_pid_roots" | while IFS= read -r _root; do
+        [ -d "$_root" ] || continue
+        for _pf in "$_root"/studio-*.pid "$_root/studio.pid"; do
+            [ -f "$_pf" ] && _kill_pid_file "$_pf" "$_root/"
         done
     done
 
@@ -158,6 +209,7 @@ _pkill_studio() {
             echo "  pkill not found and Unsloth Studio is running; close it and re-run" >&2
             _set_marker "$_REMOVE_FAILED_FLAG"
         fi
+        _kill_llama_server_pid_files
         return 0
     fi
 
@@ -192,9 +244,12 @@ $_roots_from_conf"
         done
     done
 
+    _kill_llama_server_pid_files
     _stop_owned_sd_cpp_processes TERM
+    _stop_owned_llama_cpp_processes TERM
     sleep 0.5
     _stop_owned_sd_cpp_processes KILL
+    _stop_owned_llama_cpp_processes KILL
 
     # -x spares the CLI shim; numeric uid and signal first for BSD pkill.
     _studio_uid=$(_home_uid)
