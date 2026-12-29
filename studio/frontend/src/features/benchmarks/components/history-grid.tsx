@@ -29,7 +29,7 @@ import type { BenchRunSummary } from "../api/bench-runs-api";
 import {
   type Family,
   type TimedBy,
-  SWEEP_TITLE,
+  sweepTitle,
   rankable,
   timedByTag,
   familyOf,
@@ -143,13 +143,13 @@ export function HistoryGrid({
     [runs],
   );
   const sweeps = useMemo(
-    () => [...new Set(runs.map((r) => r.config.sweep))],
+    () => [...new Set(runs.map((r) => sweepTitle(r.config)))],
     [runs],
   );
   const shown = runs.filter(
     (r) =>
       (model === ALL || modelShort(r.model) === model) &&
-      (sweep === ALL || r.config.sweep === sweep),
+      (sweep === ALL || sweepTitle(r.config) === sweep),
   );
 
   if (!runsLoaded) {
@@ -199,7 +199,7 @@ export function HistoryGrid({
               <SelectItem value={ALL}>All sweeps</SelectItem>
               {sweeps.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {SWEEP_TITLE[s]}
+                  {s}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -258,7 +258,7 @@ export function HistoryGrid({
                 </span>
                 <span className="block min-w-0">
                   <span className="block truncate text-sm font-medium">
-                    {SWEEP_TITLE[run.config.sweep]}
+                    {sweepTitle(run.config)}
                   </span>
                   <span
                     className="block truncate text-xs text-muted-foreground"

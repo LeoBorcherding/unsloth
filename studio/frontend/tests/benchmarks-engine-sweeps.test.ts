@@ -7,6 +7,7 @@ import { SWEEP_KINDS, sweepVariants } from "../src/features/benchmarks/lib/bench
 import {
   type EngineOffer,
   engineMismatch,
+  engineTitle,
   engineVariants,
   offeredKinds,
   sweepFits,
@@ -42,6 +43,8 @@ test("an engine offers what the server says it takes, and an unknown setting is 
   ]);
   const labels = engineVariants("parallel", strata).map((v) => v.label);
   assert.deepEqual(labels, ["1 parallel request", "2 parallel requests", "4 parallel requests"]);
+  assert.equal(engineTitle("parallel", strata), "Parallel Requests");
+  assert.equal(engineTitle("parallel", null), "Parallel Slots");
 });
 
 test("rows built for one engine don't stay on another", () => {

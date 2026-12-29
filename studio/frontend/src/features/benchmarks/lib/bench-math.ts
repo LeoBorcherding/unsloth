@@ -65,22 +65,34 @@ export const SWEEP_KINDS: SweepKind[] = [
   "offload",
 ];
 
+/** Named as Run Settings names the setting each one varies. */
 export const SWEEP_TITLE: Record<SweepKind, string> = {
   loaded: "As loaded",
-  spec: "Speculative decoding",
-  draft: "MTP draft depth",
-  ngram: "Ngram tuning",
-  dspark: "DSpark tuning",
-  kv: "KV cache type",
-  context: "Context length",
-  parallel: "Parallel slots",
-  offload: "RAM offload",
-  precision: "Weight precision",
-  memory: "GPU memory share",
-  drafter: "Draft layer",
-  power: "NPU power mode",
+  spec: "Speculative Decoding",
+  draft: "MTP Draft Tokens",
+  ngram: "Ngram Tuning",
+  dspark: "DSpark Tuning",
+  kv: "KV Cache Dtype",
+  context: "Context Length",
+  parallel: "Parallel Slots",
+  offload: "RAM Offload",
+  precision: "Precision",
+  memory: "GPU Memory Limit",
+  drafter: "Draft Layer (MTP)",
+  power: "Power Mode",
   tune: "Auto-tune",
 };
+
+/** Settings that share a sweep with another engine's but have their own name in Run Settings. */
+export const FIELD_TITLE: Partial<Record<keyof VariantLoad, string>> = {
+  load_in_4bit: "Load in 4-bit",
+  engine_parallel_requests: "Parallel Requests",
+};
+
+export function sweepTitle(config: Pick<BenchConfig, "sweep" | "variants">): string {
+  const field = Object.keys(config.variants[0]?.load ?? {})[0] as keyof VariantLoad | undefined;
+  return (field && FIELD_TITLE[field]) ?? SWEEP_TITLE[config.sweep];
+}
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
   loaded:
@@ -1837,7 +1849,7 @@ export function sessionTurns(results: RunResult[]): TurnStat[] {
 
 export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
   const lines = [
-    `### ${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model)}`,
+    `### ${sweepTitle(run.config)} · ${modelShort(run.model)}`,
     "",
   ];
   const concurrent = rows.some((r) => r.perStream !== null);

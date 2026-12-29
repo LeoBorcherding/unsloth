@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -15,6 +16,7 @@ import {
   aggregate,
   SESSION_THREADS,
   SESSION_TURNS,
+  SWEEP_TITLE,
   acceptText,
   chatFeaturesText,
   drafterNote,
@@ -52,6 +54,7 @@ import {
   clientTimedNote,
   replySpeeds,
   servedNote,
+  sweepTitle,
   sweepVariants,
   osShort,
   toMarkdown,
@@ -1301,4 +1304,30 @@ test("an as-loaded run names its engine and who timed it", () => {
   assert.match(text, /vLLM reports no speed of its own, so Unsloth timed the stream/);
   assert.doesNotMatch(text, /llama\.cpp/);
   assert.equal(clientTimedNote({ meta: {}, results: [result("As loaded", 0, 50)] }), "");
+});
+
+test("a sweep is named like the Run Settings field it varies", () => {
+  const en = readFileSync(
+    new URL("../src/i18n/locales/en.ts", import.meta.url),
+    "utf8",
+  );
+  assert.equal(SWEEP_TITLE.kv, "KV Cache Dtype");
+  assert.equal(SWEEP_TITLE.spec, "Speculative Decoding");
+  assert.equal(SWEEP_TITLE.parallel, "Parallel Slots");
+  for (const k of ["kv", "spec", "parallel"] as const)
+    assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
+  // The engine rows of Run Settings write the same names in lower case.
+  const labels = en.toLowerCase();
+  const titled = (sweep: SweepKind, load: Variant["load"]) =>
+    sweepTitle({ sweep, variants: [{ label: "", load }] });
+  for (const [title, name] of [
+    ["precision", titled("precision", { engine_precision: "bf16" })],
+    ["gpuMemory", titled("memory", { engine_gpu_memory_utilization: 0.8 })],
+    ["strataMtp", titled("drafter", { engine_mtp: "on" })],
+    ["strataParallel", titled("parallel", { engine_parallel_requests: 2 })],
+    ["powerMode", titled("power", { npu_power_mode: "turbo" })],
+    ["loadIn4bit", titled("precision", { load_in_4bit: true })],
+  ])
+    assert.ok(labels.includes(`${title.toLowerCase()}: "${name.toLowerCase()}"`), name);
+  assert.equal(titled("parallel", { n_parallel: 2 }), "Parallel Slots");
 });
