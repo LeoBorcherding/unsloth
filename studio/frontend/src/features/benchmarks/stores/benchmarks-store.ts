@@ -176,6 +176,8 @@ interface BenchmarksState extends RowSources {
     shape?: ModelShape | null,
   ) => void;
   setQuants: (model: string, quants: DownloadedQuant[], current: string | null) => void;
+  /** Tells the rows which model they are for. Another one drops the last one's picks before its quants are read. */
+  followModel: (model: string, current: string | null) => void;
   /** Adds or removes a quant. The second one switches the sweep to None, so only the quants differ. */
   toggleQuant: (quant: string) => void;
   /** Changes the adapters. Going from one choice to several switches the sweep to None, as with quants. */
@@ -258,6 +260,10 @@ export const useBenchmarksStore = create<BenchmarksState>()(
                 : [],
           }),
         ),
+      followModel: (model, current) => {
+        const { quantsOf, quants, setQuants } = get();
+        setQuants(model, quantsOf === model ? quants : [], current);
+      },
       toggleQuant: (quant) =>
         set((s) => {
           const listed = (q: string) => s.quants.some((x) => sameQuant(x.quant, q));

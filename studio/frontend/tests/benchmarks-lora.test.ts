@@ -194,3 +194,16 @@ test("another model starts over with its own adapters, a new look at the disk do
   assert.deepEqual([store().loras, store().noAdapter], [[], false]);
   assert.ok(store().config.variants.every((v) => !v.load.loras));
 });
+
+test("the last model's picks are gone before the new model's quants are read, or when they can't be", async () => {
+  const store = await openStore();
+  store().followModel("org/m-GGUF", "Q8_0");
+  store().setQuants("org/m-GGUF", QUANTS, "Q8_0");
+  store().pickLoras({ loras: [lora("a")], noAdapter: true });
+  store().toggleQuant("Q4_K_M");
+  store().followModel("org/m-GGUF", "Q4_K_M");
+  assert.deepEqual([store().loras.length, store().tickedQuants.length], [1, 2]);
+  store().followModel("org/other-GGUF", "Q8_0");
+  assert.deepEqual([store().loras, store().noAdapter, store().tickedQuants], [[], false, []]);
+  assert.ok(store().config.variants.every((v) => !v.load.loras && !v.load.gguf_variant));
+});
