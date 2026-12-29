@@ -16,6 +16,7 @@ export interface VariantLoad {
   n_cpu_moe?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
+  gguf_variant?: string | null;
 }
 
 /** What the offload sweep scales its rows by: the model's block and MoE layer counts. */
@@ -27,9 +28,21 @@ export interface ModelShape {
 export interface Variant {
   label: string;
   load: VariantLoad;
+  /** The size of the quant the row names, all its shards together. */
+  sizeBytes?: number;
+  /** What the row shares with its neighbours when lists are combined, e.g. its quant. */
+  group?: string;
+}
+
+/** A quant of the model that is already on the server's disk. */
+export interface DownloadedQuant {
+  quant: string;
+  label: string;
+  sizeBytes: number;
 }
 
 export type SweepKind =
+  | "none"
   | "spec"
   | "draft"
   | "ngram"
@@ -40,6 +53,7 @@ export type SweepKind =
   | "offload"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
+  "none",
   "spec",
   "draft",
   "ngram",
@@ -51,6 +65,7 @@ export const SWEEP_KINDS: SweepKind[] = [
 ];
 
 export const SWEEP_TITLE: Record<SweepKind, string> = {
+  none: "None",
   spec: "Speculative decoding",
   draft: "MTP draft depth",
   ngram: "Ngram tuning",
@@ -63,6 +78,7 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
 };
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
+  none: "No setting changes: every row runs at chat's current settings. Pick this to compare quants as they are.",
   spec: "Every speculation mode, from off to MTP + ngram. Modes this model can't run are skipped with the reason.",
   draft:
     "Speculation off against MTP at 1 to 8 draft tokens. Finds the depth where drafting stops paying.",
@@ -183,6 +199,8 @@ function ngramTag(s: NgramStep): string {
   return `match ${s.match}, min ${s.min}${stock ? " (stock)" : ""}`;
 }
 
+const CURRENT_SETTINGS = "Current settings";
+
 const OFF: Variant = {
   label: "Speculation off",
   load: { speculative_type: "off", spec_draft_n_max: null },
@@ -194,6 +212,8 @@ export function sweepVariants(
   shape?: ModelShape | null,
 ): Variant[] {
   switch (kind) {
+    case "none":
+      return [{ label: CURRENT_SETTINGS, load: {} }];
     case "offload":
       return offloadVariants(shape);
     case "spec":
@@ -320,6 +340,78 @@ export function sweepVariants(
   }
 }
 
+/** Smallest first, so the first out of memory row lets the runner skip the rest. */
+export function quantVariants(quants: readonly DownloadedQuant[]): Variant[] {
+  const labels = quants.map((q) => q.label);
+  return [...quants]
+    .sort((a, b) => a.sizeBytes - b.sizeBytes)
+    .map(({ quant, label, sizeBytes }) => ({
+      // Rows and results are keyed by label.
+      label: labels.filter((l) => l === label).length > 1 ? quant : label,
+      load: { gguf_variant: quant },
+      sizeBytes,
+    }));
+}
+
+/**
+ * Every combination of the lists, e.g. quants with a sweep's rows. The first list changes slowest, so all of
+ * one quant's rows run before the next is loaded. A list of one changes its rows but not their names.
+ */
+export function combineRows(lists: readonly (readonly Variant[])[]): Variant[] {
+  const used = lists.filter((list) => list.length > 0);
+  if (used.length === 0) return [];
+  const combined = used.reduce<Variant[][]>(
+    (rows, list) => rows.flatMap((row) => list.map((v) => [...row, v])),
+    [[]],
+  );
+  return combined.map((parts) => {
+    const named = parts.filter((_, i) => used[i].length > 1);
+    const names = (named.length ? named : parts.slice(-1)).map((v) => v.label);
+    const load: VariantLoad = Object.assign({}, ...parts.map((v) => v.load));
+    const extra = parts.flatMap((v) => v.load.llama_extra_args ?? []);
+    if (extra.length) load.llama_extra_args = extra;
+    const sizeBytes = parts.find((v) => v.sizeBytes)?.sizeBytes;
+    return {
+      label: names.join(" · "),
+      load,
+      ...(sizeBytes ? { sizeBytes } : {}),
+      ...(names.length > 1 ? { group: names.slice(0, -1).join(" · ") } : {}),
+    };
+  });
+}
+
+/** "2 quants × 3 settings = 6 rows", or null while only one list has more than one entry. */
+export function combinedText(lists: readonly { count: number; noun: string }[]): string | null {
+  const many = lists.filter((l) => l.count > 1);
+  if (many.length < 2) return null;
+  const total = many.reduce((n, l) => n * l.count, 1);
+  return `${many.map((l) => `${l.count} ${l.noun}`).join(" × ")} = ${total} rows`;
+}
+
+/** Each row loads the model again, so past this a run takes hours. */
+export const MAX_ROWS = 48;
+
+export function tooManyRows(count: number): string | null {
+  return count > MAX_ROWS
+    ? `${count} rows is over the limit of ${MAX_ROWS}, since each one loads the model again. Untick some to run.`
+    : null;
+}
+
+/** The quants a run's rows name; none when every row runs the one already picked. */
+export function rowQuants(variants: readonly Variant[]): string[] {
+  return [...new Set(variants.flatMap((v) => v.load.gguf_variant ?? []))];
+}
+
+/** What a run is called: its sweep, plus how many quants it covered. */
+export function runTitle(config: Pick<BenchConfig, "sweep" | "variants">): string {
+  const quants = rowQuants(config.variants).length;
+  if (config.sweep === "none") return quants > 1 ? "Quants" : CURRENT_SETTINGS;
+  return quants > 1 ? `${SWEEP_TITLE[config.sweep]} · ${quants} quants` : SWEEP_TITLE[config.sweep];
+}
+
+export const sameQuant = (a: string | null | undefined, b: string | null | undefined): boolean =>
+  (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
+
 const ALL_EXPERTS_LABEL = "Experts on CPU · all";
 
 /** Context every offload row loads at: the backend's own offload cap, so the Auto row compares. */
@@ -375,6 +467,36 @@ export function offloadVariants(shape?: ModelShape | null): Variant[] {
 export function offloadDemand(load: VariantLoad): number | null {
   if (load.gpu_memory_mode !== "manual") return null;
   return (load.gpu_layers ?? 999) * 1000 - (load.n_cpu_moe ?? 0);
+}
+
+/** What a row asks of memory. Null where a row doesn't compare on it. */
+export interface MemoryFailure {
+  /** Its quant's file size. */
+  size: number | null;
+  /** Everything it loads with but the quant. */
+  setting: string;
+  context: number | null;
+  demand: number | null;
+  /** The row was too slow rather than out of memory, which says nothing about another quant. */
+  slow?: boolean;
+}
+
+/** Why a row can't fit, going by the rows that ran out of memory before it: a bigger file, at a setting as hungry. */
+export function memorySkipReason(
+  need: MemoryFailure,
+  failures: readonly MemoryFailure[],
+): string | null {
+  for (const f of failures) {
+    if (f.size !== null && need.size !== null && need.size < f.size) continue;
+    if (f.slow && f.size !== need.size) continue;
+    if (f.size !== null && need.size !== null && f.setting === need.setting)
+      return "a smaller quant already ran out of memory";
+    if (f.context !== null && need.context !== null && need.context >= f.context)
+      return "a smaller context already ran out of memory";
+    if (f.demand !== null && need.demand !== null && need.demand >= f.demand)
+      return "a lighter placement already ran out of memory";
+  }
+  return null;
 }
 
 /** How much a setting asks of the machine: the tie-break when two rows run alike. */
@@ -528,6 +650,8 @@ export interface ServedStatus {
   n_cpu_moe?: number | null;
   /** The loaded model's MoE layer count, the ceiling llama.cpp clamps n_cpu_moe to. */
   n_moe_layers?: number | null;
+  gguf_variant?: string | null;
+  is_vision?: boolean | null;
   /** Whether llama-server takes a draft KV dtype; without the flags the backend drops it. */
   draft_cache_type?: boolean | null;
 }
@@ -642,6 +766,8 @@ export function servedMismatch(
   variant: Variant,
   st: ServedStatus,
 ): string | null {
+  if (variant.load.gguf_variant && st.gguf_variant && !sameQuant(variant.load.gguf_variant, st.gguf_variant))
+    return `The server ran ${st.gguf_variant} instead of ${variant.load.gguf_variant}`;
   // Every manual placement becomes gpu_layers=0 there.
   if (variant.load.gpu_memory_mode === "manual" && st.gpu_placement_paravirtual)
     return "this Mac's GPU is virtualised, so every load runs on the CPU";
@@ -720,6 +846,15 @@ export function heldMismatch(
   st: ServedStatus,
 ): string | null {
   const own = variant.load;
+  if (
+    own.gguf_variant != null &&
+    first.is_vision != null &&
+    st.is_vision != null &&
+    first.is_vision !== st.is_vision
+  )
+    return st.is_vision
+      ? "The server ran with a vision projector the other rows didn't have"
+      : "The server ran without the vision projector the other rows had";
   const differs = (what: string, ran: unknown, held: unknown) =>
     ran != null && held != null && ran !== held
       ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
@@ -906,6 +1041,10 @@ export function servedNote(served: Record<string, unknown> | undefined): string 
     // Off emits no --spec-type at all, so there is nothing launched to report.
     parts.push(RAN_LABEL.off);
   }
+  const onGpu = served.offloaded_layers;
+  const layers = served.offload_total_layers;
+  if (typeof onGpu === "number" && typeof layers === "number" && onGpu < layers)
+    parts.push(`${onGpu} of ${layers} layers on GPU`);
   return parts.join(" · ");
 }
 
@@ -1451,6 +1590,8 @@ export interface DepthPoint {
 }
 export interface DepthSeries {
   family: Family;
+  /** The family, after the quant when several ran. */
+  label: string;
   points: DepthPoint[];
 }
 
@@ -1458,23 +1599,24 @@ export function depthSeries(
   rows: AggRow[],
   variants: Variant[],
 ): DepthSeries[] {
-  const byFamily = new Map<Family, DepthPoint[]>();
+  const lines = new Map<string, DepthSeries>();
   for (const r of rows) {
-    const load = variants.find((v) => v.label === r.label)?.load;
+    const variant = variants.find((v) => v.label === r.label);
+    const load = variant?.load;
     const n = load?.spec_draft_n_max;
     if (r.family === "off" || typeof n !== "number") continue;
     // Plain rows only: tuned ngram and draft-cache variants share their depth.
     if (load?.llama_extra_args?.length || load?.spec_draft_cache_type) continue;
-    const list = byFamily.get(r.family) ?? [];
-    list.push({ n, mean: r.mean, min: r.min, max: r.max, label: r.label });
-    byFamily.set(r.family, list);
+    const label = [variant?.group, FAMILY_LABEL[r.family]].filter(Boolean).join(" · ");
+    const line = lines.get(label) ?? { family: r.family, label, points: [] };
+    line.points.push({ n, mean: r.mean, min: r.min, max: r.max, label: r.label });
+    lines.set(label, line);
   }
   const out: DepthSeries[] = [];
-  for (const family of FAMILIES) {
-    const points = byFamily.get(family);
-    if (points && points.length > 1)
-      out.push({ family, points: points.sort((a, b) => a.n - b.n) });
-  }
+  for (const family of FAMILIES)
+    for (const line of lines.values())
+      if (line.family === family && line.points.length > 1)
+        out.push({ ...line, points: line.points.sort((a, b) => a.n - b.n) });
   return out;
 }
 
@@ -1486,6 +1628,19 @@ export function fmtRate(x: number): string {
 export function fmtPct(p: number | null): string {
   if (p === null) return "";
   return `${p > 0 ? "+" : ""}${Math.round(p)}%`;
+}
+
+/** Each row's file size, when the rows run more than one quant. */
+export function fileSizes(variants: readonly Variant[]): Map<string, number> | null {
+  if (rowQuants(variants).length < 2) return null;
+  const sizes = new Map(variants.flatMap((v) => (v.sizeBytes ? [[v.label, v.sizeBytes] as const] : [])));
+  return sizes.size ? sizes : null;
+}
+
+/** File size as the model picker prints it. */
+export function fmtSize(bytes: number | undefined): string {
+  if (!bytes) return "";
+  return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
 }
 
 export function fmtMs(ms: number | null): string {
@@ -1723,22 +1878,28 @@ export function sessionTurns(results: RunResult[]): TurnStat[] {
 
 export function toMarkdown(run: BenchRun, rows: AggRow[]): string {
   const lines = [
-    `### ${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model)}`,
+    `### ${runTitle(run.config)} · ${modelShort(run.model)}`,
     "",
   ];
   const concurrent = rows.some((r) => r.perStream !== null);
-  lines.push(
-    concurrent
-      ? "| Setting | Throughput, all streams | Per stream | vs baseline | Runs | TTFT | Load | Draft accept |"
-      : "| Setting | Throughput | vs baseline | Runs | TTFT | Load | Draft accept |",
-    concurrent ? "|---|---|---|---|---|---|---|---|" : "|---|---|---|---|---|---|---|",
-  );
+  const sizes = fileSizes(run.config.variants);
+  const heads = [
+    "Setting",
+    ...(sizes ? ["File size"] : []),
+    ...(concurrent ? ["Throughput, all streams", "Per stream"] : ["Throughput"]),
+    "vs baseline",
+    "Runs",
+    "TTFT",
+    "Load",
+    "Draft accept",
+  ];
+  lines.push(`| ${heads.join(" | ")} |`, `|${"---|".repeat(heads.length)}`);
   for (const r of rows) {
     const spread = r.n > 1 ? ` (${r.min.toFixed(1)}–${r.max.toFixed(1)})` : "";
     const label = r.clientOnly ? `${r.label} *(client-timed)*` : r.label;
     const each = concurrent ? ` ${r.perStream === null ? "" : `${r.perStream.toFixed(1)} tok/s × ${r.streams}`} |` : "";
     lines.push(
-      `| ${label} | ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
+      `| ${label} |${sizes ? ` ${fmtSize(sizes.get(r.label))} |` : ""} ${r.mean.toFixed(1)} tok/s${spread} |${each} ${vsBaselineText(r)} | ${r.n} | ${fmtMs(r.ttftMs)} | ${fmtMs(r.loadMs)} | ${
         [acceptText(r), r.draftNote].filter(Boolean).join("; ")
       } |`,
     );
@@ -1831,13 +1992,15 @@ const CSV_SERVED_COLS = [
 
 export function toCsv(run: BenchRun): string {
   const served = new Map(run.outcomes.map((o) => [o.label, o.served ?? {}]));
+  const sizes = fileSizes(run.config?.variants ?? []);
   return [
-    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name)].join(","),
+    [...CSV_COLS, ...CSV_SERVED_COLS.map(([name]) => name), ...(sizes ? ["fileBytes"] : [])].join(","),
     ...run.results.map((r) => {
       const s = served.get(r.variant) ?? {};
       return [
         ...CSV_COLS.map((c) => csvCell(r[c])),
         ...CSV_SERVED_COLS.map(([, key]) => csvCell(s[key])),
+        ...(sizes ? [csvCell(sizes.get(r.variant))] : []),
       ].join(",");
     }),
   ].join("\n");

@@ -28,7 +28,7 @@ import { type ReactElement, useMemo, useState } from "react";
 import type { BenchRunSummary } from "../api/bench-runs-api";
 import {
   type Family,
-  SWEEP_TITLE,
+  runTitle,
   familyOf,
   ctxNote,
   simplestTied,
@@ -191,7 +191,7 @@ export function HistoryGrid({
               <SelectItem value={ALL}>All sweeps</SelectItem>
               {sweeps.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {SWEEP_TITLE[s]}
+                  {runTitle({ sweep: s, variants: [] })}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -250,7 +250,7 @@ export function HistoryGrid({
                 </span>
                 <span className="block min-w-0">
                   <span className="block truncate text-sm font-medium">
-                    {SWEEP_TITLE[run.config.sweep]}
+                    {runTitle(run.config)}
                   </span>
                   <span
                     className="block truncate text-xs text-muted-foreground"

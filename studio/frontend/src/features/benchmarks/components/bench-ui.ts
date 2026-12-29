@@ -8,3 +8,7 @@ export const BENCH_CARD =
 
 export const RUN_BUTTON =
   "h-11 w-full justify-center rounded-xl text-ui-13p5 font-semibold tracking-tight bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 disabled:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] disabled:text-muted-foreground disabled:shadow-none dark:disabled:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] transition-colors duration-200";
+
+/** A setup column dropdown: text sized so the longest choice fits the narrowest column, and an ellipsis past that. */
+export const SETUP_SELECT =
+  "w-full min-w-0 px-3 text-ui-12p5 *:data-[slot=select-value]:block *:data-[slot=select-value]:truncate";
