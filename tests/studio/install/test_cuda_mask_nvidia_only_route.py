@@ -37,7 +37,13 @@ def _extract(src: str, name: str) -> str:
     return src[start + 1 : end + 2]
 
 
-def _host(tmp_path: Path, *, amd: bool, amd_class: str = "0x030000", gfx: str = "gfx1100") -> Path:
+def _host(
+    tmp_path: Path,
+    *,
+    amd: bool,
+    amd_class: str = "0x030000",
+    gfx: str = "gfx1100",
+) -> Path:
     root = tmp_path / "host"
     (root / "bin").mkdir(parents = True)
     (root / "rocm").mkdir()
