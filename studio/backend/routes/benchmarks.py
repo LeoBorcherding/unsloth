@@ -43,7 +43,7 @@ LEASE_DRAIN_SECONDS = 3.0
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    status does, any LoRA adapter path in `config`, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
     in a row's failure reason.
     The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
@@ -73,8 +73,32 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
             else o
             for o in run["outcomes"]
         ]
-    if isinstance(config, dict) and "tuneModel" in config:
-        out["config"] = {**config, "tuneModel": ids["model_name"]}
+    if isinstance(config, dict):
+        shown = _without_lora_paths(config)
+        if "tuneModel" in config:
+            shown["tuneModel"] = ids["model_name"]
+        out["config"] = shown
+    return out
+
+
+def _without_lora_paths(config: dict[str, Any]) -> dict[str, Any]:
+    """The LoRA sweep saves each adapter's server path, in its list and in every row that runs it."""
+
+    def named(loras: Any) -> Any:
+        if not isinstance(loras, list):
+            return loras
+        return [{**l, "path": ""} if isinstance(l, dict) else l for l in loras]
+
+    out = dict(config)
+    if "loras" in out:
+        out["loras"] = named(out["loras"])
+    if isinstance(out.get("variants"), list):
+        out["variants"] = [
+            {**v, "load": {**v["load"], "loras": named(v["load"]["loras"])}}
+            if isinstance(v, dict) and isinstance(v.get("load"), dict) and "loras" in v["load"]
+            else v
+            for v in out["variants"]
+        ]
     return out
 
 

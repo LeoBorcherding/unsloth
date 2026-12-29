@@ -21,12 +21,14 @@ import {
 } from "../api/bench-runs-api";
 import {
   type BenchConfig,
+  type BenchLora,
   type BenchRun,
   type SweepKind,
   type Variant,
   aggregate,
   type ModelShape,
   defaultBaseline,
+  loraRowKey,
   sweepVariants,
   tuneVerdict,
 } from "../lib/bench-math";
@@ -37,8 +39,9 @@ export function presetConfig(
   sweep: SweepKind,
   maxContext?: number | null,
   shape?: ModelShape | null,
+  loras?: readonly BenchLora[],
 ): Pick<BenchConfig, "sweep" | "variants" | "baseline"> {
-  const variants = sweepVariants(sweep, maxContext, shape);
+  const variants = sweepVariants(sweep, maxContext, shape, loras);
   return { sweep, variants, baseline: defaultBaseline(variants) };
 }
 
@@ -78,6 +81,8 @@ interface BenchmarksState {
     maxContext?: number | null,
     shape?: ModelShape | null,
   ) => void;
+  /** Rebuilds the LoRA sweep's rows; rows that run the same adapters keep their switch and star. */
+  setLoras: (loras: BenchLora[]) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
   refreshRuns: () => Promise<void>;
@@ -136,9 +141,21 @@ export const useBenchmarksStore = create<BenchmarksState>()(
       },
       choosePreset: (sweep, maxContext, shape) =>
         set((s) => ({
-          config: { ...s.config, ...presetConfig(sweep, maxContext, shape) },
+          config: { ...s.config, ...presetConfig(sweep, maxContext, shape, s.config.loras) },
           disabled: [],
         })),
+      setLoras: (loras) =>
+        set((s) => {
+          const next = presetConfig("lora", null, null, loras);
+          const before = new Map(s.config.variants.map((v) => [v.label, loraRowKey(v)]));
+          const off = new Set(s.disabled.map((label) => before.get(label)));
+          const starred = s.config.baseline === null ? null : before.get(s.config.baseline);
+          const kept = next.variants.find((v) => loraRowKey(v) === starred);
+          return {
+            config: { ...s.config, ...next, loras, baseline: kept?.label ?? next.baseline },
+            disabled: next.variants.filter((v) => off.has(loraRowKey(v))).map((v) => v.label),
+          };
+        }),
       applyToChat: async (run) => {
         // A row that errored mid-run keeps a partial sample in aggregate, so only "done" rows count.
         const done = new Set(

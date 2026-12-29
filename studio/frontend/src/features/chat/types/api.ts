@@ -352,6 +352,8 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  /** The adapter Studio itself put on the loaded base GGUF, when the loaded model is a LoRA. */
+  gguf_lora?: string | null;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";

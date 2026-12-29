@@ -508,6 +508,7 @@ export function BenchmarksPage(): ReactElement {
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
+                    model={config.tuneModel ?? status?.active_model ?? null}
                     locked={Boolean(live)}
                   />
                   <div className="@3xl/bench:hidden">{preview}</div>

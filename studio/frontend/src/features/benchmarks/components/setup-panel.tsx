@@ -21,6 +21,7 @@ import {
   type InferenceStatusResponse,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { useIsAccountOwner } from "@/features/auth";
 import { cn } from "@/lib/utils";
 import {
   ArrowDown01Icon,
@@ -51,6 +52,7 @@ import {
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import { useFamilyColors } from "./family-colors";
+import { LoraField, chatLoras } from "./lora-field";
 import { useFitToViewport } from "./use-fit-to-viewport";
 
 export function StatPill({
@@ -359,18 +361,24 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
+  model,
   locked,
 }: {
   maxContext: number | null;
+  /** The model the rows will run, for matching adapters to their base. */
+  model: string | null;
   shape: ModelShape | null;
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
+  const setLoras = useBenchmarksStore((s) => s.setLoras);
   const chooseKind = useBenchmarksStore((s) => s.chooseKind);
   const choosePreset = useBenchmarksStore((s) => s.choosePreset);
   const toggleVariant = useBenchmarksStore((s) => s.toggleVariant);
+  // The server takes --lora from the account owner only.
+  const isOwner = useIsAccountOwner();
   const colors = useFamilyColors();
   const kind: BenchKind = config.sweep === "tune" ? "tune" : "sweep";
   const on = config.variants.filter((v) => !disabled.includes(v.label)).length;
@@ -425,15 +433,18 @@ export function SetupPanel({
           >
             <Select
               value={config.sweep}
-              onValueChange={(v) =>
-                choosePreset(v as SweepKind, maxContext, shape)
-              }
+              onValueChange={(v) => {
+                choosePreset(v as SweepKind, maxContext, shape);
+                // Starts from what chat runs; another model has its own adapters.
+                if (v === "lora" && !config.loras?.length && !config.tuneModel)
+                  setLoras(chatLoras());
+              }}
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {SWEEP_KINDS.map((k) => (
+                {SWEEP_KINDS.filter((k) => k !== "lora" || isOwner).map((k) => (
                   <SelectItem key={k} value={k}>
                     {SWEEP_TITLE[k]}
                   </SelectItem>
@@ -447,9 +458,14 @@ export function SetupPanel({
           </p>
         )}
 
+        {config.sweep === "lora" && <LoraField model={model} />}
+
         <Field
           label="Compare"
-          className="!shrink min-h-[calc(140px*var(--ui-space-scale,1))]"
+          className={cn(
+            "!shrink min-h-[calc(140px*var(--ui-space-scale,1))]",
+            config.variants.length === 0 && "hidden",
+          )}
           hint="Each row is one model load. The star marks the baseline the others are measured against."
           aside={
             <button

@@ -219,7 +219,8 @@ function OptionRow({ option, onPick }: { option: LoraOption; onPick: (path: stri
   );
 }
 
-function AdapterPicker({
+/** The searchable adapter list Run settings and Benchmarks open from their Add buttons. */
+export function LoraAdapterPicker({
   options,
   attached,
   onPick,
@@ -437,7 +438,7 @@ export function LoraManager({
         </Button>
       </div>
       {pickerOpen && (
-        <AdapterPicker
+        <LoraAdapterPicker
           options={options}
           attached={attached}
           onPick={attach}

@@ -32,6 +32,9 @@ export {
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
+export { LoraAdapterPicker, LoraScaleSlider } from "./components/lora-manager";
+export { attachedLoraAdapters, loraAdapterLabel } from "./model-config/lora-adapter-args";
+export { loraBaseLabel, loraOptions } from "./model-config/lora-picker-options";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
 export { fetchTemplateReasoningSupport } from "./api/templates";
 export type { RunSettingsEditor } from "./model-config/run-settings-editor";
