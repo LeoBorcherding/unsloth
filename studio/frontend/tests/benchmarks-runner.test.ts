@@ -39,6 +39,8 @@ let adopted: Body[] = [];
 let snapshots = 0;
 let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
+let system: Body = {};
+let hardware: Body = {};
 let onChat: ((signal: AbortSignal) => Response) | null = null;
 const chatState = {
   activeGgufVariant: "Q4_K_M" as string | null,
@@ -50,6 +52,8 @@ const chatState = {
   engramPrecision: "Q8_0",
   loadedLlamaExtraArgs: null as string[] | null,
   kvCacheDtype: null as string | null,
+  customContextLength: null as number | null,
+  loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
   gpuMemoryMode: "auto",
   gpuLayers: -1,
@@ -60,8 +64,6 @@ const chatState = {
   loadedReasoningBudgetMessage: "",
   loadedReasoningBudgetMessageRequested: "",
   nParallel: null as number | null,
-  customContextLength: null as number | null,
-  loadedCustomContextLength: null as number | null,
   loadedParallelSlots: null as number | null,
   loadedEffectiveKvCacheDtype: null as string | null,
   params: {
@@ -108,6 +110,8 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
     keepalive: init.keepalive,
   });
   if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
+  if (path === "/api/system") return Response.json(system);
+  if (path === "/api/system/hardware") return Response.json(hardware);
   if (path !== "/v1/chat/completions") return Response.json({});
   if (onChat) return onChat(init.signal as AbortSignal);
   const chunk = {
@@ -204,6 +208,8 @@ beforeEach(() => {
   onChat = null;
   kept = {};
   caps = {};
+  system = {};
+  hardware = {};
   adopted = [];
   chatState.params.checkpoint = MODEL;
   chatState.chatTemplateOverride = TEMPLATE;
@@ -247,6 +253,44 @@ test("a model reloaded elsewhere is restored with its new settings, not the shee
   status = { ...status, cache_type_kv: "q8_0" };
   await run({ sweep: "context", variants: [{ label: "4K", load: { max_seq_length: 4096 } }] });
   assert.deepEqual(loads().map((c) => c.body.cache_type_kv), ["q8_0", "q8_0"]);
+});
+
+test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
+  const restored = () => loads().at(-1)?.body.max_seq_length;
+  status = { ...status, requested_context_length: 4096, context_length: 4096 };
+  await run();
+  assert.equal(restored(), 4096);
+  status = { ...status, requested_context_length: 0 };
+  await run();
+  assert.equal(restored(), 0);
+  // An edit made on the page and not loaded yet.
+  chatState.loadedCustomContextLength = 4096;
+  status = { ...status, requested_context_length: 4096 };
+  await run();
+  assert.equal(restored(), 0);
+});
+
+test("a run on Vulkan records the card that held the model", async () => {
+  // Read off a PC with both cards: Vulkan lists the small one first, torch may list either first.
+  const card = (index: number, name: string, gb: number) => ({ index, name, memory_total_gb: gb });
+  const small = card(0, "AMD Radeon RX6500 XT", 3.98);
+  const big = card(1, "AMD Radeon RX 5700 XT", 7.98);
+  const recorded = async (held: Body | null) => {
+    status = { ...status, resident_vulkan_mib: held };
+    const { meta } = await run();
+    return [meta.gpu, meta.vramGb];
+  };
+  hardware = { gpu: { gpu_name: small.name, vram_total_gb: small.memory_total_gb } };
+  system = { inference_gpu: { available: true, devices: [small, big] } };
+  assert.deepEqual(await recorded({ "1": 973 }), [big.name, 7.98]);
+  assert.deepEqual((await recorded({ "0": 200, "1": 973 }))[0], `${small.name} + ${big.name}`);
+  system = { inference_gpu: { available: true, devices: [big, { ...big, index: 2 }] } };
+  assert.deepEqual(await recorded({ "1": 500, "2": 500 }), [`2× ${big.name}`, 15.96]);
+  // The card list failed to load: no name beats the wrong one.
+  system = {};
+  assert.deepEqual(await recorded({ "1": 973 }), [null, null]);
+  // Off Vulkan nothing says which card, so torch's name stays.
+  assert.deepEqual(await recorded(null), [small.name, 3.98]);
 });
 
 test("another model runs without chat's template, and the restore still has it", async () => {
@@ -496,21 +540,6 @@ test("a slot count this tab forgot is kept on every row and the restore", async 
   status = { ...status, requested_parallel_slots: 4, parallel_slots: 4 };
   await run();
   assert.deepEqual(loads().map((c) => c.body.n_parallel), [4, 4]);
-});
-
-test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
-  const restored = () => loads().at(-1)?.body.max_seq_length;
-  status = { ...status, requested_context_length: 4096, context_length: 4096 };
-  await run();
-  assert.equal(restored(), 4096);
-  status = { ...status, requested_context_length: 0 };
-  await run();
-  assert.equal(restored(), 0);
-  // An edit made on the page and not loaded yet.
-  chatState.loadedCustomContextLength = 4096;
-  status = { ...status, requested_context_length: 4096 };
-  await run();
-  assert.equal(restored(), 0);
 });
 
 test("default slots are restored as Auto, and so is a count nothing can tell from the default", async () => {

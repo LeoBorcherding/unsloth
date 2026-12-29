@@ -99,11 +99,11 @@ export function TuneVerdictCard({
       {variant && (
         <dl className="relative grid grid-cols-2 gap-x-6 gap-y-1.5 text-ui-12 sm:grid-cols-4">
           <Row
-            label="Speculative decoding"
+            label="Speculative Decoding"
             value={String(variant.load.speculative_type ?? "auto")}
           />
           <Row
-            label="Draft tokens"
+            label="Draft Tokens"
             value={
               variant.load.spec_draft_n_max == null
                 ? "auto"
@@ -111,7 +111,7 @@ export function TuneVerdictCard({
             }
           />
           <Row
-            label="Extra llama-server args"
+            label="Extra Arguments"
             value={args.length ? args.join(" ") : "none"}
             mono={args.length > 0}
           />
