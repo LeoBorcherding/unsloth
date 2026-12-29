@@ -160,7 +160,10 @@ def test_only_engines_that_can_load_here_get_a_tab(monkeypatch):
         "vllm": {"installed": True},
         "sglang": {"installed": False},
         "strata": {"installed": True, "unsupported_reason": "No build for this GPU."},
-        "tabbyapi": {"installed": True, "unsupported_reason": "Checking for a supported NVIDIA GPU."},
+        "tabbyapi": {
+            "installed": True,
+            "unsupported_reason": "Checking for a supported NVIDIA GPU.",
+        },
     }
     monkeypatch.setattr(
         engine_install,
