@@ -109,6 +109,7 @@ test("a model that hears the turn leaves the transcriber and the decision model 
   assert.match(panel, /const hearer = voiceAgent \? voiceAgentModel : hearsItself \? chatModelId : null;/);
   assert.match(panel, /transcribe: notNeeded \|\| \{/);
   assert.match(panel, /decide: notNeeded \|\| \{/);
+  assert.match(panel, /shown: canThink && !voiceAgent,/);
   const loop = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
   assert.match(loop, /const turnWarm = sttSkipped\s*\? Promise\.resolve\(\)\s*: loadOncePerSession\("turn"/);
   assert.match(panel, /const downloadOnStart = !hearer && /);

@@ -525,7 +525,8 @@ function useVoiceStack(
     downloadTranscriber: onSttDownload,
     toolsNote: hearsItself && !voiceAgent && toolsOn ? t("voicePanel.toolsOffWhileSpeaking") : null,
     think: {
-      shown: canThink,
+      // The voice agent never thinks, and the chat model follows its own Thinking setting.
+      shown: canThink && !voiceAgent,
       chatThinks,
       on: chatThinks && voiceThinking,
       set: setVoiceThinking,
