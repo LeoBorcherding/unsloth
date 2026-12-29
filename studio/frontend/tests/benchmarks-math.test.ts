@@ -683,13 +683,16 @@ test("quant rows run smallest first, one per file, and export their size", () =>
   assert.equal(row.split(",")[head.split(",").indexOf("fileBytes")], "1250000000");
 });
 
-test("a load that ran another quant or lost the projector is not charted as this one", () => {
+test("a load that ran another quant or changed the projector is not charted as this one", () => {
   const q8 = { label: "Q8_0", load: { gguf_variant: "Q8_0" } };
   assert.match(servedMismatch(q8, { gguf_variant: "Q4_K_M" }) ?? "", /ran Q4_K_M instead of Q8_0/);
   assert.equal(servedMismatch(q8, { gguf_variant: "q8_0" }), null);
-  const held = (now: boolean) => heldMismatch("quant", {}, q8, { is_vision: true }, { is_vision: now });
-  assert.match(held(false) ?? "", /vision projector/);
-  assert.equal(held(true), null);
+  const held = (first: boolean, now: boolean) =>
+    heldMismatch("quant", {}, q8, { is_vision: first }, { is_vision: now });
+  assert.match(held(true, false) ?? "", /without the vision projector/);
+  assert.match(held(false, true) ?? "", /with a vision projector/);
+  assert.equal(held(true, true), null);
+  assert.equal(held(false, false), null);
 });
 
 test("a row that spilled out of VRAM says how much of it did", () => {

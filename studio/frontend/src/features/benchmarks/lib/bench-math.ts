@@ -758,8 +758,15 @@ export function heldMismatch(
   st: ServedStatus,
 ): string | null {
   const own = variant.load;
-  if (sweep === "quant" && first.is_vision && st.is_vision === false)
-    return "The server ran without the vision projector the other rows had";
+  if (
+    sweep === "quant" &&
+    first.is_vision != null &&
+    st.is_vision != null &&
+    first.is_vision !== st.is_vision
+  )
+    return st.is_vision
+      ? "The server ran with a vision projector the other rows didn't have"
+      : "The server ran without the vision projector the other rows had";
   const differs = (what: string, ran: unknown, held: unknown) =>
     ran != null && held != null && ran !== held
       ? `The server ran ${what} ${ran} instead of the ${held} the other rows ran`
