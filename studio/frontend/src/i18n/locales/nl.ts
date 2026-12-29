@@ -1534,6 +1534,7 @@ export const nl = {
       settings: "Instellingen",
       api: "API",
       apiMonitor: "API-monitor",
+      benchmarks: "Benchmarks",
       lightMode: "Lichte modus",
       darkMode: "Donkere modus",
       guidedTour: "Rondleiding",

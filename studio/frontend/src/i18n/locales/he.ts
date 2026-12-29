@@ -1455,6 +1455,7 @@ export const he = {
       settings: "הגדרות",
       api: "API",
       apiMonitor: "ניטור API",
+      benchmarks: "בנצ'מרקים",
       lightMode: "מצב בהיר",
       darkMode: "מצב כהה",
       guidedTour: "סיור מודרך",

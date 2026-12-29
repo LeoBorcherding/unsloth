@@ -1523,6 +1523,7 @@ export const cs = {
       settings: "Nastavení",
       api: "API",
       apiMonitor: "Monitor API",
+      benchmarks: "Benchmarky",
       lightMode: "Světlý režim",
       darkMode: "Tmavý režim",
       guidedTour: "Průvodce",
