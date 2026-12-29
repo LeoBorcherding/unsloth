@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Chat's Run Settings are the source of truth: every sweep row loads what the sheet
+// The loaded model's Run settings are the source of truth: every sweep row loads what that page
 // shows, changed only in the field that row varies.
 
 import {
@@ -233,7 +233,7 @@ export function loadedModelKey(path: string, variant: string | null | undefined)
 }
 
 /**
- * Chat's sheet takes the loaded model's settings when Chat reads the status. Benchmarks does the
+ * Chat's store takes the loaded model's settings when Chat reads the status. Benchmarks does the
  * same, for a tab opened here and for a model reloaded elsewhere. Unsaved edits stay.
  */
 export async function adoptLoadedModel(status: InferenceStatusResponse): Promise<void> {
@@ -264,8 +264,8 @@ async function forgottenSlots(status: InferenceStatusResponse): Promise<number |
 }
 
 /**
- * The load chat would send for the loaded model with its sheet as it stands now. `ownModel` false
- * loads another model with chat's settings, minus those that only fit chat's own.
+ * The load chat would send for the loaded model with its settings as they stand now. `ownModel`
+ * false loads another model with chat's settings, minus those that only fit chat's own.
  */
 export async function chatBaseLoad(
   status: InferenceStatusResponse,
