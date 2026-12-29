@@ -369,6 +369,11 @@ export const VoicePickerA: FC<{
             setView("all");
           }
         }}
+        onOpenAutoFocus={(event) => {
+          // Radix would focus the first tab and flash its tooltip, as in the model picker.
+          event.preventDefault();
+          (event.currentTarget as HTMLElement | null)?.focus();
+        }}
         onCloseAutoFocus={onCloseAutoFocus}
         className={cn(
           "unsloth-plus-menu composer-model-picker relative flex max-h-[var(--radix-popover-content-available-height,calc(100dvh-16px))] gap-0 overflow-hidden p-2",
