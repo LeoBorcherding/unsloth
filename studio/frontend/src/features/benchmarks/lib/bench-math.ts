@@ -16,6 +16,15 @@ export interface VariantLoad {
   n_cpu_moe?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
+  // Engines other than llama.cpp: see engine-sweeps.ts.
+  engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
+  engine_kv_cache_dtype?: "auto" | "fp8";
+  engine_gpu_memory_utilization?: number | null;
+  engine_mtp?: "auto" | "on" | "off";
+  engine_parallel_requests?: number | null;
+  load_in_4bit?: boolean;
+  mlx_kv_quant?: string | null;
+  npu_power_mode?: string | null;
 }
 
 /** What the offload sweep scales its rows by: the model's block and MoE layer counts. */
@@ -39,6 +48,10 @@ export type SweepKind =
   | "context"
   | "parallel"
   | "offload"
+  | "precision"
+  | "memory"
+  | "drafter"
+  | "power"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
   "loaded",
@@ -52,11 +65,6 @@ export const SWEEP_KINDS: SweepKind[] = [
   "offload",
 ];
 
-/** Every sweep but "loaded" changes llama.cpp settings. */
-export function sweepsFor(llamaCpp: boolean): SweepKind[] {
-  return llamaCpp ? SWEEP_KINDS : ["loaded"];
-}
-
 export const SWEEP_TITLE: Record<SweepKind, string> = {
   loaded: "As loaded",
   spec: "Speculative decoding",
@@ -67,12 +75,16 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
   context: "Context length",
   parallel: "Parallel slots",
   offload: "RAM offload",
+  precision: "Weight precision",
+  memory: "GPU memory share",
+  drafter: "Draft layer",
+  power: "NPU power mode",
   tune: "Auto-tune",
 };
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
   loaded:
-    "The loaded model exactly as it is, with no reload. Works on every engine: llama.cpp, vLLM, SGLang, Strata, MLX and the AMD NPU.",
+    "The loaded model exactly as it is, with no reload. Works on every engine Unsloth loads.",
   spec: "Every speculation mode, from off to MTP + ngram. Modes this model can't run are skipped with the reason.",
   draft:
     "Speculation off against MTP at 1 to 8 draft tokens. Finds the depth where drafting stops paying.",
@@ -87,6 +99,10 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
     "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
+  precision: "The weights at each precision the engine loads.",
+  memory: "How much of the GPU the engine may claim.",
+  drafter: "The engine's draft layer off against on.",
+  power: "Every NPU power mode.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
 };
 
@@ -206,6 +222,12 @@ export function sweepVariants(
   switch (kind) {
     case "loaded":
       return [{ label: SWEEP_TITLE.loaded, load: {} }];
+    // Rows come from the engine's offer: see engine-sweeps.ts.
+    case "precision":
+    case "memory":
+    case "drafter":
+    case "power":
+      return [];
     case "offload":
       return offloadVariants(shape);
     case "spec":

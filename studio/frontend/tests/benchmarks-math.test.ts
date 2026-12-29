@@ -51,7 +51,6 @@ import {
   switchVariant,
   clientTimedNote,
   replySpeeds,
-  sweepsFor,
   servedNote,
   sweepVariants,
   osShort,
@@ -1302,9 +1301,4 @@ test("an as-loaded run names its engine and who timed it", () => {
   assert.match(text, /vLLM reports no speed of its own, so Unsloth timed the stream/);
   assert.doesNotMatch(text, /llama\.cpp/);
   assert.equal(clientTimedNote({ meta: {}, results: [result("As loaded", 0, 50)] }), "");
-});
-
-test("only the as-loaded run is offered off llama.cpp", () => {
-  assert.deepEqual(sweepsFor(false), ["loaded"]);
-  assert.ok(sweepsFor(true).includes("offload"));
 });

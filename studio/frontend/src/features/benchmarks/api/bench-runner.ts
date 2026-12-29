@@ -35,6 +35,7 @@ import {
   type ChatSampling,
   adoptLoadedModel,
   chatBaseLoad,
+  engineBaseLoad,
   chatSampling,
   chatSettings,
   getChatModelStatus,
@@ -70,6 +71,7 @@ import {
   variantLoad,
   withPin,
 } from "../lib/bench-math";
+import { type EngineOffer, engineMismatch, rowStreams, sweepFits } from "../lib/engine-sweeps";
 
 export interface RunnerEvents {
   /** The runner's page-close listener is in place, before anything loads; one added now runs after it. */
@@ -145,6 +147,14 @@ function servedSubset(st: InferenceStatusResponse): Record<string, unknown> {
     "gguf_variant",
     "n_cpu_moe",
     "offloaded_layers",
+    "engine_precision",
+    "engine_kv_cache_dtype",
+    "engine_gpu_memory_utilization",
+    "engine_mtp",
+    "engine_parallel_requests",
+    "load_in_4bit",
+    "mlx_kv_quant",
+    "npu_power_mode",
   ] as const;
   const out: Record<string, unknown> = {};
   for (const k of keys) {
@@ -259,6 +269,8 @@ class RowLimitError extends Error {}
 
 // Out of VRAM, a row spills to system RAM and crawls (on Windows with the desktop) instead of failing.
 const LOAD_LIMIT_MS = 8 * 60_000;
+// Another engine's first load with a new setting compiles its kernels.
+const ENGINE_LOAD_LIMIT_MS = 20 * 60_000;
 const MIN_GEN_LIMIT_MS = 90_000;
 
 async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
@@ -459,7 +471,9 @@ export async function runBenchmark(
   await adoptLoadedModel(status);
   const original = status;
   // Taken now: chat's status polling adopts each variant into the store chatBaseLoad reads.
-  const originalLoad = restorePayload(original, chatBaseLoad(original));
+  const originalLoad = onLlamaCpp(original)
+    ? restorePayload(original, chatBaseLoad(original))
+    : { ...engineBaseLoad(original), force_reload: true };
   const picksOther =
     Boolean(config.tuneModel) &&
     (config.tuneModel !== status.active_model ||
@@ -540,17 +554,27 @@ export async function runBenchmark(
       throw new BenchSetupError(
         "Load a model in chat first. Benchmarks measure the model that is loaded.",
       );
-    if (!asLoaded && !onLlamaCpp(status))
+    const otherEngine = !onLlamaCpp(status);
+    const loadedKey = loadedModelKey(status.active_model, status.gguf_variant);
+    // Asked again here: the model can have changed since the page built these rows.
+    const offer =
+      otherEngine && !asLoaded
+        ? ((await getJson(
+            `/api/benchmarks/sweeps?model=${encodeURIComponent(loadedKey)}`,
+            signal,
+          )) as unknown as EngineOffer | null)
+        : null;
+    if (!asLoaded && (otherEngine ? !offer?.sweeps || !sweepFits(config, offer) : !sweepFits(config, null)))
       throw new BenchSetupError(
-        `This sweep changes llama.cpp settings, and the loaded model runs on ${engineLabel(status)}. Pick "As loaded" to measure it as it is.`,
+        `The loaded model runs on ${offer?.name ?? engineLabel(status)}, which doesn't take this sweep's settings. Pick another sweep, or "As loaded" to measure it as it is.`,
       );
 
     const sameModel =
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
-    const base = chatBaseLoad(status, sameModel);
-    const benched = loadedModelKey(base.model_path, base.gguf_variant);
+    const base = otherEngine ? engineBaseLoad(status) : chatBaseLoad(status, sameModel);
+    const benched = otherEngine ? loadedKey : loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     // FastFlowLM refuses a request that carries a seed.
     config = { ...config, temperature: sampling.temperature, ...(status.is_npu ? { seed: null } : {}) };
@@ -565,7 +589,7 @@ export async function runBenchmark(
       context: status.context_length ?? null,
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: asLoaded
+      base: asLoaded || otherEngine
         ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState()))
         : chatSettings(useChatRuntimeStore.getState()),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
@@ -573,7 +597,7 @@ export async function runBenchmark(
     };
     const benchRun = run;
     events.onStart(run);
-    const wantsDrafter = config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
+    const wantsDrafter = !otherEngine && config.variants.some((v) => drafterKind(v.load.speculative_type) !== null);
     const caps =
       config.variants.some((v) => v.load.spec_draft_cache_type) || wantsDrafter || config.sweep === "ngram"
         ? await getJson(
@@ -589,7 +613,11 @@ export async function runBenchmark(
     for (const [kind, o] of Object.entries(offered))
       if (o?.available === false) noDrafter.set(kind, drafterSkipReason(kind, o.reason ?? null));
     // Held from what chat served when the sweep measures chat's own model, else from the first row.
-    const chatHeld = sameModel ? heldFromChat(config.sweep, base, servedSubset(original)) : {};
+    const chatHeld = otherEngine
+      ? engineHeld(config.sweep, base, status)
+      : sameModel
+        ? heldFromChat(config.sweep, base, servedSubset(original))
+        : {};
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     // What the first measured row ran: every later row must match it in all it doesn't vary.
     let firstServed: Record<string, unknown> | null = null;
@@ -633,8 +661,15 @@ export async function runBenchmark(
         setOutcome({ label: variant.label, state: "loading" });
         events.onProgress(`Loading ${variant.label}`);
         try {
-          const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-            benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
+          const pinned = withPin(variant, pin);
+          const payload = otherEngine
+            ? ({ ...base, ...pinned.load, force_reload: true } as LoadPayload)
+            : variantLoad(base, pinned, variant.load.speculative_type === undefined);
+          const loaded = await withLimit(
+            otherEngine ? ENGINE_LOAD_LIMIT_MS : LOAD_LIMIT_MS,
+            signal,
+            "Loading",
+            (s) => benchLoad(payload, s, events.leaseHolder),
           );
           modelId = loaded.model;
         } catch (err) {
@@ -657,11 +692,12 @@ export async function runBenchmark(
       const loadMs = asLoaded ? null : performance.now() - loadStarted;
       const served = asLoaded ? status : await getInferenceStatus(signal, benched);
       // Checked against the pinned row: a held KV or slot count the server couldn't keep skips it.
-      const mismatch =
-        servedMismatch(withPin(variant, pin), {
-          ...served,
-          draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
-        }) ?? (firstServed ? heldMismatch(config.sweep, base, variant, firstServed, served) : null);
+      const mismatch = otherEngine
+        ? engineMismatch(variant, { ...served }, firstServed)
+        : (servedMismatch(withPin(variant, pin), {
+            ...served,
+            draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
+          }) ?? (firstServed ? heldMismatch(config.sweep, base, variant, firstServed, served) : null));
       if (mismatch) {
         if (kind && served.spec_fallback_reason === "drafter_not_found")
           noDrafter.set(kind, mismatch);
@@ -685,12 +721,13 @@ export async function runBenchmark(
       });
       if (!firstServed) {
         firstServed = servedInfo;
-        pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
+        pin = otherEngine
+          ? chatHeld
+          : { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
       }
       const total = config.warmup + config.repetitions;
       // Slots only matter with requests in flight at once: a parallel row sends one stream per slot.
-      const streams =
-        config.sweep === "parallel" ? Math.max(1, variant.load.n_parallel ?? 1) : 1;
+      const streams = rowStreams(config.sweep, variant.load);
       let rowFailure: string | null = null;
       let rowFailureLimited = false;
       // Slow, not out of memory: experts in RAM run slow by design, so hungrier rows still get a turn.
@@ -813,7 +850,8 @@ export async function runBenchmark(
               });
         for (const { rate, decode } of rates) {
           // Nothing was reloaded, so a slow model is just slow: an NPU or a CPU can run under the floor.
-          if (!asLoaded && !rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
+          // Other engines fail a load that doesn't fit, they don't spill.
+          if (!asLoaded && !otherEngine && !rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
             rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
             rowFailureLimited = true;
             rowFloorStop = true;
@@ -876,6 +914,16 @@ export async function runBenchmark(
   // A Stop during setup, before any row: reject as a cancel, the restore above already ran.
   if (!run) throw abortError();
   return run;
+}
+
+/** An engine that sizes its own context would refit it per row, so every row keeps the one loaded now. */
+function engineHeld(
+  sweep: BenchConfig["sweep"],
+  base: LoadPayload,
+  status: InferenceStatusResponse,
+): VariantLoad {
+  const ctx = status.context_length;
+  return sweep !== "context" && !base.max_seq_length && ctx ? { max_seq_length: ctx } : {};
 }
 
 function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {

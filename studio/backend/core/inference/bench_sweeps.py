@@ -1,0 +1,117 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""The load settings a benchmark can sweep on the engine serving the loaded model."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Optional
+
+from .engine_install import ENGINE_NAMES
+from .engine_specs import STACK_BENCH_SWEEPS, STACK_ENGINES, server_engine
+
+NPU_BENCH_SWEEPS = (
+    ("npu_power_mode", ("default", "powersaver", "balanced", "performance", "turbo")),
+    ("max_seq_length", None),
+)
+MLX_BENCH_SWEEPS = (
+    ("speculative_type", ("off", "auto", "ngram", "mtp", "dflash", "dspark")),
+    ("mlx_kv_quant", ("auto", "8", "4", "tq-4")),
+    ("n_parallel", (1, 2, 4)),
+)
+DEFAULT_BENCH_SWEEPS = (("load_in_4bit", (True, False)),)
+
+
+def stored_quantized(model: str) -> Optional[bool]:
+    """Whether the checkpoint carries its own quantization; None when its config isn't on disk."""
+    try:
+        path: Any = Path(model) / "config.json"
+        if not path.is_file():
+            from huggingface_hub import try_to_load_from_cache
+
+            path = try_to_load_from_cache(model, "config.json")
+        if not isinstance(path, (str, Path)):
+            return None
+        config = json.loads(Path(path).read_text(encoding = "utf-8"))
+        text = config.get("text_config") or {}
+        return bool(config.get("quantization_config") or text.get("quantization_config"))
+    except Exception:  # noqa: BLE001 -- unknown, never an error for the page
+        return None
+
+
+def _stack_sweeps(engine: str, quantized: Optional[bool]) -> list[tuple]:
+    from .engine_adapters import _release_at_least
+    from .engine_install import installed, profile
+
+    loadable = set(profile(engine)["precisions"])
+    if engine == "sglang" and _release_at_least((installed(engine) or {}).get("version"), "0.5.18"):
+        # validate_load refuses these two from that release on.
+        loadable -= {"int8", "int4"}
+    out = []
+    for field, values in STACK_BENCH_SWEEPS:
+        if field == "engine_precision":
+            if quantized:
+                continue
+            values = tuple(v for v in values if v in loadable)
+        out.append((field, values))
+    return out
+
+
+def _default_sweeps(status: Any, entry: dict, quantized: Optional[bool]) -> list[tuple]:
+    from utils.hardware import DeviceType, get_device
+
+    # An adapter's own config, a stored quantization or a full fine-tune decides the width instead.
+    if quantized is not False or entry.get("base_model") or entry.get("is_lora"):
+        return []
+    if getattr(status, "is_audio", False) or get_device() != DeviceType.CUDA:
+        return []
+    from utils.models.checkpoints import is_full_finetune_output
+    from utils.transformers_version import latest_tier_forces_16bit
+
+    model = status.active_model
+    if is_full_finetune_output(model) or latest_tier_forces_16bit(model):
+        return []
+    return list(DEFAULT_BENCH_SWEEPS)
+
+
+def offered(status: Any, entry: dict, *, npu_flm: bool = False) -> dict[str, Any]:
+    """`engine` is None on llama.cpp, whose sweeps the page builds itself."""
+    if not getattr(status, "active_model", None) or getattr(status, "is_gguf", False):
+        return {"engine": None, "name": None, "sweeps": []}
+    engine = getattr(status, "engine", None) or "auto"
+    if getattr(status, "is_npu", False):
+        name, sweeps = "AMD NPU", list(NPU_BENCH_SWEEPS) if npu_flm else []
+        engine = "npu"
+    elif engine in STACK_ENGINES:
+        name = ENGINE_NAMES[engine]
+        sweeps = _stack_sweeps(engine, stored_quantized(status.active_model))
+    elif engine != "auto":
+        server = server_engine(engine)
+        name = ENGINE_NAMES.get(engine, engine)
+        sweeps = list(server.bench_sweeps) if server is not None else []
+    elif getattr(status, "is_mlx", False):
+        engine, name = "mlx", "MLX"
+        sweeps = [
+            (field, values)
+            for field, values in MLX_BENCH_SWEEPS
+            # MLX drafts for no adapter, and some models answer one reply at a time.
+            if not (field == "speculative_type" and entry.get("base_model"))
+            and not (field == "n_parallel" and entry.get("can_batch") is False)
+        ]
+    else:
+        name = "Transformers"
+        sweeps = _default_sweeps(status, entry, stored_quantized(status.active_model))
+    # A reload would need the approval the user gave this exact code version, which status doesn't carry.
+    if getattr(status, "requires_trust_remote_code", False):
+        sweeps = []
+    return {
+        "engine": engine,
+        "name": name,
+        "sweeps": [
+            {"field": field, "values": None if values is None else list(values)}
+            for field, values in sweeps
+            if values is None or len(values) > 1
+        ],
+    }

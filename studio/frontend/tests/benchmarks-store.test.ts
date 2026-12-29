@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type * as Store from "../src/features/benchmarks/stores/benchmarks-store.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
+import * as sweeps from "../src/features/benchmarks/lib/engine-sweeps.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 test("logging out stops a run first, and its lease goes after a renewal still on its way", async () => {
@@ -51,6 +52,7 @@ test("logging out stops a run first, and its lease goes after a renewal still on
         releaseBenchLease: async () => void order.push("released"),
       },
       "../lib/bench-math": math,
+      "../lib/engine-sweeps": sweeps,
     },
   );
   const settle = () => new Promise((resolve) => setImmediate(resolve));

@@ -30,6 +30,7 @@ import {
   sweepVariants,
   tuneVerdict,
 } from "../lib/bench-math";
+import { type EngineOffer, engineVariants } from "../lib/engine-sweeps";
 
 export type BenchKind = "sweep" | "tune";
 
@@ -37,8 +38,11 @@ export function presetConfig(
   sweep: SweepKind,
   maxContext?: number | null,
   shape?: ModelShape | null,
+  offer?: EngineOffer | null,
 ): Pick<BenchConfig, "sweep" | "variants" | "baseline"> {
-  const variants = sweepVariants(sweep, maxContext, shape);
+  const variants = offer?.engine
+    ? engineVariants(sweep, offer, maxContext)
+    : sweepVariants(sweep, maxContext, shape);
   return { sweep, variants, baseline: defaultBaseline(variants) };
 }
 
@@ -77,6 +81,7 @@ interface BenchmarksState {
     sweep: SweepKind,
     maxContext?: number | null,
     shape?: ModelShape | null,
+    offer?: EngineOffer | null,
   ) => void;
   applyToChat: (run: BenchRun) => Promise<void>;
   toggleVariant: (label: string) => void;
@@ -134,9 +139,9 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         if (kind === "tune" && config.sweep !== "tune") choosePreset("tune");
         if (kind === "sweep" && config.sweep === "tune") choosePreset("spec");
       },
-      choosePreset: (sweep, maxContext, shape) =>
+      choosePreset: (sweep, maxContext, shape, offer) =>
         set((s) => ({
-          config: { ...s.config, ...presetConfig(sweep, maxContext, shape) },
+          config: { ...s.config, ...presetConfig(sweep, maxContext, shape, offer) },
           disabled: [],
         })),
       applyToChat: async (run) => {

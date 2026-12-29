@@ -329,6 +329,26 @@ def capabilities(
     return out
 
 
+@router.get("/sweeps")
+async def sweeps(
+    model: Optional[str] = Query(default = None, max_length = 4096),
+    current_subject: str = Depends(get_current_subject),
+):
+    """The load settings the loaded model's engine takes, from the engine registry. Empty on
+    llama.cpp, and `sweeps` alone is empty on an engine with nothing worth comparing."""
+    from core.inference import bench_sweeps
+    from core.inference.npu_backend import peek_npu_backend
+    from routes.inference import _peek_inference_backend, get_status
+
+    status = await get_status(current_subject, model)
+    backend = _peek_inference_backend()
+    entry = (getattr(backend, "models", None) or {}).get(status.active_model) or {}
+    npu = peek_npu_backend() if status.is_npu else None
+    resident = npu.resident() if npu is not None else None
+    npu_flm = bool(resident and getattr(resident.model, "uses_flm", False))
+    return await asyncio.to_thread(bench_sweeps.offered, status, entry, npu_flm = npu_flm)
+
+
 LEASE_HEADER = b"x-unsloth-bench-lease"
 # Compared without a trailing slash. main.py mounts the inference router under /v1 too, and
 # /models/* are the llama-server-compatible root routes.

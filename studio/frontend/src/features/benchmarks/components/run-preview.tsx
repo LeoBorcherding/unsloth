@@ -19,7 +19,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { loadedSettings, useChatSettings } from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
-import { engineLabel, onLlamaCpp } from "../lib/bench-engine";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -164,6 +163,7 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 
 export function RunPreviewCard({
   status,
+  engineName,
   metadataPending = false,
   metadataError = null,
   onRetryMetadata,
@@ -171,6 +171,8 @@ export function RunPreviewCard({
   onViewRun,
 }: {
   status: InferenceStatusResponse | null;
+  /** The loaded model's engine when it isn't llama.cpp. */
+  engineName: string | null;
   metadataPending?: boolean;
   metadataError?: string | null;
   onRetryMetadata?: () => void;
@@ -188,19 +190,13 @@ export function RunPreviewCard({
   const tune = config.sweep === "tune";
   const tuneModel = config.tuneModel ?? null;
 
-  const asLoaded = config.sweep === "loaded";
-  const loaded =
-    status?.active_model && (asLoaded || onLlamaCpp(status)) ? status : null;
+  const loaded = status?.active_model ? status : null;
   const settings =
     live?.run.base ??
-    (asLoaded && loaded && !tuneModel
+    (loaded && !tuneModel && (engineName || config.sweep === "loaded")
       ? loadedSettings(loaded, chatSettings)
       : chatSettings);
-  const engine = live
-    ? live.run.meta.engine
-    : loaded && !tuneModel && !onLlamaCpp(loaded)
-      ? engineLabel(loaded)
-      : null;
+  const engine = live ? live.run.meta.engine : engineName;
   const modelPath = live
     ? live.run.model
     : tuneModel

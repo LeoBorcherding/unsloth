@@ -60,6 +60,9 @@ class ServerEngine:
     sets_device_mask = False
     rocm_gfx: tuple = ()
     picks_context = False
+    # Load settings a benchmark can sweep, as (request field, values); None means context sizes up to
+    # the model's. Only settings command() acts on.
+    bench_sweeps: tuple = ()
 
     def digest(self) -> str:
         return hashlib.sha256(f"{self.id}:{self.version}".encode()).hexdigest()
@@ -136,6 +139,11 @@ def model_format(model_dir: Optional[Path], model_path: str = "") -> Optional[st
 
 SERVER_ENGINES: dict[str, ServerEngine] = {}
 STACK_ENGINES = ("vllm", "sglang")
+STACK_BENCH_SWEEPS = (
+    ("engine_precision", ("auto", "bf16", "fp16", "fp8", "int8", "int4")),
+    ("engine_kv_cache_dtype", ("auto", "fp8")),
+    ("engine_gpu_memory_utilization", (None, 0.8, 0.6, 0.4)),
+)
 
 
 def is_managed_engine(name: Any) -> bool:

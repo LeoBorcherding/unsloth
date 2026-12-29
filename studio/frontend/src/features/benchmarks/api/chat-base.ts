@@ -15,7 +15,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { servedCheckpoint } from "@/features/hub";
-import { isStackEngine } from "@/lib/managed-engine";
+import { isManagedEngineId, isStackEngine } from "@/lib/managed-engine";
 import { useShallow } from "zustand/react/shallow";
 import { onLlamaCpp } from "../lib/bench-engine";
 import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
@@ -192,13 +192,24 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
       ["engine_mtp", "Draft Layer", st.engine_mtp],
       ["engine_parallel_requests", "Parallel Requests", st.engine_parallel_requests],
     );
-  else if (st.is_mlx) rows.push(["mlx_kv_quant", "KV Cache Quant", st.mlx_kv_quant]);
+  else if (st.is_mlx)
+    rows.push(
+      ["mlx_kv_quant", "KV Cache Quant", st.mlx_kv_quant],
+      ["speculative_type", "Speculative Decoding", st.speculative_type],
+      ["n_parallel", "Parallel Slots", st.parallel_slots],
+    );
   else if (onLlamaCpp(st))
     rows.push(
       ["cache_type_kv", "KV Cache Dtype", ran.cache_type_kv_served ?? st.cache_type_kv],
       ["speculative_type", "Speculative Decoding", ran.speculative_type_served ?? st.speculative_type],
       ["n_parallel", "Parallel Slots", st.parallel_slots],
     );
+  else if (!isManagedEngineId(st.engine))
+    rows.push([
+      "load_in_4bit",
+      "Weights",
+      st.load_in_4bit == null ? null : st.load_in_4bit ? "4-bit" : "full precision",
+    ]);
   return [
     ...rows.flatMap(([field, label, value]) =>
       value === null || value === undefined || value === ""
@@ -278,6 +289,65 @@ export async function adoptLoadedModel(status: InferenceStatusResponse): Promise
     previousGgufVariant: s.activeGgufVariant,
     adoptingExistingServerModel: checkpoint === "",
   });
+}
+
+const RELOADED = [
+  "engine_precision",
+  "engine_parallelism",
+  "engine_kv_cache_dtype",
+  "engine_seed",
+  "engine_gpu_memory_utilization",
+  "engine_mtp",
+  "engine_parallel_requests",
+] as const;
+
+/** The load that brings back a model on an engine other than llama.cpp: what the server says it was
+ *  asked for, since chat's sheet can hold unsaved edits or another engine's settings. */
+export function engineBaseLoad(st: InferenceStatusResponse): LoadModelRequest {
+  const load: Record<string, unknown> = {
+    model_path: resolveInferenceCheckpointId(st) ?? st.active_model ?? "",
+    gguf_variant: st.gguf_variant ?? null,
+    hf_token: null,
+    is_lora: false,
+    max_seq_length: st.requested_context_length ?? 0,
+    load_in_4bit: false,
+  };
+  const set = (field: string, value: unknown) => {
+    if (value !== null && value !== undefined) load[field] = value;
+  };
+  if (st.is_npu) {
+    set("npu_power_mode", st.npu_power_mode);
+    set("npu_prefill_chunk_len", st.npu_prefill_chunk_len);
+    set("npu_img_pre_resize", st.npu_img_pre_resize);
+    return load as unknown as LoadModelRequest;
+  }
+  if (st.requested_gpu_ids?.length) load.gpu_ids = st.requested_gpu_ids;
+  if (isManagedEngineId(st.engine)) {
+    load.engine = st.engine;
+    for (const field of RELOADED) set(field, st[field]);
+    return load as unknown as LoadModelRequest;
+  }
+  load.load_in_4bit = st.load_in_4bit ?? true;
+  load.disable_vision = st.vision_disabled_by_user ?? false;
+  set("chat_template_override", st.chat_template_override || null);
+  set("n_parallel", st.requested_parallel_slots);
+  if (!st.is_mlx) return load as unknown as LoadModelRequest;
+  load.mlx_kv_quant = st.mlx_kv_quant_requested ?? null;
+  load.mlx_int8_prefill = st.mlx_int8_prefill_requested ?? false;
+  load.mlx_ane_prefill = st.mlx_ane_prefill_requested ?? false;
+  load.mlx_fast_verify = st.mlx_fast_verify_requested ?? false;
+  load.mlx_preserve_dtype = st.mlx_preserve_dtype ?? false;
+  set("mlx_ple_offload", st.mlx_offload?.ple.requested);
+  set("mlx_expert_offload", st.mlx_offload?.experts.requested);
+  load.speculative_type = st.speculative_type ?? "auto";
+  set("spec_draft_n_max", st.spec_draft_n_max);
+  set("spec_draft_model", st.spec_draft_model);
+  load.reasoning_budget = st.requested_reasoning_budget ?? -1;
+  load.reasoning_budget_message = st.requested_reasoning_budget_message ?? "";
+  set("n_batch", st.requested_n_batch);
+  set("n_ubatch", st.requested_n_ubatch);
+  set("cache_ram", st.requested_cache_ram);
+  return load as unknown as LoadModelRequest;
 }
 
 /**

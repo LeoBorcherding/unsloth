@@ -462,6 +462,11 @@ class Strata(ServerEngine):
         "gfx1201",
     )
     picks_context = True
+    bench_sweeps = (
+        ("engine_mtp", ("off", "on")),
+        ("engine_parallel_requests", (1, 2, 4)),
+        ("max_seq_length", None),
+    )
     stop_timeout = 60.0
     fingerprint = ("/health", lambda body: body.get("service") == "strata")
     prompt_progress = True

@@ -42,12 +42,13 @@ import {
   type ModelShape,
   PROMPT_SETS,
   SWEEP_BLURB,
+  SWEEP_KINDS,
   SWEEP_TITLE,
   type SweepKind,
-  sweepsFor,
   type Variant,
   familyOf,
 } from "../lib/bench-math";
+import { type EngineOffer, engineBlurb, offeredKinds } from "../lib/engine-sweeps";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import { useFamilyColors } from "./family-colors";
@@ -360,12 +361,15 @@ export function SetupPanel({
   maxContext,
   shape,
   otherEngine,
+  offer,
   locked,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
-  /** The engine the loaded model runs on when it isn't llama.cpp, whose settings the sweeps change. */
+  /** The engine the loaded model runs on when it isn't llama.cpp. */
   otherEngine: string | null;
+  /** The sweeps that engine takes. */
+  offer: EngineOffer | null;
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -426,19 +430,19 @@ export function SetupPanel({
         {kind === "sweep" ? (
           <Field
             label="Sweep"
-            hint={`Which load setting changes from row to row. Everything else comes from chat's Run Settings. ${SWEEP_BLURB[config.sweep]}`}
+            hint={`Which load setting changes from row to row. ${otherEngine ? "Everything else stays as the model is loaded now." : "Everything else comes from chat's Run Settings."} ${engineBlurb(config.sweep, offer)}`}
           >
             <Select
               value={config.sweep}
               onValueChange={(v) =>
-                choosePreset(v as SweepKind, maxContext, shape)
+                choosePreset(v as SweepKind, maxContext, shape, offer)
               }
             >
               <SelectTrigger className="w-full">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {sweepsFor(!otherEngine).map((k) => (
+                {(otherEngine ? offeredKinds(offer) : SWEEP_KINDS).map((k) => (
                   <SelectItem key={k} value={k}>
                     {SWEEP_TITLE[k]}
                   </SelectItem>
@@ -448,7 +452,7 @@ export function SetupPanel({
             {config.sweep === "loaded" && (
               <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
                 {otherEngine
-                  ? `Measures the model as ${otherEngine} runs it now. The other sweeps change llama.cpp settings.`
+                  ? `Measures the model as ${otherEngine} runs it now.${offer && offeredKinds(offer).length < 2 ? " This model has no load setting to sweep here." : ""}`
                   : "Measures the loaded model as it is, with no reload."}
               </p>
             )}
