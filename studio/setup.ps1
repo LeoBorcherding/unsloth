@@ -4940,6 +4940,52 @@ function Get-NodeDecision {
 }
 
 
+# A hung version-manager shim must not stall setup; same bound as setup.sh _probe_system_node_tool.
+function Get-SystemNodeToolVersion {
+    param([string]$Name)
+    $cmd = Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $cmd -or -not $cmd.Source) { return "" }
+    $secs = 20
+    if ("$env:_SETUP_PROBE_SECONDS" -match '^[1-9]\d*$') { $secs = [int]$env:_SETUP_PROBE_SECONDS }
+    # npm is npm.cmd on Windows, which only cmd.exe can launch.
+    $exe = $cmd.Source
+    $procArgs = "-v"
+    if ($exe -match '(?i)\.(cmd|bat)$') {
+        $procArgs = "/d /s /c `"`"$exe`" -v`""
+        $exe = $env:ComSpec
+    }
+    $files = @()
+    $proc = $null
+    try {
+        foreach ($i in 1..3) { $files += (New-UnslothTemporaryFile).FullName }
+        # Empty stdin, so a shim that reads it gets EOF instead of waiting.
+        $proc = Start-Process -FilePath $exe -ArgumentList $procArgs -NoNewWindow -PassThru `
+            -RedirectStandardOutput $files[0] -RedirectStandardError $files[1] `
+            -RedirectStandardInput $files[2] -ErrorAction Stop
+        $null = $proc.Handle
+        if (-not $proc.WaitForExit($secs * 1000)) {
+            try {
+                $taskkill = if ($env:SystemRoot) { Join-Path $env:SystemRoot "System32\taskkill.exe" } else { $null }
+                if ($taskkill -and (Test-Path -LiteralPath $taskkill)) {
+                    & $taskkill /T /F /PID $proc.Id *> $null
+                } else {
+                    try { $proc.Kill($true) } catch { $proc.Kill() }
+                }
+            } catch { }
+            substep "system $Name ($($cmd.Source)) did not answer -v within ${secs}s; not using it" "Yellow"
+            return ""
+        }
+        $proc.WaitForExit()
+        $line = Get-Content -LiteralPath $files[0] -ErrorAction SilentlyContinue |
+            Where-Object { "$_".Trim() } | Select-Object -First 1
+        return "$line".Trim()
+    } catch {
+        return ""
+    } finally {
+        foreach ($f in $files) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }
+    }
+}
+
 function Test-ManagedNodeOnPath {
     # Only installer metadata marks Node as managed; a bare path match may be a user's link.
     $command = Get-Command node -ErrorAction SilentlyContinue
@@ -5001,9 +5047,8 @@ if (-not $IsPipInstall) {
     }
     $NodeDir = Join-Path $NodeParent "node"
 
-    # Under Stop a bare `node -v` throws past 2>$null.
-    $SysNodeVersion = try { if (Get-Command node -ErrorAction SilentlyContinue) { (node -v 2>$null) } else { "" } } catch { "" }
-    $SysNpmVersion = try { if (Get-Command npm -ErrorAction SilentlyContinue) { (npm -v 2>$null) } else { "" } } catch { "" }
+    $SysNodeVersion = Get-SystemNodeToolVersion -Name node
+    $SysNpmVersion = if ($SysNodeVersion) { Get-SystemNodeToolVersion -Name npm } else { "" }
     $NodeOnPathIsManaged = Test-ManagedNodeOnPath
     $NodeSource = Get-NodeDecision -NodeVersion "$SysNodeVersion" -NpmVersion "$SysNpmVersion" `
         -SkipInstall "$($env:UNSLOTH_SKIP_NODE_INSTALL)" -ManagedOnPath $NodeOnPathIsManaged
