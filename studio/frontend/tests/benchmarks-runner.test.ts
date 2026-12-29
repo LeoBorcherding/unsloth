@@ -599,6 +599,18 @@ test("another model measured as loaded is loaded once, and chat's comes back", a
   assert.deepEqual(loads().map((c) => c.body.model_path), [other, MODEL]);
 });
 
+test("a pick that another engine is serving is loaded on llama.cpp first, then goes back", async () => {
+  status = { active_model: MODEL, gguf_variant: "Q4_K_M", is_gguf: false, engine: "strata" };
+  onLoad = async (body) => {
+    status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: !body.engine, engine: body.engine };
+    return loaded();
+  };
+  const { outcomes } = await run({ tuneModel: MODEL, tuneVariant: "Q4_K_M" });
+  assert.equal(outcomes[0].state, "done");
+  assert.equal(loads()[0].body.engine, undefined);
+  assert.equal(loads().at(-1)?.body.engine, "strata");
+});
+
 test("closing the tab during an as-loaded run reloads nothing", async () => {
   onChat = () => {
     page.dispatchEvent(new Event("pagehide"));

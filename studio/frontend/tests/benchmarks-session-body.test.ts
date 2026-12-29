@@ -16,7 +16,7 @@ const store = {
   models: [],
   loadedEngine: null,
   permissionMode: "full",
-  params: { checkpoint: "m", seed: null },
+  params: { checkpoint: "m", seed: null as number | null },
 };
 const adapter = {
   buildLocalTokenCountHistory: async (history: { role: string }[]) => ({
@@ -34,7 +34,8 @@ const { createReplyRecorder, assistantMessage, snapshotChatTurn, sessionTurnFiel
       ...(await import("../src/features/chat/utils/chat-generation-recovery.ts")),
       ...(await import("../src/features/chat/utils/generation-tool-recovery.ts")),
     },
-    "@/features/chat/types/runtime": { modelReadsSamplingSeed: () => false },
+    "@/features/chat/types/runtime": { modelReadsSamplingSeed: () => true },
+    "@/features/npu": { isNpuModelId: (id: string) => id.startsWith("lemonade:") },
     "@/features/chat/api/chat-adapter": adapter,
     "../lib/bench-math": math,
   },
@@ -120,4 +121,13 @@ test("later turns keep the chat settings and system prompt the sweep started wit
     session_id: "run-1",
     messages: [{ role: "system", content: "Be brief." }, { role: "user" }],
   });
+});
+
+test("chat's seed goes along, except on the NPU, which refuses one", async () => {
+  store.params = { checkpoint: "m", seed: 7 };
+  assert.equal((await snapshotChatTurn()).fields.seed, 7);
+  store.params = { checkpoint: "lemonade:m", seed: 7 };
+  const { fields, features } = await snapshotChatTurn();
+  assert.equal("seed" in fields, false);
+  assert.equal(features.seed, null);
 });
