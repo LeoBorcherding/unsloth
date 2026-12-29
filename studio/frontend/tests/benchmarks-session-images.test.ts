@@ -221,6 +221,11 @@ test("another model's turns get its capabilities and chat's on-load switches, no
   const before = structuredClone(textOnlyChat);
   const s = targetChatState(textOnlyChat, visionToolStatus, onLoad);
   assert.deepEqual(textOnlyChat, before, "chat's own state is untouched");
+  const stale = { ...textOnlyChat, residentCheckpoint: "x/previous-GGUF" };
+  assert.equal(
+    targetChatState(stale, visionToolStatus, onLoad).residentCheckpoint,
+    visionToolStatus.active_model,
+  );
   assert.equal(s.supportsTools, true);
   assert.equal(s.toolsEnabled, true);
   assert.equal(s.codeToolsEnabled, true);

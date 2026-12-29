@@ -83,6 +83,8 @@ export function targetChatState<S extends TargetChatBase>(
     reasoningEffort: onLoad.reasoningEffort,
     preserveThinking: onLoad.preserveThinking,
     params: { ...chat.params, checkpoint: id },
+    // Chat's status poll may not have seen this load yet, and auto-injection sizes itself by it.
+    residentCheckpoint: id,
     models: [...chat.models.filter((m) => m.id !== id), target],
     loadedIsGguf: status.is_gguf !== false,
     loadedIsMlx: false,
