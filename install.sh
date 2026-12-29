@@ -4627,6 +4627,19 @@ _amd_hardware_corroborated() {
     return 1
 }
 
+# The mask steers a mixed host to AMD (#10450); with no AMD GPU it only hides the card, so CUDA stays.
+_cvd_hides_lone_nvidia() {
+    _cvd_hides_nvidia || return 1
+    _amd_hardware_corroborated && return 1
+    _chln_saved=$CUDA_VISIBLE_DEVICES
+    unset CUDA_VISIBLE_DEVICES
+    _chln_rc=0
+    _has_usable_nvidia_gpu || _chln_rc=1
+    CUDA_VISIBLE_DEVICES=$_chln_saved
+    export CUDA_VISIBLE_DEVICES
+    return "$_chln_rc"
+}
+
 # Mirrors _gfx_has_a_wheel_route / _GENERIC_ROCM_WHEEL_GFX in install_python_stack.py.
 _amd_gfx_has_wheel_route() {
     _amd_arch_index_family_for_gfx "$1" >/dev/null 2>&1 && return 0
@@ -5742,12 +5755,16 @@ get_torch_index_url() {
     case "$(uname -s)" in Darwin) echo "$_base/cpu"; return ;; esac
     _smi=""
     _nvidia_detected=0
-    if _has_usable_nvidia_gpu; then
+    if _has_usable_nvidia_gpu || _cvd_hides_lone_nvidia; then
         _nvidia_detected=1
         if command -v nvidia-smi >/dev/null 2>&1; then
             _smi="nvidia-smi"
         elif [ -x "/usr/bin/nvidia-smi" ]; then
             _smi="/usr/bin/nvidia-smi"
+        fi
+        if _cvd_hides_nvidia; then
+            echo "[WARN] CUDA_VISIBLE_DEVICES=\"$CUDA_VISIBLE_DEVICES\" hides the NVIDIA GPU, but no AMD GPU is here to use instead -- installing CUDA PyTorch anyway." >&2
+            echo "[WARN] Unset CUDA_VISIBLE_DEVICES before launching Unsloth Studio, or training runs on the CPU." >&2
         fi
     fi
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
@@ -7351,7 +7368,7 @@ tauri_diag_marker "$_TAURI_GPU_BRANCH" "$_TAURI_TORCH_INDEX_FAMILY"
 
 
 # ── GPU detection summary: asks the resolved index, as a pin names a wheel family, not a card ──
-if _has_usable_nvidia_gpu && \
+if { _has_usable_nvidia_gpu || _cvd_hides_lone_nvidia; } && \
    { [ "$_torch_index_pinned" = true ] || ! _torch_index_url_is_rocm "$TORCH_INDEX_URL"; }; then
     _nv_banner_fields
     if [ -n "$_nv_name" ] && [ -n "$_nv_sm" ]; then
