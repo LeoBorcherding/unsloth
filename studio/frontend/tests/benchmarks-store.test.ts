@@ -6,7 +6,43 @@ import { test } from "node:test";
 import type * as Store from "../src/features/benchmarks/stores/benchmarks-store.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
 import * as sweeps from "../src/features/benchmarks/lib/engine-sweeps.ts";
+import type * as Engine from "../src/features/benchmarks/lib/bench-engine.ts";
+import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+const engine = loadWithStubs<typeof Engine>(
+  new URL("../src/features/benchmarks/lib/bench-engine.ts", import.meta.url),
+  { "@/lib/managed-engine": managedEngine },
+);
+
+test("there is a tab per engine, plus the loaded model's own if the list lacks it", () => {
+  const list = [
+    { engine: "llama.cpp", name: "llama.cpp", formats: ["gguf"] },
+    { engine: "vllm", name: "vLLM", formats: ["safetensors"] },
+  ];
+  const ids = (status: Parameters<typeof engine.engineTabs>[1], rows = list) =>
+    engine.engineTabs(rows, status).map((e) => e.engine);
+  assert.deepEqual(ids(null), ["llama.cpp", "vllm"]);
+  assert.deepEqual(ids({ active_model: "m", is_gguf: false, engine: "vllm" }), ["llama.cpp", "vllm"]);
+  assert.deepEqual(ids({ active_model: "m", is_gguf: false, is_mlx: true, engine: "auto" }), [
+    "llama.cpp",
+    "vllm",
+    "mlx",
+  ]);
+  assert.deepEqual(ids({ active_model: "m", is_gguf: true, engine: "auto" }, []), ["llama.cpp"]);
+});
+
+test("a tab shows its own engine's runs, and picks move only between engines that load the same files", () => {
+  const vllm = { engine: "vllm", name: "vLLM", formats: [] };
+  const llama = { engine: "llama.cpp", name: "llama.cpp", formats: [] };
+  assert.equal(engine.ranOn({ meta: { engine: "vLLM" } }, vllm), true);
+  assert.equal(engine.ranOn({ meta: { engine: "vLLM" } }, llama), false);
+  assert.equal(engine.ranOn({ meta: {} }, llama), true);
+  assert.equal(engine.sameFiles("llama.cpp", "strata"), true);
+  assert.equal(engine.sameFiles("vllm", "transformers"), true);
+  assert.equal(engine.sameFiles("vllm", "llama.cpp"), false);
+  assert.equal(engine.sameFiles("npu", "vllm"), false);
+});
 
 test("logging out stops a run first, and its lease goes after a renewal still on its way", async () => {
   const order: string[] = [];
@@ -53,6 +89,7 @@ test("logging out stops a run first, and its lease goes after a renewal still on
       },
       "../lib/bench-math": math,
       "../lib/engine-sweeps": sweeps,
+      "../lib/bench-engine": engine,
     },
   );
   const settle = () => new Promise((resolve) => setImmediate(resolve));

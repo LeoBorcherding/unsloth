@@ -1,16 +1,25 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The load settings a benchmark can sweep on the engine serving the loaded model."""
+"""The engines a benchmark can run on here, and the load settings each one can sweep."""
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Optional
 
+from . import engine_install
 from .engine_install import ENGINE_NAMES
-from .engine_specs import STACK_BENCH_SWEEPS, STACK_ENGINES, server_engine
+from .engine_specs import (
+    STACK_BENCH_SWEEPS,
+    STACK_ENGINES,
+    managed_engine_ids,
+    server_engine,
+)
+
+LLAMA_CPP = "llama.cpp"
 
 NPU_BENCH_SWEEPS = (
     ("npu_power_mode", ("default", "powersaver", "balanced", "performance", "turbo")),
@@ -119,3 +128,59 @@ def offered(
             if values is None or len(values) > 1
         ],
     }
+
+
+def tab_of(status: Any) -> Optional[str]:
+    """The id in `available` of the engine serving the loaded model."""
+    if not getattr(status, "active_model", None):
+        return None
+    if getattr(status, "is_npu", False):
+        return "npu"
+    engine = getattr(status, "engine", None) or "auto"
+    if engine != "auto":
+        return engine
+    if getattr(status, "is_gguf", False):
+        return LLAMA_CPP
+    return "mlx" if getattr(status, "is_mlx", False) else "transformers"
+
+
+def available(npu_ready: bool = False) -> dict[str, Any]:
+    """Every engine this machine can load a model on right now, llama.cpp first. `checking` while a
+    GPU probe is still deciding on one."""
+    from utils.hardware import DeviceType, get_device
+
+    rows = [{"engine": LLAMA_CPP, "name": LLAMA_CPP, "formats": ["gguf"]}]
+    checking = False
+    for engine in managed_engine_ids():
+        row = engine_install.status(engine)
+        reason = row.get("unsupported_reason") or ""
+        checking = checking or bool(row.get("installed") and reason.startswith("Checking"))
+        if row.get("installed") and not reason:
+            rows.append(
+                {"engine": engine, "name": row["name"], "formats": list(row.get("formats") or [])}
+            )
+    device = get_device()
+    if device == DeviceType.MLX:
+        rows.append({"engine": "mlx", "name": "MLX", "formats": ["safetensors"]})
+    elif device != DeviceType.CPU:
+        rows.append({"engine": "transformers", "name": "Transformers", "formats": ["safetensors"]})
+    if npu_ready:
+        rows.append({"engine": "npu", "name": "AMD NPU", "formats": ["npu"]})
+    return {"engines": rows, "checking": checking}
+
+
+def offered_on(engine: str, model: Optional[str]) -> dict[str, Any]:
+    """What `engine` takes for a model it hasn't loaded. The runner asks `offered` again once it has."""
+    if engine == LLAMA_CPP:
+        return {"engine": None, "name": None, "sweeps": []}
+    own = engine in ("npu", "mlx", "transformers")
+    return offered(
+        SimpleNamespace(
+            active_model = model or "-",
+            is_gguf = False,
+            engine = "auto" if own else engine,
+            is_npu = engine == "npu",
+            is_mlx = engine == "mlx",
+        ),
+        {},
+    )

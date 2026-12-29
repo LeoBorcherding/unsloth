@@ -1149,6 +1149,8 @@ export interface BenchConfig {
   /** The model to benchmark when it is not the one chat has loaded (any kind of run). */
   tuneModel?: string | null;
   tuneVariant?: string | null;
+  /** The engine to run on; unset means the loaded model's own. */
+  engine?: string | null;
   variants: Variant[];
   baseline: string | null;
   promptSet: string;

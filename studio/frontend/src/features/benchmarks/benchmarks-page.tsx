@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Benchmarks: measure the loaded model on any engine, or sweep llama.cpp settings; saved runs on History.
+// Benchmarks: a tab per engine this machine can run, each with its own sweeps and results; saved runs on History.
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -33,7 +33,15 @@ import {
 } from "./components/setup-panel";
 import { TuneVerdictCard } from "./components/tune-section";
 import { useLocale } from "@/i18n";
-import { engineLabel, onLlamaCpp } from "./lib/bench-engine";
+import {
+  type BenchEngine,
+  LLAMA_CPP,
+  engineIdOf,
+  engineTabs,
+  ranOn,
+  sameFiles,
+  takesGguf,
+} from "./lib/bench-engine";
 import { ago } from "./lib/ago";
 import {
   type BenchRun,
@@ -67,13 +75,44 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
   return status;
 }
 
-/** The sweeps the loaded model's engine takes; null while unknown and on llama.cpp. */
+/** Null until the server answers. */
+function useBenchEngines(): BenchEngine[] | null {
+  const [engines, setEngines] = useState<BenchEngine[] | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    let asked = 0;
+    const read = () => {
+      window.clearTimeout(timer);
+      void authFetch("/api/benchmarks/engines", { signal: controller.signal })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((found: { engines?: BenchEngine[]; checking?: boolean } | null) => {
+          if (found?.engines) setEngines(found.engines);
+          // A GPU probe is still deciding on an engine.
+          if (found?.checking && ++asked < 24) timer = window.setTimeout(read, 5000);
+        })
+        .catch(() => undefined);
+    };
+    read();
+    window.addEventListener("studio-engines-changed", read);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener("studio-engines-changed", read);
+    };
+  }, []);
+  return engines;
+}
+
+/** The sweeps a tab's engine takes for a model; null while unknown and on llama.cpp. */
 function useEngineOffer(key: string | null): EngineOffer | null {
   const [found, setFound] = useState<{ key: string; offer: EngineOffer } | null>(null);
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
-    void authFetch(`/api/benchmarks/sweeps?model=${encodeURIComponent(JSON.parse(key)[0])}`, {
+    const [engine, model] = JSON.parse(key) as [string, string | null];
+    const query = new URLSearchParams({ engine, ...(model ? { model } : {}) });
+    void authFetch(`/api/benchmarks/sweeps?${query}`, {
       signal: controller.signal,
     })
       .then((res) => (res.ok ? res.json() : null))
@@ -247,23 +286,32 @@ function ShownRunNote({
   );
 }
 
-type BenchTab = "benchmark" | "history";
+const HISTORY = "history";
 
 function BenchSubNav({
   value,
+  engines,
+  running,
   runCount,
 }: {
-  value: BenchTab;
+  value: string;
+  engines: readonly BenchEngine[];
+  /** The engine a run is on: the others wait for it. */
+  running: string | null;
   runCount: number;
 }): ReactElement {
   const items: ReadonlyArray<{
-    value: BenchTab;
+    value: string;
     label: ReactNode;
     disabled: boolean;
   }> = [
-    { value: "benchmark", label: "Config sweeps", disabled: false },
+    ...engines.map((e) => ({
+      value: e.engine,
+      label: e.name,
+      disabled: running !== null && running !== e.engine,
+    })),
     {
-      value: "history",
+      value: HISTORY,
       label: (
         <>
           History
@@ -396,6 +444,31 @@ export function BenchmarksPage(): ReactElement {
   const status = useLoadedModel(Boolean(live));
   const config = useBenchmarksStore((s) => s.config);
   const choosePreset = useBenchmarksStore((s) => s.choosePreset);
+  const setConfig = useBenchmarksStore((s) => s.setConfig);
+  const chooseEngine = useBenchmarksStore((s) => s.chooseEngine);
+  const available = useBenchEngines();
+  const engines = engineTabs(available ?? [], status);
+  const resident = status?.active_model ? engineIdOf(status) : null;
+  const wanted = config.engine ?? (config.tuneModel ? LLAMA_CPP : resident);
+  const engine = engines.find((e) => e.engine === wanted) ?? engines[0];
+  // An engine removed since: the runner would still ask for it.
+  const gone =
+    available !== null && status !== null && Boolean(config.engine) && engine.engine !== config.engine;
+  useEffect(() => {
+    if (gone && !live) chooseEngine(engine.engine, "");
+  }, [gone, live, chooseEngine, engine.engine]);
+  const onEngine = resident === engine.engine;
+  const loadsFirst = Boolean(config.tuneModel) || !onEngine;
+  const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
+  const usable = Boolean(resident) && sameFiles(resident ?? "", engine.engine);
+  const noModel =
+    config.tuneModel || usable
+      ? null
+      : engine.engine === "npu"
+        ? "Load an NPU model in chat to benchmark it here."
+        : resident
+          ? `The model in chat doesn't run on ${engine.name}. Pick one above.`
+          : "Pick one above.";
   const {
     shape,
     contextLength: pickedContext,
@@ -404,13 +477,13 @@ export function BenchmarksPage(): ReactElement {
     retry: retryShape,
   } = useModelShape(
     status,
-    config.tuneModel ?? null,
+    pickedGguf,
     config.tuneVariant ?? null,
   );
   // A picked model sweeps its own context window; while its header loads, fall back to chat's.
-  const residentContext = residentContextTop(status);
+  const residentContext = usable ? residentContextTop(status) : null;
   const maxContext = config.tuneModel
-    ? (pickedContext ?? residentContext)
+    ? (pickedContext ?? (pickedGguf ? residentContext : null))
     : residentContext;
   // The offload rows are scaled to the model, so a new model or a late shape rebuilds them.
   const shapeKey = shape ? `${shape.layers}/${shape.moeLayers}` : "";
@@ -420,33 +493,31 @@ export function BenchmarksPage(): ReactElement {
       choosePreset("offload", maxContext, shape);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the shape's value
   }, [offloadSweep, shapeKey]);
+  const otherEngine = engine.engine === LLAMA_CPP ? null : engine.name;
+  const offerModel = config.tuneModel
+    ? loadedModelKey(config.tuneModel, config.tuneVariant)
+    : usable && status?.active_model
+      ? loadedModelKey(status.active_model, status.gguf_variant)
+      : null;
+  const offer = useEngineOffer(
+    otherEngine ? JSON.stringify([engine.engine, offerModel, resident]) : null,
+  );
   const contextSweep = config.sweep === "context";
   useEffect(() => {
-    if (contextSweep && !live && maxContext)
-      choosePreset("context", maxContext, shape);
+    if (contextSweep && !live && maxContext && (!otherEngine || offer))
+      choosePreset("context", maxContext, shape, offer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
-  // A picked GGUF loads on llama.cpp whatever chat runs, so every sweep stays open for it.
-  const onOther = Boolean(!config.tuneModel && status?.active_model && !onLlamaCpp(status));
-  const offer = useEngineOffer(
-    onOther && status?.active_model
-      ? JSON.stringify([
-          loadedModelKey(status.active_model, status.gguf_variant),
-          status.engine ?? null,
-        ])
-      : null,
-  );
-  const otherEngine = onOther && status ? (offer?.name ?? engineLabel(status)) : null;
   // Until the engine answers, its rows can't be judged; the runner checks them again anyway.
-  const sweepOffered = onOther && !offer ? true : sweepFits(config, offer);
+  const sweepOffered = otherEngine && !offer ? true : sweepFits(config, offer);
   useEffect(() => {
     if (!sweepOffered && !live) choosePreset("loaded");
   }, [sweepOffered, live, choosePreset]);
-  const [tab, setTab] = useState<BenchTab>("benchmark");
+  const [history, setHistory] = useState(false);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and below 72rem the chart sits above the preview, so bring it up.
   const showResults = useCallback(() => {
-    setTab("benchmark");
+    setHistory(false);
     window.requestAnimationFrame(() =>
       resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
     );
@@ -456,13 +527,14 @@ export function BenchmarksPage(): ReactElement {
     if (!runsLoaded) void refreshRuns();
   }, [runsLoaded, refreshRuns]);
 
-  const shownId = selectedRunId ?? runs[0]?.id ?? null;
+  // Each engine's tab shows its own last run; one opened from History shows wherever it was opened.
+  const latestId = runs.find((r) => ranOn(r, engine))?.id ?? null;
+  const shownId = selectedRunId ?? latestId;
   useEffect(() => {
     if (shownId && !loaded[shownId]) void selectRun(shownId);
   }, [shownId, loaded, selectRun]);
   const shown = live ? live.run : shownId ? (loaded[shownId] ?? null) : null;
-  const latestId = runs[0]?.id ?? null;
-  const nextModel = modelShort(config.tuneModel ?? status?.active_model ?? "");
+  const nextModel = modelShort(config.tuneModel ?? (usable ? status?.active_model : null) ?? "");
   const changed =
     !shown || live
       ? null
@@ -476,7 +548,7 @@ export function BenchmarksPage(): ReactElement {
   const rowsPending = pickedPending && (offloadSweep || contextSweep);
   // Without its context window the rows would be built on the resident model's (maxContext above).
   const pickedContextMissing =
-    Boolean(config.tuneModel) &&
+    Boolean(pickedGguf) &&
     contextSweep &&
     !pickedPending &&
     !shapeError &&
@@ -491,10 +563,16 @@ export function BenchmarksPage(): ReactElement {
     <RunPreviewCard
       status={status}
       engineName={otherEngine}
+      loadsFirst={loadsFirst}
+      noModel={noModel}
       metadataPending={rowsPending}
       metadataError={rowsError}
       onRetryMetadata={retryShape}
-      onRun={() => void start()}
+      onRun={() => {
+        // Named, so the tab stays put if the page is reopened mid-run.
+        setConfig({ engine: engine.engine });
+        void start();
+      }}
       onViewRun={showResults}
     />
   );
@@ -502,8 +580,11 @@ export function BenchmarksPage(): ReactElement {
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       <Tabs
-        value={tab}
-        onValueChange={(v) => setTab(v as BenchTab)}
+        value={history ? HISTORY : engine.engine}
+        onValueChange={(v) => {
+          setHistory(v === HISTORY);
+          if (v !== HISTORY && v !== engine.engine) chooseEngine(v, engine.engine);
+        }}
         className="contents"
       >
         <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
@@ -514,16 +595,26 @@ export function BenchmarksPage(): ReactElement {
                   Benchmarks
                 </h1>
                 <p className="text-sm text-muted-foreground">
-                  Find the fastest settings for the model you have loaded, on
-                  this machine
+                  Find the fastest engine and settings for your model on this
+                  machine
                 </p>
               </div>
               <MachinePills polling={!live} />
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-3 border-b border-border/60">
-              <BenchSubNav value={tab} runCount={runs.length} />
+              <BenchSubNav
+                value={history ? HISTORY : engine.engine}
+                engines={engines}
+                running={live ? engine.engine : null}
+                runCount={runs.length}
+              />
               <div className="ml-auto min-w-0 max-w-full pb-1.5 sm:max-w-[60%]">
-                <SweepsModelPicker status={status} locked={Boolean(live)} />
+                <SweepsModelPicker
+                  status={status}
+                  engine={engine}
+                  onEngine={onEngine}
+                  locked={Boolean(live)}
+                />
               </div>
             </div>
           </header>
@@ -537,7 +628,7 @@ export function BenchmarksPage(): ReactElement {
             </p>
           )}
 
-          <TabsContent value="benchmark" className="mt-0">
+          <TabsContent value={engine.engine} className="mt-0">
             {/* Setup, chart and run preview stay side by side; the side columns give up width
                 before the preview would drop. Only a phone-width container stacks them. */}
             <div className="@container/bench">
@@ -548,6 +639,7 @@ export function BenchmarksPage(): ReactElement {
                     shape={shape}
                     otherEngine={otherEngine}
                     offer={offer}
+                    loadsFirst={loadsFirst}
                     locked={Boolean(live)}
                   />
                   <div className="@3xl/bench:hidden">{preview}</div>
@@ -594,7 +686,7 @@ export function BenchmarksPage(): ReactElement {
                   ) : (
                     <div className="corner-squircle flex flex-col items-center justify-center gap-1 rounded-3xl bg-card px-6 py-16 text-center ring-1 ring-border/60">
                       <span className="text-ui-13p5 font-medium text-foreground">
-                        No runs yet
+                        No {engine.name} runs yet
                       </span>
                       <span className="text-ui-12 text-muted-foreground">
                         Pick a sweep and press Run. The chart fills in here as
@@ -607,9 +699,13 @@ export function BenchmarksPage(): ReactElement {
             </div>
           </TabsContent>
 
-          <TabsContent value="history" className="mt-0">
+          <TabsContent value={HISTORY} className="mt-0">
             <HistoryGrid
               onOpen={(id) => {
+                const run = runs.find((r) => r.id === id);
+                const own = run && engines.find((e) => ranOn(run, e));
+                if (own && own.engine !== engine.engine && !live)
+                  chooseEngine(own.engine, engine.engine);
                 void selectRun(id);
                 showResults();
               }}

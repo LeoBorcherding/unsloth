@@ -150,3 +150,52 @@ def test_a_stored_quantization_is_read_from_the_checkpoint(tmp_path):
         assert bench_sweeps.stored_quantized(str(tmp_path)) is expected
     config.write_text("not json")
     assert bench_sweeps.stored_quantized(str(tmp_path)) is None
+
+
+def test_only_engines_that_can_load_here_get_a_tab(monkeypatch):
+    from utils import hardware
+    from utils.hardware import DeviceType
+
+    rows = {
+        "vllm": {"installed": True},
+        "sglang": {"installed": False},
+        "strata": {"installed": True, "unsupported_reason": "No build for this GPU."},
+        "tabbyapi": {"installed": True, "unsupported_reason": "Checking for a supported NVIDIA GPU."},
+    }
+    monkeypatch.setattr(
+        engine_install,
+        "status",
+        lambda engine: {"name": engine, "formats": ["safetensors"], **rows.get(engine, {})},
+    )
+
+    def tabs(device, npu = False):
+        monkeypatch.setattr(hardware, "get_device", lambda: device)
+        found = bench_sweeps.available(npu)
+        assert found["checking"] is True
+        return [row["engine"] for row in found["engines"]]
+
+    assert tabs(DeviceType.CUDA) == ["llama.cpp", "vllm", "transformers"]
+    assert tabs(DeviceType.MLX) == ["llama.cpp", "vllm", "mlx"]
+    assert tabs(DeviceType.CPU, npu = True) == ["llama.cpp", "vllm", "npu"]
+
+
+def test_a_tab_offers_its_sweeps_before_its_engine_has_a_model(stack):
+    stack(("auto", "bf16"))
+    for engine in managed_engine_ids():
+        there = bench_sweeps.offered_on(engine, "org/model")
+        assert there == bench_sweeps.offered(_status(engine = engine), {})
+        assert bench_sweeps.offered_on(engine, None)["sweeps"] == there["sweeps"]
+    assert bench_sweeps.offered_on("llama.cpp", "org/model")["engine"] is None
+    assert bench_sweeps.offered_on("npu", None)["sweeps"] == []
+
+
+def test_every_status_maps_to_the_tab_that_lists_its_engine():
+    for fields, tab in (
+        ({"is_gguf": True}, "llama.cpp"),
+        ({"engine": "strata"}, "strata"),
+        ({"is_mlx": True}, "mlx"),
+        ({"is_npu": True}, "npu"),
+        ({}, "transformers"),
+        ({"active_model": None}, None),
+    ):
+        assert bench_sweeps.tab_of(_status(**fields)) == tab

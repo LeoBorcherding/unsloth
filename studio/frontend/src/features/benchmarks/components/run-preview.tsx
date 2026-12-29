@@ -17,7 +17,12 @@ import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, type ReactNode, useEffect, useState } from "react";
-import { loadedSettings, useChatSettings } from "../api/chat-base";
+import {
+  loadedSettings,
+  switchContext,
+  switchSettings,
+  useChatSettings,
+} from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
 import {
   type BaseSetting,
@@ -112,9 +117,11 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
 export function SettingsPopover({
   settings,
   varied,
+  fromChat = varied.size > 0,
 }: {
   settings: BaseSetting[];
   varied: Set<string>;
+  fromChat?: boolean;
 }): ReactElement {
   return (
     <Popover>
@@ -136,7 +143,7 @@ export function SettingsPopover({
         className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
       >
         <p className="mb-2 text-xs font-semibold">
-          {varied.size ? "From chat's Run Settings" : "What the model runs with"}
+          {fromChat ? "From chat's Run Settings" : "What the model runs with"}
         </p>
         <div className="flex flex-col gap-1">
           {settings.map((b) => (
@@ -164,6 +171,8 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 export function RunPreviewCard({
   status,
   engineName,
+  loadsFirst,
+  noModel,
   metadataPending = false,
   metadataError = null,
   onRetryMetadata,
@@ -171,8 +180,12 @@ export function RunPreviewCard({
   onViewRun,
 }: {
   status: InferenceStatusResponse | null;
-  /** The loaded model's engine when it isn't llama.cpp. */
+  /** The tab's engine when it isn't llama.cpp. */
   engineName: string | null;
+  /** The run loads the model on this engine before it measures. */
+  loadsFirst: boolean;
+  /** Why the loaded model can't be used here; null when it can. */
+  noModel: string | null;
   metadataPending?: boolean;
   metadataError?: string | null;
   onRetryMetadata?: () => void;
@@ -190,25 +203,27 @@ export function RunPreviewCard({
   const tune = config.sweep === "tune";
   const tuneModel = config.tuneModel ?? null;
 
-  const loaded = status?.active_model ? status : null;
+  const loaded = status?.active_model && !noModel ? status : null;
   const settings =
     live?.run.base ??
-    (loaded && !tuneModel && (engineName || config.sweep === "loaded")
+    (loaded && !loadsFirst && (engineName || config.sweep === "loaded")
       ? loadedSettings(loaded, chatSettings)
-      : chatSettings);
+      : engineName
+        ? switchSettings(switchContext(loaded, Boolean(tuneModel)), chatSettings)
+        : chatSettings);
   const engine = live ? live.run.meta.engine : engineName;
   const modelPath = live
     ? live.run.model
     : tuneModel
       ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
       : loaded
-        ? status?.active_model
+        ? loaded.active_model
         : null;
   const variant = live
     ? live.run.ggufVariant
     : tuneModel
       ? (config.tuneVariant ?? null)
-      : status?.gguf_variant;
+      : loaded?.gguf_variant;
   const hasModel = Boolean(modelPath);
   const ready =
     hasModel && active.length > 0 && !metadataPending && !metadataError;
@@ -253,14 +268,21 @@ export function RunPreviewCard({
             ? modelShort(modelPath)
             : live
               ? "Reading the model"
-              : "No model loaded"}
+              : noModel
+                ? "No model for this engine"
+                : "No model loaded"}
         </p>
-        <p className="truncate font-mono text-ui-12 text-muted-foreground">
+        <p
+          className={cn(
+            "text-ui-12 text-muted-foreground",
+            hasModel || live ? "truncate font-mono" : "leading-relaxed",
+          )}
+        >
           {hasModel
-            ? `${engine ?? variant ?? "GGUF"}${tuneModel && !live ? " · loads first" : ""}`
+            ? `${engine ?? variant ?? "GGUF"}${loadsFirst && !live ? " · loads first" : ""}`
             : live
               ? " "
-              : "Pick one under Setup"}
+              : (noModel ?? "Pick one above")}
         </p>
       </section>
 
@@ -285,7 +307,7 @@ export function RunPreviewCard({
         ))}
         <MetaRow
           label="Run Settings"
-          value={<SettingsPopover settings={settings} varied={varied} />}
+          value={<SettingsPopover settings={settings} varied={varied} fromChat={varied.size > 0 && !engine} />}
         />
         {session && chatFeatures && (
           <MetaRow

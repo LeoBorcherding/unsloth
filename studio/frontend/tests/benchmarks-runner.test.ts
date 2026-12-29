@@ -329,20 +329,25 @@ test("a GGUF from the desktop file picker is refused before anything loads", asy
   assert.equal(outcomes[0].state, "done");
 });
 
-test("a sweep never replaces a model on another backend that it could not put back", async () => {
+test("a GGUF picked while another engine is loaded runs on llama.cpp, and the engine comes back", async () => {
   const swap = { tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" };
-  for (const other of [{ is_gguf: false, load_in_4bit: false }, { engine: "strata" }]) {
-    status = { active_model: MODEL, gguf_variant: null, is_gguf: true, ...other };
-    await assert.rejects(run(swap), /can't put it back/);
-    await assert.rejects(run(), /doesn't take this sweep's settings/);
-    assert.equal(loads().length, 0);
-  }
+  status = { active_model: MODEL, gguf_variant: null, is_gguf: false, engine: "vllm", engine_seed: 7 };
   onLoad = async (body) => {
-    status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: true };
+    if (body.engine !== "vllm")
+      status = { active_model: body.model_path, gguf_variant: "Q4_K_M", is_gguf: true };
     return loaded();
   };
-  const { outcomes } = await run({ ...swap, restoreAfter: false });
+  const { outcomes } = await run(swap);
   assert.equal(outcomes[0].state, "done");
+  const restore = loads().at(-1)?.body;
+  assert.deepEqual([restore?.model_path, restore?.engine, restore?.engine_seed], [MODEL, "vllm", 7]);
+});
+
+test("a model that needed code approval is never swapped out with a restore owed", async () => {
+  const swap = { tuneModel: "unsloth/other-GGUF", tuneVariant: "Q4_K_M" };
+  status = { active_model: MODEL, is_gguf: false, engine: "vllm", requires_trust_remote_code: true };
+  await assert.rejects(run(swap), /can't put it back/);
+  assert.equal(loads().length, 0);
 });
 
 test("a KV sweep keeps chat's ngram tuning on every row", async () => {
@@ -617,5 +622,36 @@ test("a sweep the loaded engine doesn't take is refused before anything loads", 
     run({ sweep: "power", variants: [{ label: "Power", load: { npu_power_mode: "turbo" } }] }),
     /doesn't take this sweep's settings/,
   );
+  assert.equal(loads().length, 0);
+});
+
+test("another engine's tab loads the same model there with its context, and chat's comes back", async () => {
+  status = engineStatus({ engine: "vllm", requested_context_length: 4096, engine_seed: 7 });
+  onLoad = async (body) => {
+    status = engineStatus({ engine: body.engine, engine_seed: body.engine_seed });
+    return { model: "org/model" };
+  };
+  const { outcomes } = await run({ ...AS_LOADED, engine: "sglang" });
+  assert.equal(outcomes[0].state, "done");
+  const [there, back] = loads().map((c) => c.body);
+  assert.deepEqual(
+    [there.model_path, there.engine, there.max_seq_length, there.engine_seed],
+    ["org/model", "sglang", 4096, undefined],
+  );
+  assert.deepEqual([back.engine, back.engine_seed], ["vllm", 7]);
+});
+
+test("a run on an engine never starts from files it can't load, or on an engine the server didn't use", async () => {
+  status = engineStatus({ engine: "vllm" });
+  await assert.rejects(run({ ...AS_LOADED, engine: "strata" }), /files don't fit this engine/);
+  await assert.rejects(run({ ...AS_LOADED, engine: "npu" }), /Load an NPU model in chat/);
+  assert.equal(loads().length, 0);
+  await assert.rejects(run({ ...AS_LOADED, engine: "sglang" }), /on vLLM instead/);
+  assert.equal(loads().at(-1)?.body.engine, "vllm");
+});
+
+test("the tab of the engine already loaded reloads nothing", async () => {
+  status = engineStatus({ engine: "vllm" });
+  await run({ ...AS_LOADED, engine: "vllm" });
   assert.equal(loads().length, 0);
 });

@@ -17,7 +17,7 @@ import {
 import { servedCheckpoint } from "@/features/hub";
 import { isManagedEngineId, isStackEngine } from "@/lib/managed-engine";
 import { useShallow } from "zustand/react/shallow";
-import { onLlamaCpp } from "../lib/bench-engine";
+import { loadEngine, onLlamaCpp } from "../lib/bench-engine";
 import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
@@ -220,6 +220,27 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
   ];
 }
 
+/** What a model loaded on another engine for the run is given: `engineSwitchLoad`'s context, chat's sampling. */
+export function switchSettings(context: number | null, chat: BaseSetting[]): BaseSetting[] {
+  return [
+    {
+      field: "max_seq_length",
+      label: "Context Length",
+      value: context ? fmtTokens(context) : "Auto",
+    },
+    ...chat.filter((b) => SAMPLING_FIELDS.has(b.field)),
+  ];
+}
+
+/** The context that load asks for: chat's for a picked model, the loaded one's own otherwise. */
+export function switchContext(st: InferenceStatusResponse | null, picked: boolean): number | null {
+  return (
+    (picked
+      ? useChatRuntimeStore.getState().customContextLength
+      : st?.requested_context_length || st?.context_length) ?? null
+  );
+}
+
 export function useChatSettings(): BaseSetting[] {
   return useChatRuntimeStore(
     useShallow((s) =>
@@ -348,6 +369,27 @@ export function engineBaseLoad(st: InferenceStatusResponse): LoadModelRequest {
   set("n_ubatch", st.requested_n_ubatch);
   set("cache_ram", st.requested_cache_ram);
   return load as unknown as LoadModelRequest;
+}
+
+/** Loads a model on an engine it isn't running on. The engine keeps its own defaults, and the same
+ *  model keeps its context, so the two engines are measured alike. */
+export function engineSwitchLoad(
+  engine: string,
+  model: string,
+  variant: string | null,
+  context: number | null,
+): LoadModelRequest {
+  const own = loadEngine(engine) === "auto";
+  return {
+    model_path: model,
+    gguf_variant: variant,
+    hf_token: null,
+    is_lora: false,
+    max_seq_length: context ?? 0,
+    load_in_4bit: own,
+    ...(own ? {} : { engine: loadEngine(engine) }),
+    force_reload: true,
+  } as LoadModelRequest;
 }
 
 /**

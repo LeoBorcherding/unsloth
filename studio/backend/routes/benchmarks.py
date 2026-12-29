@@ -329,18 +329,43 @@ def capabilities(
     return out
 
 
+@router.get("/engines")
+async def engines(current_subject: str = Depends(get_current_subject)):
+    """The engines this machine can benchmark on: installed, supported here and able to load a model."""
+    from core.inference import bench_sweeps
+    from routes.npu import npu_status
+
+    npu = await npu_status(current_subject)
+    ready = bool(npu.get("supported") and npu.get("ready"))
+    return await asyncio.to_thread(bench_sweeps.available, ready)
+
+
 @router.get("/sweeps")
 async def sweeps(
     model: Optional[str] = Query(default = None, max_length = 4096),
+    engine: Optional[str] = Query(default = None, max_length = 64),
     current_subject: str = Depends(get_current_subject),
 ):
-    """The load settings the loaded model's engine takes, from the engine registry. Empty on
-    llama.cpp, and `sweeps` alone is empty on an engine with nothing worth comparing."""
+    """The load settings an engine takes, from the engine registry: `engine`, or the one serving the
+    loaded model. Empty on llama.cpp, and `sweeps` alone is empty on an engine with nothing worth
+    comparing."""
     from core.inference import bench_sweeps
+    from core.inference.engine_specs import managed_engine_ids
     from core.inference.npu_backend import peek_npu_backend
     from routes.inference import _peek_inference_backend, get_status
 
     status = await get_status(current_subject, model)
+    if engine:
+        known = {bench_sweeps.LLAMA_CPP, "mlx", "transformers", "npu", *managed_engine_ids()}
+        if engine not in known:
+            raise HTTPException(status_code = 404, detail = f"Unknown engine {engine}.")
+        serving = status.active_model
+        if serving and status.gguf_variant:
+            serving = f"{serving}:{status.gguf_variant}"
+        if bench_sweeps.tab_of(status) != engine or (
+            model and model not in (serving, status.active_model, status.model_identifier)
+        ):
+            return await asyncio.to_thread(bench_sweeps.offered_on, engine, model)
     backend = _peek_inference_backend()
     entry = (getattr(backend, "models", None) or {}).get(status.active_model) or {}
     npu = peek_npu_backend() if status.is_npu else None

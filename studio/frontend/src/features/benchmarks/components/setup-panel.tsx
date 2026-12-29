@@ -48,6 +48,12 @@ import {
   type Variant,
   familyOf,
 } from "../lib/bench-math";
+import {
+  type BenchEngine,
+  engineIdOf,
+  sameFiles,
+  takesGguf,
+} from "../lib/bench-engine";
 import { type EngineOffer, engineBlurb, offeredKinds } from "../lib/engine-sweeps";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
@@ -305,53 +311,63 @@ function PromptListEditor({
   );
 }
 
-/** Picking a model other than the loaded one makes the run load it first, with chat's Run Settings. */
+/** Picking a model other than the loaded one makes the run load it first, on this tab's engine. */
 export function SweepsModelPicker({
   status,
+  engine,
+  onEngine,
   locked,
 }: {
   status: InferenceStatusResponse | null;
+  engine: BenchEngine;
+  /** Whether the loaded model already runs on this engine. */
+  onEngine: boolean;
   locked: boolean;
-}): ReactElement {
+}): ReactElement | null {
   const config = useBenchmarksStore((s) => s.config);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
   const models = useChatRuntimeStore((s) => s.models);
-  // A model picked here loads through llama-server, so only GGUFs are offered.
+  const gguf = takesGguf(engine.engine);
   const pickable = useMemo(
     () =>
       models
-        .filter((m) => m.isGguf)
+        .filter((m) => Boolean(m.isGguf) === gguf)
         .map((m) => ({
           id: m.id,
           name: m.name,
           description: m.description,
           isGguf: m.isGguf,
         })),
-    [models],
+    [models, gguf],
   );
+  // NPU models load from chat, which sets the NPU up.
+  if (engine.engine === "npu") return null;
+  const resident =
+    status?.active_model && sameFiles(engineIdOf(status), engine.engine) ? status : null;
   return (
     <BenchModelPicker
       models={pickable}
-      value={config.tuneModel ?? status?.active_model ?? undefined}
+      format={gguf ? "gguf" : engine.engine === "mlx" ? "mlx" : "safetensors"}
+      value={config.tuneModel ?? resident?.active_model ?? undefined}
       ggufVariant={
         config.tuneModel
           ? (config.tuneVariant ?? null)
-          : (status?.gguf_variant ?? null)
+          : (resident?.gguf_variant ?? null)
       }
-      loaded={!config.tuneModel && Boolean(status?.active_model)}
+      loaded={!config.tuneModel && onEngine}
       locked={locked}
       variant="ghost"
       className="!h-[calc(34px*var(--ui-space-scale,1))] max-w-full"
-      placeholder="Pick a GGUF to benchmark"
+      placeholder={gguf ? "Pick a GGUF to benchmark" : "Pick a model to benchmark"}
       onPick={(value, meta) => {
         const same =
-          value === status?.active_model &&
-          (meta.ggufVariant ?? null) === (status?.gguf_variant ?? null);
-        setConfig(
-          same
-            ? { tuneModel: null, tuneVariant: null }
-            : { tuneModel: value, tuneVariant: meta.ggufVariant ?? null },
-        );
+          value === resident?.active_model &&
+          (meta.ggufVariant ?? null) === (resident?.gguf_variant ?? null);
+        setConfig({
+          engine: engine.engine,
+          tuneModel: same ? null : value,
+          tuneVariant: same ? null : (meta.ggufVariant ?? null),
+        });
       }}
     />
   );
@@ -362,14 +378,17 @@ export function SetupPanel({
   shape,
   otherEngine,
   offer,
+  loadsFirst,
   locked,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
-  /** The engine the loaded model runs on when it isn't llama.cpp. */
+  /** This tab's engine when it isn't llama.cpp. */
   otherEngine: string | null;
   /** The sweeps that engine takes. */
   offer: EngineOffer | null;
+  /** The run loads the model on this engine before it measures. */
+  loadsFirst: boolean;
   locked: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -430,7 +449,7 @@ export function SetupPanel({
         {kind === "sweep" ? (
           <Field
             label="Sweep"
-            hint={`Which load setting changes from row to row. ${otherEngine ? "Everything else stays as the model is loaded now." : "Everything else comes from chat's Run Settings."} ${engineBlurb(config.sweep, offer)}`}
+            hint={`Which load setting changes from row to row. ${otherEngine ? (loadsFirst ? "Everything else is the engine's default." : "Everything else stays as the model is loaded now.") : "Everything else comes from chat's Run Settings."} ${engineBlurb(config.sweep, offer)}`}
           >
             <Select
               value={config.sweep}
@@ -451,7 +470,9 @@ export function SetupPanel({
             </Select>
             {config.sweep === "loaded" && (
               <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
-                {otherEngine
+                {loadsFirst
+                  ? `Loads the model on ${otherEngine ?? "llama.cpp"}, then measures it.`
+                  : otherEngine
                   ? `Measures the model as ${otherEngine} runs it now.${offer && offeredKinds(offer).length < 2 ? " This model has no load setting to sweep here." : ""}`
                   : "Measures the loaded model as it is, with no reload."}
               </p>
@@ -636,7 +657,7 @@ export function SetupPanel({
             />
             Rotate prompts
           </label>
-          {(config.sweep !== "loaded" || config.tuneModel) && (
+          {(config.sweep !== "loaded" || loadsFirst) && (
             <label className="flex items-center gap-2.5 text-ui-12p5 text-foreground">
               <Checkbox
                 checked={config.restoreAfter}
