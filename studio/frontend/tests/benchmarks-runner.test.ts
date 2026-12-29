@@ -60,6 +60,8 @@ const chatState = {
   loadedReasoningBudgetMessage: "",
   loadedReasoningBudgetMessageRequested: "",
   nParallel: null as number | null,
+  customContextLength: null as number | null,
+  loadedCustomContextLength: null as number | null,
   loadedParallelSlots: null as number | null,
   loadedEffectiveKvCacheDtype: null as string | null,
   params: {
@@ -207,6 +209,7 @@ beforeEach(() => {
   chatState.chatTemplateOverride = TEMPLATE;
   chatState.loadedLlamaExtraArgs = null;
   chatState.nParallel = null;
+  chatState.customContextLength = chatState.loadedCustomContextLength = null;
   chatState.kvCacheDtype = null;
   chatState.loadedParallelSlots = null;
   chatState.loadedEffectiveKvCacheDtype = null;
@@ -493,6 +496,21 @@ test("a slot count this tab forgot is kept on every row and the restore", async 
   status = { ...status, requested_parallel_slots: 4, parallel_slots: 4 };
   await run();
   assert.deepEqual(loads().map((c) => c.body.n_parallel), [4, 4]);
+});
+
+test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
+  const restored = () => loads().at(-1)?.body.max_seq_length;
+  status = { ...status, requested_context_length: 4096, context_length: 4096 };
+  await run();
+  assert.equal(restored(), 4096);
+  status = { ...status, requested_context_length: 0 };
+  await run();
+  assert.equal(restored(), 0);
+  // An edit made on the page and not loaded yet.
+  chatState.loadedCustomContextLength = 4096;
+  status = { ...status, requested_context_length: 4096 };
+  await run();
+  assert.equal(restored(), 0);
 });
 
 test("default slots are restored as Auto, and so is a count nothing can tell from the default", async () => {
