@@ -4,6 +4,20 @@
 // Presets, prompts and the numbers behind the chart. Kept free of React and of `@/`
 // imports so node --test can load it directly.
 
+import {
+  attachedLoraAdapters,
+  loraAdapterLabel,
+  withLoraScale,
+  withoutLoraAdapter,
+} from "../../model-picker/model-config/lora-adapter-args.ts";
+
+/** A LoRA adapter GGUF on the server's disk, and the scale it runs at. */
+export interface BenchLora {
+  path: string;
+  name: string;
+  scale: number;
+}
+
 export interface VariantLoad {
   speculative_type?: string | null;
   spec_draft_n_max?: number | null;
@@ -16,6 +30,8 @@ export interface VariantLoad {
   n_cpu_moe?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
+  /** The adapters this row runs, in place of chat's; variantLoad turns them into --lora args. */
+  loras?: BenchLora[];
 }
 
 /** What the offload sweep scales its rows by: the model's block and MoE layer counts. */
@@ -38,6 +54,7 @@ export type SweepKind =
   | "context"
   | "parallel"
   | "offload"
+  | "lora"
   | "tune";
 export const SWEEP_KINDS: SweepKind[] = [
   "spec",
@@ -48,6 +65,7 @@ export const SWEEP_KINDS: SweepKind[] = [
   "context",
   "parallel",
   "offload",
+  "lora",
 ];
 
 export const SWEEP_TITLE: Record<SweepKind, string> = {
@@ -59,6 +77,7 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
   context: "Context length",
   parallel: "Parallel slots",
   offload: "RAM offload",
+  lora: "LoRA adapters",
   tune: "Auto-tune",
 };
 
@@ -77,6 +96,7 @@ export const SWEEP_BLURB: Record<SweepKind, string> = {
     "1, 2 and 4 decode slots, each row running as many requests at once as it has slots: total throughput across all streams, plus each stream's own speed.",
   offload:
     "For MoE models bigger than VRAM: the automatic fit, then expert layers moved to RAM from all of them down to none. Every row runs at 8K context. Dense models get GPU layer steps instead.",
+  lora: "The model with no adapter, each LoRA adapter on its own, and the adapters stacked, each at the scale you set. It measures speed, not the quality of the answers.",
   tune: "Off, MTP at 1 to 4 draft tokens, ngram, and MTP + ngram. Picks the fastest and hands it to chat.",
 };
 
@@ -192,8 +212,11 @@ export function sweepVariants(
   kind: SweepKind,
   maxContext?: number | null,
   shape?: ModelShape | null,
+  loras: readonly BenchLora[] = [],
 ): Variant[] {
   switch (kind) {
+    case "lora":
+      return loraVariants(loras);
     case "offload":
       return offloadVariants(shape);
     case "spec":
@@ -320,6 +343,99 @@ export function sweepVariants(
   }
 }
 
+const NO_ADAPTER_LABEL = "No adapter";
+
+/** Four adapters already make twelve rows, each a model load. */
+export const MAX_LORAS = 4;
+
+/** The chart shows about 40 characters of a label. */
+const LORA_NAME_MAX = 34;
+const LORA_STACK_NAME_MAX = 18;
+
+const clipName = (name: string, max: number) =>
+  name.length > max ? `${name.slice(0, max - 1)}\u2026` : name;
+
+/** Rows and results are keyed by label, so a repeated name gets a number. */
+function distinct(names: readonly string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((name) => {
+    let next = name;
+    for (let n = 2; taken.has(next); n++) next = `${name} (${n})`;
+    taken.add(next);
+    return next;
+  });
+}
+
+const atScale = (name: string, scale: number) =>
+  scale === 1 ? name : `${name} \u00d7${scale}`;
+
+function loraNames(loras: readonly BenchLora[]): string[] {
+  return distinct(
+    loras.map((l) => clipName(modelShort(l.name) || loraAdapterLabel(l.path), LORA_NAME_MAX)),
+  );
+}
+
+/** "qwen3-0.6b-tldr" and "qwen3-0.6b-alpaca" stack as "tldr + alpaca": the part they share says nothing. */
+function stackNames(names: readonly string[]): string[] {
+  const parts = names.map((n) => n.split("-"));
+  let shared = 0;
+  while (
+    parts.every((p) => p.length > shared + 1 && p[shared].toLowerCase() === parts[0][shared].toLowerCase())
+  )
+    shared++;
+  return distinct(parts.map((p) => clipName(p.slice(shared).join("-"), LORA_STACK_NAME_MAX)));
+}
+
+/** No adapter, each on its own, every pair, then all of them together. */
+export function loraVariants(loras: readonly BenchLora[]): Variant[] {
+  if (loras.length === 0) return [];
+  const names = loraNames(loras);
+  const short = stackNames(names);
+  const rows: Variant[] = [
+    { label: NO_ADAPTER_LABEL, load: { loras: [] } },
+    ...loras.map((l, i) => ({ label: atScale(names[i], l.scale), load: { loras: [l] } })),
+  ];
+  for (let i = 0; i < loras.length; i++)
+    for (let j = i + 1; j < loras.length; j++)
+      rows.push({ label: `${short[i]} + ${short[j]}`, load: { loras: [loras[i], loras[j]] } });
+  if (loras.length > 2)
+    rows.push({ label: `All ${loras.length} stacked`, load: { loras: [...loras] } });
+  const labels = distinct(rows.map((r) => r.label));
+  return rows.map((r, i) => ({ ...r, label: labels[i] }));
+}
+
+/** The adapters in chat's extra arguments, at their scales: what the sweep starts from. */
+export function lorasFromArgs(args: readonly string[] | null | undefined): BenchLora[] {
+  const found = new Map<string, BenchLora>();
+  for (const { path, scale } of attachedLoraAdapters(args))
+    found.set(path, { path, name: loraAdapterLabel(path), scale: scale ?? 1 });
+  return [...found.values()].slice(0, MAX_LORAS);
+}
+
+/** Which adapters a row runs, whatever their scales: what stays the same when a scale moves. */
+export function loraRowKey(variant: Variant): string {
+  return JSON.stringify((variant.load.loras ?? []).map((l) => l.path));
+}
+
+/** ARGS with LORAS as the only adapters. */
+function withOnlyLoras(args: readonly string[], loras: readonly BenchLora[]): string[] {
+  // The loader reads --lora_scaled too; the shared parser knows only the hyphen.
+  let out = args.map((a) => a.replace(/^--lora_scaled(?==|$)/, "--lora-scaled"));
+  for (const { path } of attachedLoraAdapters(out)) out = withoutLoraAdapter(out, path) ?? [];
+  for (const { path, scale } of loras) out = withLoraScale(out, path, scale);
+  return out;
+}
+
+/** The adapters a sweep ran and their scales, by name: stacked rows leave the scales out of their labels. */
+export function lorasLine(run: Pick<BenchRun, "config">): string {
+  const all = new Map<string, BenchLora>();
+  for (const v of run.config.variants) for (const l of v.load.loras ?? []) all.set(l.path, l);
+  const loras = [...all.values()];
+  if (loras.length === 0) return "";
+  const names = loraNames(loras);
+  return `LoRA adapters: ${loras.map((l, i) => `${names[i]} \u00d7${l.scale}`).join(", ")}`;
+}
+
 const ALL_EXPERTS_LABEL = "Experts on CPU · all";
 
 /** Context every offload row loads at: the backend's own offload cap, so the Auto row compares. */
@@ -394,7 +510,8 @@ function complexity(v: Variant | undefined): number {
   return (
     rank[family] * 10 +
     (v.load.spec_draft_n_max ?? 0) +
-    (v.load.llama_extra_args?.length ? 1 : 0)
+    (v.load.llama_extra_args?.length ? 1 : 0) +
+    (v.load.loras?.length ?? 0)
   );
 }
 
@@ -607,7 +724,7 @@ export function variantLoad<T extends LoadPayload>(
   variant: Variant,
   specHeld = false,
 ): T {
-  const { llama_extra_args: extra, ...rest } = variant.load;
+  const { llama_extra_args: extra, loras, ...rest } = variant.load;
   const load = variant.load;
   let baseArgs = base.llama_extra_args ?? [];
   if (load.gpu_memory_mode !== undefined)
@@ -627,6 +744,7 @@ export function variantLoad<T extends LoadPayload>(
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);
   if (load.spec_draft_cache_type !== undefined) baseArgs = stripFlags(baseArgs, DRAFT_CACHE_FLAGS);
+  if (loras) baseArgs = withOnlyLoras(baseArgs, loras);
   return {
     ...base,
     ...rest,
@@ -1112,6 +1230,8 @@ export interface BenchConfig {
   tuneModel?: string | null;
   tuneVariant?: string | null;
   variants: Variant[];
+  /** The adapters the LoRA sweep builds its rows from. */
+  loras?: BenchLora[];
   baseline: string | null;
   promptSet: string;
   customPrompt: string;
@@ -1507,6 +1627,7 @@ export function variedFields(variants: Variant[]): Set<string> {
     for (const k of Object.keys(v.load)) if (!pinned.has(k)) out.add(k);
   // The drafting pair moves together: a mode row resets the depth too.
   if (out.has("speculative_type")) out.add("spec_draft_n_max");
+  if (out.has("loras")) out.add("llama_extra_args");
   return out;
 }
 
@@ -1568,7 +1689,7 @@ export function ranToEnd(run: Pick<BenchRun, "outcomes">): boolean {
 
 /** A row's name mid-sentence: "1.9× speculation off", but "1.2× Auto fit". */
 export function inSentence(label: string): string {
-  return label.startsWith("Speculation ") ? label.toLowerCase() : label;
+  return label.startsWith("Speculation ") || label === NO_ADAPTER_LABEL ? label.toLowerCase() : label;
 }
 
 /** What ran, where and on which build: the chart's footer and the export's provenance. */
@@ -1599,6 +1720,7 @@ export function footerLines(run: BenchRun): string[] {
   const outside = m.outsideRequests ?? 0;
   return [
     what.join(" · "),
+    lorasLine(run),
     baseLine(run.base, run.config.variants),
     machine.join(" · "),
     build.join(" · "),

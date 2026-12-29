@@ -32,6 +32,14 @@ export {
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
+export { LoraScaleInput } from "./components/lora-manager";
+export {
+  downloadedLoraRows,
+  loraAdapterChoices,
+  loraAdapterLabel,
+} from "./model-config/lora-adapter-args";
+export { splitLoraChoicesByBase } from "./model-config/lora-base-match";
+export { modelLoras, useModelLorasStore } from "./model-config/model-loras-store";
 export { ModelDefaultsPanel } from "./components/model-defaults-panel";
 export { fetchTemplateReasoningSupport } from "./api/templates";
 export {
@@ -116,7 +124,7 @@ export {
   receiveSharedRunConfigUrls,
 } from "./sharing";
 export { useChatPickerInventory } from "./inventory/use-chat-picker-inventory";
-export { modelDisplayName } from "./model-config/model-identity";
+export { modelDisplayName, normalizeModelIdentity } from "./model-config/model-identity";
 export {
   exportVariantLabels,
   loraOptionLabel,

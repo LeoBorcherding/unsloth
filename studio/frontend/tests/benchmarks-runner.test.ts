@@ -441,3 +441,58 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
 });
+
+const TLDR = { path: "/exports/tldr/tldr-lora-f16.gguf", name: "tldr", scale: 1 };
+const ALPACA = { path: "C:\\loras\\alpaca.gguf", name: "alpaca", scale: 0.5 };
+
+test("a LoRA sweep runs only each row's adapters, and chat gets its own back", async () => {
+  const own = ["--threads", "8", "--lora-scaled", "/mine/chat.gguf:0.75", "--lora", TLDR.path];
+  chatState.loadedLlamaExtraArgs = own;
+  const variants = math.sweepVariants("lora", null, null, [TLDR, ALPACA]);
+  const { outcomes } = await run({ sweep: "lora", variants, loras: [TLDR, ALPACA] });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done", "done", "done"]);
+  const threads = ["--threads", "8"];
+  const tldr = ["--lora", TLDR.path];
+  const alpaca = ["--lora-scaled", `${ALPACA.path}:0.5`];
+  assert.deepEqual(loads().map((c) => c.body.llama_extra_args), [
+    threads,
+    [...threads, ...tldr],
+    [...threads, ...alpaca],
+    [...threads, ...tldr, ...alpaca],
+    own,
+  ]);
+  // Not a field the load route knows.
+  assert.equal(loads().some((c) => "loras" in c.body), false);
+});
+
+test("a stopped LoRA sweep still puts chat's adapters back", async () => {
+  chatState.loadedLlamaExtraArgs = ["--lora", "/mine/chat.gguf"];
+  const stop = new AbortController();
+  onLoad = async () => {
+    if (loads().length === 1) stop.abort();
+    return loaded();
+  };
+  await run({ sweep: "lora", variants: math.sweepVariants("lora", null, null, [TLDR]) }, stop.signal);
+  assert.deepEqual(loads().at(-1)?.body.llama_extra_args, ["--lora", "/mine/chat.gguf"]);
+});
+
+test("every other sweep keeps the adapters chat has loaded on every row", async () => {
+  const own = ["--lora", TLDR.path, "--lora-scaled", `${ALPACA.path}:0.5`];
+  chatState.loadedLlamaExtraArgs = own;
+  for (const sweep of math.SWEEP_KINDS.filter((k) => k !== "lora")) {
+    calls = [];
+    await run({ sweep, variants: math.sweepVariants(sweep, 8192).slice(0, 2) });
+    assert.ok(loads().length >= 2, sweep);
+    for (const { body } of loads())
+      assert.deepEqual((body.llama_extra_args as string[]).slice(0, own.length), own, sweep);
+  }
+});
+
+test("a model that is itself a LoRA is refused, since its adapter would sit under every row", async () => {
+  status = { ...status, gguf_lora: "tldr-lora-f16.gguf" };
+  const variants = math.sweepVariants("lora", null, null, [ALPACA]);
+  await assert.rejects(run({ sweep: "lora", variants }), /itself a LoRA adapter/);
+  assert.equal(loads().length, 0);
+  const { outcomes } = await run();
+  assert.equal(outcomes[0].state, "done");
+});

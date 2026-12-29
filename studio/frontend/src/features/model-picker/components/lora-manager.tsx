@@ -58,7 +58,7 @@ function clampScale(value: number): number {
   return Math.round(Math.min(MAX_SCALE, Math.max(0, value)) * 100) / 100;
 }
 
-function ScaleInput({
+export function LoraScaleInput({
   value,
   title,
   label,
@@ -299,7 +299,7 @@ export function LoraManager({
                 >
                   {label}
                 </span>
-                <ScaleInput
+                <LoraScaleInput
                   value={entry.scale}
                   title={t("modelConfigPage.lora.scaleHint")}
                   label={t("modelConfigPage.lora.scaleAria", { name: label })}

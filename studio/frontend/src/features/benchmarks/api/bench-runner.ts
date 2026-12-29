@@ -508,6 +508,11 @@ export async function runBenchmark(
       throw new BenchSetupError(
         "Benchmarks run on GGUF models. The loaded model runs on another backend.",
       );
+    // Studio adds that adapter to every load itself, so it would sit under every row, "No adapter" too.
+    if (config.sweep === "lora" && status.gguf_lora)
+      throw new BenchSetupError(
+        "The loaded model is itself a LoRA adapter on its base model. Load the base GGUF, then compare the adapter here.",
+      );
 
     const sameModel =
       Boolean(original.active_model) &&
