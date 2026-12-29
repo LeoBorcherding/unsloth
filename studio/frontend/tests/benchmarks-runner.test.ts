@@ -558,6 +558,18 @@ test("chat's own quant deleted mid-run is reported, not downloaded by the restor
   assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q8_0"]);
 });
 
+test("a tab closed after chat's own quant was deleted doesn't download it as it goes", async () => {
+  disk = { Q4_K_M: 1e9, Q6_K: 1.5e9, Q8_0: 2e9 };
+  const variants = await quantRows();
+  onLoad = async (body) => {
+    if (body.gguf_variant === "Q6_K") delete disk.Q4_K_M;
+    if (body.gguf_variant === "Q8_0") page.dispatchEvent(new Event("pagehide"));
+    return servesQuants(body);
+  };
+  await run({ sweep: "quant", variants });
+  assert.deepEqual(quantsLoaded(), ["Q4_K_M", "Q6_K", "Q8_0"]);
+});
+
 test("a sweep that could only put chat's quant back by downloading it doesn't start", async () => {
   const variants = await quantRows();
   delete disk.Q4_K_M;

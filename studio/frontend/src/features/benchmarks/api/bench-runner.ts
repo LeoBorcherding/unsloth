@@ -471,7 +471,12 @@ export async function runBenchmark(
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
   const chatHold = holdChatSettings(useChatRuntimeStore);
-  const originalGone = () => needsDownload(originalLoad.model_path, originalLoad.gguf_variant);
+  // Kept from the last look: a closing tab can't wait for a new one.
+  let originalMissing = false;
+  const originalGone = async () => {
+    originalMissing = await needsDownload(originalLoad.model_path, originalLoad.gguf_variant);
+    return originalMissing;
+  };
   const mayRestore = () =>
     config.restoreAfter &&
     Boolean(original.active_model) &&
@@ -479,7 +484,7 @@ export async function runBenchmark(
     events.ownsServer?.() !== false;
   // A closed or reloaded tab never reaches the restore below, so the request goes out as it closes.
   const onPageHide = () => {
-    if (mayRestore()) restoreOnClose(originalLoad, events.leaseHolder);
+    if (mayRestore() && !originalMissing) restoreOnClose(originalLoad, events.leaseHolder);
   };
   window.addEventListener("pagehide", onPageHide);
   events.onCloseHandled?.();
@@ -610,6 +615,7 @@ export async function runBenchmark(
       }
       const rowQuant = variant.load.gguf_variant ?? base.gguf_variant ?? null;
       if (quantSweep) {
+        if (config.restoreAfter) await originalGone();
         const reason = await quantSkipReason(base.model_path, rowQuant, signal);
         if (signal.aborted) throw abortError();
         if (reason) {
