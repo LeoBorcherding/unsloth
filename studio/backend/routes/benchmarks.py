@@ -14,7 +14,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import cache_reference, host_paths_visible, redact_host_paths, redact_paths_in_text
+from hub.utils.host_paths import (
+    cache_reference,
+    host_paths_visible,
+    redact_host_paths,
+    redact_paths_in_text,
+)
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 
 router = APIRouter()
@@ -89,7 +94,8 @@ def _without_lora_paths(config: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(loras, list):
             return loras
         return [
-            {**l, "path": cache_reference(l.get("path"))} if isinstance(l, dict) else l for l in loras
+            {**l, "path": cache_reference(l.get("path"))} if isinstance(l, dict) else l
+            for l in loras
         ]
 
     out = dict(config)
