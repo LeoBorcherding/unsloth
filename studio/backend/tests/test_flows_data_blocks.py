@@ -143,9 +143,8 @@ def test_a_long_knowledge_base_name_is_found_again(monkeypatch):
     again = _Rag(
         "kb.search", kbs = ctx.kbs, params = {"knowledge_base": long_name}, inputs = {"query": "q"}
     )
-    assert [c for c in again.calls] == [] and run(knowledge._knowledge_base(again, create = False))[
-        0
-    ] == "kb2"
+    assert run(knowledge._knowledge_base(again, create = False))[0] == "kb2"
+    assert again.calls == [("GET", "/api/rag/knowledge-bases")]  # found by name, nothing created
 
 
 def test_split_default_is_unchanged_and_chunks_overlap():

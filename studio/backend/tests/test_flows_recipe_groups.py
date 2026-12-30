@@ -32,8 +32,6 @@ from ._flows_recipe_helpers import (
 
 from ._flows_helpers import flows_test_client, make_engine, wait_until
 
-# Old names, still imported by test_flows_loop.py.
-
 
 def test_the_backend_learning_recipes_are_the_frontend_files():
     copies = BACKEND / "core" / "flows" / "examples" / "learning_recipes"
@@ -1202,6 +1200,8 @@ def test_a_primary_load_of_a_model_kept_alongside_unloads_it_there_first(monkeyp
 
     monkeypatch.setattr(loading, "_resident", resident)
     monkeypatch.setattr(loading, "load_llm", load_llm)
+    monkeypatch.setattr(_common, "_LOADED_VARIANT", {})
+    monkeypatch.setattr(_common, "_LOADED_OPTIONS", {})
 
     class Ctx:
         caller = None

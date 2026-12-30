@@ -112,18 +112,21 @@ test("switching flows while a save is in flight still saves the last edit", { ti
   });
   const first = doc([node("x", "input.text", [0, 0], { value: "one" })]);
   first.id = "a";
-  useDocStore.getState().load(first);
-  A.beginSaveSession("a", 1, documentSignature(first));
-  useDocStore.getState().load(withValue("two"));
-  const flushing = A.flushSave();
-  await firstPut.promise;
-  useDocStore.getState().load(withValue("three"));
-  A.endSaveSession();
-  A.beginSaveSession("b", 1, "other");
-  firstSave.resolve();
-  await flushing;
-  await secondSaved.promise;
-  api.setFlowsTransport(null);
+  try {
+    useDocStore.getState().load(first);
+    A.beginSaveSession("a", 1, documentSignature(first));
+    useDocStore.getState().load(withValue("two"));
+    const flushing = A.flushSave();
+    await firstPut.promise;
+    useDocStore.getState().load(withValue("three"));
+    A.endSaveSession();
+    A.beginSaveSession("b", 1, "other");
+    firstSave.resolve();
+    await flushing;
+    await secondSaved.promise;
+  } finally {
+    api.setFlowsTransport(null);
+  }
   assert.deepEqual(saved.map((d) => d.nodes[0]?.params.value), ["two", "three"]);
 });
 
@@ -160,6 +163,45 @@ test("closing the tab sends an unsaved edit as a keepalive save even with no deb
     assert.notEqual(puts[2].keepalive, true);
   } finally {
     await A.flushSave();
+    api.setFlowsTransport(null);
+  }
+});
+
+test("a stale conflict toast's Reload leaves the flow open now alone", async () => {
+  const { toast } = await import("sonner");
+  const a = doc([node("x", "input.text", [0, 0], { value: "mine" })]);
+  a.id = "a";
+  const theirs = { ...a, nodes: [node("x", "input.text", [0, 0], { value: "theirs" })] };
+  api.setFlowsTransport(async (url, init) => {
+    if (init?.method === "PUT")
+      return new Response(JSON.stringify({ detail: "conflict" }), { status: 409 });
+    assert.match(String(url), /\/a$/);
+    return new Response(JSON.stringify({ id: "a", name: "A", doc: theirs, updatedAt: 9 }), {
+      status: 200,
+      headers: { "content-type": "application/json" },
+    });
+  });
+  try {
+    useDocStore.getState().load(a);
+    A.beginSaveSession("a", 1, "stale");
+    assert.equal(await A.flushSave(), false);
+    const conflict = toast
+      .getToasts()
+      .find((t) => "title" in t && t.title === "This flow changed somewhere else");
+    const reload = (conflict as { cancel?: { onClick: () => void } } | undefined)?.cancel;
+    assert.ok(reload, "the conflict toast offers Reload");
+
+    const b = doc([node("y", "input.text", [0, 0], { value: "other flow" })]);
+    b.id = "b";
+    A.endSaveSession();
+    useDocStore.getState().load(b);
+    A.beginSaveSession("b", 1, documentSignature(b));
+    reload.onClick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(useDocStore.getState().graph.nodes.y?.params.value, "other flow");
+    assert.equal(useDocStore.getState().graph.nodes.x, undefined);
+  } finally {
+    A.endSaveSession();
     api.setFlowsTransport(null);
   }
 });

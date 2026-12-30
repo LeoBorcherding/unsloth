@@ -667,8 +667,8 @@ def test_loads_with_other_load_settings_are_never_followed(monkeypatch):
                 None,
                 model = "unsloth/Qwen3-0.6B-GGUF",
                 variant = None,
-                max_seq_length = 0,
-                load_in_4bit = True,
+                max_seq_length = None,
+                load_in_4bit = None,
                 hf_token = None,
                 extra_body = extra,
             )

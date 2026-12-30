@@ -334,7 +334,7 @@ class _Reader(ast.NodeVisitor):
 def _cells(data: bytes) -> list[str]:
     try:
         nb = json.loads(data)
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
         raise NotebookImportError("That is not a notebook (.ipynb) file") from exc
     cells = nb.get("cells") if isinstance(nb, dict) else None
     if not isinstance(cells, list):
@@ -357,12 +357,11 @@ def read_notebook(data: bytes, name: str = "notebook.ipynb") -> tuple[Optional[d
     reader = _Reader()
     skipped = 0
     for src in _cells(data):
+        # Deep expressions overflow the parser (MemoryError) or the recursive visit (RecursionError).
         try:
-            tree = ast.parse(src)
-        except SyntaxError:
+            reader.visit(ast.parse(src))
+        except (SyntaxError, RecursionError, MemoryError):
             skipped += 1
-            continue
-        reader.visit(tree)
     if _category(name) == "decision":
         reader.unsupported.add("decision fine-tuning (use the Train page)")
     elif _category(name) == "classification":

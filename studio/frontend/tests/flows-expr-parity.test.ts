@@ -63,3 +63,19 @@ test("seedFrom matches the Python seed_from", () => {
   for (const s of fixtures.seed_from)
     assert.equal(seedFrom(...s.parts), s.expected, JSON.stringify(s.parts));
 });
+
+test("text and lists a chain could double are capped like the engine", () => {
+  const half = "x".repeat(500_000);
+  const twice = { op: "+", args: [{ var: "s" }, { var: "s" }] };
+  assert.equal((evalExpr(twice, { s: half }) as string).length, 1_000_000);
+  for (const op of ["+", "concat"])
+    assert.throws(
+      () => evalExpr({ op, args: [{ var: "s" }, { var: "s" }, "x"] }, { s: half }),
+      (e: unknown) => e instanceof ExprError && /text too long/.test(String(e)),
+    );
+  const items = new Array(50_001).fill(0);
+  assert.throws(
+    () => evalExpr({ op: "+", args: [{ var: "l" }, { var: "l" }] }, { l: items }),
+    (e: unknown) => e instanceof ExprError && /list too long/.test(String(e)),
+  );
+});

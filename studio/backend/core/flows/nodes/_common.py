@@ -19,7 +19,7 @@ from typing import Any, Awaitable, Callable, Optional
 from urllib.parse import quote
 
 from core.flows import assets as asset_store
-from core.flows.registry import FlowNodeError
+from core.flows.registry import FlowCancelled, FlowNodeError
 
 IMAGE_PROGRESS_POLL_S = 1.0
 LOAD_DEADLINE_S = 4 * 3600
@@ -112,6 +112,60 @@ def visible_so_far(text: str) -> str:
         if "<think>".startswith(lowered[-n:]):
             return shown[:-n]
     return shown
+
+
+_OPEN = re.compile("<think>", re.I)
+_CLOSE = re.compile("</think>", re.I)
+
+
+def _held(tail: str) -> int:
+    """How many trailing chars of ``tail`` could be the start of a ``<think>`` tag."""
+    tail = tail[-6:].lower()
+    return next((n for n in range(len(tail), 0, -1) if "<think>".startswith(tail[-n:])), 0)
+
+
+class VisibleStream:
+    """visible_so_far() fed one delta at a time, with the same output: each call scans only the
+    new text, so a long stream costs linear time instead of a rejoin and rescan per chunk."""
+
+    def __init__(self) -> None:
+        self.raw, self.pos, self.thinking = "", 0, False
+        # Text outside closed think blocks, where a tag glued across a dropped block still cuts.
+        self.kept, self.cut, self.shown = "", -1, 0
+
+    def _keep(self, text: str) -> None:
+        old = len(self.kept)
+        self.kept += text
+        if self.cut < 0 and text:
+            match = _OPEN.search(self.kept, max(0, old - 6))
+            self.cut = match.start() if match else -1
+
+    def feed(self, piece: str) -> str:
+        """The newly visible text after ``piece``."""
+        # A tag ending in the new text may start up to len("</think>") - 1 chars before it.
+        start = max(self.pos, len(self.raw) - 7)
+        self.raw += piece
+        while match := (_CLOSE if self.thinking else _OPEN).search(self.raw, start):
+            if not self.thinking:
+                self._keep(self.raw[self.pos : match.start()])
+            self.pos = start = match.end()
+            self.thinking = not self.thinking
+        pending = ""
+        if not self.thinking:
+            held = _held(self.raw[self.pos :])
+            self._keep(self.raw[self.pos : len(self.raw) - held])
+            self.pos = len(self.raw) - held
+            pending = self.raw[self.pos :]
+        if self.cut >= 0:
+            visible = self.cut
+        elif self.thinking:
+            visible = len(self.kept)
+        else:
+            visible = len(self.kept) + len(pending) - _held(self.kept[-6:] + pending)
+        if visible <= self.shown:
+            return ""
+        out, self.shown = self.kept[self.shown : visible], visible
+        return out
 
 
 def first_json(text: str) -> Any:
@@ -715,6 +769,10 @@ def note_loaded(ctx: Any, slot: str, repo: str) -> None:
         note(slot, repo)
 
 
+# Status reads in a row that may fail (a busy or restarting route) before the job is given up and stopped.
+STATUS_READ_TRIES = 3
+
+
 async def poll_job(
     ctx: Any,
     *,
@@ -733,10 +791,26 @@ async def poll_job(
     if cancel is not None:
         ctx.on_cancel(cancel)
     delay = interval if settle else 0.0
+    misses = 0
     while True:
         await asyncio.sleep(delay)
         delay = interval
-        payload = await status()
+        try:
+            payload = await status()
+        except FlowCancelled:
+            raise
+        except Exception:
+            misses += 1
+            if misses < STATUS_READ_TRIES:
+                continue
+            # Failing here would leave the job running where Stop can no longer reach it.
+            if cancel is not None:
+                try:
+                    await cancel()
+                except Exception:
+                    pass
+            raise
+        misses = 0
         state, progress, error = parse(payload)
         if progress:
             ctx.progress(**progress)
@@ -848,7 +922,7 @@ async def llm_text(
             payload = await ctx.call("POST", "/v1/chat/completions", json = body)
         return strip_think(_message_text(payload))
     parts: list[str] = []
-    shown = 0
+    visible = VisibleStream()
     try:
         with tools_force_disabled():
             async for chunk in flow_caller.stream_sse(ctx.caller, "/v1/chat/completions", body):
@@ -861,10 +935,9 @@ async def llm_text(
                     if not isinstance(piece, str) or not piece:
                         continue
                     parts.append(piece)
-                    visible = visible_so_far("".join(parts))
-                    if len(visible) > shown:
-                        ctx.text_delta(stream_port, visible[shown:])
-                        shown = len(visible)
+                    shown = visible.feed(piece)
+                    if shown:
+                        ctx.text_delta(stream_port, shown)
     except flow_caller.RouteError as exc:
         raise FlowNodeError(exc.detail, status = exc.status) from None
     return strip_think("".join(parts))
@@ -1023,7 +1096,7 @@ async def _stream_text(ctx: Any, body: dict, on_text: Callable[[str], None]) -> 
     from state.tool_policy import tools_force_disabled
 
     body["stream"] = True
-    parts: list[str] = []
+    text = ""
     try:
         with tools_force_disabled():
             async for chunk in flow_caller.stream_sse(ctx.caller, "/v1/chat/completions", body):
@@ -1033,11 +1106,11 @@ async def _stream_text(ctx: Any, body: dict, on_text: Callable[[str], None]) -> 
                 for choice in chunk.get("choices") or []:
                     piece = ((choice or {}).get("delta") or {}).get("content")
                     if isinstance(piece, str) and piece:
-                        parts.append(piece)
-                        on_text("".join(parts))
+                        text += piece
+                        on_text(text)
     except flow_caller.RouteError as exc:
         raise FlowNodeError(exc.detail, status = exc.status) from None
-    return strip_think("".join(parts))
+    return strip_think(text)
 
 
 IMAGE_STATUS = "/api/inference/images/status"
@@ -1100,10 +1173,8 @@ RESIDENT_BUILD_KEYS = (
     "family_override",
     "gpu_ids",
 )
-# Status reports what engaged, and an automatic pick is tuned or gated where an explicit one is not (a static cache's
-# schedule; an automatic fp8 text encoder keeps CLIP-L dense, an explicit one casts it; an explicit fp8 transformer is
-# refused under balanced offload, an automatic one engages there): only an explicit ask is sent back, so an automatic
-# one is made again. A text encoder left dense stays dense.
+# Status reports what engaged, and an automatic pick is tuned or gated where an explicit one is not (fp8 under
+# offload, CLIP-L kept dense): only an explicit ask is sent back, so an automatic one is made again.
 ASKED_BUILD_KEYS = (
     "transformer_cache",
     "attention_backend",
@@ -1113,11 +1184,9 @@ ASKED_BUILD_KEYS = (
 
 
 def resident_build_knobs(status: dict) -> dict:
-    """The load settings of the image model ``status`` (``/images/status``) reports, as a load request takes
-    them: per setting, the first the request accepts of its explicit ask and its reported value (none where an
-    automatic pick is tuned, so it is made again). Unset, a setting falls back to the automatic policy: a dense text
-    encoder would reload as int8, a cache asked "off" as the family's auto cache, a family picked by hand as the one
-    the file detects as."""
+    """The load settings of the image model ``status`` (``/images/status``) reports, as a load request takes them:
+    per setting, the first value a load request accepts (the explicit ask first for ``ASKED_BUILD_KEYS``, the
+    reported value first otherwise); a setting left unset reloads under the automatic policy."""
     from models.inference import DiffusionLoadRequest
 
     repo = str(status.get("repo_id") or "")
@@ -1174,8 +1243,8 @@ def resident_variant(status: dict, asked: Optional[str] = None) -> Optional[str]
 # slot -> (repo, adapter ids, diffusion load count) Flows baked into a quantized build.
 _BAKED_LORAS: dict[str, tuple[str, frozenset, int]] = {}
 QUANT_BUILDS = ("int8", "fp8", "nvfp4", "mxfp8")
-# Copy of diffusion_memory.IMAGE_REFUSAL_STREAMED_LORA so Flows avoids importing diffusion_memory.
-STREAMED_LORA_REFUSAL = "streamed-lora-weights"
+# Copy of diffusion_lora.LORA_RELOAD_REFUSAL so Flows avoids importing the diffusion stack.
+LORA_RELOAD_REFUSAL = "lora-reload"
 
 
 async def _baked_loras_ready(ctx: Any, model: Optional[dict], loras: list[dict]) -> None:
@@ -1397,8 +1466,8 @@ async def generate_image(
     try:
         payload = await render()
     except FlowNodeError as exc:
-        # Only block-streamed loads refuse (others re-bake in place): one reload, one retry.
-        if getattr(exc, "refusal", None) != STREAMED_LORA_REFUSAL or control is not None:
+        # A build that fixes its adapters at load time refuses new ones: one reload, one retry.
+        if getattr(exc, "refusal", None) != LORA_RELOAD_REFUSAL or control is not None:
             raise
         if not await _reload_with_loras(ctx, model, lora_body):
             raise

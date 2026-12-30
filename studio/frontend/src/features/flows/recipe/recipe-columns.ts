@@ -9,9 +9,9 @@ import {
   type JinjaScope,
   QUOTED_RE,
   boundAt,
-  inRaw,
+  inLiteral,
   jinjaScopes,
-  rawSpans,
+  literalSpans,
   tagReadPart,
 } from "@/features/recipe-studio/utils/refs";
 import type { DocGraph } from "../stores/doc-store";
@@ -98,10 +98,10 @@ function tagNames(
 
 function templateNames(text: string): string[] {
   const scopes = jinjaScopes(text);
-  // A raw block's insides are literal text.
-  const raw = rawSpans(text);
+  // Raw blocks and comments hold no tags.
+  const raw = literalSpans(text);
   return [...text.matchAll(JINJA_TAG_RE)].flatMap((block) =>
-    inRaw(raw, block.index ?? 0)
+    inLiteral(raw, block.index ?? 0)
       ? []
       : tagNames(block[1], block[2], block.index ?? 0, scopes),
   );
@@ -273,7 +273,8 @@ export function withReference(
 ): RecipeColumn | null {
   const tag = `{{ ${ref} }}`;
   const type = String(column.column_type ?? "");
-  if (type.startsWith("llm-")) {
+  // An AI image column reads its inputs from its prompt, as the LLM kinds do.
+  if (type.startsWith("llm-") || type === "image") {
     const prompt = String(column.prompt ?? "");
     if (prompt.includes(tag)) return column;
     return { ...column, prompt: prompt.trim() ? `${prompt}\n${tag}` : tag };
@@ -301,7 +302,7 @@ const TEXT_FIELDS = ["prompt", "system_prompt", "expr"];
 function withoutOutputTags(template: string, ref: string): string {
   // Whole-template read keeps a loop variable of that name; emptied lines go too (removeRef's rule).
   const scopes = jinjaScopes(template);
-  const raw = rawSpans(template);
+  const raw = literalSpans(template);
   let offset = 0;
   return template
     .split("\n")
@@ -311,7 +312,7 @@ function withoutOutputTags(template: string, ref: string): string {
       const next = line.replace(
         /\{\{([\s\S]*?)\}\}/g,
         (tag, output: string, at: number) =>
-          !inRaw(raw, start + at) &&
+          !inLiteral(raw, start + at) &&
           tagNames(output, undefined, start + at, scopes).includes(ref)
             ? ""
             : tag,

@@ -410,10 +410,18 @@ test("AI proposals to the player run through the same gate when accepted", () =>
   tired = R.act(B, tired, "us", { kind: "build", building: "farm" }).state;
   tired = R.act(B, tired, "us", { kind: "claim" }).state;
   assert.equal(tired.factions.us.actionsLeft, 0);
+  assert.equal(R.outOfActions(s, "us"), false);
+  assert.equal(R.outOfActions(tired, "us"), true);
   assert.equal(
-    R.acceptOffer(B, tired, offer.id).ok,
+    R.outOfActions({ ...tired, over: { winner: null, reason: "" } }, "us"),
     false,
-    "accepting costs an action",
+    "a finished game has nothing left to wait for",
+  );
+  const worn = R.acceptOffer(B, tired, offer.id);
+  assert.equal(worn.ok, false, "accepting costs an action");
+  assert.ok(
+    worn.state.offers.some((o) => o.id === offer.id),
+    "the offer waits for a day with an action left",
   );
 });
 
@@ -478,10 +486,13 @@ test("the game ends: domination or the last day", () => {
   }
   s = R.endTurn(SPEC, B, { ...s, plots }, {});
   assert.equal(s.over?.winner, "ash");
+  assert.equal(R.dayOf(fresh()), 1);
+  assert.equal(R.dayOf(s), 1, "a game won on day 1 still shows day 1");
   const short: Spec = { ...SPEC, rivals: { ...RIVALS, max_turns: 5 } };
   let t = R.initialRivals(short, MAP, B);
   for (let i = 0; i < 6; i++) t = R.endTurn(short, B, t, {});
   assert.ok(t.over && /after 5 days/.test(t.over.reason));
+  assert.equal(R.dayOf(t), 5, "the header stops at the last day, not day 6 of 5");
   assert.equal(R.endTurn(short, B, t, {}), t, "nothing moves after the end");
 });
 

@@ -263,7 +263,10 @@ async def _load_target(ctx: NodeContext) -> tuple[str, bool]:
         ctx.set_status("running")
         return name, bool(trained.is_lora)
     model = ctx.params.get("model")
-    await ctx.ensure_model("chat", model if isinstance(model, dict) and model.get("repo") else None)
+    # The main slot: the scoring requests reach only Chat's main model, even under Keep multiple models loaded.
+    await ctx.ensure_model(
+        "chat", model if isinstance(model, dict) and model.get("repo") else None, primary = True
+    )
     kept = getattr(ctx, "chat_model", None)
     if kept:
         # The scoring requests reach Chat's main model, so a model kept beside it would not be the one scored.

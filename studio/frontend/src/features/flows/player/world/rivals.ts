@@ -1183,6 +1183,12 @@ export function describe(b: Board, a: RivalAction): string {
   }
 }
 
+/** A village still in a running game that has used the day's actions: a deal it cannot take now waits for the next day. */
+export const outOfActions = (s: RivalsState, fid: string): boolean => {
+  const f = s.factions[fid];
+  return !!f && !f.out && !s.over && f.actionsLeft <= 0;
+};
+
 export function acceptOffer(b: Board, s: RivalsState, id: number): ActResult {
   const o = s.offers.find((x) => x.id === id);
   if (!o) return { state: s, ok: false, why: "that offer is gone" };
@@ -1194,9 +1200,16 @@ export function acceptOffer(b: Board, s: RivalsState, id: number): ActResult {
       ok: false,
       why: `${nameOf(b, o.from)} no longer wants an alliance`,
     };
+  // Out of actions is not a refusal: the offer waits for a day the player can take it.
+  if (outOfActions(s, o.to))
+    return { state: s, ok: false, why: "no actions left this day" };
   const r = act(b, rest, o.to, { ...o.action, with: o.from } as RivalAction);
   return r.ok ? r : { ...r, state: rest };
 }
+
+/** The day the panel shows: endTurn moves on to the next day before it ends the game, so a finished game shows its last played day. */
+export const dayOf = (s: RivalsState): number =>
+  s.over ? Math.max(1, s.turn - 1) : s.turn;
 
 export const declineOffer = (s: RivalsState, id: number): RivalsState => ({
   ...s,

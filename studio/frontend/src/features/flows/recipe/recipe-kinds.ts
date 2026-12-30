@@ -49,6 +49,7 @@ const block = (
 /** Every column Recipe Studio can add, in its sheet's order. */
 export const COLUMN_BLOCKS: RecipeBlock[] = [
   block("llm", "text", RECIPE_TONES.llm),
+  block("llm", "image", RECIPE_TONES.llm),
   block("llm", "structured", RECIPE_TONES.llm),
   block("llm", "code", RECIPE_TONES.llm),
   block("llm", "judge", RECIPE_TONES.llm),
@@ -132,7 +133,7 @@ export function columnBlock(column: RecipeColumn): RecipeBlock {
     const sampler = text(column.sampler_type);
     key = sampler === "person_from_faker" ? "person" : sampler;
   } else if (type.startsWith("llm-")) key = type.slice(4);
-  else if (type === "expression") key = "expression";
+  else if (type === "image" || type === "expression") key = type;
   else if (type === "validation") key = validatorBlock(column);
   return (
     COLUMN_BLOCKS.find((b) => b.type === key) ??
@@ -187,7 +188,7 @@ export function columnFacts(column: RecipeColumn): ColumnFacts {
       chips.push(text(params.locale) || "any locale");
       if (text(params.city)) chips.push(text(params.city));
     }
-  } else if (type.startsWith("llm-")) {
+  } else if (type.startsWith("llm-") || type === "image") {
     if (text(column.model_alias))
       fields.push({ label: "Model", value: text(column.model_alias) });
     if (type === "llm-code" && text(column.code_lang))

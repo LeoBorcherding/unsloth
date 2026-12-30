@@ -179,8 +179,14 @@ def test_origin_matrix(origin, ok):
         "http://169.254.169.254/latest",
     ],
 )
-def test_http_refuses_private_hosts(url):
-    with pytest.raises(FlowNodeError):
+def test_http_refuses_private_hosts(url, monkeypatch):
+    import urllib.request
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("the guard let a private host through to the network")
+
+    monkeypatch.setattr(urllib.request, "build_opener", no_network)
+    with pytest.raises(FlowNodeError, match = "Blocked"):
         automation.guarded_request("GET", url, {}, None, 5)
 
 
@@ -303,6 +309,7 @@ def test_webhook_needs_its_secret_approval_and_a_small_json_body(client):
     assert snap["nodes"]["w"]["outputs"]["payload"] == {"a": 1}
     assert client.post(path, content = b"not json").status_code == 400
     assert client.post(path, content = b'{"a": NaN}').status_code == 400
+    assert client.post(path, content = b"[" * 100_000).status_code == 400
     big = json.dumps({"x": "y" * (flows_routes.WEBHOOK_MAX_BYTES + 1)})
     assert client.post(path, content = big).status_code == 413
 
@@ -416,6 +423,15 @@ def test_a_webhook_fires_only_as_the_saved_flow_has_it_even_if_the_index_lags(
     monkeypatch.setattr(triggers, "sync", lambda *a: (_ for _ in ()).throw(RuntimeError("db")))
     assert client.put("/api/flows/hook1", json = {"doc": d}).status_code == 200
     assert client.post(path, json = {}).status_code == 409
+
+
+def test_a_cron_step_after_one_number_runs_to_the_end_of_the_field():
+    assert triggers.parse_cron("0/15 * * * *")[0] == {0, 15, 30, 45}
+    assert triggers.parse_cron("5/20 8/6 * * *")[:2] == [{5, 25, 45}, {8, 14, 20}]
+    assert triggers.parse_cron("5 * * * *")[0] == {5}
+    assert triggers.parse_cron("* * * * 1/2")[4] == {1, 3, 5, 0}
+    with pytest.raises(ValueError):
+        triggers.parse_cron("60/5 * * * *")
 
 
 def test_cron_either_day_field_matches_when_both_are_set():

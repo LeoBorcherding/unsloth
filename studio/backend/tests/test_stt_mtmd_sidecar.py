@@ -288,6 +288,22 @@ def test_the_output_cap_follows_the_length_of_the_audio():
     assert budget(120) > budget(60)
 
 
+def test_a_prompt_becomes_qwen3_asr_context_in_the_system_turn():
+    payload, prefix = mtmd_mod._transcription_payload(
+        b"wav", 1.0, "en", " Speaker accent: Chinese-accented English. "
+    )
+    messages = payload["messages"]
+    assert messages[0] == {
+        "role": "system",
+        "content": "Speaker accent: Chinese-accented English.",
+    }
+    # The language prefill still ends the turn list, so the transcript stays in English.
+    assert [m["role"] for m in messages] == ["system", "user", "assistant"]
+    assert prefix == messages[-1]["content"] == "language English<asr_text>"
+    plain, _ = mtmd_mod._transcription_payload(b"wav", 1.0, None, "  ")
+    assert [m["role"] for m in plain["messages"]] == ["user"]
+
+
 def test_the_engine_is_unavailable_without_pyav(monkeypatch):
     """whisper.cpp already refuses here; every transcription 501s on decode."""
     import builtins
@@ -1084,8 +1100,8 @@ def test_an_invalidation_mid_probe_discards_the_stale_answer(monkeypatch):
     monkeypatch.setattr(mtmd_mod, "_cached_model_paths", probe_then_invalidate)
     assert mtmd_mod.is_model_downloaded("qwen3-asr-0.6b") is False
     with mtmd_mod._downloaded_probe_lock:
-        assert (
-            "qwen3-asr-0.6b" not in mtmd_mod._downloaded_probe
+        assert not any(
+            key[0] == "qwen3-asr-0.6b" for key in mtmd_mod._downloaded_probe
         ), "a stale answer was written back over the invalidation"
 
     monkeypatch.setattr(mtmd_mod, "_cached_model_paths", lambda mid: ("m.gguf", "p.gguf"))
@@ -1107,7 +1123,9 @@ def test_the_entry_is_timestamped_after_the_probe(monkeypatch):
     assert mtmd_mod.is_model_downloaded("qwen3-asr-0.6b") is True
 
     with mtmd_mod._downloaded_probe_lock:
-        stored_at = mtmd_mod._downloaded_probe["qwen3-asr-0.6b"][0]
+        (stored_at, _) = next(
+            value for key, value in mtmd_mod._downloaded_probe.items() if key[0] == "qwen3-asr-0.6b"
+        )
     assert stored_at == 1001.5, "the entry was timestamped before the probe ran"
 
     clock["t"] += 0.75
@@ -1319,7 +1337,11 @@ def test_requested_language_reaches_the_decoder(
         sidecar.unload()
 
     assert result["text"] == "Hello world"
-    (payload,) = sent
+    *checks, payload = sent
+    assert len(checks) == (1 if expected_language else 0)
+    for check in checks:
+        assert [m["role"] for m in check["messages"]] == ["user"]
+        assert "continue_final_message" not in check and check["max_tokens"] < 10
     assert payload.get("stream", False) is stream
     assert payload["messages"][0]["role"] == "user"
     assistant_messages = [m for m in payload["messages"] if m["role"] == "assistant"]
@@ -1356,3 +1378,46 @@ def test_a_one_sample_recording_never_reaches_llama_server(monkeypatch):
     with pytest.raises(SttAudioDecodeError, match = "too short"):
         sidecar.transcribe(b"RIFF", model = "qwen3-asr-0.6b")
     assert loads == []
+
+
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ((200, "language None<asr_text>"), ""),
+        ((200, "language English<asr_text>Yes"), "made up"),
+        ((500, None), "made up"),
+        (OSError("connection reset"), "made up"),
+    ],
+)
+def test_only_a_no_speech_answer_skips_the_transcription(spawned, monkeypatch, answer, expected):
+    _shared_setup_2(monkeypatch)
+    monkeypatch.setattr(MtmdSttSidecar, "_wait_for_server", staticmethod(lambda *a, **k: True))
+    asked = []
+
+    def server_json(
+        port,
+        path,
+        payload = None,
+        **_kwargs,
+    ):
+        if path != "/v1/chat/completions":
+            return 404, {}
+        asked.append(payload)
+        if isinstance(answer, Exception):
+            raise answer
+        status, content = answer
+        return status, {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(MtmdSttSidecar, "_server_json", staticmethod(server_json))
+    monkeypatch.setattr(MtmdSttSidecar, "_count_prompt_tokens", lambda *a, **k: 10)
+    sidecar = MtmdSttSidecar(keep_alive_seconds = 0)
+    monkeypatch.setattr(sidecar, "_post_transcribe", lambda *a, **k: "made up")
+    try:
+        result = sidecar.transcribe(
+            b"audio", model = "qwen3-asr-0.6b", language = "en", prompt = "Vocabulary: Unsloth."
+        )
+    finally:
+        sidecar.unload()
+    assert result["text"] == expected
+    # Any other turns would miss the prompt cache.
+    assert [m["role"] for m in asked[0]["messages"]] == ["system", "user"]

@@ -199,9 +199,7 @@ def edit_video(
     own_sound = bool(source.streams.audio)
     out_buf = io.BytesIO()
     out = vout = aout = None
-    # Frames stream straight from the decoder to the encoder: holding a decoded 4K clip would need tens of GB.
-    # Output frames sit on a constant-rate grid over the source timeline (output frame n shows the source at
-    # base + n * speed / rate, sample and hold), so variable-frame-rate footage keeps its pacing.
+    # Frames stream decoder to encoder on a constant-rate grid (frame n = source at base + n * speed / rate).
     kept = emitted = decoded = 0
     step = speed / float(rate)
     # Half a step: millisecond-rounded timestamps (WebM) would otherwise land a frame on the wrong grid point.

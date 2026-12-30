@@ -60,6 +60,12 @@ test("the router never sees a note, so a note on the straight path does not bend
   );
   const request = buildRequest(lookup as never, []);
   assert.deepEqual(request.rects.map((r) => r.id).sort(), ["a", "b"]);
+  // The note sits on that run: as an obstacle it would bend the wire; left out, it does not.
+  const levels = (routes: ReturnType<typeof routeWires>["routes"]) =>
+    new Set(routes.get("e")!.points.map((p) => Math.round(p.y))).size;
+  const noteRect = { id: "note:n1", x: 300, y: 0, width: 240, height: 140 };
+  assert.ok(levels(routeWires([...rects, noteRect], edges).routes) > 1, "the note is on the path");
+  assert.equal(levels(routeWires(request.rects, edges).routes), 1);
 });
 
 test("turning a reroute around reroutes its wires though its box is unchanged", () => {

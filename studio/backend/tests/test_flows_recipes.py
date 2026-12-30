@@ -13,8 +13,6 @@ from core.flows.registry import FlowNodeError
 
 from ._flows_recipe_helpers import LEARNING, RecipeCtx, saved_recipe_routes
 
-# Old names, still imported by test_flows_loop.py.
-
 RECIPES = sorted(LEARNING.glob("*.json"))
 
 
@@ -123,8 +121,8 @@ def test_every_learning_recipe_round_trips(path):
     assert compile_recipe(graph) == normalise(payload)
 
 
-def test_there_are_nine_learning_recipes():
-    assert len(RECIPES) == 9
+def test_there_are_ten_learning_recipes():
+    assert len(RECIPES) == 10
 
 
 def test_the_shipped_learning_recipes_match_recipe_studios():

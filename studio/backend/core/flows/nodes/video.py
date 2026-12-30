@@ -9,7 +9,7 @@ import asyncio
 import time
 from urllib.parse import quote
 
-from core.flows.nodes._common import data_url, gallery_media
+from core.flows.nodes._common import data_url, gallery_media, poll_job
 from core.flows.nodes.image import image_prompt
 from core.flows.registry import FlowNodeError, NodeContext, handler
 
@@ -69,25 +69,33 @@ async def generate(ctx: NodeContext) -> dict:
     async def cancel() -> None:
         await ctx.call("POST", "/api/inference/video/generate/cancel", json = {"video_id": video_id})
 
-    ctx.on_cancel(cancel)
-    while True:
-        await asyncio.sleep(POLL_S)
-        job = await ctx.call("GET", _video_path(video_id))
-        status = job.get("status") if isinstance(job, dict) else None
-        progress = job.get("progress") if isinstance(job, dict) else None
-        if isinstance(progress, (int, float)):
-            ctx.progress(float(progress) / 100.0, phase = status)
-        if status == "completed":
-            return {
-                "video": gallery_media(
-                    "video", {"id": video_id}, mime = "video/mp4", prompt = prompt, seed = job.get("seed")
-                )
-            }
+    def parse(job: object) -> tuple:
+        job = job if isinstance(job, dict) else {}
+        status = job.get("status")
+        progress = job.get("progress")
+        shown = (
+            {"fraction": float(progress) / 100.0, "phase": status}
+            if isinstance(progress, (int, float))
+            else None
+        )
         if status == "failed":
             error = job.get("error") if isinstance(job.get("error"), dict) else {}
-            if error.get("code") == "cancelled":
-                ctx.check_cancelled()
-            raise FlowNodeError(error.get("message") or "The video failed")
+            return "failed", shown, error.get("message") or "The video failed"
+        return ("completed" if status == "completed" else "running"), shown, None
+
+    # poll_job retries a missed read and cancels the render on giving up, so the slot frees.
+    job = await poll_job(
+        ctx,
+        status = lambda: ctx.call("GET", _video_path(video_id)),
+        parse = parse,
+        cancel = cancel,
+        interval = POLL_S,
+    )
+    return {
+        "video": gallery_media(
+            "video", {"id": video_id}, mime = "video/mp4", prompt = prompt, seed = job.get("seed")
+        )
+    }
 
 
 @handler("video.frame")

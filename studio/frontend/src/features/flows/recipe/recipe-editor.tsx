@@ -19,9 +19,6 @@ import { groupColumns, groupGenerate } from "./recipe-columns";
 import { type RecipeCheck, checkRecipeGroupDetail } from "./recipe-group-actions";
 import { fullRunName, runWithSettings, settingsFromRun } from "./recipe-run-settings";
 
-// The same check as the frame's Check: disabled columns left out, a bare Hub seed resolved.
-const checkGroup = checkRecipeGroupDetail;
-
 function setGenerate(groupId: string, patch: Record<string, unknown>) {
   const generate = groupGenerate(useDocStore.getState().graph, groupId);
   if (generate)
@@ -69,7 +66,7 @@ function RecipeRunSettings({ target }: { target: RecipeEditorTarget }) {
       errors={[]}
       onValidate={() => {
         setChecking(true);
-        void checkGroup(target.groupId)
+        void checkRecipeGroupDetail(target.groupId)
           .then(setCheck)
           .finally(() => setChecking(false));
       }}
@@ -129,7 +126,7 @@ function RecipeEasyView({ target }: { target: RecipeEditorTarget }) {
             );
           }}
           onRun={() => {
-            void checkGroup(target.groupId).then((result) => {
+            void checkRecipeGroupDetail(target.groupId).then((result) => {
               setErrors(result.errors);
               if (!result.valid) return;
               setGenerate(target.groupId, { mode: "full" });
