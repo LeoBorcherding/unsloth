@@ -160,6 +160,7 @@ export function ColabLaunchDialog({
 
   const check = useCallback(async () => {
     setChecking(true);
+    setError(null);
     try {
       setCapability(await fetchColabCapability());
     } catch (e) {
@@ -239,16 +240,16 @@ export function ColabLaunchDialog({
             onSubmit={launch}
             className="flex min-w-0 flex-col gap-4"
           >
-            {capability === null ? (
+            {capability === null && (checking || !error) ? (
               <p className="flex items-center gap-2 text-xs text-muted-foreground">
                 <Spinner className="size-3.5" />
                 Checking the Colab CLI…
               </p>
-            ) : !capability.ready ? (
+            ) : !capability?.ready ? (
               <div className="flex flex-col gap-3 rounded-md border border-amber-500/40 bg-amber-500/5 p-3">
                 <div className="flex items-start justify-between gap-3">
                   <p className="text-xs font-medium text-foreground">
-                    {capability.message}
+                    {capability?.message ?? "Could not check the Colab CLI."}
                   </p>
                   <Button
                     type="button"
@@ -266,9 +267,9 @@ export function ColabLaunchDialog({
                   </Button>
                 </div>
                 <SetupCommands
-                  commands={capability.setup}
+                  commands={capability?.setup ?? []}
                   wsl={wsl}
-                  distro={capability.distro}
+                  distro={capability?.distro ?? null}
                 />
               </div>
             ) : null}
@@ -388,8 +389,8 @@ export function ColabLaunchDialog({
               </p>
             ) : job.state === "ready" ? (
               <p className="text-xs text-foreground">
-                Connected. The VM is downloading {job.model}, so the first reply
-                can take a few minutes. It bills until you stop it on this page.
+                Connected. The first reply can take a few minutes while the VM
+                loads {job.model}. It bills until you stop it on this page.
               </p>
             ) : null}
             {job.log.length > 0 ? (

@@ -30,8 +30,10 @@ export function useColabVms({
   changed.current = onConnectionsChanged;
 
   const reload = useCallback(async () => {
-    // Launching is optional: the page still works without it.
-    setSessions(await fetchColabSessions().catch(() => []));
+    // On a failed refresh the last list stays: these VMs may still bill.
+    await fetchColabSessions()
+      .then(setSessions)
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
