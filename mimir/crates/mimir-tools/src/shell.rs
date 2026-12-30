@@ -1647,6 +1647,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
 
+#[cfg(all(test, target_os = "macos"))]
+mod owner_loss_macos_tests;
+
 #[cfg(all(test, unix))]
 mod launcher_tests;
 

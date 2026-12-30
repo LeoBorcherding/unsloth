@@ -8,11 +8,15 @@ const TERMINATION_GRACE: Duration = Duration::from_millis(100);
 
 #[cfg(target_os = "linux")]
 mod owner_loss;
+#[cfg(target_os = "macos")]
+mod owner_loss_macos;
 
 #[must_use = "keep shell ownership alive through process and output settlement"]
 pub struct ShellOwnership {
     #[cfg(target_os = "linux")]
     protection: owner_loss::Ownership,
+    #[cfg(target_os = "macos")]
+    protection: owner_loss_macos::Ownership,
 }
 
 #[derive(Clone)]
@@ -77,6 +81,8 @@ impl ShellOwnership {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = deadline;
+            #[cfg(target_os = "macos")]
+            self.protection.settle();
             Ok(false)
         }
     }
@@ -92,7 +98,10 @@ pub fn configure_shell_command(
         protection: owner_loss::configure(command)?,
     };
     #[cfg(not(target_os = "linux"))]
-    let ownership = ShellOwnership {};
+    let ownership = ShellOwnership {
+        #[cfg(target_os = "macos")]
+        protection: owner_loss_macos::configure(command)?,
+    };
     Ok(ownership)
 }
 
