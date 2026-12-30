@@ -22,6 +22,7 @@ import { firstSessionTurn } from "../api/session-images";
 import {
   type BaseSetting,
   type ChatFeatures,
+  chatFeaturesShort,
   chatFeaturesText,
   modelShort,
   isSessionSet,
@@ -178,7 +179,7 @@ export function SettingsRows({
       {session && chatFeatures && (
         <MetaRow
           label="Chat"
-          value={chatFeaturesText(chatFeatures)}
+          value={chatFeaturesShort(chatFeatures)}
           title={chatFeaturesText(chatFeatures)}
         />
       )}
