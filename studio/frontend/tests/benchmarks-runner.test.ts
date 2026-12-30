@@ -548,7 +548,7 @@ const reply = (timings: Body) => () => {
 const completions = () => calls.filter((c) => c.path === "/v1/chat/completions");
 
 test("a vLLM model is measured as loaded, with no reload, and its speed is marked client-timed", async () => {
-  status = { active_model: "Qwen/Qwen3.8-4B", is_gguf: false, engine: "vllm", context_length: 32768, engine_precision: "bf16", engine_parallelism: "data" };
+  status = { active_model: "Qwen/Qwen3.8-4B", is_gguf: false, engine: "vllm", context_length: 32768, engine_precision: "bf16", engine_parallelism: "data", engine_seed: 0 };
   answers["/api/engines"] = [{ engine: "vllm", name: "vLLM", installed_version: "0.30.0" }];
   answers["/api/llama/backend"] = { backend: "cuda", installed_tag: "b9999" };
   onChat = reply({ source: "studio", predicted_per_second: 62, predicted_n: 8 });
@@ -562,6 +562,7 @@ test("a vLLM model is measured as loaded, with no reload, and its speed is marke
   const shown = Object.fromEntries((base ?? []).map((b) => [b.field, b.value]));
   assert.equal(shown.engine_precision, "BF16");
   assert.equal(shown.engine_parallelism, "Data");
+  assert.equal(shown.engine_seed, "0");
   assert.equal(shown.max_seq_length, "32K");
   // Chat's llama.cpp sheet says nothing about this run.
   assert.equal(shown.cache_type_kv, undefined);
