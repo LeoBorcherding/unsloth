@@ -146,12 +146,12 @@ async function postLogin(path: string, body: Record<string, string>): Promise<To
   return response.json();
 }
 
-/** Null when accounts were added or removed since page load, so the form asks for the wrong fields. */
+/** The new status when accounts were added or removed since page load: the form asks for the wrong fields. */
 export async function loginFromForm(
   mode: LoginMode,
   username: string,
   password: string,
-): Promise<TokenResponse | null> {
+): Promise<TokenResponse | { modeChanged: AuthStatusResponse }> {
   try {
     return await loginWithPassword(
       mode === "single" ? "unsloth" : username,
@@ -160,7 +160,7 @@ export async function loginFromForm(
   } catch (error) {
     if (error instanceof LoginError && error.status === 401) {
       const status = await fetchAuthStatus().catch(() => null);
-      if (status?.login_mode && status.login_mode !== mode) return null;
+      if (status?.login_mode && status.login_mode !== mode) return { modeChanged: status };
     }
     throw error;
   }

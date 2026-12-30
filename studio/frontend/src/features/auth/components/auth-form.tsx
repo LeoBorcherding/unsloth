@@ -272,7 +272,8 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
         const result = pending?.username === normalizedUsername && pending.password === password
           ? pending.token
           : await loginFromForm(loginMode, username, password);
-        if (!result) {
+        if ("modeChanged" in result) {
+          setOwnerUsername(result.modeChanged.owner_username ?? null);
           setPassword("");
           return;
         }

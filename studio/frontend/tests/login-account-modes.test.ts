@@ -331,6 +331,7 @@ test("401 after a second account is created rerenders username entry without sho
           initialized: true,
           requires_password_change: false,
           login_mode: ++statusReads === 1 ? "single" : "multi",
+          owner_username: statusReads === 1 ? undefined : "riley",
         })
       : Response.json({ detail: "bad password" }, { status: 401 });
   const form = mountForm(client(), { access: null, change: false });
@@ -341,6 +342,7 @@ test("401 after a second account is created rerenders username entry without sho
   tree = form.render();
   assert.ok(elements(tree).find((element) => element.props.id === "username"));
   assert.ok(!textContent(tree).includes("bad password"));
+  assert.match(textContent(tree), /Installation owner: riley/);
   assert.equal(statusReads, 2);
 });
 
