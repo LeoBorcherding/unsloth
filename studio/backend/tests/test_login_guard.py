@@ -54,7 +54,12 @@ def clock(monkeypatch):
     return clock
 
 
-def attempt(peer, password = "wrong", username = "unsloth", headers = None):
+def attempt(
+    peer,
+    password = "wrong",
+    username = "unsloth",
+    headers = None,
+):
     payload = AuthLoginRequest(username = username, password = password)
     try:
         asyncio.run(auth_routes.login(payload, _Request(peer, headers)))
@@ -63,7 +68,12 @@ def attempt(peer, password = "wrong", username = "unsloth", headers = None):
     return 200
 
 
-def guesses_checked(clock, peers, hours = 1, username = "unsloth"):
+def guesses_checked(
+    clock,
+    peers,
+    hours = 1,
+    username = "unsloth",
+):
     """How many passwords really get compared when every peer guesses as fast as it may."""
     checked = 0
     for _ in range(int(hours * 60)):
@@ -86,8 +96,7 @@ def test_rotating_addresses_shares_one_budget_per_account(clock):
 def test_a_made_up_name_is_throttled_like_a_real_one(clock):
     peers = [f"203.0.113.{i}" for i in range(50)]
     assert (
-        guesses_checked(clock, peers, hours = 0.9, username = "nobody")
-        == login_guard.MAX_PER_ACCOUNT
+        guesses_checked(clock, peers, hours = 0.9, username = "nobody") == login_guard.MAX_PER_ACCOUNT
     )
 
 

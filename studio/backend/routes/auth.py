@@ -526,9 +526,9 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
     unknown_key = _unknown_user_key(request)
     # Its own count, so strangers relayed over loopback cannot use up the host's tries.
     guard_key = (login_guard.LOCAL, key[1]) if is_direct_local_request(request) else key
-    blocked_for = max(
-        _login_blocked(key), _login_blocked(unknown_key)
-    ) or login_guard.take(guard_key)
+    blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(
+        guard_key
+    )
     if blocked_for > 0:
         wait = f"{blocked_for} seconds" if blocked_for < 120 else f"{blocked_for // 60} minutes"
         raise HTTPException(
