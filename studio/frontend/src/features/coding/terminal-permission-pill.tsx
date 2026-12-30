@@ -31,7 +31,7 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
 };
 
 const UNSANDBOXED: Partial<Record<PermissionMode, string>> = {
-  auto: "Ask unless a command is known to stay in the project",
+  auto: "Run tests, builds and known commands, ask about the rest",
   full: "Run every command without asking",
 };
 
