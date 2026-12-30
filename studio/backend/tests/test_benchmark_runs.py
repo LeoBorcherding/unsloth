@@ -111,6 +111,14 @@ def test_list_is_newest_first_without_results_and_counts_measured_runs_only():
     assert runs[1]["resultCount"] == 1
 
 
+def test_list_leaves_out_runs_saved_by_another_kind_of_benchmark():
+    # Its config has no variants, which the page's History reads on every run it lists.
+    db.upsert_run(_run("sweep"))
+    db.upsert_run({**_run("other"), "kind": "llama-bench", "config": {"prompt_tokens": [512]}})
+    assert [r["id"] for r in db.list_runs()] == ["sweep"]
+    assert [r["id"] for r in db.list_runs(kind = "llama-bench")] == ["other"]
+
+
 def test_list_carries_each_rows_measured_mean():
     db.upsert_run(
         _run(
@@ -791,6 +799,27 @@ def test_a_reply_that_starts_while_a_suspended_tabs_lease_is_out_is_counted(monk
     benchmarks_routes.note_inference_request("tab-aaaaaaaa")
     renewed = client.post("/api/benchmarks/lease", json = {**mine, "renew": True})
     assert renewed.json()["outside"] == 1
+
+
+def test_a_request_refused_by_auth_is_not_outside_traffic(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
+
+    @app.post("/v1/chat/completions")
+    def reply(request: Request):
+        if request.headers.get("authorization") != "Bearer good":
+            raise HTTPException(status_code = 401)
+        return {}
+
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    client = TestClient(app)
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    client.post("/api/benchmarks/lease", json = mine)
+    for token in ("", "Bearer stale", "Bearer good"):
+        client.post("/v1/chat/completions", json = {}, headers = {"Authorization": token})
+    assert client.post("/api/benchmarks/lease", json = mine).json()["outside"] == 1
 
 
 def test_a_request_whose_body_was_still_arriving_is_counted_once(monkeypatch):

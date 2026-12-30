@@ -188,6 +188,45 @@ export function SettingsRows({
   );
 }
 
+/** The model the next run measures, and whether it is the one chat has loaded. */
+function useRunModel(status: InferenceStatusResponse | null) {
+  const config = useBenchmarksStore((s) => s.config);
+  const disabled = useBenchmarksStore((s) => s.disabled);
+  const models = useChatRuntimeStore((s) => s.models);
+  const active = config.variants.filter((v) => !disabled.includes(v.label));
+  const rows = active.length;
+  const tuneModel = config.tuneModel ?? null;
+  const ownModel =
+    !tuneModel ||
+    (tuneModel === status?.active_model &&
+      (rowQuants(active).length > 0 ||
+        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
+  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
+  const modelPath = tuneModel
+    ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
+    : loaded
+      ? status?.active_model
+      : null;
+  return { config, rows, ownModel, modelPath };
+}
+
+export function RunSummary({
+  status,
+}: {
+  status: InferenceStatusResponse | null;
+}): ReactElement {
+  const { config, rows, ownModel } = useRunModel(status);
+  return (
+    <>
+      <MetaRow
+        label="Generations"
+        value={rows * (config.warmup + config.repetitions)}
+      />
+      <SettingsRows ownModel={ownModel} />
+    </>
+  );
+}
+
 export function RunFooter({
   status,
   metadataPending = false,
@@ -201,38 +240,14 @@ export function RunFooter({
   onRetryMetadata?: () => void;
   onRun: () => void;
 }): ReactElement {
-  const config = useBenchmarksStore((s) => s.config);
-  const disabled = useBenchmarksStore((s) => s.disabled);
-  const models = useChatRuntimeStore((s) => s.models);
-  const active = config.variants.filter((v) => !disabled.includes(v.label));
-  const rows = active.length;
-  const tooMany = tooManyRows(rows);
-  const tuneModel = config.tuneModel ?? null;
-  const ownModel =
-    !tuneModel ||
-    (tuneModel === status?.active_model &&
-      (rowQuants(active).length > 0 ||
-        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
-  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
-  const modelPath = tuneModel
-    ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
-    : loaded
-      ? status?.active_model
-      : null;
+  const { config, rows, ownModel, modelPath } = useRunModel(status);
   const hasModel = Boolean(modelPath);
+  const tooMany = tooManyRows(rows);
   const ready =
     hasModel && rows > 0 && !tooMany && !metadataPending && !metadataError;
 
   return (
     <>
-      <div className="flex flex-col gap-2">
-        <MetaRow
-          label="Generations"
-          value={rows * (config.warmup + config.repetitions)}
-        />
-        <SettingsRows ownModel={ownModel} />
-      </div>
-
       {tooMany && (
         <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
           {tooMany}
