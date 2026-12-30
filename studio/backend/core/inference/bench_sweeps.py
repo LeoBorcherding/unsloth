@@ -19,6 +19,7 @@ from .engine_specs import (
     managed_engine_ids,
     server_engine,
 )
+from .runtime_context import runtime_context_length
 
 LLAMA_CPP = "llama.cpp"
 
@@ -34,8 +35,8 @@ MLX_BENCH_SWEEPS = (
 DEFAULT_BENCH_SWEEPS = (("load_in_4bit", (True, False)),)
 
 
-def _stored_quantization(model: str) -> Optional[dict]:
-    """The checkpoint's own quantization settings, {} without any; None when its config isn't on disk."""
+def _checkpoint_config(model: str) -> Optional[dict]:
+    """The checkpoint's config.json; None when it isn't on disk."""
     try:
         path: Any = Path(model) / "config.json"
         if not path.is_file():
@@ -44,6 +45,17 @@ def _stored_quantization(model: str) -> Optional[dict]:
         if not isinstance(path, (str, Path)):
             return None
         config = json.loads(Path(path).read_text(encoding = "utf-8"))
+        return config if isinstance(config, dict) else None
+    except Exception:  # noqa: BLE001 -- unknown, never an error for the page
+        return None
+
+
+def _stored_quantization(model: str) -> Optional[dict]:
+    """The checkpoint's own quantization settings, {} without any; None when its config isn't on disk."""
+    config = _checkpoint_config(model)
+    if config is None:
+        return None
+    try:
         text = config.get("text_config") or {}
         found = config.get("quantization_config") or text.get("quantization_config")
         return dict(found) if found else {}
@@ -152,6 +164,8 @@ def offered(
     return {
         "engine": engine,
         "name": name,
+        # Status only has the window of the current load.
+        "context": runtime_context_length(_checkpoint_config(status.active_model)),
         "sweeps": [
             {"field": field, "values": None if values is None else list(values)}
             for field, values in sweeps

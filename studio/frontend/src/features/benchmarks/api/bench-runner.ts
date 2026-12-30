@@ -57,6 +57,7 @@ import {
   type RunResult,
   type VariantLoad,
   type VariantOutcome,
+  fmtTokens,
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
@@ -697,9 +698,19 @@ export async function runBenchmark(
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     // What the first measured row ran: every later row must match it in all it doesn't vary.
     let firstServed: Record<string, unknown> | null = null;
+    // A model loaded here first may not have been on disk when the page built its rows.
+    const ownWindow = swapped ? (offer?.context ?? null) : null;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
+      if (ownWindow && ctx !== undefined && ctx > ownWindow) {
+        setOutcome({
+          label: variant.label,
+          state: "skipped",
+          reason: `this model's own context window is ${fmtTokens(ownWindow)}`,
+        });
+        continue;
+      }
       if (failedContext !== null && ctx !== undefined && ctx >= failedContext) {
         setOutcome({
           label: variant.label,

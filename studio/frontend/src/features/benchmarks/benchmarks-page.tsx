@@ -472,8 +472,8 @@ export function BenchmarksPage(): ReactElement {
             ? `The model in chat doesn't run on ${engine.name}. Pick one above.`
             : "Pick one above.";
   const contextSweep = config.sweep === "context";
-  // Undefined until it is known; a pick that isn't a GGUF never says its own.
-  const contextWindow = maxContext || (config.tuneModel && !pickedGguf ? null : undefined);
+  // Undefined until it is known; a pick that isn't a GGUF has it from the engine's offer, if at all.
+  const contextWindow = maxContext || (config.tuneModel && !pickedGguf ? (offer?.context ?? null) : undefined);
   const running = Boolean(live);
   useEffect(() => {
     followContext(engine.engine, contextWindow, offer);
@@ -613,7 +613,7 @@ export function BenchmarksPage(): ReactElement {
                   />
                 ) : (
                   <SetupPanel
-                    maxContext={maxContext}
+                    maxContext={contextWindow ?? null}
                     shape={shape}
                     otherEngine={otherEngine}
                     offer={offer}

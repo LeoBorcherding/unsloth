@@ -751,6 +751,24 @@ test("the tab of the engine already loaded reloads nothing", async () => {
   assert.equal(loads().length, 0);
 });
 
+test("a model picked for another engine never runs a context past its own window", async () => {
+  status = engineStatus({ engine: "vllm" });
+  onLoad = async (body) => {
+    status = engineStatus({ engine: body.engine, context_length: body.max_seq_length || 8192 });
+    return { model: "org/model" };
+  };
+  // The page may have built its rows before the model was downloaded.
+  answers.sweeps = { ...offer("tabbyapi", "max_seq_length", null), context: 8192 };
+  const variants = sweeps.engineVariants("context", answers.sweeps as sweeps.EngineOffer, 16384);
+  const { outcomes } = await run({ sweep: "context", variants, engine: "tabbyapi", tuneModel: "org/model" });
+  assert.deepEqual(outcomes.map((o) => [o.state, o.reason]), [
+    ["done", undefined],
+    ["done", undefined],
+    ["skipped", "this model's own context window is 8K"],
+  ]);
+  assert.ok(loads().every((c) => Number(c.body.max_seq_length ?? 0) <= 8192));
+});
+
 test("weights the other engine can't read are refused before anything loads", async () => {
   status = engineStatus({ engine: "tabbyapi" });
   answers.sweeps = { engine: "vllm", name: "vLLM", sweeps: [], readable: false };

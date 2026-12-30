@@ -204,6 +204,21 @@ def test_every_status_maps_to_the_tab_that_lists_its_engine():
         assert bench_sweeps.tab_of(_status(**fields)) == tab
 
 
+def test_an_offer_carries_the_checkpoints_own_context_window(tmp_path):
+    config = tmp_path / "config.json"
+    model = str(tmp_path)
+    for body, expected in (
+        ({"max_position_embeddings": 8192}, 8192),
+        ({"text_config": {"max_position_embeddings": 40960}}, 40960),
+        ({}, None),
+    ):
+        config.write_text(json.dumps(body))
+        assert bench_sweeps.offered_on("tabbyapi", model)["context"] == expected
+        loaded = _status(engine = "tabbyapi", active_model = model)
+        assert bench_sweeps.offered(loaded, {})["context"] == expected
+    assert bench_sweeps.offered_on("tabbyapi", "org/not-on-disk")["context"] is None
+
+
 def test_exl3_weights_are_offered_only_to_an_engine_that_reads_them(tmp_path):
     config = tmp_path / "config.json"
     config.write_text(json.dumps({"quantization_config": {"quant_method": "exl3", "bits": 4}}))
