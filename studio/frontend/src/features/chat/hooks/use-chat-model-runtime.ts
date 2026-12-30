@@ -166,6 +166,7 @@ import {
   loadedGpuMemoryFields,
   noteLoadedModelForNewChat,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   persistGpuMemoryModeOnLoad,
   pinHoldsLiveEffort,
   readLoadedStatus,
@@ -2469,6 +2470,7 @@ export function useChatModelRuntime() {
               engine: engineForModel(loadEngineFields.engine, isGguf),
               hf_token: hfToken,
               max_seq_length: loadMaxSeqLength,
+              open_chat_tokens: isGguf ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
               load_in_4bit: loadEngineFields.engine === "auto" && loadIn4bitChoice,
               is_lora: isLora,
               gguf_variant: ggufVariant ?? null,
@@ -3001,6 +3003,7 @@ export function useChatModelRuntime() {
                     rollbackState.loadedEngine === "auto" &&
                     rollbackConfig?.loadIn4bit !== false,
                   is_lora: previousIsLora,
+                  open_chat_tokens: openChatTokens(useChatRuntimeStore.getState()),
                   gguf_variant: previousVariant,
                   trust_remote_code:
                     previousModelRequiresTrustRemoteCode || trustRemoteCode,
