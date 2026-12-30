@@ -99,6 +99,25 @@ impl SessionController {
     }
 
     pub(super) async fn refresh_models(&self) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        self.refresh_models_from(
+            self.runtime
+                .config_store()
+                .refresh_models_dev_catalog(&cancellation),
+        )
+        .await
+    }
+
+    /// `download` can take seconds, so it finishes before the lock that a prompt also needs.
+    pub(super) async fn refresh_models_from(
+        &self,
+        download: impl Future<Output = Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>>,
+    ) -> Result<Vec<api::ProviderChoice>, SessionError> {
+        let snapshot = download.await.map_err(|_| {
+            SessionError::Failed(
+                "Model discovery refresh failed; previous choices retained.".into(),
+            )
+        })?;
         let _serialized = self.host_operation.lock().await;
         self.lifecycle
             .lock()
@@ -107,15 +126,6 @@ impl SessionController {
             .map_err(|_| SessionError::Closed)?;
         let mut next = self.configuration();
         let store = self.runtime.config_store();
-        let cancellation = tokio_util::sync::CancellationToken::new();
-        let snapshot = store
-            .refresh_models_dev_catalog(&cancellation)
-            .await
-            .map_err(|_| {
-                SessionError::Failed(
-                    "Model discovery refresh failed; previous choices retained.".into(),
-                )
-            })?;
         let (loaded, warnings) = if let Some(snapshot) = snapshot {
             store.load_settings_with_snapshot(
                 &self.cwd,

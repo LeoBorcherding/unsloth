@@ -788,6 +788,45 @@ async fn studio_local_busy_retry_refresh_and_lost_admission_reply() {
 }
 
 #[tokio::test]
+async fn a_message_does_not_wait_for_the_model_list_download() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let (started, downloading) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let refresh = controller.refresh_models_from(async move {
+            started.send(()).unwrap();
+            finished.await.unwrap();
+            Ok(None)
+        });
+        let message = async {
+            downloading.await.unwrap();
+            let mut request = controller
+                .submit(mimir_agent::RunInput::new("hello"), InputDelivery::Start)
+                .await
+                .unwrap();
+            server.event("inference").await;
+            server.inference.add_permits(1);
+            assert!(request.completion.outcome().await.unwrap().is_ok());
+            finish.send(()).unwrap();
+        };
+        let (refreshed, ()) = tokio::join!(refresh, message);
+        assert!(
+            refreshed
+                .unwrap()
+                .iter()
+                .any(|provider| provider.id == "studio-local")
+        );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn studio_local_child_inference_and_cleanup_retains_root_protection() {
     use crate::subagents::runs::CleanupBarrier;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
