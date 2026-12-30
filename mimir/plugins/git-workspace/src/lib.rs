@@ -168,4 +168,13 @@ mod tests {
         assert!(invoke(r#"{"op":"inspect","cwd":"/elsewhere"}"#).is_err());
         assert!(invoke(&"x".repeat(16385)).is_err());
     }
+
+    #[test]
+    fn a_folder_outside_git_has_no_workspace() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_str().unwrap();
+        let invoke = |tail| futures::executor::block_on(command(Git::default(), cwd, tail));
+        assert_eq!(invoke(r#"{"op":"inspect"}"#).unwrap(), "null");
+        assert!(invoke(r#"{"op":"create","id":"task"}"#).is_err());
+    }
 }
