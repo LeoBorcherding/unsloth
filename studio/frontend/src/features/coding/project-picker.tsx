@@ -389,15 +389,18 @@ export function ProjectPicker({
             }}
           />
         )}
-        <DropdownMenuGroup className="mt-1">
-          <DropdownMenuItem onSelect={browse} className="gap-2.5 py-1.5">
-            <FolderSearch
-              aria-hidden="true"
-              className="size-4 text-muted-foreground"
-            />
-            <span className="text-ui-13">Open folder…</span>
-          </DropdownMenuItem>
-        </DropdownMenuGroup>
+        {/* Without a project the first row opens the same folder box. */}
+        {project && (
+          <DropdownMenuGroup className="mt-1">
+            <DropdownMenuItem onSelect={browse} className="gap-2.5 py-1.5">
+              <FolderSearch
+                aria-hidden="true"
+                className="size-4 text-muted-foreground"
+              />
+              <span className="text-ui-13">Open folder…</span>
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        )}
       </NonModalDropdownMenu>
       {search && project && (
         <BranchSearch

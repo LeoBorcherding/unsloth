@@ -1049,7 +1049,8 @@ and `startNew()` refuses (returns false), so the create is neither orphaned nor
 repeated; it opens what it created. An uncertain create keeps its reconciliation on
 the landing, which cannot create another copy. The workspace row below the composer
 shows the Studio host, selected folder and current Git branch when available. The
-draft picker offers local checkouts and **Open folder…**. In an open conversation
+draft picker offers local checkouts and **Open folder…**; without a project, **Work in
+a project** opens the same folder box instead. In an open conversation
 the folder opens Files; the branch is a label, and the status card opens Changes. Send (or Enter)
 creates the conversation with the native canonical-folder authority, and the new
 owner sends the carried draft exactly once when it can accept it. `@` and `/` open
