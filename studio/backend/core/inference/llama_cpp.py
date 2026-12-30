@@ -50945,7 +50945,8 @@ class LlamaCppBackend:
                 )
                 raise RuntimeError(self._sched_reserve_abort_message())
 
-            # The running model stays up while a large file is read; the check before launch covers the rest.
+            # A damaged or cancelled one leaves the running model loaded. Which projector and drafter launch
+            # depends on the memory it frees, so theirs are checked before launch.
             _check_cached_files(
                 (model_path, engram_path),
                 _engram_skip_shard,
