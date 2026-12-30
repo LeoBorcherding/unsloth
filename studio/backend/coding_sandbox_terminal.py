@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Start a command Studio admitted, inside the sandbox of the selected Linux checkout."""
 
+import atexit
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import subprocess
 import sys
@@ -44,13 +46,13 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
 
 def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunch:
     """Prepare a launch, with the sandbox's self-test shared by the commands of a few minutes."""
-    from core.inference import sandbox_probe
+    from core.inference import sandbox_probe, tools
     from utils.paths import studio_root
 
     saved = str(studio_root() / "coding" / ".sandbox-check.json")
     known = sandbox_probe.load_pass(saved)
     try:
-        prepared = os_sandbox.prepare_tool_launch(plan)
+        prepared = tools._prepare_tool_launch(plan)
     except os_sandbox.SandboxUnavailableError:
         Path(saved).unlink(missing_ok = True)
         raise
@@ -76,6 +78,11 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    # HOME is the checkout here, so Git would not find who is committing.
+    git_identity = tools._git_identity_env(command[-1], root)
+    safe_env |= git_identity
+    for path in git_identity.values():
+        atexit.register(shutil.rmtree, os.path.dirname(path), ignore_errors = True)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -156,5 +163,7 @@ def main() -> int:
 if __name__ == "__main__":
     status = main()
     sys.stderr.flush()
-    # Everything is cleaned up. Unloading the backend's modules only delays the command's result.
+    # os._exit skips these, and the Git name file is removed in one.
+    atexit._run_exitfuncs()
+    # Unloading the backend's modules only delays the command's result.
     os._exit(status)

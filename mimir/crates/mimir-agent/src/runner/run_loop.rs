@@ -1150,6 +1150,28 @@ async fn handle_stop_reason_base(
                 state.guidance.push_text_tool_call();
                 return Ok(TurnAction::ContinueImmediately);
             }
+            let terminals = agent
+                .runtime
+                .tools
+                .tool_runtime
+                .retained_terminal_snapshots(32);
+            if let Some(terminal) = state
+                .stop_policy
+                .result_still_out(&terminals, &state.tool_calls)
+            {
+                state
+                    .guidance
+                    .push_running_command(terminal.session_id, &terminal.command, false);
+                return Ok(TurnAction::ContinueImmediately);
+            }
+            if let Some((session_id, command)) =
+                state.stop_policy.waited_in_vain(state.tool_calls.last())
+            {
+                state
+                    .guidance
+                    .push_running_command(session_id, &command, true);
+                return Ok(TurnAction::ContinueImmediately);
+            }
             let task = agent
                 .runtime
                 .tool_extensions

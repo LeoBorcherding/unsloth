@@ -154,8 +154,12 @@ def _pass_key() -> str:
     from . import os_sandbox, sandbox_landlock, sandbox_linux, sandbox_seccomp
 
     stats = [
-        os.stat(module) for module in (
-            __file__, sandbox_linux.__file__, sandbox_seccomp.__file__, sandbox_landlock.__file__
+        os.stat(module)
+        for module in (
+            __file__,
+            sandbox_linux.__file__,
+            sandbox_seccomp.__file__,
+            sandbox_landlock.__file__,
         )
     ]
     return repr((os_sandbox._runtime_identity(), [(s.st_size, s.st_mtime_ns) for s in stats]))
