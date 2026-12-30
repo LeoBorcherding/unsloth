@@ -37,6 +37,9 @@ pub(crate) async fn role_context(
                 status.files.len() - 100
             );
         }
+        if let Some(note) = mimir_tools::tool_primitives::git::submodule_note(cwd).await {
+            context.push_str(note);
+        }
     } else {
         context.push_str("Not inside a Git worktree.\n");
     }
@@ -53,4 +56,36 @@ pub(crate) fn merge_skills(selected: &[RunSkill], preloaded: &[RunSkill]) -> Vec
         }
     }
     merged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_repository_with_submodules_says_what_its_git_context_leaves_out() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        for has_submodules in [false, true] {
+            if has_submodules {
+                std::fs::write(repo.join(".gitmodules"), "").unwrap();
+            }
+            for role in [SubagentRole::Explore, SubagentRole::Review] {
+                let context = role_context(repo, Some(role)).await.unwrap().unwrap();
+                let told = context.contains("inside submodules are not listed");
+                assert_eq!(told, has_submodules, "{context}");
+            }
+        }
+    }
 }
