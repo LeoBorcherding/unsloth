@@ -290,7 +290,24 @@ def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monk
     log.finish(child.returncode)
     text = Path(log.path).read_text(encoding = "utf-8")
     assert text.startswith("Starting managed engine.\nfirst\n") and "was left out" in text
-    assert text.endswith("last\nExited with code 0.\n") and len(text) < 600
+    assert text.endswith("last\nExited with code 0.\n") and len(text) <= 400
+    log.finish(child.returncode)
+    assert Path(log.path).read_text(encoding = "utf-8") == text
+
+
+def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):
+    import subprocess
+
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+
+    def full(_text):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(log._stream, "write", full, raising = False)
+    assert not log.write_redacted("the command")
+    child = subprocess.run([sys.executable, "-c", "print('up')"], stdout = log.hand_over())
+    log.finish(child.returncode)
+    assert child.returncode == 0 and log.output() == b""
 
 
 def test_an_open_log_outlives_the_launches_after_it(engine_name):
