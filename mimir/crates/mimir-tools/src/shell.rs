@@ -359,9 +359,7 @@ impl PreparedShellCommand {
                 .launcher(ShellLaunch {
                     context: ctx.clone(),
                     command: input.command.clone(),
-                    // The shell names a link it went through, not where that leads.
-                    working_directory: std::fs::canonicalize(&prepared.cwd)
-                        .unwrap_or_else(|_| prepared.cwd.clone()),
+                    working_directory: resolved_folder(&prepared.cwd, &ctx.working_dir),
                 })
                 .await
                 .map_err(|reason| {
@@ -1543,6 +1541,20 @@ fn shell_state_snapshot(
         env_vars,
         removed_env_vars,
     )
+}
+
+/// The shell names a link it went through, not where that leads. In the project, which may itself be opened
+/// through a link, the folder keeps the project's own name.
+fn resolved_folder(folder: &Path, project: &Path) -> PathBuf {
+    let Ok(real) = folder.canonicalize() else {
+        return folder.to_path_buf();
+    };
+    match project.canonicalize() {
+        Ok(root) => real
+            .strip_prefix(&root)
+            .map_or_else(|_| real.clone(), |rest| project.join(rest)),
+        Err(_) => real,
+    }
 }
 
 fn create_private_state_dir(path: &Path) -> std::io::Result<()> {
