@@ -423,7 +423,7 @@ export function BenchmarksPage(): ReactElement {
   }, [gone, live, chooseEngine, engine.engine]);
   const onEngine = resident === engine.engine;
   // It may have been removed since, so Run waits until the server shows it.
-  const unconfirmed = !engineConfirmed(available, resident, engine.engine);
+  const unconfirmed = !engineConfirmed(available, resident, engine.engine, config.engine);
   const loadsFirst = Boolean(config.tuneModel) || !onEngine;
   const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
   const usable = resident !== null && sameFiles(resident, engine.engine);

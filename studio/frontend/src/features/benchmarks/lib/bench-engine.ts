@@ -87,12 +87,15 @@ export function engineTabs(
   return rows;
 }
 
-/** Whether the list or the loaded model shows this engine is still here. llama.cpp always is. */
+/** Whether the list or the loaded model shows this engine is still here. llama.cpp always is, but not
+ *  as the fallback for another `picked` engine, whose model would load on it. */
 export function engineConfirmed(
   available: readonly BenchEngine[] | null,
   resident: string | null,
   engine: string,
+  picked?: string | null,
 ): boolean {
+  if (picked && picked !== engine) return false;
   return (
     engine === LLAMA_CPP ||
     engine === resident ||

@@ -58,6 +58,9 @@ test("a removed engine never turns into llama.cpp before the loaded model is kno
   assert.equal(engine.engineConfirmed(null, "vllm", "vllm"), true);
   assert.equal(engine.engineConfirmed([...list, { engine: "vllm", name: "vLLM", formats: [] }], null, "vllm"), true);
   assert.equal(engine.engineConfirmed(null, null, "llama.cpp"), true);
+  // Fallen back to llama.cpp while the removed engine's model is still picked.
+  assert.equal(engine.engineConfirmed(list, null, "llama.cpp", "vllm"), false);
+  assert.equal(engine.engineConfirmed(list, null, "llama.cpp", "llama.cpp"), true);
 });
 
 test("a tab shows its own engine's runs, and picks move only between engines that load the same files", () => {
