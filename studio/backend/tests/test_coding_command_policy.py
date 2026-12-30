@@ -161,6 +161,9 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
         ),
         ("bash run.sh -c 'cat ../x'", []),
         ("eval 'cat ../x'", [("/work/x", False)]),
+        ("../shared/tool a > ../b", [("/work/b", True), ("/work/shared/tool", False)]),
+        ("sh -c '/data/bin/tool a'", [("/data/bin/tool", False)]),
+        ("./tool a && /usr/bin/python3 b", []),
         (
             "cd ../other && sh -c 'cp a b'",
             [("/work/other", False), ("/work/other/a", False), ("/work/other/b", True)],
@@ -178,6 +181,8 @@ def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expect
     [
         ("bash -c 'cat ../shared/data.csv'", True),
         ("bash -c 'cat notes.txt'", False),
+        ("../shared/tool a", True),
+        ("./tool a && /usr/bin/python3 b", False),
         ("bash -c 'cat $FILE'", None),
         ('bash -c "echo \'unterminated"', None),
     ],

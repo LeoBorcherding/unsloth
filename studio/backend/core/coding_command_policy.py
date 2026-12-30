@@ -362,8 +362,11 @@ def _script(words: list[str | None]) -> str | None:
 
 
 def _with_scripts(parts: list[_Part]) -> Iterator[_Part]:
-    """These commands, each followed by the ones in the script it runs."""
+    """These commands, each followed by the ones in the script it runs. A program named by its path is one of the paths."""
     for part in parts:
+        program = part.words[0] if part.words else None
+        if program and "/" in program and not program.startswith(("/bin/", "/sbin/", "/usr/")):
+            part = part._replace(paths = [*part.paths, program])
         script = _script(part.words)
         if script is None:
             yield part
