@@ -1042,7 +1042,6 @@ def _login_alias_taken(conn: sqlite3.Connection, name: str) -> bool:
 
 def _unused_random_name(conn: sqlite3.Connection, *reserved: str) -> str:
     from auth.random_names import random_name
-
     while True:
         name = random_name()
         if name not in reserved and not (

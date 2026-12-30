@@ -1159,7 +1159,9 @@ def test_an_account_created_without_a_name_gets_a_random_unused_one(auth_env, mo
     from auth import random_names
 
     client, _, _ = auth_env
-    offered = iter(["calm-fox-1000", "calm-fox-1000", "kind-owl-2000", "calm-fox-1000", "shy-elk-3000"])
+    offered = iter(
+        ["calm-fox-1000", "calm-fox-1000", "kind-owl-2000", "calm-fox-1000", "shy-elk-3000"]
+    )
     monkeypatch.setattr(random_names, "random_name", lambda: next(offered))
     assert create(client, " ").json()["account"]["username"] == "calm-fox-1000"
     assert owner_name() == "kind-owl-2000"
