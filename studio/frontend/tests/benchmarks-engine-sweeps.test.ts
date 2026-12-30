@@ -11,6 +11,8 @@ import {
   engineVariants,
   offeredKinds,
   sweepFits,
+  settingText,
+  shortValue,
 } from "../src/features/benchmarks/lib/engine-sweeps.ts";
 
 const strata: EngineOffer = {
@@ -70,4 +72,27 @@ test("a row the server ran differently is not charted under its label", () => {
     /no drafter/,
   );
   assert.equal(engineMismatch(mtp, { speculative_type: "mtp", spec_drafter_kind: "mtp" }, null), null);
+});
+
+test("a setting reads the way Run Settings words it, not as the server reports it", () => {
+  assert.deepEqual(
+    [
+      settingText("engine_precision", "auto"),
+      settingText("engine_precision", "bf16"),
+      settingText("engine_kv_cache_dtype", "fp8"),
+      settingText("engine_gpu_memory_utilization", 0.8),
+      settingText("engine_parallelism", "tensor"),
+      settingText("engine_mtp", "off"),
+      settingText("mlx_kv_quant", "tq-4"),
+      settingText("npu_power_mode", "powersaver"),
+      settingText("speculative_type", "auto"),
+      settingText("speculative_type", "mtp"),
+      settingText("n_parallel", 4),
+    ],
+    ["As stored", "BF16", "FP8", "80%", "Tensor", "Off", "TurboQuant 4-bit", "Power saver", "Auto", "MTP", "4"],
+  );
+  assert.deepEqual(
+    ["Weights · Full precision", "Context 8K"].map(shortValue),
+    ["Full precision", "Context 8K"],
+  );
 });

@@ -21,6 +21,7 @@ import { isManagedEngineId, isStackEngine } from "@/lib/managed-engine";
 import { useShallow } from "zustand/react/shallow";
 import { onLlamaCpp } from "../lib/bench-engine";
 import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
+import { settingText } from "../lib/engine-sweeps";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -247,7 +248,13 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
     ...rows.flatMap(([field, label, value]) =>
       value === null || value === undefined || value === ""
         ? []
-        : [{ field, label, value: String(value) }],
+        : [{
+            field,
+            label,
+            value: onLlamaCpp(st) || field === "max_seq_length"
+              ? String(value)
+              : settingText(field, value as string | number),
+          }],
     ),
     ...chat.filter((b) => SAMPLING_FIELDS.has(b.field)),
   ];
