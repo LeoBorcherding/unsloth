@@ -37,6 +37,8 @@ globalThis.window = page as unknown as Window & typeof globalThis;
 
 let adopted: Body[] = [];
 let snapshots = 0;
+let snapshotArgs: unknown[] = [];
+const targetState = { target: true };
 let deleted: { ids: string[]; deleteFiles?: boolean } | null = null;
 let caps: Body = {};
 let system: Body = {};
@@ -163,16 +165,26 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "../lib/machine-gpus": { machineGpus: () => ({ usedGb: null }) },
   "./chat-session": {
     createReplyRecorder: () => ({ add() {}, content: () => [], toolNames: () => [] }),
-    snapshotChatTurn: async () => {
+    snapshotChatTurn: async (...args: unknown[]) => {
       snapshots++;
+      snapshotArgs = args;
       return { fields: { enable_tools: true }, system: null, features: { tools: ["python"] } };
     },
     sessionTurnFields: async (_: unknown, history: unknown[], id: string) => ({
       session_id: id,
       messages: history,
     }),
-    userMessage: (id: string) => ({ id }),
+    sessionTargetState: () => targetState,
+    sessionImageBlock: (served: Body) => (served.is_vision ? null : "This model can't read images."),
+    userMessage: (id: string, _text: string, image?: string) => ({ id, ...(image ? { image } : {}) }),
     assistantMessage: (id: string) => ({ id }),
+  },
+  "./session-images": {
+    firstSessionTurn: async (id: string) => {
+      const first = math.sessionThreadsFor(id)?.[0][0];
+      return { text: first?.text, ...(first?.image ? { image: `png:${first.image}` } : {}) };
+    },
+    sceneDataUrl: async (id: string) => `png:${id}`,
   },
   "../lib/chat-hold": hold,
   "./chat-base": chatBase,
@@ -536,6 +548,56 @@ test("a chat-session sweep reads chat once and gives each conversation its own s
   assert.ok(ids.length > 1);
   for (const id of ids) assert.equal(turns.filter((x) => x === id).length, math.SESSION_TURNS);
   assert.deepEqual(deleted, { ids, deleteFiles: true });
+});
+
+test("the image session attaches each turn's picture, and the snapshot starts with the first one", async () => {
+  status.is_vision = true;
+  const finished = await run({ promptSet: "session-images" });
+  assert.equal(finished.outcomes[0].state, "done");
+  const thread = math.sessionThreadsFor("session-images")?.[0] ?? [];
+  assert.deepEqual(snapshotArgs, [{ text: thread[0].text, image: `png:${thread[0].image}` }, undefined]);
+  const last = calls.filter((c) => c.path === "/v1/chat/completions").at(-1);
+  const sent = (last?.body.messages as { image?: string }[]).flatMap((m) => m.image ?? []);
+  const expected = thread.slice(0, math.SESSION_TURNS).flatMap((t) => (t.image ? [`png:${t.image}`] : []));
+  assert.deepEqual(sent, expected);
+});
+
+test("the image session refuses a model that can't read images before any row loads", async () => {
+  await assert.rejects(run({ promptSet: "session-images" }), /can't read images/);
+  assert.equal(calls.filter((c) => c.path === "/v1/chat/completions").length, 0);
+  assert.equal(loads().length, 0);
+});
+
+test("a row that loads without vision is skipped in the image session", async () => {
+  status.is_vision = true;
+  onLoad = async () => {
+    status.is_vision = false;
+    return { model: MODEL };
+  };
+  const finished = await run({ promptSet: "session-images" });
+  assert.equal(finished.outcomes[0].state, "skipped");
+  assert.match(finished.outcomes[0].reason ?? "", /can't read images/);
+});
+
+test("the image session runs on a vision model picked while chat's own model has Vision off", async () => {
+  chatState.disableVision = true;
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, is_vision: !body.disable_vision };
+    return loaded();
+  };
+  const picked = { tuneModel: "unsloth/Picked-GGUF", tuneVariant: "Q4_K_M" };
+  const finished = await run({ promptSet: "session-images", ...picked });
+  assert.equal(finished.outcomes[0].state, "done");
+});
+
+test("a session on a picked model is built from that model's state, not chat's", async () => {
+  const picked = "unsloth/Picked-GGUF";
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path };
+    return { model: String(body.model_path) };
+  };
+  await run({ promptSet: "session", tuneModel: picked, tuneVariant: "Q4_K_M" });
+  assert.equal(snapshotArgs[1], targetState);
 });
 
 test("a context row whose KV fell back at start-up is skipped, with chat's KV set by hand", async () => {

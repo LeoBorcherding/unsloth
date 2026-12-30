@@ -18,11 +18,17 @@ const store = {
   permissionMode: "full",
   params: { checkpoint: "m", seed: null },
 };
+const built: unknown[] = [];
 const adapter = {
-  buildLocalTokenCountHistory: async (history: { role: string }[]) => ({
-    messages: [{ role: "system", content: system }, ...history.map((m) => ({ role: m.role }))],
-    rolling: false,
-  }),
+  buildLocalTokenCountHistory: async (history: { role: string }[], _thread: unknown, state: unknown) => {
+    built.push(state);
+    return {
+      messages: [{ role: "system", content: system }, ...history.map((m) => ({ role: m.role }))],
+      rolling: false,
+    };
+  },
+  findLatestUserImageBase64: ([m]: { attachments: { content: { image: string }[] }[] }[]) =>
+    m.attachments[0].content[0].image,
   buildLocalTokenCountExtras: async () => ({ enable_tools: true, session_id: project, thread_id: "t" }),
   buildLocalTokenCountReasoning: () => ({ enable_thinking: true }),
 };
@@ -35,6 +41,14 @@ const { createReplyRecorder, assistantMessage, snapshotChatTurn, sessionTurnFiel
       ...(await import("../src/features/chat/utils/generation-tool-recovery.ts")),
     },
     "@/features/chat/types/runtime": { modelReadsSamplingSeed: () => false },
+    // Only sessionTargetState and sessionImageBlock use these; benchmarks-session-images covers their rules.
+    "@/features/model-picker/components/model-selector/reasoning-enabled-pin": {},
+    "@/features/chat/lib/apply-inference-status-to-store": {},
+    "@/features/chat/provider-capabilities": {},
+    "@/features/chat/stores/chat-runtime-store": {},
+    "@/features/chat/lib/status-capabilities": {},
+    "@/features/chat/utils/image-input-support": {},
+    "../lib/session-target": {},
     "@/features/chat/api/chat-adapter": adapter,
     "../lib/bench-math": math,
   },
@@ -108,7 +122,7 @@ test("thinking sent inline in the text is replayed as thinking", () => {
 });
 
 test("later turns keep the chat settings and system prompt the sweep started with", async () => {
-  const snapshot = await snapshotChatTurn();
+  const snapshot = await snapshotChatTurn({ text: "hi" });
   system = "Another project's instructions.";
   project = "project:b";
   store.permissionMode = "ask";
@@ -120,4 +134,20 @@ test("later turns keep the chat settings and system prompt the sweep started wit
     session_id: "run-1",
     messages: [{ role: "system", content: "Be brief." }, { role: "user" }],
   });
+});
+
+test("the newest turn's picture goes out on its own too, and an earlier one does not", async () => {
+  const snapshot = await snapshotChatTurn({ text: "hi", image: "png" });
+  const pictured = userMessage("u1", "what is this?", "png");
+  assert.equal((await sessionTurnFields(snapshot, [pictured], "s")).image_base64, "png");
+  const later = await sessionTurnFields(snapshot, [pictured, userMessage("u2", "and now?")], "s");
+  assert.equal("image_base64" in later, false);
+});
+
+test("every turn is built from the state the sweep started with", async () => {
+  const target = { ...store, params: { checkpoint: "picked", seed: null } };
+  built.length = 0;
+  const snapshot = await snapshotChatTurn({ text: "hi" }, target as never);
+  await sessionTurnFields(snapshot, [userMessage("u", "hi")], "s");
+  assert.deepEqual(built, [target, target]);
 });

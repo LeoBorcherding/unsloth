@@ -22,10 +22,13 @@ import {
   assistantMessage,
   createReplyRecorder,
   type ReplyRecorder,
+  sessionImageBlock,
+  sessionTargetState,
   sessionTurnFields,
   snapshotChatTurn,
   userMessage,
 } from "./chat-session";
+import { firstSessionTurn, sceneDataUrl } from "./session-images";
 import { holdChatSettings } from "../lib/chat-hold";
 import { machineGpus } from "../lib/machine-gpus";
 import {
@@ -58,9 +61,10 @@ import {
   heldMismatch,
   pinFromServed,
   promptsFor,
-  SESSION_PROMPT_ID,
-  SESSION_THREADS,
+  isSessionSet,
+  SESSION_IMAGE_PROMPT_ID,
   SESSION_TURNS,
+  sessionThreadsFor,
   servedMismatch,
   switchVariant,
   variantLoad,
@@ -460,7 +464,9 @@ export async function runBenchmark(
       "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
     );
   const prompts = promptsFor(config.promptSet, config.customPrompt);
-  const session = config.promptSet === SESSION_PROMPT_ID;
+  const session = isSessionSet(config.promptSet);
+  const threads = sessionThreadsFor(config.promptSet) ?? [];
+  const withImages = config.promptSet === SESSION_IMAGE_PROMPT_ID;
   if (prompts.length === 0)
     throw new BenchSetupError("The custom prompt is empty.");
 
@@ -542,7 +548,13 @@ export async function runBenchmark(
     const benched = loadedModelKey(base.model_path, base.gguf_variant);
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
-    const chatTurn = session ? await snapshotChatTurn() : null;
+    // Another model's turns carry its own capabilities and the switches chat would give it on load.
+    const sessionState = session && !sameModel ? sessionTargetState(status) : undefined;
+    if (withImages) {
+      const block = sessionImageBlock(status, sessionState ?? useChatRuntimeStore.getState());
+      if (block) throw new BenchSetupError(`${block} The image session needs a model that reads images.`);
+    }
+    const chatTurn = session ? await snapshotChatTurn(await firstSessionTurn(config.promptSet), sessionState) : null;
     run = {
       id: `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
       createdAt: Date.now(),
@@ -656,6 +668,19 @@ export async function runBenchmark(
         });
         continue;
       }
+      // A row that loads without vision (a Vision off row, a projector that failed) can't take the pictures.
+      const noImages = withImages
+        ? sessionImageBlock(served, sessionState ?? useChatRuntimeStore.getState())
+        : null;
+      if (noImages) {
+        setOutcome({
+          label: variant.label,
+          state: "skipped",
+          reason: noImages,
+          served: servedSubset(served),
+        });
+        continue;
+      }
       const vram = await readVramUsedGb(signal);
       const servedInfo = {
         ...servedSubset(served),
@@ -712,18 +737,20 @@ export async function runBenchmark(
                 turn: null,
               },
             ];
-          const thread = SESSION_THREADS[first % SESSION_THREADS.length];
+          const thread = threads[first % threads.length];
           const turns: Turn[] = [];
           const history: ThreadMessage[] = [];
           const sandboxId = `${benchRun.id}-${++conversations}`;
           if (chatTurn.fields.enable_tools === true) sandboxes.push(sandboxId);
           for (let t = 0; t < Math.min(SESSION_TURNS, thread.length); t++) {
-            history.push(userMessage(`bench-u${k}-${t}`, thread[t]));
+            const spec = thread[t];
+            const image = spec.image ? await sceneDataUrl(spec.image) : undefined;
+            history.push(userMessage(`bench-u${k}-${t}`, spec.text, image));
             const fields = await sessionTurnFields(chatTurn, history, sandboxId);
             const c = await limit("A session turn", (s) =>
               streamOnce(modelId, null, config, sampling, s, events.leaseHolder, fields),
             );
-            turns.push({ c, promptIndex: first % SESSION_THREADS.length, turn: t });
+            turns.push({ c, promptIndex: first % threads.length, turn: t });
             history.push(assistantMessage(`bench-a${k}-${t}`, c.reply.content()));
           }
           return turns;

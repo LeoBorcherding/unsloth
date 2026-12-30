@@ -69,6 +69,7 @@ import { resolveCtxPinSeed } from "./resolve-ctx-pin-seed";
 import { engineLaunchFieldsFrom } from "./engine-launch-fields";
 import { mlxOffloadStateFrom, mlxRuntimeStateFrom } from "./mlx-runtime-state";
 import { resolveLlamaExtraArgsSeed } from "./resolve-llama-extra-args-seed";
+import { reasoningEnabledOnLoad, statusCapabilities } from "./status-capabilities";
 import { shouldSeedVisionSwitch } from "./resolve-vision-switch-seed";
 
 type LocalReasoningEffort = Extract<ReasoningEffort, "low" | "medium" | "high">;
@@ -305,16 +306,16 @@ export function applyActiveModelStatusToStore(
   if (hydratingExistingModel) {
     showLoadWarning(status.memory_warning);
   }
-  const supportsReasoning = status.supports_reasoning ?? false;
-  const reasoningAlwaysOn = status.reasoning_always_on ?? false;
-  const reasoningStyle = status.reasoning_style ?? "enable_thinking";
-  const reasoningEffortLevels =
-    status.reasoning_effort_levels && status.reasoning_effort_levels.length > 0
-      ? (status.reasoning_effort_levels as ReasoningEffort[])
-      : (["low", "medium", "high"] as const);
-  const supportsPreserveThinking = status.supports_preserve_thinking ?? false;
+  const caps = statusCapabilities(status);
+  const {
+    supportsReasoning,
+    reasoningAlwaysOn,
+    reasoningStyle,
+    reasoningEffortLevels,
+    supportsPreserveThinking,
+    supportsTools,
+  } = caps;
   const preserveThinkingOnLoad = resolvePreserveThinkingOnLoad(status);
-  const supportsTools = status.supports_tools ?? false;
   const storedReasoningEnabled = loadOptionalBool(CHAT_REASONING_ENABLED_KEY);
   // Adoption keeps the restored thinking value; the pin seeds loads only.
   const pinnedThinking = options.adoptingExistingServerModel
@@ -551,26 +552,17 @@ export function applyActiveModelStatusToStore(
   };
 
   useChatRuntimeStore.setState({
-    supportsReasoning,
-    reasoningAlwaysOn,
-    reasoningStyle,
-    supportsReasoningOff: reasoningStyle !== "reasoning_effort",
-    reasoningEffortLevels,
-    reasoningEffortDefault: (status.reasoning_effort_default ?? null) as ReasoningEffort | null,
+    ...caps,
     reasoningEffort: clampedReasoningEffort,
-    supportsPreserveThinking,
     ...(hydratingExistingModel && {
       preserveThinking: preserveThinkingOnLoad,
     }),
-    supportsTools,
     ...resolveToolsEnabledOnLoad(supportsTools, checkpointId),
-    reasoningEnabled: supportsReasoning
-      ? reasoningStyle === "reasoning_effort"
-        ? true
-        : hydratingExistingModel && pinnedThinking !== null
-          ? pinnedThinking
-          : useChatRuntimeStore.getState().reasoningEnabled
-      : true,
+    reasoningEnabled: reasoningEnabledOnLoad(
+      caps,
+      hydratingExistingModel ? pinnedThinking : null,
+      useChatRuntimeStore.getState().reasoningEnabled,
+    ),
     ...(status.inference && {
       loadedSampling: recommendedSampling(status.inference, DEFAULT_INFERENCE_PARAMS),
     }),

@@ -19,6 +19,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import { useChatSettings } from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
+import { firstSessionTurn } from "../api/session-images";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -26,7 +27,7 @@ import {
   chatFeaturesShort,
   chatFeaturesText,
   modelShort,
-  SESSION_PROMPT_ID,
+  isSessionSet,
   pinnedFields,
   variedFields,
 } from "../lib/bench-math";
@@ -35,7 +36,7 @@ import { ErrorNote, MetaRow } from "./bench-parts";
 import { DETAILS_POPOVER, RUN_BUTTON } from "./bench-ui";
 
 /** What a chat-session turn would send with chat's settings right now, rebuilt as they change. */
-function useChatSessionFeatures(on: boolean): ChatFeatures | null {
+function useChatSessionFeatures(on: boolean, setId: string): ChatFeatures | null {
   const [features, setFeatures] = useState<ChatFeatures | null>(null);
   useEffect(() => {
     if (!on) {
@@ -47,7 +48,8 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
     const read = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        snapshotChatTurn()
+        firstSessionTurn(setId)
+          .then((first) => snapshotChatTurn(first))
           .then((r) => alive && setFeatures(r.features))
           .catch(() => alive && setFeatures(null));
       }, 250);
@@ -83,7 +85,7 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
       window.clearTimeout(timer);
       unsubscribe();
     };
-  }, [on]);
+  }, [on, setId]);
   return features;
 }
 
@@ -185,9 +187,12 @@ export function SettingsRows({
   );
   const settings = live?.run.base ?? chatSettings;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
-  const session =
-    (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
-  const previewFeatures = useChatSessionFeatures(session && !live);
+  const session = isSessionSet(live?.run.config.promptSet ?? config.promptSet);
+  // Another model's turns take its own capabilities and on-load switches, known once it loads.
+  const previewFeatures = useChatSessionFeatures(
+    session && !live && ownModel,
+    config.promptSet,
+  );
   const chatFeatures = live ? (live.run.meta.chat ?? null) : previewFeatures;
   return (
     <>
@@ -210,6 +215,9 @@ export function SettingsRows({
           value={chatFeaturesShort(chatFeatures)}
           title={chatFeaturesText(chatFeatures)}
         />
+      )}
+      {session && !live && !ownModel && (
+        <MetaRow label="Chat" value="Read when the model loads" />
       )}
       <MetaRow
         label="Run settings"
