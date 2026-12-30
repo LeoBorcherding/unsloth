@@ -567,7 +567,7 @@ _HARMLESS = set(
     "basename cmp cut date dirname exit false file jq md5sum nl realpath seq sha256sum shasum sleep sort "
     "test tr tree true uname uniq whoami [".split()
 )
-# These run the project's own code, as its tests do. No check can tell what that code does.
+# These run the project's own code, as its tests and its hooks on `git commit` do. No check can tell what that code does.
 _PROJECT_RUNS = {
     tuple(prefix.split())
     for prefix in (
