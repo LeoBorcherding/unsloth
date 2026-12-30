@@ -183,7 +183,11 @@ export function SettingsRows({
     config.variants.filter((v) => !disabled.includes(v.label));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
-  const chatSettings = useChatSettings(ownModel);
+  const chatSettings = useChatSettings(
+    ownModel || !config.tuneModel
+      ? null
+      : { id: config.tuneModel, variant: config.tuneVariant ?? null },
+  );
   const settings =
     live?.run.base ??
     (loaded ? loadedSettings(loaded, chatSettings) : chatSettings);
