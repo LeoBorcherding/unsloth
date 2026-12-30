@@ -97,7 +97,8 @@ def _asks_about_folder(command: str, root: str) -> bool:
         unfinished = os_sandbox.scan_workdir_for_host_channels(root)
     except os_sandbox.WorkdirUnsafeError:
         return True
-    # In a project too large to check, Run automatically asks about risky commands, as in Chat.
+    # A project too large to check gets Chat's rule: risky commands ask, in Run automatically too. Asking about
+    # every write would stop the agent at each step, over a link that nothing in the sandbox can have made.
     return bool(unfinished) and asks("auto", command, root)
 
 
