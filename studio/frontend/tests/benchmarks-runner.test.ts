@@ -146,6 +146,7 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
 );
 let flags: Body | null = null;
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
+  "../lib/engine-sweeps": sweeps,
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
   "@/features/model-picker": runSettings,
@@ -564,8 +565,8 @@ test("a vLLM model is measured as loaded, with no reload, and its speed is marke
   assert.deepEqual([results[0].tps, results[0].clientTps, results[0].loadMs], [null, 62, null]);
   assert.deepEqual([meta.engine, meta.engineVersion, meta.llamaTag], ["vLLM", "0.30.0", undefined]);
   const shown = Object.fromEntries((base ?? []).map((b) => [b.field, b.value]));
-  assert.equal(shown.engine_precision, "bf16");
-  assert.equal(shown.engine_parallelism, "data");
+  assert.equal(shown.engine_precision, "BF16");
+  assert.equal(shown.engine_parallelism, "Data");
   assert.equal(shown.max_seq_length, "32K");
   // Chat's llama.cpp sheet says nothing about this run.
   assert.equal(shown.cache_type_kv, undefined);

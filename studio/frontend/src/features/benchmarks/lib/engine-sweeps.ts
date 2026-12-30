@@ -105,7 +105,7 @@ const FIELDS: Record<string, FieldInfo> = {
   npu_power_mode: {
     kind: "power",
     blurb: "Every NPU power mode, from the one that saves most power to the fastest.",
-    label: (v) => `Power · ${capital(String(v))}`,
+    label: (v) => `Power · ${v === "powersaver" ? "Power saver" : capital(String(v))}`,
   },
   speculative_type: {
     kind: "spec",
@@ -119,6 +119,19 @@ const FIELDS: Record<string, FieldInfo> = {
     label: (v) => `Context ${fmtTokens(Number(v))}`,
   },
 };
+
+/** The value alone, for a list whose heading already names the setting. */
+export function shortValue(label: string): string {
+  const at = label.indexOf(" · ");
+  return at < 0 ? label : label.slice(at + 3);
+}
+
+/** A setting's value as Run Settings would word it, not as the server reports it. */
+export function settingText(field: string, value: string | number | boolean): string {
+  if (field === "speculative_type") return value === "auto" ? "Auto" : (MODE[String(value)] ?? capital(String(value)));
+  const label = FIELDS[field]?.label(value) ?? "";
+  return label.includes(" · ") ? shortValue(label) : capital(String(value));
+}
 
 /** Settings no llama.cpp row uses. */
 const ENGINE_ONLY = [

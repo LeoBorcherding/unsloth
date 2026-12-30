@@ -51,7 +51,7 @@ import {
   sameFiles,
   takesGguf,
 } from "../lib/bench-engine";
-import { type EngineOffer, engineBlurb, engineTitle, offeredKinds } from "../lib/engine-sweeps";
+import { type EngineOffer, engineBlurb, engineTitle, offeredKinds, shortValue } from "../lib/engine-sweeps";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import {
@@ -455,9 +455,11 @@ export function SetupPanel({
               <VariantRow
                 key={v.label}
                 label={
-                  g.rows.length === 1 || groups.length === 1
-                    ? v.label
-                    : shortLabel(v.label, g.family)
+                  otherEngine
+                    ? shortValue(v.label)
+                    : g.rows.length === 1 || groups.length === 1
+                      ? v.label
+                      : shortLabel(v.label, g.family)
                 }
                 title={v.label}
                 color={colors[g.family]}
