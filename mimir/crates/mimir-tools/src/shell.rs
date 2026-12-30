@@ -43,6 +43,7 @@ pub struct ShellLaunch {
 }
 
 /// The shell runs `program arguments... <shell> <shell arguments...>` with JSON `env` and `writable` on stdin.
+/// Variables that earlier commands exported are only in that `env`, never in the launcher's own environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLauncher {
     pub program: String,
@@ -740,13 +741,27 @@ async fn start_retained_command(
         command
     };
     command.kill_on_drop(true);
+    // A launcher runs outside the sandbox it starts, where an exported LD_PRELOAD would run a command's code.
+    let launched = prepared.launcher.is_some();
     for key in &prepared.env_remove {
-        command.env_remove(key);
+        if !launched || mimir_types::is_host_private_environment_key(key) {
+            command.env_remove(key);
+        }
     }
     command
         .args(args)
         .current_dir(&prepared.cwd)
-        .envs(prepared.env.iter().cloned())
+        .envs(
+            prepared
+                .env
+                .iter()
+                .filter(|(key, _)| {
+                    !launched
+                        || key == STATE_FILE_ENV
+                        || is_host_owned_env_key(key, cfg!(windows))
+                })
+                .cloned(),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut ownership = match process_control::configure_shell_command(&mut command) {
