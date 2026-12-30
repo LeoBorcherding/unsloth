@@ -753,9 +753,7 @@ async fn start_retained_command(
             prepared
                 .env
                 .iter()
-                .filter(|(key, _)| {
-                    !launched || key == STATE_FILE_ENV || is_host_owned_env_key(key, cfg!(windows))
-                })
+                .filter(|(key, _)| !launched || is_host_owned_env_key(key, cfg!(windows)))
                 .cloned(),
         )
         .stdout(Stdio::piped())
@@ -1626,6 +1624,7 @@ fn is_host_owned_env_key(key: &str, case_insensitive: bool) -> bool {
         .chain(NON_INTERACTIVE_ASKPASS_ENV)
         .map(|(candidate, _)| *candidate)
         .chain(SHELL_MANAGED_ENV.iter().copied())
+        .chain([STATE_FILE_ENV])
         .any(matches)
 }
 
@@ -2091,12 +2090,17 @@ mod tests {
         let mut state = ShellState::default();
         state.env_vars.insert("CI".to_string(), "0".to_string());
         state.removed_env_vars.insert("TERM".to_string());
+        state.removed_env_vars.insert(STATE_FILE_ENV.to_string());
         let (_, env, removed) = shell_state_snapshot(&default_shell(), &state, &ctx);
 
         for &(key, value) in NON_INTERACTIVE_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
-        assert!(!removed.iter().any(|key| key == "TERM"));
+        assert!(
+            !removed
+                .iter()
+                .any(|key| key == "TERM" || key == STATE_FILE_ENV)
+        );
         for &(key, value) in NON_INTERACTIVE_ASKPASS_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
