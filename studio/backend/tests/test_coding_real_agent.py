@@ -130,7 +130,7 @@ def studio(tmp_path_factory):
     with log.open("wb") as output:
         server = subprocess.Popen(
             [sys.executable, "-m", "uvicorn", "tests.test_coding_real_agent:create_app"]
-            + ["--factory", "--port", str(port)],
+            + ["--factory", "--port", str(port), "--timeout-graceful-shutdown", "5"],
             cwd = ROOT / "studio/backend",
             env = environment,
             stdout = output,
@@ -154,17 +154,13 @@ def studio(tmp_path_factory):
         provider.close()
 
 
-def test_code_runs_commands_and_asks_about_risky_ones(studio):
+@pytest.fixture(scope = "module")
+def client(studio):
     login = httpx.post(
         studio.base + "/api/auth/login", json = {"username": "unsloth", "password": PASSWORD}
     )
     headers = {"Authorization": "Bearer " + login.json()["access_token"]}
     with httpx.Client(base_url = studio.base + "/api/coding", headers = headers, timeout = 180) as client:
-
-        def ok(response):
-            assert response.is_success, response.text
-            return response.json()
-
         deadline = time.monotonic() + 240
         while (status := ok(client.get("/runtime")))["setup"]["state"] == "checking":
             assert time.monotonic() < deadline
@@ -172,58 +168,73 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio):
         assert status["setup"]["state"] == "ready", status
         assert status["terminal_permissions"] == "available" and status["git_workspace"]
         assert status["terminal_sandbox"] == (sys.platform == "linux")
+        yield client
 
-        # The agent got Studio's local model key through its private pipe.
-        providers = {entry["id"] for entry in ok(client.get("/catalog"))}
-        assert {"studio-local", "studio-connection-lab"} <= providers
 
-        chat = ok(
+def ok(response):
+    assert response.is_success, response.text
+    return response.json()
+
+
+@contextlib.contextmanager
+def conversation(client, **selection):
+    """A chat that got its first prompt, with its live updates."""
+    selection["configuration"] = {"provider": "studio-connection-lab", "model": "scripted"}
+    chat = ok(client.post("/conversations", json = selection))
+    client.headers["X-Mimir-Runtime-Generation"] = str(chat["runtime_generation"])
+    url = f"/conversations/{chat['id']}"
+    with client.stream("GET", url + "/events") as events:
+        assert events.status_code == 200
+        views = (json.loads(line[6:]) for line in events.iter_lines() if line[:6] == "data: ")
+        subscription = next(views)["subscription"]
+        ok(client.post(url + "/prompts", json = {"submission_key": "one", "text": "Go"}))
+        yield url, subscription, views
+
+
+def test_code_runs_commands_and_asks_about_risky_ones(studio, client):
+    # The agent got Studio's local model key through its private pipe.
+    providers = {entry["id"] for entry in ok(client.get("/catalog"))}
+    assert {"studio-local", "studio-connection-lab"} <= providers
+
+    with conversation(client, cwd = str(studio.project)) as (url, subscription, views):
+        request = studio.provider.request(120)
+        request.tool("safe", "shell", {"command": "echo it-ran"})
+        request = studio.provider.request(120)
+        assert "it-ran" in request.tool_result("safe")
+
+        (studio.project / "old").mkdir()
+        request.tool("risky", "shell", {"command": "rm -r old"})
+        pending = next(
+            asked
+            for view in views
+            for asked in ((view.get("event") or {}).get("state") or {}).get("user_requests") or []
+            if asked.get("approval")
+        )
+        assert pending["approval"]["tool"] == "shell", pending
+        question = pending["questions"][0]
+        answer = {"question_id": question["id"], "selected_options": ["Deny"]}
+        ok(
             client.post(
-                "/conversations",
+                f"{url}/user-requests/{pending['id']}/answers",
                 json = {
-                    "cwd": str(studio.project),
-                    "configuration": {"provider": "studio-connection-lab", "model": "scripted"},
+                    "subscription": subscription,
+                    "answers": [{**answer, "freeform_text": None}],
                 },
             )
         )
-        client.headers["X-Mimir-Runtime-Generation"] = str(chat["runtime_generation"])
-        url = f"/conversations/{chat['id']}"
-        with client.stream("GET", url + "/events") as events:
-            assert events.status_code == 200
-            views = (json.loads(line[6:]) for line in events.iter_lines() if line[:6] == "data: ")
-            subscription = next(views)["subscription"]
-            ok(client.post(url + "/prompts", json = {"submission_key": "one", "text": "Go"}))
+        request = studio.provider.request(120)
+        assert "denied" in request.tool_result("risky")
+        assert (studio.project / "old").is_dir()
+        request.text("Done")
 
-            request = studio.provider.request(120)
-            request.tool("safe", "shell", {"command": "echo it-ran"})
-            request = studio.provider.request(120)
-            assert "it-ran" in request.tool_result("safe")
 
-            (studio.project / "old").mkdir()
-            request.tool("risky", "shell", {"command": "rm -r old"})
-            pending = next(
-                asked
-                for view in views
-                for asked in ((view.get("event") or {}).get("state") or {}).get("user_requests")
-                or []
-                if asked.get("approval")
-            )
-            assert pending["approval"]["tool"] == "shell", pending
-            question = pending["questions"][0]
-            answer = {"question_id": question["id"], "selected_options": ["Deny"]}
-            ok(
-                client.post(
-                    f"{url}/user-requests/{pending['id']}/answers",
-                    json = {
-                        "subscription": subscription,
-                        "answers": [{**answer, "freeform_text": None}],
-                    },
-                )
-            )
-            request = studio.provider.request(120)
-            assert "denied" in request.tool_result("risky")
-            assert (studio.project / "old").is_dir()
-            request.text("Done")
+@pytest.mark.parametrize("selection", [{}, {"cwd": str(Path.home())}], ids = ["no project", "home"])
+def test_commands_run_without_a_project_folder(studio, client, selection):
+    with conversation(client, **selection):
+        studio.provider.request(120).tool("safe", "shell", {"command": "echo it-ran"})
+        request = studio.provider.request(120)
+        assert "it-ran" in request.tool_result("safe")
+        request.text("Done")
 
 
 OPEN_AGENT = """

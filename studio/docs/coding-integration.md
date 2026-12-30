@@ -233,7 +233,7 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher.
+`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a risky command asks first, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
 ### Ask, Auto, Off and Full
 
@@ -254,7 +254,7 @@ The plugin returns the launcher `python -I <runner> <mode> <build|plan> <checkou
 {"env": {"CI": "1", "MY_EXPORT": "value"}, "writable": ["/tmp/mimir-shell-1234.state"]}
 ```
 
-The launcher exits with 125 before running anything unless `env` and `writable` are the only keys, `env` maps names without `=` to strings, and every `writable` path is absolute. It also checks Linux, a single-owner installation, Full access rights for `full`, and a checkout outside Studio's own storage.
+The launcher exits with 125 before running anything unless `env` and `writable` are the only keys, `env` maps names without `=` to strings, and every `writable` path is absolute. It also checks Linux, a single-owner installation, Full access rights for `full`, and a checkout the sandbox can contain.
 
 The command runs in the OS sandbox with the checkout as its root:
 

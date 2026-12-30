@@ -18,19 +18,37 @@ MODES = ("ask", "auto", "off", "full")
 SANDBOXED = sys.platform == "linux"
 
 
-def checkout(mode: str, path: str) -> str:
+def _authorize(mode: str, path: str) -> None:
+    from core.inference import os_sandbox
+    from utils.paths import studio_root
+
     if installation_has_managed_accounts():
         raise ValueError("The Studio coding terminal requires a single-owner Studio installation.")
-
     tool_policy.require_tool_access(mode)
+    # A chat without a project has a folder of its own there.
+    root, chats = os.path.realpath(path), os.path.realpath(studio_root() / "coding" / "chats")
+    within = os_sandbox._is_within
+    if (root == chats or not within(root, chats)) and any(
+        within(root, state) for state in os_sandbox.studio_state_roots()
+    ):
+        raise ValueError("Commands can't run in Studio's own folder. Open a project folder.")
+
+
+def _containable(path: str) -> str:
+    """The folder a sandboxed command may change. A home or system folder holds too much for that."""
     from core.inference import os_sandbox
     from core.rag.folder_sync import validate_folder_path
 
     root = validate_folder_path(path)
-    within = os_sandbox._is_within
-    if any(within(root, state) or within(state, root) for state in os_sandbox.studio_state_roots()):
-        raise ValueError("Select a project checkout outside Studio storage.")
+    if any(os_sandbox._is_within(state, root) for state in os_sandbox.studio_state_roots()):
+        raise ValueError("The sandbox can't open a folder that holds Studio's own.")
     return root
+
+
+def checkout(mode: str, path: str) -> str:
+    """The project folder of a command that Studio's sandbox starts."""
+    _authorize(mode, path)
+    return _containable(path)
 
 
 def asks(
@@ -70,11 +88,22 @@ def asks(
 
 def decide(mode: str, command: str, cwd: str) -> dict:
     from fastapi import HTTPException
+
+    root, sandboxed = os.path.realpath(cwd), SANDBOXED
     try:
-        root = checkout(mode, cwd)
-        decision, reason = ("ask" if asks(mode, command, root) else "run"), None
+        _authorize(mode, cwd)
+        if sandboxed:
+            try:
+                _containable(cwd)
+            except ValueError:
+                # As on macOS and Windows, a risky command then asks first.
+                sandboxed = False
+        decision, reason = (
+            ("ask" if asks(mode, command, root, sandboxed = sandboxed) else "run"),
+            None,
+        )
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:
         decision, reason = "refuse", str(exc)
-    return {"decision": decision, "reason": reason, "sandbox": SANDBOXED}
+    return {"decision": decision, "reason": reason, "sandbox": sandboxed}
