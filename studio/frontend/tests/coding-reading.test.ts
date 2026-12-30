@@ -105,3 +105,10 @@ test("accepted answer replacement retains exact request/question identity, not a
     }),
   );
 });
+
+test("every render hands assistant-ui the same converter, so it keeps the messages it converted", () => {
+  assert.equal(
+    codingRunAdapter(null, null).convertMessage,
+    codingRunAdapter(null, null).convertMessage,
+  );
+});

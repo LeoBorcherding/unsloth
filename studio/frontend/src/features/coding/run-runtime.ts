@@ -55,6 +55,18 @@ const blockText = (block: TranscriptBlock) =>
       block.row.tool?.name ||
       "Activity";
 
+// Kept outside the adapter: assistant-ui converts every message again when this function changes.
+const convertMessage = (block: TranscriptBlock): ThreadMessageLike => ({
+  id: block.key,
+  role: block.kind === "user" ? "user" : "assistant",
+  content: blockText(block),
+  ...(block.kind !== "user"
+    ? {
+        status: { type: "complete" as const, reason: "unknown" as const },
+      }
+    : {}),
+});
+
 /** assistant-ui owns the composer and run flags; Mimir owns rows and execution.
  * `isDisabled` means the text cannot be edited at all. Whether it can be sent
  * is `codingSendBlockedReason`, enforced by the composer and by `run.send`. */
@@ -70,18 +82,7 @@ export function codingRunAdapter(
     isLoading: state?.connection === "loading",
     isRunning: Boolean(state?.native?.active_request || state?.stopping),
     messages: projection.project(state?.rows ?? [], transcriptWindow(state)),
-    convertMessage(block): ThreadMessageLike {
-      return {
-        id: block.key,
-        role: block.kind === "user" ? "user" : "assistant",
-        content: blockText(block),
-        ...(block.kind !== "user"
-          ? {
-              status: { type: "complete" as const, reason: "unknown" as const },
-            }
-          : {}),
-      };
-    },
+    convertMessage,
     onNew: async (message) => {
       if (!run) throw new Error("Choose a host project folder first.");
       if (
