@@ -39,12 +39,12 @@ import {
   type ModelShape,
   PROMPT_SETS,
   SWEEP_BLURB,
-  SWEEP_TITLE,
+  SWEEP_KINDS,
   type SweepKind,
   type Variant,
   familyOf,
-  sweepsFor,
 } from "../lib/bench-math";
+import { type EngineOffer, engineBlurb, engineTitle, offeredKinds, shortValue } from "../lib/engine-sweeps";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import {
@@ -320,13 +320,22 @@ export function SetupPanel({
   maxContext,
   shape,
   otherEngine,
+  offer,
+  unread,
+  offerFailed,
   summary,
   footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
-  /** The engine the loaded model runs on when it isn't llama.cpp, whose settings the sweeps change. */
+  /** The engine the loaded model runs on when it isn't llama.cpp. */
   otherEngine: string | null;
+  /** The sweeps that engine takes. */
+  offer: EngineOffer | null;
+  /** That list isn't in yet, so the rows in the store are another engine's. */
+  unread: boolean;
+  /** Its list could not be read; the footer says so and offers a retry. */
+  offerFailed: boolean;
   summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
@@ -377,22 +386,32 @@ export function SetupPanel({
         </Tabs>
       )}
 
-      {kind === "sweep" ? (
+      {unread ? (
+        !offerFailed && (
+          <Field label="Sweep" hint="Which load setting changes from row to row.">
+            <Select disabled={true}>
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder={`Reading ${otherEngine}'s settings`} />
+              </SelectTrigger>
+            </Select>
+          </Field>
+        )
+      ) : kind === "sweep" ? (
         <Field
           label="Sweep"
-          hint={`Which load setting changes from row to row. Everything else comes from chat's settings. ${SWEEP_BLURB[config.sweep]}`}
+          hint={`Which load setting changes from row to row. ${otherEngine ? "Everything else stays as the model is loaded now." : "Everything else comes from chat's settings."} ${engineBlurb(config.sweep, offer)}`}
         >
           <Select
             value={config.sweep}
-            onValueChange={(v) => choosePreset(v as SweepKind, maxContext, shape)}
+            onValueChange={(v) => choosePreset(v as SweepKind, maxContext, shape, offer)}
           >
             <SelectTrigger className="w-full">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {sweepsFor(!otherEngine).map((k) => (
+              {(otherEngine ? offeredKinds(offer) : SWEEP_KINDS).map((k) => (
                 <SelectItem key={k} value={k}>
-                  {SWEEP_TITLE[k]}
+                  {engineTitle(k, offer)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -400,7 +419,7 @@ export function SetupPanel({
           {config.sweep === "loaded" && (
             <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
               {otherEngine
-                ? `Measures the model as ${otherEngine} runs it now. The other sweeps change llama.cpp settings.`
+                ? `Measures the model as ${otherEngine} runs it now.${offer && offeredKinds(offer).length < 2 ? " This model has no load setting to sweep here." : ""}`
                 : "Measures the loaded model as it is, with no reload."}
             </p>
           )}
@@ -411,7 +430,7 @@ export function SetupPanel({
         </p>
       )}
 
-      {config.sweep !== "loaded" && <Field
+      {!unread && config.sweep !== "loaded" && <Field
         label="Compare"
         hint="Each row is one model load. The others are measured against the baseline."
         aside={
@@ -437,9 +456,11 @@ export function SetupPanel({
               <VariantRow
                 key={v.label}
                 label={
-                  g.rows.length === 1 || groups.length === 1
-                    ? v.label
-                    : shortLabel(v.label, g.family)
+                  otherEngine
+                    ? shortValue(v.label)
+                    : g.rows.length === 1 || groups.length === 1
+                      ? v.label
+                      : shortLabel(v.label, g.family)
                 }
                 title={v.label}
                 color={colors[g.family]}

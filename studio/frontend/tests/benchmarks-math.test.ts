@@ -60,8 +60,8 @@ import {
   switchVariant,
   clientTimedNote,
   replySpeeds,
-  sweepsFor,
   servedNote,
+  sweepTitle,
   sharedContext,
   sweepVariants,
   osShort,
@@ -1334,11 +1334,6 @@ test("an as-loaded run names its engine and who timed it", () => {
   assert.equal(clientTimedNote({ meta: {}, results: [result("As loaded", 0, 50)] }), "");
 });
 
-test("only the as-loaded run is offered off llama.cpp", () => {
-  assert.deepEqual(sweepsFor(false), ["loaded"]);
-  assert.ok(sweepsFor(true).includes("offload"));
-});
-
 test("a sweep is named like the Run Settings field it varies", () => {
   const en = readFileSync(
     new URL("../src/i18n/locales/en.ts", import.meta.url),
@@ -1350,6 +1345,20 @@ test("a sweep is named like the Run Settings field it varies", () => {
   assert.equal(SWEEP_TITLE.context, "Context");
   for (const k of ["kv", "spec", "parallel", "context"] as const)
     assert.ok(en.includes(`label: "${SWEEP_TITLE[k]}"`), k);
+  // The engine rows of Run Settings write the same names in lower case.
+  const labels = en.toLowerCase();
+  const titled = (sweep: SweepKind, load: Variant["load"]) =>
+    sweepTitle({ sweep, variants: [{ label: "", load }] });
+  for (const [title, name] of [
+    ["precision", titled("precision", { engine_precision: "bf16" })],
+    ["gpuMemory", titled("memory", { engine_gpu_memory_utilization: 0.8 })],
+    ["strataMtp", titled("drafter", { engine_mtp: "on" })],
+    ["strataParallel", titled("parallel", { engine_parallel_requests: 2 })],
+    ["powerMode", titled("power", { npu_power_mode: "turbo" })],
+    ["loadIn4bit", titled("precision", { load_in_4bit: true })],
+  ])
+    assert.ok(labels.includes(`${title.toLowerCase()}: "${name.toLowerCase()}"`), name);
+  assert.equal(titled("parallel", { n_parallel: 2 }), "Parallel Slots");
 });
 
 test("live progress counts reps once and owes nothing for a row that failed", () => {

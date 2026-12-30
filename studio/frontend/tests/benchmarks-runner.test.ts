@@ -7,6 +7,7 @@ import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import type * as Engine from "../src/features/benchmarks/lib/bench-engine.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
+import * as sweeps from "../src/features/benchmarks/lib/engine-sweeps.ts";
 import * as hold from "../src/features/benchmarks/lib/chat-hold.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -114,6 +115,7 @@ const authFetch = async (path: string, init: RequestInit = {}) => {
   });
   if (path.startsWith("/api/benchmarks/capabilities")) return Response.json(caps);
   if (path in answers) return Response.json(answers[path]);
+  if (path.startsWith("/api/benchmarks/sweeps")) return Response.json(answers.sweeps ?? {});
   if (path === "/api/system") return Response.json(system);
   if (path === "/api/system/hardware") return Response.json(hardware);
   if (path !== "/v1/chat/completions") return Response.json({});
@@ -147,6 +149,7 @@ let flags: Body | null = null;
 /** Settings chat saved for a model, by the name it is loaded under. */
 let saved: Record<string, Body> = {};
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
+  "../lib/engine-sweeps": sweeps,
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
   "@/features/model-picker": {
@@ -166,6 +169,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
 });
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
+  "../lib/engine-sweeps": sweeps,
   "@/features/chat": chat,
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
@@ -422,7 +426,7 @@ test("a sweep never replaces a model on another backend that it could not put ba
   for (const other of [{ is_gguf: false, load_in_4bit: false }, { engine: "strata" }]) {
     status = { active_model: MODEL, gguf_variant: null, is_gguf: true, ...other };
     await assert.rejects(run(swap), /can't put it back/);
-    await assert.rejects(run(), /changes llama\.cpp settings/);
+    await assert.rejects(run(), /doesn't take this sweep's settings/);
     assert.equal(loads().length, 0);
   }
   onLoad = async (body) => {
@@ -587,9 +591,9 @@ test("a vLLM model is measured as loaded, with no reload, and its speed is marke
   assert.deepEqual([results[0].tps, results[0].clientTps, results[0].loadMs], [null, 62, null]);
   assert.deepEqual([meta.engine, meta.engineVersion, meta.llamaTag], ["vLLM", "0.30.0", undefined]);
   const shown = Object.fromEntries((base ?? []).map((b) => [b.field, b.value]));
-  assert.equal(shown.engine_precision, "bf16");
+  assert.equal(shown.engine_precision, "BF16");
+  assert.equal(shown.engine_parallelism, "Data");
   assert.equal(shown.engine_seed, "0");
-  assert.equal(shown.engine_parallelism, "data");
   assert.equal(shown.max_seq_length, "32K");
   // Chat's llama.cpp sheet says nothing about this run.
   assert.equal(shown.cache_type_kv, undefined);
@@ -644,6 +648,115 @@ test("closing the tab during an as-loaded run reloads nothing", async () => {
   };
   await run(AS_LOADED);
   assert.equal(calls.filter((c) => c.path === LOAD).length, 0);
+});
+
+const engineStatus = (body: Body): Body => ({ active_model: "org/model", is_gguf: false, context_length: 8192, ...body });
+/** Each load changes the status the way the server would: asked settings echoed back. */
+const echo = (extra: (body: Body) => Body = () => ({})) => async (body: Body) => {
+  const { model_path: _path, max_seq_length: _ctx, ...asked } = body;
+  status = { ...status, ...asked, ...extra(body) };
+  return { model: "org/model" };
+};
+const offer = (engine: string, field: string, values: unknown[] | null): sweeps.EngineOffer => ({
+  engine,
+  name: engine,
+  sweeps: [{ field, values: values as never }],
+});
+
+test("a vLLM precision sweep changes only precision, and the restore brings back every engine setting", async () => {
+  status = engineStatus({
+    engine: "vllm",
+    engine_precision: "bf16",
+    engine_kv_cache_dtype: "fp8",
+    engine_gpu_memory_utilization: 0.7,
+    engine_seed: 5,
+    requested_context_length: 8192,
+    requested_gpu_ids: [1],
+  });
+  onLoad = echo();
+  onChat = reply({ source: "studio", predicted_per_second: 62, predicted_n: 8 });
+  answers.sweeps = offer("vllm", "engine_precision", ["auto", "fp8"]);
+  const variants = sweeps.engineVariants("precision", answers.sweeps as sweeps.EngineOffer);
+  const { outcomes } = await run({ sweep: "precision", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done"]);
+  const bodies = loads().map((c) => c.body);
+  assert.deepEqual(bodies.map((b) => b.engine_precision), ["auto", "fp8", "bf16"]);
+  for (const b of bodies) {
+    assert.deepEqual(
+      [b.engine, b.engine_kv_cache_dtype, b.engine_gpu_memory_utilization, b.engine_seed, b.max_seq_length, b.gpu_ids, b.load_in_4bit, b.force_reload],
+      ["vllm", "fp8", 0.7, 5, 8192, [1], false, true],
+    );
+    // llama.cpp's own settings never reach another engine.
+    for (const field of ["llama_extra_args", "cache_type_kv", "chat_template_override", "gpu_layers"])
+      assert.equal(field in b, false, field);
+  }
+});
+
+test("Strata's parallel sweep sends as many requests at once as the row allows", async () => {
+  status = engineStatus({ engine: "strata", gguf_variant: "UD-IQ4_XS", engine_mtp: "auto", requested_context_length: 0 });
+  onLoad = echo();
+  answers.sweeps = offer("strata", "engine_parallel_requests", [1, 2]);
+  const variants = sweeps.engineVariants("parallel", answers.sweeps as sweeps.EngineOffer);
+  const { outcomes } = await run({ sweep: "parallel", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done"]);
+  assert.equal(completions().length, 3);
+  const bodies = loads().map((c) => c.body);
+  // It sizes its own context, so the rows keep the loaded one; the restore lets it choose again.
+  assert.deepEqual(bodies.map((b) => b.max_seq_length), [8192, 8192, 0]);
+  assert.equal(bodies[0].gguf_variant, "UD-IQ4_XS");
+});
+
+test("an NPU power sweep reloads on the NPU, and a slow mode is not read as a spill", async () => {
+  status = engineStatus({ model_identifier: "lemonade:org/model", is_npu: true, npu_power_mode: "turbo", npu_prefill_chunk_len: 512 });
+  onLoad = echo((b) => ({ npu_power_mode: b.npu_power_mode === "default" ? null : b.npu_power_mode }));
+  onChat = reply({ predicted_per_second: 1.5, predicted_n: 8 });
+  answers.sweeps = offer("npu", "npu_power_mode", ["default", "powersaver"]);
+  const variants = sweeps.engineVariants("power", answers.sweeps as sweeps.EngineOffer);
+  const { outcomes } = await run({ sweep: "power", variants });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done"]);
+  const bodies = loads().map((c) => c.body);
+  assert.deepEqual(bodies.map((b) => b.npu_power_mode), ["default", "powersaver", "turbo"]);
+  assert.ok(bodies.every((b) => b.model_path === "lemonade:org/model" && b.npu_prefill_chunk_len === 512));
+});
+
+test("an MLX row the model can't run is skipped with the server's reason", async () => {
+  status = engineStatus({ is_mlx: true, engine: "auto", load_in_4bit: true, mlx_kv_quant_requested: null, speculative_type: "auto", requested_context_length: 0 });
+  onLoad = echo((b) => ({
+    // What the backend reports for a cache it left alone.
+    mlx_kv_quant: b.mlx_kv_quant === "8" ? "4" : "auto",
+    mlx_kv_quant_reason: b.mlx_kv_quant === "4" ? "This model's cache cannot be quantized" : "",
+  }));
+  answers.sweeps = offer("mlx", "mlx_kv_quant", ["auto", "4", "tq-4", "8"]);
+  const variants = sweeps.engineVariants("kv", answers.sweeps as sweeps.EngineOffer);
+  const { outcomes } = await run({ sweep: "kv", variants });
+  assert.deepEqual(outcomes.map((o) => [o.state, o.reason]), [
+    ["done", undefined],
+    ["skipped", "This model's cache cannot be quantized"],
+    ["skipped", "MLX kept this model's KV cache unquantized"],
+    ["skipped", "The server ran a KV cache of 4 instead of 8"],
+  ]);
+});
+
+test("Vision turned off for an MLX model stays off on every row and the restore", async () => {
+  // An adapter keeps its vision tower whatever was asked, so only `disable_vision` still says it.
+  status = engineStatus({ is_mlx: true, engine: "auto", disable_vision: true, vision_disabled_by_user: false });
+  onLoad = echo((b) => ({ mlx_kv_quant: b.mlx_kv_quant }));
+  answers.sweeps = offer("mlx", "mlx_kv_quant", ["auto", "8"]);
+  const variants = sweeps.engineVariants("kv", answers.sweeps as sweeps.EngineOffer);
+  await run({ sweep: "kv", variants });
+  assert.deepEqual(loads().map((c) => c.body.disable_vision), [true, true, true]);
+});
+
+test("a sweep the loaded engine doesn't take is refused before anything loads", async () => {
+  status = engineStatus({ engine: "tabbyapi" });
+  answers.sweeps = offer("tabbyapi", "max_seq_length", null);
+  await assert.rejects(run(), /doesn't take this sweep's settings/);
+  status = { active_model: MODEL, gguf_variant: "Q4_K_M", is_gguf: true };
+  await assert.rejects(
+    run({ sweep: "power", variants: [{ label: "Power", load: { npu_power_mode: "turbo" } }] }),
+    /doesn't take this sweep's settings/,
+  );
+  assert.equal(loads().length, 0);
 });
 
 const recorded = (r: math.BenchRun) => Object.fromEntries(r.base!.map((b) => [b.field, b.value]));

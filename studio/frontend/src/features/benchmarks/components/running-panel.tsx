@@ -8,10 +8,10 @@ import {
   type BenchRun,
   CUSTOM_PROMPT_ID,
   PROMPT_SETS,
-  SWEEP_TITLE,
   familyOf,
   runProgress,
   stepText,
+  sweepTitle,
 } from "../lib/bench-math";
 import { MetaRow, RunClock, RunningCard } from "./bench-parts";
 import { useFamilyColors } from "./family-colors";
@@ -52,7 +52,7 @@ export function RunningPanel({
         onStop();
       }}
     >
-      <MetaRow label="Sweep" value={SWEEP_TITLE[config.sweep]} />
+      <MetaRow label="Sweep" value={sweepTitle(config)} />
       <MetaRow label="Generations" value={`${done} of ${total}`} />
       {prompt && <MetaRow label="Prompt" value={prompt} />}
       <MetaRow

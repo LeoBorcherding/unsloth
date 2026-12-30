@@ -41,6 +41,7 @@ class TabbyAPI(ServerEngine):
     formats = ("exl3", "safetensors")
     systems = ("Linux", "Windows")
     exact_token_count = True
+    bench_sweeps = (("max_seq_length", None),)
     fingerprint = (
         "/health",
         lambda body: body.get("status") in ("healthy", "unhealthy") and "issues" in body,

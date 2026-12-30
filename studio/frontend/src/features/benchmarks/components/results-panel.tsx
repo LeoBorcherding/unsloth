@@ -40,7 +40,7 @@ import {
   type AggRow,
   type BenchRun,
   type VariantState,
-  SWEEP_TITLE,
+  sweepTitle,
   aggregate,
   depthSeries,
   familyOf,
@@ -316,7 +316,7 @@ export function RunResults({
   const kinds: ChartKind[] = depth.length
     ? ["bars", "runs", "depth"]
     : ["bars", "runs"];
-  const title = `${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model) || "reading the model"}`;
+  const title = `${sweepTitle(run.config)} · ${modelShort(run.model) || "reading the model"}`;
   const footer = footerLines(run);
   const fileBase =
     `${run.config.sweep}-${modelShort(run.model) || "model"}-${new Date(run.createdAt).toISOString().slice(0, 10)}`.replace(
@@ -418,7 +418,7 @@ export function RunResults({
   );
   const heading = (
     <ResultsHeading
-      title={SWEEP_TITLE[run.config.sweep]}
+      title={sweepTitle(run.config)}
       meta={
         <>
           <span title={run.model}>
@@ -487,7 +487,7 @@ export function RunResults({
             {run.base && run.base.length > 0 && (
               <div className={cn("border-t pt-3", HAIRLINE)}>
                 <p className="mb-2 text-xs font-semibold">
-                  {settingsTitle(!asLoaded)}
+                  {settingsTitle(!asLoaded && !run.meta.engine)}
                 </p>
                 <SettingsList
                   settings={run.base}

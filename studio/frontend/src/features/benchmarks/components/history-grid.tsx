@@ -29,8 +29,8 @@ import type { BenchRunSummary } from "../api/bench-runs-api";
 import {
   type Family,
   type TimedBy,
-  SWEEP_TITLE,
   bestOf,
+  sweepTitle,
   familyOf,
   rankable,
   timedByTag,
@@ -148,13 +148,13 @@ export function HistoryGrid({
     [runs],
   );
   const sweeps = useMemo(
-    () => [...new Set(runs.map((r) => r.config.sweep))],
+    () => [...new Set(runs.map((r) => sweepTitle(r.config)))],
     [runs],
   );
   const shown = runs.filter(
     (r) =>
       (model === ALL || modelShort(r.model) === model) &&
-      (sweep === ALL || r.config.sweep === sweep),
+      (sweep === ALL || sweepTitle(r.config) === sweep),
   );
 
   if (!runsLoaded) {
@@ -206,7 +206,7 @@ export function HistoryGrid({
               <SelectItem value={ALL}>All sweeps</SelectItem>
               {sweeps.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {SWEEP_TITLE[s]}
+                  {s}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -246,7 +246,7 @@ export function HistoryGrid({
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-sm font-medium text-foreground">
-                        {SWEEP_TITLE[run.config.sweep]}
+                        {sweepTitle(run.config)}
                       </span>
                       {/* Finished is the normal case, so only the others carry a badge. */}
                       {state !== "done" && (

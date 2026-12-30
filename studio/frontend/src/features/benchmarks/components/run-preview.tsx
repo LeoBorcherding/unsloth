@@ -19,7 +19,6 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import { loadedSettings, useChatSettings } from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
-import { onLlamaCpp } from "../lib/bench-engine";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -137,9 +136,11 @@ export function DetailRow({
 function SettingsPopover({
   settings,
   variants,
+  fromChat,
 }: {
   settings: BaseSetting[];
   variants: Variant[];
+  fromChat: boolean;
 }): ReactElement {
   return (
     <Popover>
@@ -157,7 +158,7 @@ function SettingsPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className={cn(DETAILS_POPOVER, "w-80")}>
-        <p className="mb-2 text-xs font-semibold">{settingsTitle(variedFields(variants).size > 0)}</p>
+        <p className="mb-2 text-xs font-semibold">{settingsTitle(fromChat)}</p>
         <SettingsList settings={settings} variants={variants} />
       </PopoverContent>
     </Popover>
@@ -170,17 +171,20 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 export function SettingsRows({
   ownModel = true,
   loaded = null,
+  unread = false,
 }: {
   ownModel?: boolean;
-  /** Set when the run measures the resident model as it stands, so its own settings are listed. */
+  /** Set when the rows start from the resident model as it runs, so its own settings are listed. */
   loaded?: InferenceStatusResponse | null;
+  /** The rows here are another engine's, so none of them says what is swept. */
+  unread?: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const live = useBenchmarksStore((s) => s.live);
   const active =
     live?.run.config.variants ??
-    config.variants.filter((v) => !disabled.includes(v.label));
+    (unread ? [] : config.variants.filter((v) => !disabled.includes(v.label)));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const chatSettings = useChatSettings(
@@ -191,6 +195,9 @@ export function SettingsRows({
   const settings =
     live?.run.base ??
     (loaded ? loadedSettings(loaded, chatSettings) : chatSettings);
+  const fromChat =
+    (live?.run.config.sweep ?? config.sweep) !== "loaded" &&
+    !(live ? live.run.meta.engine : loaded);
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
     (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
@@ -220,14 +227,24 @@ export function SettingsRows({
       )}
       <MetaRow
         label="Run settings"
-        value={<SettingsPopover settings={settings} variants={active} />}
+        value={
+          <SettingsPopover settings={settings} variants={active} fromChat={fromChat} />
+        }
       />
     </>
   );
 }
 
+/** What Run measures; `engineName` is set when the model isn't on llama.cpp. */
+interface RunTarget {
+  status: InferenceStatusResponse | null;
+  engineName: string | null;
+  /** The rows here aren't this engine's: its list of sweeps isn't in yet. */
+  unread: boolean;
+}
+
 /** The model the next run measures, and whether it is the one chat has loaded. */
-function useRunModel(status: InferenceStatusResponse | null) {
+function useRunModel({ status, engineName }: RunTarget) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
@@ -237,56 +254,50 @@ function useRunModel(status: InferenceStatusResponse | null) {
     !tuneModel ||
     (tuneModel === status?.active_model &&
       (config.tuneVariant ?? null) === (status?.gguf_variant ?? null));
-  const asLoaded = config.sweep === "loaded";
-  const loaded =
-    status?.active_model && (asLoaded || onLlamaCpp(status)) ? status : null;
+  const loaded = status?.active_model ? status : null;
+  const fromLoaded = !tuneModel && (engineName || config.sweep === "loaded");
   const modelPath = tuneModel
     ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
     : loaded
       ? status?.active_model
       : null;
-  return { config, rows, ownModel, modelPath, loaded: asLoaded && !tuneModel ? loaded : null };
+  return { config, rows, ownModel, modelPath, loaded: fromLoaded ? loaded : null };
 }
 
-export function RunSummary({
-  status,
-}: {
-  status: InferenceStatusResponse | null;
-}): ReactElement {
-  const { config, rows, ownModel, loaded } = useRunModel(status);
+export function RunSummary(target: RunTarget): ReactElement {
+  const { config, rows, ownModel, loaded } = useRunModel(target);
   return (
     <>
       <MetaRow
         label="Generations"
-        value={rows * (config.warmup + config.repetitions)}
+        value={target.unread ? "–" : rows * (config.warmup + config.repetitions)}
       />
-      <SettingsRows ownModel={ownModel} loaded={loaded} />
+      <SettingsRows ownModel={ownModel} loaded={loaded} unread={target.unread} />
     </>
   );
 }
 
 export function RunFooter({
-  status,
   metadataPending = false,
   metadataError = null,
   onRetryMetadata,
   onRun,
-}: {
-  status: InferenceStatusResponse | null;
+  ...target
+}: RunTarget & {
   metadataPending?: boolean;
   metadataError?: string | null;
   onRetryMetadata?: () => void;
   onRun: () => void;
 }): ReactElement {
-  const { config, rows, ownModel, modelPath } = useRunModel(status);
+  const { config, rows, ownModel, modelPath } = useRunModel(target);
   const hasModel = Boolean(modelPath);
-  const ready = hasModel && rows > 0 && !metadataPending && !metadataError;
+  const ready =
+    hasModel && rows > 0 && !target.unread && !metadataPending && !metadataError;
 
   return (
     <>
       {metadataError && (
         <ErrorNote>
-          The model's details could not be read, so the rows can't be built:{" "}
           {metadataError}
           {onRetryMetadata && (
             <button
@@ -314,7 +325,7 @@ export function RunFooter({
           />
           {!hasModel
             ? "Load a model first"
-            : rows === 0
+            : rows === 0 && !target.unread
               ? "Pick a row to compare"
               : config.sweep === "tune"
                 ? "Run auto-tune"
