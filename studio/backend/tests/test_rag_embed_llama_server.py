@@ -505,6 +505,15 @@ def test_a_server_that_fails_to_load_leaves_its_output_in_a_listed_log(monkeypat
     assert text.rstrip().endswith("Exited with code 3.")
 
 
+def test_no_credential_the_server_printed_stays_in_its_log():
+    from core.inference.managed_engine_log import ManagedEngineLog
+    from ._engine_log_secrets import PRINT, assert_none_shown
+
+    with _REAL_POPEN([sys.executable, "-c", PRINT], stdout = subprocess.PIPE, text = True) as child:
+        LlamaServerBackend()._drain_stdout(child, ManagedEngineLog.open("llama-embedding"))
+    assert_none_shown("llama-embedding")
+
+
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")
 def test_server_outlives_the_ingestion_thread_that_started_it(monkeypatch, tmp_path):
     binary = tmp_path / "llama-server"
