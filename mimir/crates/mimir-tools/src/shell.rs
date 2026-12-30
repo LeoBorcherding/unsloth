@@ -332,7 +332,9 @@ impl PreparedShellCommand {
                 .launcher(ShellLaunch {
                     context: ctx.clone(),
                     command: input.command.clone(),
-                    working_directory: prepared.cwd.clone(),
+                    // The shell names a link it went through, not where that leads.
+                    working_directory: std::fs::canonicalize(&prepared.cwd)
+                        .unwrap_or_else(|_| prepared.cwd.clone()),
                 })
                 .await
                 .map_err(|reason| {

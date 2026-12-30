@@ -141,7 +141,10 @@ fn is_inside(folder: &str, project: &str) -> bool {
     let names = |path: &str| {
         // Only Windows paths have a drive or a backslash, and its names ignore case.
         let windows = path.contains('\\') || path.as_bytes().get(1) == Some(&b':');
-        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        let path = path
+            .strip_prefix(r"\\?\UNC")
+            .or_else(|| path.strip_prefix(r"\\?\"))
+            .unwrap_or(path);
         path.split(['/', '\\'])
             .filter(|name| !name.is_empty())
             .map(|name| {
@@ -293,6 +296,7 @@ impl Permissions {
         let left = !is_inside(folder, project);
         self.left_project.set(left);
         if left && !admitted.asked {
+            let folder = folder.strip_prefix(r"\\?\").unwrap_or(folder);
             return Err(format!(
                 "The terminal is in {folder}, outside the project, so this command needs the user's approval. Run it again to ask."
             ));
@@ -702,6 +706,7 @@ mod tests {
         assert!(!is_inside("/work/app-old", "/work/app"));
         assert!(!is_inside("/work/App", "/work/app"));
         assert!(is_inside(r"C:\Work\app\src", r"\\?\c:\work\App"));
+        assert!(is_inside(r"\\?\UNC\pc\share\app", r"\\pc\share\app"));
         assert!(!is_inside(r"C:\work\private", r"C:\work\app"));
         assert!(!is_inside(r"D:\work\app", r"C:\work\app"));
     }

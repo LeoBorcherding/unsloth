@@ -163,10 +163,24 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
         offered[0],
         (
             "cd sub && export LAUNCH_EXPORT=kept".into(),
-            workspace.path().to_path_buf()
+            workspace.path().canonicalize().unwrap()
         )
     );
     assert!(offered[1].1.ends_with("sub"), "{offered:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launch_names_the_folder_a_link_leads_to() {
+    let (workspace, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::os::unix::fs::symlink(outside.path(), workspace.path().join("link")).unwrap();
+    let (ctx, policy) = launched_ctx(workspace.path(), Ok(None));
+    run(&ctx, serde_json::json!({"command": "cd link"})).await;
+    run(&ctx, serde_json::json!({"command": "true"})).await;
+    assert_eq!(
+        policy.offered.lock().unwrap()[1].1,
+        outside.path().canonicalize().unwrap()
+    );
 }
 
 #[tokio::test]
