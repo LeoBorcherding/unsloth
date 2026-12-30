@@ -2124,6 +2124,7 @@ def _attach_command_policy(event) -> None:
         if launch and isinstance(command, str) and isinstance(cwd, str):
             approval["policy"] = classify(command, cwd)
             approval["where"] = _home_relative(cwd)
+            approval["sandbox"] = coding_terminal.contains(cwd)
 
 
 def _home_relative(path: str) -> str:

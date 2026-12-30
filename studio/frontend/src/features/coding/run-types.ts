@@ -119,6 +119,8 @@ export interface ToolApprovalDetails {
   cwd: string;
   /** A shell launch's folder as the person reads it, `~` for the host's home; added by the Studio backend. */
   where?: string;
+  /** Whether Studio's sandbox holds a shell launch; added by the Studio backend. */
+  sandbox?: boolean;
   reason: string;
   input: unknown;
   /** Present for a terminal command. */

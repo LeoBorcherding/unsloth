@@ -51,7 +51,7 @@ def contains(path: str) -> bool:
         return False
     try:
         _containable(path)
-    except ValueError:
+    except (OSError, ValueError):
         return False
     return True
 
