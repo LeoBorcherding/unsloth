@@ -531,7 +531,7 @@ async def login(
         username = storage.resolve_login_username(username.casefold())
     key = _bucket_key(request, username)
     unknown_key = _unknown_user_key(request)
-    from utils.client_ip import reported_client
+    from utils.client_ip import _is_loopback_ip, reported_client
 
     # Their own counts, so strangers behind the same address cannot use up these tries.
     if browser := known_browser.recognise(request, username):
@@ -540,6 +540,8 @@ async def login(
         guard_key = (login_guard.LOCAL, key[1])
     elif relayed := reported_client(request):
         guard_key = login_guard.relayed_key(_network(relayed), key[1])
+    elif _is_loopback_ip(key[0]):
+        guard_key = (login_guard.UNNAMED_PROXY, key[1])
     else:
         guard_key = key
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(

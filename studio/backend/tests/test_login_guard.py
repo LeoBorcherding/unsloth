@@ -196,6 +196,25 @@ def test_a_proxy_that_adds_no_headers_never_makes_the_host_wait_long(clock):
     assert waits == [60, 120, 300, 300, 300, 300]
 
 
+@pytest.mark.parametrize("host", ["studio.example.com", "127.0.0.1:8888"])
+def test_one_visitor_of_a_proxy_that_names_nobody_never_blocks_the_rest_for_long(clock, host):
+    longest = blocked_since = 0
+    for _ in range(6 * 360):
+        if attempt("127.0.0.1", headers = {"host": host}) == 429:
+            blocked_since = blocked_since or clock.now
+            longest = max(longest, clock.now - blocked_since)
+        else:
+            blocked_since = 0
+        clock.now += 10
+    assert 240 <= longest <= login_guard.MAX_SHARED_WAIT
+
+
+def test_signing_in_through_a_proxy_that_names_nobody_vouches_for_no_other_visitor(clock):
+    assert attempt("127.0.0.1", PASSWORD) == 200
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    assert attempt("127.0.0.1", PASSWORD) == 429
+
+
 def test_signing_in_often_never_uses_up_the_account_budget(clock):
     for i in range(login_guard.MAX_PER_ACCOUNT * 2):
         assert attempt(f"198.51.100.{i}", PASSWORD) == 200

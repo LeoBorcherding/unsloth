@@ -24,14 +24,15 @@ MAX_FAMILIAR = 1024
 # Names share this many counters, so no flood of made-up names can push a real one out.
 ACCOUNT_SLOTS = 8192
 
-# Not addresses, so neither can collide with a network.
+# Not addresses, so none can collide with a network.
 LOCAL = "local"
+UNNAMED_PROXY = "unnamed-proxy"
 _BROWSER = "browser:"
 _RELAYED = "relayed:"
 
-# A proxy that adds no headers makes every visitor look local, so one of them must not block the
-# rest, or the host itself, for long.
-MAX_LOCAL_WAIT = 300
+# A same-host proxy that names no visitor makes them all look alike, or like the host itself, so one
+# of them must not block the rest for long.
+MAX_SHARED_WAIT = 300
 
 _lock = threading.Lock()
 # (network, name) -> (misses, when the last one was)
@@ -77,8 +78,8 @@ def _own_wait(key: tuple[str, str], now: float) -> float:
     if count < FREE_MISSES:
         return 0
     wait = WAITS_SECONDS[min(count - FREE_MISSES, len(WAITS_SECONDS) - 1)]
-    if key[0] == LOCAL:
-        wait = min(wait, MAX_LOCAL_WAIT)
+    if key[0] in (LOCAL, UNNAMED_PROXY):
+        wait = min(wait, MAX_SHARED_WAIT)
     return wait - (now - last)
 
 
@@ -124,7 +125,7 @@ def signed_in(key: tuple[str, str]) -> None:
         # Give back only this sign-in: earlier misses may have been guesses.
         if stamps and last in stamps:
             stamps.remove(last)
-        if key[0] == LOCAL or key[0].startswith((_BROWSER, _RELAYED)):
+        if key[0] in (LOCAL, UNNAMED_PROXY) or key[0].startswith((_BROWSER, _RELAYED)):
             return
         _familiar[key] = None
         _familiar.move_to_end(key)
