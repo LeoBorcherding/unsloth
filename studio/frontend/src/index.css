@@ -8091,14 +8091,21 @@ html[data-chat-wallpaper-ready]:where(:not(.client-windows), [data-glass], [data
   display: none;
 }
 
-/* Over a backdrop the page is see-through, so Code masks its rows instead of painting the fade. */
-[data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript] + .thread-bottom-fade,
-html[data-glass="macos"] [data-coding-transcript] + .thread-bottom-fade {
+[data-coding-transcript][data-scrolled] {
+  --coding-top-edge: transparent;
+}
+[data-coding-transcript][data-scrolled] .coding-top-fade {
+  opacity: 1;
+}
+
+/* Over a backdrop the page is see-through, so Code masks its rows instead of painting the fades. */
+[data-wallpaper-workspace][data-wallpaper-ready] :is([data-coding-transcript] + .thread-bottom-fade, .coding-top-fade),
+html[data-glass="macos"] :is([data-coding-transcript] + .thread-bottom-fade, .coding-top-fade) {
   display: none;
 }
 [data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript],
 html[data-glass="macos"] [data-coding-transcript] {
-  mask-image: linear-gradient(to top, transparent, #000 1.75rem), linear-gradient(#000, #000);
+  mask-image: linear-gradient(var(--coding-top-edge, #000), #000 1.75rem, #000 calc(100% - 1.75rem), transparent), linear-gradient(#000, #000);
   mask-size: 100% 100%, min(10px, var(--classic-scrollbar-width, 0px)) 100%;
   mask-position: 0 0, right;
   mask-repeat: no-repeat;

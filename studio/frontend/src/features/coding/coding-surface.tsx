@@ -632,7 +632,19 @@ export function CodingSurface({
                 aria-busy={
                   state?.connection === "loading" || state?.loadingEarlier
                 }
+                onScroll={({ currentTarget }) =>
+                  currentTarget.toggleAttribute(
+                    "data-scrolled",
+                    currentTarget.scrollTop > 0,
+                  )
+                }
               >
+                <div
+                  aria-hidden
+                  className="coding-top-fade pointer-events-none sticky top-0 z-10 mx-auto h-0 max-w-(--thread-max-width) opacity-0 transition-opacity"
+                >
+                  <div className="h-7 bg-gradient-to-b from-background to-[rgb(from_var(--background)_r_g_b/0)]" />
+                </div>
                 <div
                   ref={transcriptContent}
                   className={`mx-auto flex min-h-full w-full min-w-0 max-w-(--thread-content-max-width) flex-col gap-3 pb-6 ${statusShown && !besideCard ? "pt-2" : "pt-6"}`}
@@ -730,7 +742,7 @@ export function CodingSurface({
                   <Button
                     variant="outline"
                     size="icon-sm"
-                    className="pointer-events-auto relative rounded-full bg-background/95 text-muted-foreground shadow-sm dark:bg-card"
+                    className="pointer-events-auto relative size-[calc(28px*var(--ui-space-scale,1))] rounded-full bg-background p-0 shadow-[0_0_0_0.5px_rgb(0_0_0/0.15)] transition-colors hover:bg-accent dark:bg-muted dark:shadow-[0_0_0_0.5px_rgb(255_255_255/0.2)] dark:hover:bg-accent"
                     aria-label="Jump to latest"
                     title={
                       reading.newActivity
