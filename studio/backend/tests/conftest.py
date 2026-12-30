@@ -302,6 +302,14 @@ def _no_real_data_recipes_install(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _no_login_guesses_left_by_another_test():
+    yield
+    module = sys.modules.get("auth.login_guard")
+    if module is not None:
+        module.reset()
+
+
+@pytest.fixture(autouse = True)
 def _no_model_list_left_by_another_test():
     module = sys.modules.get("routes.inference")
     if module is not None and hasattr(module, "_CATALOG_CACHE"):

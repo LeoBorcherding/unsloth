@@ -39,11 +39,12 @@ from models.auth import (
     UpdateApiKeyRequest,
 )
 from models.users import Token
-from auth import storage, hashing, policy
+from auth import storage, hashing, login_guard, policy
 from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
+from utils.client_ip import is_direct_local_request
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -285,15 +286,30 @@ def _client_ip(request: Request | None) -> str:
 _MAX_BUCKET_USERNAME_CHARS = 256
 
 
+def _client_network(request: Request | None) -> str:
+    """One IPv6 customer holds a whole /64, so it counts as one address."""
+    client = _client_ip(request)
+    try:
+        address = ipaddress.IPv6Address(client)
+    except ValueError:
+        return client
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
+    if address.is_loopback:
+        return client
+    # Without the scope id: a link-local peer's names an interface, not another client.
+    return str(ipaddress.IPv6Network((int(address), 64), strict = False))
+
+
 def _bucket_key(request: Request | None, username: str) -> tuple[str, str]:
     name = (username or "").casefold()
     if len(name) > _MAX_BUCKET_USERNAME_CHARS:
         name = "\x00long:" + hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()
-    return (_client_ip(request), name)
+    return (_client_network(request), name)
 
 
 def _unknown_user_key(request: Request | None) -> tuple[str, str]:
-    return (_client_ip(request), _UNKNOWN_LOGIN_USER)
+    return (_client_network(request), _UNKNOWN_LOGIN_USER)
 
 
 def _desktop_login_key(request: Request | None) -> tuple[str, str]:
@@ -501,18 +517,23 @@ def _check_login(username: str, password: str):
 
 @router.post("/login", response_model = Token)
 async def login(payload: AuthLoginRequest, request: Request) -> Token:
-    """Login with username/password. Per-account + per-IP rate-limited."""
+    """Login with username/password. Rate-limited per IP, per account and across all IPs."""
     username = payload.username
     if policy.installation_is_multi_user():
         # Resolve first so both owner sign-in names share one rate limit.
         username = storage.resolve_login_username(username.casefold())
     key = _bucket_key(request, username)
     unknown_key = _unknown_user_key(request)
-    blocked_for = max(_login_blocked(key), _login_blocked(unknown_key))
+    # Its own count, so strangers relayed over loopback cannot use up the host's tries.
+    guard_key = (login_guard.LOCAL, key[1]) if is_direct_local_request(request) else key
+    blocked_for = max(
+        _login_blocked(key), _login_blocked(unknown_key)
+    ) or login_guard.take(guard_key)
     if blocked_for > 0:
+        wait = f"{blocked_for} seconds" if blocked_for < 120 else f"{blocked_for // 60} minutes"
         raise HTTPException(
             status_code = status.HTTP_429_TOO_MANY_REQUESTS,
-            detail = (f"Too many failed login attempts. " f"Try again in {blocked_for} seconds."),
+            detail = f"Too many failed login attempts. Try again in {wait}.",
             headers = {"Retry-After": str(blocked_for)},
         )
 
@@ -530,6 +551,7 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
 
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
+    login_guard.signed_in(guard_key)
     return await _issue_tokens_off_loop(
         username,
         secret = jwt_secret,

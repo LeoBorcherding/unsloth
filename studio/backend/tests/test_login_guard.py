@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import asyncio
+
+import pytest
+from fastapi import HTTPException
+from starlette.datastructures import Headers
+
+from auth import login_guard
+from models.auth import AuthLoginRequest
+from routes import auth as auth_routes
+
+PASSWORD = "right-password"
+
+
+class _Request:
+    def __init__(
+        self,
+        peer,
+        headers = None,
+    ):
+        self.client = type("Client", (), {"host": peer})()
+        self.headers = Headers(headers or {"host": "studio.example.com"})
+
+
+class _Clock:
+    now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    login_guard.reset()
+    monkeypatch.setattr(auth_routes, "_LOGIN_BUCKETS", {})
+    monkeypatch.setattr(auth_routes, "_LOGIN_IP_BUCKETS", {})
+    monkeypatch.setattr(login_guard, "time", clock)
+    monkeypatch.setattr(auth_routes, "time", clock)
+    monkeypatch.setattr(auth_routes.policy, "installation_is_multi_user", lambda: False)
+    monkeypatch.setattr(
+        auth_routes,
+        "_check_login",
+        lambda username, password: ("s", "h", "j", False) if password == PASSWORD else None,
+    )
+
+    async def issue(username, **_kwargs):
+        return username
+
+    monkeypatch.setattr(auth_routes, "_issue_tokens_off_loop", issue)
+    monkeypatch.setattr(auth_routes, "_user_agent", lambda request: None)
+    return clock
+
+
+def attempt(peer, password = "wrong", username = "unsloth", headers = None):
+    payload = AuthLoginRequest(username = username, password = password)
+    try:
+        asyncio.run(auth_routes.login(payload, _Request(peer, headers)))
+    except HTTPException as exc:
+        return exc.status_code
+    return 200
+
+
+def guesses_checked(clock, peers, hours = 1, username = "unsloth"):
+    """How many passwords really get compared when every peer guesses as fast as it may."""
+    checked = 0
+    for _ in range(int(hours * 60)):
+        for peer in peers:
+            while attempt(peer, username = username) == 401:
+                checked += 1
+        clock.now += 61
+    return checked
+
+
+def test_one_network_gets_ten_guesses_an_hour(clock):
+    assert guesses_checked(clock, ["203.0.113.1"], hours = 0.9) == login_guard.MAX_PER_NETWORK
+
+
+def test_rotating_addresses_shares_one_budget_per_account(clock):
+    peers = [f"203.0.113.{i}" for i in range(50)]
+    assert guesses_checked(clock, peers, hours = 0.9) == login_guard.MAX_PER_ACCOUNT
+
+
+def test_a_made_up_name_is_throttled_like_a_real_one(clock):
+    peers = [f"203.0.113.{i}" for i in range(50)]
+    assert (
+        guesses_checked(clock, peers, hours = 0.9, username = "nobody")
+        == login_guard.MAX_PER_ACCOUNT
+    )
+
+
+def test_the_budget_comes_back_after_an_hour(clock):
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    assert attempt("198.51.100.9", PASSWORD) == 429
+    clock.now += login_guard.WINDOW_SECONDS
+    assert attempt("198.51.100.9", PASSWORD) == 200
+
+
+def test_an_ipv6_customer_cannot_rotate_inside_its_64(clock):
+    peers = [f"2001:db8:0:1::{i:x}" for i in range(1, 40)]
+    assert guesses_checked(clock, peers, hours = 0.9) == login_guard.MAX_PER_NETWORK
+    assert auth_routes._client_network(_Request("::ffff:203.0.113.7")) == "203.0.113.7"
+    assert auth_routes._client_network(_Request("::ffff:203.0.113.8")) == "203.0.113.8"
+
+
+def test_strangers_cannot_lock_out_a_network_that_signed_in_before(clock):
+    assert attempt("198.51.100.9", PASSWORD) == 200
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    assert attempt("192.0.2.1", PASSWORD) == 429
+    assert attempt("198.51.100.9", PASSWORD) == 200
+    # Familiar with that account only.
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2, username = "alice")
+    assert attempt("198.51.100.9", PASSWORD, username = "alice") == 429
+
+
+def test_a_familiar_network_still_has_its_own_limit(clock):
+    assert attempt("198.51.100.9", PASSWORD) == 200
+    assert guesses_checked(clock, ["198.51.100.9"], hours = 0.9) == login_guard.MAX_PER_NETWORK
+
+
+def test_strangers_cannot_lock_out_the_host_directly_or_through_a_relay(clock):
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    relayed = {"host": "127.0.0.1:8888", "x-forwarded-for": "203.0.113.5"}
+    for _ in range(30):
+        attempt("127.0.0.1", headers = relayed)
+        clock.now += 61
+    assert attempt("127.0.0.1", PASSWORD, headers = relayed) == 429
+    assert attempt("127.0.0.1", PASSWORD, headers = {"host": "127.0.0.1:8888"}) == 200
+
+
+def test_signing_in_often_never_uses_up_the_account_budget(clock):
+    for i in range(login_guard.MAX_PER_ACCOUNT * 2):
+        assert attempt(f"198.51.100.{i}", PASSWORD) == 200
+    assert attempt("192.0.2.1", PASSWORD) == 200
+
+
+def test_a_flood_of_names_stays_bounded_and_keeps_the_target_counted(clock, monkeypatch):
+    monkeypatch.setattr(login_guard, "MAX_TRACKED", 20)
+    monkeypatch.setattr(login_guard, "MAX_FAMILIAR", 5)
+    for i in range(login_guard.MAX_PER_ACCOUNT):
+        assert login_guard.take((f"203.0.113.{i}", "unsloth")) == 0
+    for i in range(200):
+        login_guard.take((f"198.51.100.{i}", f"name-{i}"))
+        login_guard.signed_in((f"198.51.100.{i}", f"name-{i}"))
+        login_guard.take((f"192.0.2.{i}", f"junk-{i}"))
+    assert len(login_guard._guesses) <= 20 and len(login_guard._familiar) <= 5
+    assert login_guard.take(("192.0.2.250", "unsloth")) > 0
+
+
+def test_a_long_wait_is_told_in_minutes(clock):
+    guesses_checked(clock, ["203.0.113.1"], hours = 0.1)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            auth_routes.login(
+                AuthLoginRequest(username = "unsloth", password = "x"), _Request("203.0.113.1")
+            )
+        )
+    assert exc.value.detail.endswith("minutes.")
+    assert int(exc.value.headers["Retry-After"]) > 120
