@@ -247,17 +247,24 @@ mod tests {
             }
         }
 
-        let status = status(&repo).await.unwrap();
-        assert_eq!(status.branch.as_deref(), Some("main"));
-        assert_eq!(status.files.len(), 1, "{status:?}");
-        assert!(diff(&repo, false).await.unwrap().contains("+two"));
-        assert_eq!(diff(&repo, true).await.unwrap(), "");
-        assert!(diff_stat(&repo, false).await.unwrap().contains("a.txt"));
-        assert_eq!(log(&repo, 5).await.unwrap().len(), 1);
+        // Kept as results: a started program can also make Git fail, and what started is the point here.
+        let status = status(&repo).await;
+        let unstaged = diff(&repo, false).await;
+        let staged = diff(&repo, true).await;
+        let stat = diff_stat(&repo, false).await;
+        let entries = log(&repo, 5).await;
         let started = std::fs::read_dir(&marks)
             .unwrap()
             .map(|mark| mark.unwrap().file_name())
             .collect::<Vec<_>>();
-        assert!(started.is_empty(), "{started:?}");
+        assert!(started.is_empty(), "started {started:?}");
+
+        let status = status.unwrap();
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert_eq!(status.files.len(), 1, "{status:?}");
+        assert!(unstaged.unwrap().contains("+two"));
+        assert_eq!(staged.unwrap(), "");
+        assert!(stat.unwrap().contains("a.txt"));
+        assert_eq!(entries.unwrap().len(), 1);
     }
 }
