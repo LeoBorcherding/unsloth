@@ -20,7 +20,7 @@ from fastapi import HTTPException
 
 from core.coding_terminal import MODES, checkout
 from core.coding_worktree import worktree_repository
-from core.inference import os_sandbox, tool_path_approval
+from core.inference import os_sandbox
 
 
 def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
@@ -71,14 +71,12 @@ def _nvm_node(home: str, root: str) -> str | None:
 
 
 def _shown(folder: str, home: str) -> bool:
-    """Whether a toolchain folder can be mounted: a link may lead to the home folder or to credentials."""
-    real = os.path.realpath(folder)
-    return (
-        os.path.isdir(real)
-        and not os_sandbox._is_within(os.path.realpath(home), real)
-        and not tool_path_approval._references_sensitive_path(real + os.sep)
-        and not os_sandbox._holds_a_credential_file(real)
-        and not os.path.lexists(os.path.join(real, "credentials.toml"))
+    """Whether a toolchain folder can be mounted: where it belongs, or linked to a place outside the home folder."""
+    real, top = os.path.realpath(folder), os.path.realpath(home)
+    if not os.path.isdir(real):
+        return False
+    return real == os.path.join(top, os.path.relpath(folder, home)) or not (
+        os_sandbox._is_within(real, top) or os_sandbox._is_within(top, real)
     )
 
 
