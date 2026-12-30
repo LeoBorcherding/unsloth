@@ -1818,6 +1818,10 @@ export function outsideNote(run: Pick<BenchRun, "meta">): string {
     : "";
 }
 
+/** The heading over a run's settings. */
+export const settingsTitle = (fromChat: boolean) =>
+  fromChat ? "From chat's settings" : "What the model runs with";
+
 /** The same facts as the footer, one a row, for the Details list. */
 export function runDetails(run: BenchRun): { label: string; value: string }[] {
   const { config: c, meta: m } = run;
