@@ -5,21 +5,27 @@
 
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import tempfile
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, Iterator, TextIO
 
 from loggers import get_logger
+from utils.log_redaction import redact_log_text
+from utils.debug_log_export import MAX_RECORD_BYTES, OVERSIZED_MARKER, UNREADABLE_MARKER
 from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
 from utils.log_retention import OPEN_LOGS, prune_log_dir
 
 
 _LOG_LIMIT_BYTES = 16 * 1024 * 1024
 _OUTPUT_TAIL_BYTES = 256 * 1024
+# Masking takes about 0.2 s per MB, and callers hold locks: more than this goes to a thread.
+_MASK_AT_ONCE_BYTES = 256 * 1024
 
 
 class ManagedEngineLog:
@@ -39,6 +45,7 @@ class ManagedEngineLog:
         try:
             directory = studio_root() / subdirectory
             directory.mkdir(mode = 0o700, parents = True, exist_ok = True)
+            prune_log_dir(directory, f"{engine}-*.tmp", keep = 1)  # left by a crash while masking
             stream = tempfile.NamedTemporaryFile(
                 mode = "w",
                 encoding = "utf-8",
@@ -97,7 +104,7 @@ class ManagedEngineLog:
             pass
 
     def hand_over(self) -> TextIO | int:
-        """The stdout of a child that prints no user text: it writes here itself, so finish() trims it."""
+        """The stdout of a child that prints no user text: it writes here itself, so finish() masks and trims it."""
         self._output_start = self._bytes
         # Closed by a failed write, such as on a full disk: the child must start all the same.
         return subprocess.DEVNULL if self._stream.closed else self._stream
@@ -116,24 +123,78 @@ class ManagedEngineLog:
         # A child that died in the middle of a line left it open.
         self.write_redacted(last if self.output()[-1:] in (b"", b"\n") else f"\n{last}")
         self.close()
-        if returncode is not None:
-            self._trim()
+        if returncode is None:
+            return
+        OPEN_LOGS.add(self.path)  # not pruned while it is rewritten
+        with suppress(OSError, RuntimeError):  # no new thread once Python is exiting
+            if os.path.getsize(self.path) > _MASK_AT_ONCE_BYTES:
+                threading.Thread(target = self._mask, name = "engine-log-mask").start()
+                return
+        self._mask()
 
-    def _trim(self) -> None:
-        """Cuts the middle out of a log past the size limit."""
-        # Room for the marker, so a second finish() leaves the file alone.
-        half = (_LOG_LIMIT_BYTES - 200) // 2
+    def _mask(self) -> None:
+        """Rewrites the log without credentials, and without its middle past the size limit."""
+        copy = None
         try:
-            with open(self.path, "r+b") as file:
-                if file.seek(0, os.SEEK_END) <= _LOG_LIMIT_BYTES:
-                    return
-                file.seek(-half, os.SEEK_END)
-                end = file.read()
-                file.seek(0)
-                # Whole lines only: a cut inside a character makes the export call the line unreadable.
-                file.seek(file.read(half).rfind(b"\n") + 1)
-                file.write(b"Managed engine log size limit reached: the middle was left out.\n")
-                file.write(end.partition(b"\n")[2])
-                file.truncate()
-        except OSError:
-            get_logger(__name__).warning("Could not trim the managed engine log")
+            path = Path(self.path)
+            with (
+                open(path, "rb") as file,
+                tempfile.NamedTemporaryFile(
+                    prefix = f"{path.name}-", suffix = ".tmp", dir = path.parent, delete = False
+                ) as out,
+            ):
+                copy = Path(out.name)
+                out.writelines(_masked(line) for line in _kept_lines(file))
+            _replace(copy, path)
+        except Exception as exc:  # noqa: BLE001 -- the old file stays, and the engine's owner goes on
+            get_logger(__name__).warning(
+                "Could not mask the managed engine log: %s", type(exc).__name__
+            )
+        finally:
+            OPEN_LOGS.discard(self.path)
+            if copy is not None:
+                with suppress(OSError):
+                    copy.unlink(missing_ok = True)
+
+
+def _kept_lines(file: BinaryIO) -> Iterator[bytes]:
+    size = file.seek(0, os.SEEK_END)
+    file.seek(0)
+    if size <= _LOG_LIMIT_BYTES:
+        yield from file
+        return
+    # Room for the marker, so a second finish() leaves the file alone.
+    half = (_LOG_LIMIT_BYTES - 200) // 2
+    # Whole lines only: the rest of a cut line could be the rest of a credential.
+    yield from io.BytesIO(file.read(half).rpartition(b"\n")[0])
+    yield b"Managed engine log size limit reached: the middle was left out."
+    file.seek(-half, os.SEEK_END)
+    yield from io.BytesIO(file.read().partition(b"\n")[2])
+
+
+def _masked(line: bytes) -> bytes:
+    """The export's rules, but a byte that is not UTF-8 costs only itself."""
+    line = line.rstrip(b"\r\n")
+    if len(line) > MAX_RECORD_BYTES:
+        text = OVERSIZED_MARKER
+    elif b"\x00" in line:
+        text = UNREADABLE_MARKER
+    else:
+        try:
+            text = redact_log_text(line.decode("utf-8", "replace"))
+        except Exception:  # noqa: BLE001 -- never the raw line, and never stop at it
+            text = UNREADABLE_MARKER
+    return text.encode("utf-8", "replace") + b"\n"
+
+
+def _replace(source: Path, target: Path) -> None:
+    # Someone reading the log on Windows briefly denies this.
+    deadline = time.monotonic() + 1.0
+    while True:
+        try:
+            os.replace(source, target)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)

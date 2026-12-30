@@ -70,6 +70,7 @@ from core.inference.stt_sidecar import (
     normalize_whisper_language,
 )
 from utils import gpu_stop
+from utils.log_redaction import redact_log_text
 from utils.native_parts import is_installed
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
@@ -823,7 +824,7 @@ class GgmlSttSidecar:
                 log = self._log = ManagedEngineLog.open("whisper.cpp")
                 if log is not None:
                     shown = ("<secret>" if part == route else part for part in command)
-                    log.write_redacted(" ".join(shown))
+                    log.write_redacted(redact_log_text(" ".join(shown)))
                 try:
                     process = subprocess.Popen(
                         command,
@@ -835,7 +836,7 @@ class GgmlSttSidecar:
                     )
                 except BaseException as exc:
                     if log is not None:
-                        log.write_redacted(f"Could not be started: {exc}")
+                        log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
                         log.close()
                     raise
                 with self._load_state_lock:

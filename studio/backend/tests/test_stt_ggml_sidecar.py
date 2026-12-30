@@ -36,6 +36,8 @@ from core.inference.stt_sidecar import (
 )
 from utils import debug_log_sources
 
+from ._engine_log_secrets import PRINT, assert_none_shown
+
 
 def _shared_setup_1(monkeypatch):
     monkeypatch.setattr(
@@ -1386,16 +1388,31 @@ def test_a_failed_start_leaves_a_log_without_the_secret_route(monkeypatch):
     assert len(route) > 16 and route not in text and route.strip("/") not in text
 
 
+def test_no_credential_the_engine_printed_stays_in_its_log(monkeypatch):
+    _available(monkeypatch)
+    monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
+    monkeypatch.setattr(ggml_module, "_training_active", lambda: False)
+    popen = subprocess.Popen
+    monkeypatch.setattr(
+        ggml_module.subprocess,
+        "Popen",
+        lambda _cmd, **kw: popen([sys.executable, "-c", PRINT], **kw),
+    )
+    with pytest.raises(SttEngineUnavailableError):
+        GgmlSttSidecar().load("small")
+    assert_none_shown("whisper.cpp")
+
+
 def test_a_start_the_system_refuses_says_so_in_the_log(monkeypatch):
     _available(monkeypatch)
     monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
     monkeypatch.setattr(ggml_module, "_training_active", lambda: False)
 
     def refuse(*args, **kwargs):
-        raise PermissionError("blocked by the system")
+        raise PermissionError("blocked by the system: hf_" + "EfGh" * 9)
 
     monkeypatch.setattr(ggml_module.subprocess, "Popen", refuse)
     with pytest.raises(PermissionError):
         GgmlSttSidecar().load("small")
     (text,) = _listed_logs()
-    assert "Could not be started: blocked by the system" in text
+    assert "Could not be started: blocked by the system: hf_<redacted>\n" in text
