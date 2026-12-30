@@ -72,20 +72,24 @@ def compile_recipe(graph: dict) -> dict:
             )
     reads = {c["name"]: column_references(c, every) for c in columns}
     state: dict[str, int] = {}
-
-    def visit(name: str, path: list[str]) -> None:
-        if state.get(name) == 2:
-            return
-        if state.get(name) == 1:
-            loop = path[path.index(name) :] + [name]
-            raise RecipeCompileError("Columns read each other in a loop: " + " -> ".join(loop))
-        state[name] = 1
-        for ref in reads[name]:
-            visit(ref, path + [name])
-        state[name] = 2
-
-    for name in names:
-        visit(name, [])
+    # An explicit stack: a reference chain can be longer than Python's recursion limit.
+    for root in names:
+        if state.get(root):
+            continue
+        state[root] = 1
+        path, stack = [root], [iter(reads[root])]
+        while stack:
+            ref = next(stack[-1], None)
+            if ref is None:
+                state[path.pop()] = 2
+                stack.pop()
+            elif state.get(ref) == 1:
+                loop = path[path.index(ref) :] + [ref]
+                raise RecipeCompileError("Columns read each other in a loop: " + " -> ".join(loop))
+            elif not state.get(ref):
+                state[ref] = 1
+                path.append(ref)
+                stack.append(iter(reads[ref]))
     recipe = copy.deepcopy(group.get("config") or {})
     recipe["columns"] = columns
     return {"recipe": recipe, "run": copy.deepcopy(group.get("run") or {})}

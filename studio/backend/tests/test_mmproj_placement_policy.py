@@ -209,6 +209,42 @@ def test_vision_switched_off_loads_no_projector_anywhere(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "vision_off,capabilities,drafter,expected",
+    [
+        (True, (False, True), False, []),
+        (True, (True, True), True, []),
+        (True, (True, False), False, ["smaller mmproj"]),
+        (False, (False, True), False, ["smaller mmproj"]),
+        (False, (False, True), True, ["smaller mmproj", "mmproj Q8_0"]),
+    ],
+)
+def test_hub_projector_prefetch(tmp_path, monkeypatch, vision_off, capabilities, drafter, expected):
+    monkeypatch.setenv("UNSLOTH_MMPROJ_SMALL_SIBLING", "1")
+    monkeypatch.setenv("UNSLOTH_MMPROJ_DRAFTER_FLOOR", "q8")
+    monkeypatch.setattr(_meta, "mmproj_capabilities", lambda _path: capabilities)
+    backend, gguf = _backend(tmp_path, memory = [(0, 7_600, 8_192)])
+    backend._download_gguf = lambda **kw: str(gguf)
+    backend._mmproj_vram_tight = lambda *args, **kw: True
+    downloads = []
+    backend._download_companion_gguf = lambda **kw: downloads.append(kw["label"])
+
+    cmd = _launch(
+        backend,
+        gguf,
+        hf_repo = "org/vision-GGUF",
+        hf_variant = "Q4_K_M",
+        mmproj_path = str(tmp_path / "mmproj-F16.gguf"),
+        disable_vision = vision_off,
+        speculative_type = "mtp" if drafter else "off",
+        mtp_draft_path = str(tmp_path / "mtp.gguf") if drafter else None,
+    )["cmd"]
+
+    assert downloads == expected
+    assert ("--mmproj" in cmd) == bool(expected)
+    assert ("--no-mmproj-auto" in cmd) == (not expected)
+
+
+@pytest.mark.parametrize(
     "memory,label",
     [
         ([], "apple_unified"),
@@ -1618,6 +1654,8 @@ def test_only_the_owner_may_name_a_custom_projector(monkeypatch, flag, managed):
         ["--control-vector", "/home/owner/cv.gguf"],
         ["-md", "/home/owner/draft.gguf"],
         ["--spec-draft-model", "/home/owner/draft.gguf"],
+        ["--shard", "/home/owner/private.gguf"],
+        ["--ple", "/home/owner/private.gguf,/home/owner/other.gguf"],
         ["-lcs", "/home/owner/cache.bin"],
         ["--log-prompts-dir", "/home/owner/.config"],
         ["--video-ffmpeg-dir", "/srv/studio/accounts/m/sandbox"],
@@ -1786,3 +1824,41 @@ def test_inherited_owner_paths_get_the_same_managed_check(monkeypatch, tmp_path)
     fake = str(tmp_path / "ws/models--unsloth--B-GGUF/snapshots/x/B-Q4_K_M.gguf")
     with pytest.raises(HTTPException):
         routes._resolve_inherited_extra_args(LoadRequest(model_path = fake), config, fake, None)
+
+
+def test_sycl_build_beside_an_nvidia_card_is_not_planned_against_it(tmp_path, monkeypatch):
+    """A SYCL Arc build beside an NVIDIA card must not be planned against nvidia-smi's 12 GB."""
+    import sys
+
+    from utils.hardware import gpu_query, mig, nvidia
+
+    lib_dir = tmp_path / "lib"
+    lib_dir.mkdir()
+    prefix, ext = ("", "dll") if sys.platform == "win32" else ("lib", "so")
+    for lib in ("base", "cpu", "sycl"):
+        (lib_dir / f"{prefix}ggml-{lib}.{ext}").write_bytes(b"x")
+    monkeypatch.setattr("core.inference.llama_cpp._llama_lib_dir", lambda _binary: lib_dir)
+    monkeypatch.setattr(mig, "visible_devices", lambda **_kw: None)
+    monkeypatch.setattr(nvidia, "get_mig_gpu_indices_or_none", lambda: set())
+    monkeypatch.setattr(
+        gpu_query,
+        "run_nvidia_smi",
+        lambda *_a, **_kw: SimpleNamespace(
+            returncode = 0, stdout = "0, 10198, 12282, GPU-4070\n", stderr = ""
+        ),
+    )
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    monkeypatch.setattr(LlamaCppBackend, "_cuda_sm_gate_keep", staticmethod(lambda _b, gpus: gpus))
+    monkeypatch.setattr(
+        LlamaCppBackend, "_widen_integrated_cuda_rows", staticmethod(lambda gpus: gpus)
+    )
+    backend, gguf = _backend(
+        tmp_path, memory = [], model_bytes = int(16.68 * GIB), mmproj_bytes = 888 * MIB
+    )
+    del backend._get_gpu_memory, backend._get_gpu_free_memory
+
+    cmd = _launch(backend, gguf)["cmd"]
+
+    assert "--no-mmproj-offload" not in cmd
+    assert int(cmd[cmd.index("-c") + 1]) == NATIVE_CTX
+    assert cmd[cmd.index("--fit") + 1] == "on"

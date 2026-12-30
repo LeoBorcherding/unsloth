@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Local copies of the Hugeicons glyphs Flows draws (generated from @hugeicons/core-free-icons; tests/flows-editor-icons.test.ts keeps them equal).
+// Local copies of the Hugeicons glyphs Flows draws (generated from @hugeicons/core-free-icons; tests/flows-studio-ink.test.ts keeps them equal).
 // Own copies keep the icons Flows shares with other lazy pages out of the startup chunk (+26 KB raw).
 
 import type { IconSvgElement } from "@hugeicons/react";

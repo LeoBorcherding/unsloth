@@ -31,7 +31,7 @@ export function readSuperCards(
   const cards: SuperCard[] = [];
   for (const item of raw) {
     let card: SuperCard | null = null;
-    if (typeof item === "string" && graph.groups[item]) {
+    if (typeof item === "string" && Object.hasOwn(graph.groups, item)) {
       // Older saves stored a collapsed group's id.
       card = {
         id: item,
@@ -54,8 +54,9 @@ export function readSuperCards(
       }
     }
     if (!card || cards.some((c) => c.id === card.id)) continue;
+    // hasOwn: a saved id like "constructor" must not match Object.prototype.
     const members = card.members.filter(
-      (id) => graph.nodes[id] && !taken.has(id),
+      (id) => Object.hasOwn(graph.nodes, id) && !taken.has(id),
     );
     if (!members.length) continue;
     for (const id of members) taken.add(id);

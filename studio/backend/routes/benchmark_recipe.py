@@ -42,7 +42,7 @@ logger = get_logger(__name__)
 
 def _recipe_task(params: dict) -> dict:
     targets = params["targets"]
-    # The worker can outlive a Stop, so it revokes the run's key itself once the adapter is back on.
+    # The worker can outlive a Stop, so it revokes the run's key itself once its last request is done.
     params["key_claimed"] = True
     from core.benchmark.hold import check_resident, scoring_hold
 
@@ -66,8 +66,8 @@ def _recipe_task(params: dict) -> dict:
 
 
 def _restore_adapter(client: Any, targets: dict) -> None:
-    """use_adapter sticks on the server: a run whose last request turned the LoRA off ends with one
-    one-token request that turns it back on, so a later chat isn't left on the base model."""
+    """A run whose last request turned the LoRA off ends with one one-token request that turns it back on.
+    The server already re-enables it on the next plain request; this keeps the loaded model as the run found it."""
     candidate = targets.get("candidate") or {}
     if candidate.get("body", {}).get("use_adapter") is not True or not any(
         (t.get("body") or {}).get("use_adapter") is False for t in targets.values()
@@ -179,7 +179,7 @@ async def run_recipe_heldout(
             candidate = resolve_chat_target(spec.model_alias, configs, providers)
             targets: dict[str, Any] = {"candidate": candidate}
             if spec.local_adapter and configs[spec.model_alias].get("provider") in local_names:
-                # use_adapter sticks on the server, so a judge turning it off must not leave it off for the next row.
+                # Explicit, so a row never depends on what the judge's request left set on the server.
                 candidate["body"]["use_adapter"] = True
             if spec.baseline.mode == "adapter_off":
                 # One loaded model serves both sides: Studio's /v1 toggles the LoRA per request.

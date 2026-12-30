@@ -262,19 +262,40 @@ def _norm(text: str) -> str:
     return " ".join(_TOKEN.findall(text.lower()))
 
 
+# distinct() runs on the event loop and is quadratic in rows and prompt length: past this much
+# pairwise work only exact (normalized) copies are dropped, so many long failures can't stall a run.
+FUZZY_BUDGET = 200_000_000
+
+
 def distinct(rows: list[dict]) -> list[dict]:
     """Drop failure rows whose prompt is a near-copy of an earlier one with the same reference."""
-    kept: list[tuple[str, str, dict]] = []
+    kept: list[tuple[str, str, SequenceMatcher, dict]] = []
+    budget = FUZZY_BUDGET
     for row in rows:
         prompt, reference = _norm(row["failed_prompt"]), _norm(row["failed_reference"])
-        if any(
-            reference == ref
-            and (prompt == seen or SequenceMatcher(None, prompt, seen).ratio() >= NEAR_SAME)
-            for seen, ref, _ in kept
-        ):
-            continue
-        kept.append((prompt, reference, row))
-    return [row for _, _, row in kept]
+        copy = False
+        for seen, ref, matcher, _ in kept:
+            if reference != ref:
+                continue
+            if prompt == seen:
+                copy = True
+                break
+            if budget <= 0:
+                continue
+            # Cheap upper bounds first; seq2 (the kept prompt) is indexed once and reused.
+            matcher.set_seq1(prompt)
+            budget -= len(prompt) + len(seen)
+            if matcher.real_quick_ratio() < NEAR_SAME or matcher.quick_ratio() < NEAR_SAME:
+                continue
+            budget -= len(prompt) * len(seen)
+            if matcher.ratio() >= NEAR_SAME:
+                copy = True
+                break
+        if not copy:
+            matcher = SequenceMatcher(None)
+            matcher.set_seq2(prompt)
+            kept.append((prompt, reference, matcher, row))
+    return [row for *_, row in kept]
 
 
 def seed_rows(

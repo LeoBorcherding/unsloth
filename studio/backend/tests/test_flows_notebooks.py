@@ -97,6 +97,8 @@ def test_importer_never_executes_notebook_code(tmp_path):
 def test_not_a_notebook_is_refused():
     with pytest.raises(notebook_import.NotebookImportError):
         notebook_import.read_notebook(b"not json", "x.ipynb")
+    with pytest.raises(notebook_import.NotebookImportError):
+        notebook_import.read_notebook(b"[" * 200_000, "x.ipynb")
 
 
 def test_import_notebook_route(flows_client):
@@ -287,7 +289,8 @@ def test_epochs_win_when_max_steps_is_zero_and_fractions_are_reported():
     assert data["repo"] == "imdb"
 
 
-def test_streaming_and_full_fine_tunes_carry_over():
+def test_streaming_and_full_fine_tunes_carry_over(monkeypatch):
+    monkeypatch.setattr(notebook_import, "_on_mlx", lambda: False)
     doc, _ = notebook_import.read_notebook(
         _plain(
             "dataset = load_dataset('a/b', split = 'train', streaming = True)",
@@ -491,6 +494,7 @@ def test_streaming_is_dropped_on_apple_silicon(monkeypatch):
         "dataset = load_dataset('a/b', split = 'train', streaming = True)",
         "args = SFTConfig(max_steps = 30)",
     )
+    monkeypatch.setattr(notebook_import, "_on_mlx", lambda: False)
     doc, _ = notebook_import.read_notebook(nb, "x.ipynb")
     assert _tune(doc)["dataset_streaming"] is True
     monkeypatch.setattr(notebook_import, "_on_mlx", lambda: True)

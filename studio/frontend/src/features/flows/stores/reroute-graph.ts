@@ -198,7 +198,8 @@ export function reroutesFromEditor(
   const rawReroutes = Array.isArray(editor?.reroutes) ? editor.reroutes : [];
   for (const item of rawReroutes as Partial<FlowReroute>[]) {
     if (!item || typeof item.id !== "string" || !isPos(item.pos)) continue;
-    if (reroutes[item.id] || nodes[item.id]) continue;
+    if (Object.hasOwn(reroutes, item.id) || Object.hasOwn(nodes, item.id))
+      continue;
     reroutes[item.id] = {
       id: item.id,
       pos: [item.pos[0], item.pos[1]],
@@ -212,11 +213,16 @@ export function reroutesFromEditor(
     ? editor.reroute_wires
     : [];
   const exists = (id: unknown) =>
-    typeof id === "string" && (!!reroutes[id] || !!nodes[id]);
+    typeof id === "string" &&
+    (Object.hasOwn(reroutes, id) || Object.hasOwn(nodes, id));
   for (const item of rawWires as Partial<RerouteWire>[]) {
-    if (!item || typeof item.id !== "string" || wires[item.id]) continue;
+    if (!item || typeof item.id !== "string" || Object.hasOwn(wires, item.id))
+      continue;
     if (!exists(item.source) || !exists(item.target)) continue;
-    if (!reroutes[item.source as string] && !reroutes[item.target as string])
+    if (
+      !Object.hasOwn(reroutes, item.source as string) &&
+      !Object.hasOwn(reroutes, item.target as string)
+    )
       continue;
     if (
       typeof item.source_port !== "string" ||

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** Matched on `code` too, so non-Latin layouts and Shift's uppercase key still land. */
+/** Matched on `key`; `code` only when the key is not a Latin letter, so non-Latin layouts land and QWERTZ/AZERTY keep their own Z. */
 export function historyAction(event: {
   key: string;
   code?: string;
@@ -12,8 +12,9 @@ export function historyAction(event: {
 }): "undo" | "redo" | null {
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return null;
   const key = event.key.toLowerCase();
-  const z = key === "z" || event.code === "KeyZ";
-  const y = key === "y" || event.code === "KeyY";
+  const latin = /^[a-z]$/.test(key);
+  const z = latin ? key === "z" : event.code === "KeyZ";
+  const y = latin ? key === "y" : event.code === "KeyY";
   if (z) return event.shiftKey ? "redo" : "undo";
   if (y && !event.shiftKey) return "redo";
   return null;

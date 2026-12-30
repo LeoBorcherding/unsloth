@@ -65,6 +65,22 @@ export function collectFlowParams(): FlowParam[] {
   return [...params.values()];
 }
 
+/** Number inputs hold their raw text while typed; a blank or invalid one is left out so its default applies. */
+export function runParamValues(
+  params: FlowParam[],
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const out = { ...values };
+  for (const param of params) {
+    const raw = out[param.id];
+    if (param.type !== "number" || typeof raw !== "string") continue;
+    const n = Number(raw);
+    if (raw.trim() && Number.isFinite(n)) out[param.id] = n;
+    else delete out[param.id];
+  }
+  return out;
+}
+
 export function RunDialog({
   open,
   onOpenChange,
@@ -119,13 +135,7 @@ export function RunDialog({
                   rows={param.type === "text" ? 3 : 1}
                   value={String(values[param.id] ?? "")}
                   onChange={(e) =>
-                    setValues((v) => ({
-                      ...v,
-                      [param.id]:
-                        param.type === "number"
-                          ? Number(e.target.value)
-                          : e.target.value,
-                    }))
+                    setValues((v) => ({ ...v, [param.id]: e.target.value }))
                   }
                   className="min-h-0"
                 />
@@ -140,7 +150,7 @@ export function RunDialog({
           <Button
             onClick={() => {
               onOpenChange(false);
-              void runFlow({ params: values });
+              void runFlow({ params: runParamValues(params, values) });
             }}
           >
             Run

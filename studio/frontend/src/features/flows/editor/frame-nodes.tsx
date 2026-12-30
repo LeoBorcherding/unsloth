@@ -10,7 +10,14 @@ import {
 } from "@/features/recipe-studio/components/rf-ui/base-node";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type NodeProps, NodeResizer, useReactFlow } from "@xyflow/react";
-import { Suspense, lazy, memo, useState } from "react";
+import {
+  Suspense,
+  createContext,
+  lazy,
+  memo,
+  useContext,
+  useState,
+} from "react";
 import { toast } from "sonner";
 import {
   checkRecipeGroup,
@@ -28,6 +35,9 @@ const MarkdownPreview = lazy(() =>
     default: m.MarkdownPreview,
   })),
 );
+
+/** Whether the canvas is read-only; frames rename, resize and delete only when it is not. */
+export const CanvasReadOnly = createContext(false);
 
 // Recipe Studio's resizer: invisible corners, the card border is the frame.
 const RESIZER = {
@@ -136,6 +146,7 @@ function GroupFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
   const group = useDocStore((s) => s.graph.groups[groupId]);
   const upsertGroup = useDocStore((s) => s.upsertGroup);
   const resizeGroup = useDocStore((s) => s.resizeGroup);
+  const readOnly = useContext(CanvasReadOnly);
   const [editing, setEditing] = useState(false);
   if (!group) return null;
   const color = group.color ?? "#8b5cf6";
@@ -148,7 +159,7 @@ function GroupFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
       }}
     >
       <NodeResizer
-        isVisible={selected}
+        isVisible={selected && !readOnly}
         minWidth={200}
         minHeight={120}
         {...RESIZER}
@@ -164,13 +175,13 @@ function GroupFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
       <div
         className="flow-group-drag pointer-events-auto flex cursor-grab items-center gap-2 border-b px-3 py-2 active:cursor-grabbing"
         style={{ borderColor: GROUP_EDGE }}
-        onDoubleClick={() => setEditing(true)}
+        onDoubleClick={() => !readOnly && setEditing(true)}
       >
         <span
           className="size-2.5 shrink-0 rounded-full"
           style={{ background: portInk(color) }}
         />
-        {editing ? (
+        {editing && !readOnly ? (
           <Input
             // biome-ignore lint/a11y/noAutofocus: rename starts on purpose
             autoFocus={true}
@@ -182,8 +193,10 @@ function GroupFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
                 upsertGroup({ ...group, label: e.target.value || "Group" });
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === "Escape")
-                (e.target as HTMLInputElement).blur();
+              const input = e.target as HTMLInputElement;
+              // Escape cancels: put the old name back before the blur saves.
+              if (e.key === "Escape") input.value = group.label;
+              if (e.key === "Enter" || e.key === "Escape") input.blur();
             }}
           />
         ) : (
@@ -191,17 +204,21 @@ function GroupFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
             {group.label}
           </span>
         )}
-        {group.kind === "recipe" && <RecipeFrameActions groupId={group.id} />}
+        {group.kind === "recipe" && !readOnly && (
+          <RecipeFrameActions groupId={group.id} />
+        )}
         {/* A recipe's columns go with its frame; any other group's blocks stay on the canvas. */}
-        <FrameDelete
-          id={id}
-          label={
-            group.kind === "recipe"
-              ? "Delete recipe (and its columns)"
-              : "Delete group (its blocks stay)"
-          }
-          className={group.kind === "recipe" ? "-my-1" : "-my-1 ml-auto"}
-        />
+        {!readOnly && (
+          <FrameDelete
+            id={id}
+            label={
+              group.kind === "recipe"
+                ? "Delete recipe (and its columns)"
+                : "Delete group (its blocks stay)"
+            }
+            className={group.kind === "recipe" ? "-my-1" : "-my-1 ml-auto"}
+          />
+        )}
       </div>
     </div>
   );
@@ -211,12 +228,13 @@ function NoteFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
   const noteId = (data as { noteId: string }).noteId;
   const note = useDocStore((s) => s.graph.notes[noteId]);
   const upsertNote = useDocStore((s) => s.upsertNote);
+  const readOnly = useContext(CanvasReadOnly);
+  // Editing only after a double-click: an empty note shows its placeholder and still drags.
   const [editing, setEditing] = useState(false);
   if (!note) return null;
   const color =
     note.color?.toLowerCase() === DEFAULT_NOTE ? undefined : note.color;
-  // Editing only after a double-click: an empty note shows its placeholder and still drags.
-  const showEditor = editing;
+  const showEditor = editing && !readOnly;
   return (
     <BaseNode
       className="group/frame corner-squircle h-full w-full min-w-0 overflow-hidden rounded-xl border-border/60 shadow-sm"
@@ -228,13 +246,13 @@ function NoteFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
       }
       onDoubleClick={(e) => {
         e.stopPropagation();
-        setEditing(true);
+        if (!readOnly) setEditing(true);
       }}
-      title={showEditor ? undefined : "Double-click to edit"}
+      title={showEditor || readOnly ? undefined : "Double-click to edit"}
     >
       {/* Always mounted (handles stay invisible): resizing needs no click to select first. */}
       <NodeResizer
-        isVisible={true}
+        isVisible={!readOnly}
         minWidth={140}
         minHeight={60}
         {...RESIZER}
@@ -245,7 +263,7 @@ function NoteFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
           })
         }
       />
-      {!showEditor && (
+      {!showEditor && !readOnly && (
         <FrameDelete
           id={id}
           label="Delete note"
@@ -268,9 +286,11 @@ function NoteFrameImpl({ id, data, selected }: NodeProps<RfNode>) {
           }
         />
       ) : !note.text ? (
-        <p className="px-3 py-2 text-muted-foreground text-xs">
-          Double-click to write a note…
-        </p>
+        !readOnly && (
+          <p className="px-3 py-2 text-muted-foreground text-xs">
+            Double-click to write a note…
+          </p>
+        )
       ) : (
         <BaseNodeContent className="nowheel h-full overflow-y-auto px-3 py-2">
           <Suspense

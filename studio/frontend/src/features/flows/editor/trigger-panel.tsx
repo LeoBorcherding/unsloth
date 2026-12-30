@@ -9,6 +9,7 @@ import { type FlowTrigger, listTriggers, rotateTrigger } from "../api";
 import { webhookUrl } from "../capability-items";
 import { useDocStore } from "../stores/doc-store";
 import { useUiStore } from "../stores/ui-store";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 
 export function TriggerPanel({
   nodeId,
@@ -71,9 +72,9 @@ export function TriggerPanel({
               variant="outline"
               size="xs"
               onClick={() =>
-                void navigator.clipboard
-                  .writeText(url)
-                  .then(() => toast("Webhook URL copied"))
+                void copyToClipboard(url).then(
+                  (ok) => ok && toast("Webhook URL copied"),
+                )
               }
             >
               Copy URL
