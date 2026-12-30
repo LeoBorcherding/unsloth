@@ -302,7 +302,12 @@ def test_an_open_log_outlives_the_launches_after_it(engine_name):
         managed_engine_log.ManagedEngineLog.open(engine_name).close()
     assert len(list(Path(live.path).parent.glob("*.log"))) == DEFAULT_KEEP
     assert live.write_redacted("still here") and "still here" in Path(live.path).read_text()
-    live.close()
+    # More open logs than slots: they all stay, and no closed one does.
+    others = [managed_engine_log.ManagedEngineLog.open(engine_name) for _ in range(DEFAULT_KEEP)]
+    left = {str(path) for path in Path(live.path).parent.glob("*.log")}
+    assert left == {log.path for log in (live, *others)}
+    for log in (live, *others):
+        log.close()
     assert live.path not in OPEN_LOGS
 
 

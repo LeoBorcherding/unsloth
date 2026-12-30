@@ -46,7 +46,7 @@ def prune_log_dir(
             continue
         entries.append((stat.st_mtime, path))
 
-    # Protected files occupy `keep` slots.
+    # Protected files occupy `keep` slots. With no slot left, every other file is deleted.
     room = keep - kept
     entries.sort(key = lambda item: item[0])
     if room > 0:
