@@ -1318,7 +1318,7 @@ test("an as-loaded run names its engine and who timed it", () => {
   const run = {
     model: "Qwen/Qwen3.8-4B",
     createdAt: 0,
-    config: { sweep: "loaded", variants, repetitions: 1, warmup: 0 },
+    config: { sweep: "loaded", variants, repetitions: 1, warmup: 0, maxTokens: 256 },
     meta: { engine: "vLLM", engineVersion: "0.30.0" },
     outcomes: [],
     results: [result("As loaded", 0, null, { clientTps: 62 })],
