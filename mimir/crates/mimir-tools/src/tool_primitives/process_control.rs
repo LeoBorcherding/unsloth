@@ -5,6 +5,8 @@
 use std::time::Duration;
 
 const TERMINATION_GRACE: Duration = Duration::from_millis(100);
+#[cfg(all(unix, not(target_os = "linux")))]
+const GROUP_CHECK: Duration = Duration::from_millis(5);
 
 #[cfg(target_os = "linux")]
 mod owner_loss;
@@ -139,11 +141,24 @@ pub async fn terminate_process_tree(pid: u32) {
 }
 
 /// Signals only the group: the reaped PID may already name an unrelated process.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub async fn terminate_process_group(pid: u32) {
     signal_process_group(pid, false);
+    let grace = tokio::time::Instant::now() + TERMINATION_GRACE;
+    // Once the group is empty its number can go to a new one, which must not get the forced signal.
+    while process_group_exists(pid) {
+        if tokio::time::Instant::now() >= grace {
+            signal_process_group(pid, true);
+            return;
+        }
+        tokio::time::sleep(GROUP_CHECK).await;
+    }
+}
+
+// Windows trees are addressed through the root PID, which is gone once reaped.
+#[cfg(not(unix))]
+pub async fn terminate_process_group(_pid: u32) {
     tokio::time::sleep(TERMINATION_GRACE).await;
-    signal_process_group(pid, true);
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -160,15 +175,11 @@ fn signal_process_group(pid: u32, force: bool) {
 }
 
 /// Asks once the shell is reaped, so any member is something it left behind.
-#[cfg(target_os = "macos")]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process_group_exists(pid: u32) -> bool {
     i32::try_from(pid)
         .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(-pid), None).is_ok())
 }
-
-// Windows trees are addressed through the root PID, which is gone once reaped.
-#[cfg(not(unix))]
-fn signal_process_group(_pid: u32, _force: bool) {}
 
 #[cfg(not(target_os = "linux"))]
 pub fn terminate_process_tree_blocking(pid: u32) {
@@ -224,3 +235,39 @@ fn soft_terminate_process_tree_blocking(_pid: u32) {}
 
 #[cfg(not(any(unix, windows)))]
 fn force_terminate_process_tree_blocking(_pid: u32) {}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
+
+    #[tokio::test]
+    async fn an_emptied_group_gets_no_forced_signal() {
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        while process_group_exists(child.id()) {
+            tokio::time::sleep(GROUP_CHECK).await;
+        }
+        let start = std::time::Instant::now();
+        terminate_process_group(child.id()).await;
+        // The forced signal comes only after the whole grace.
+        assert!(start.elapsed() < TERMINATION_GRACE);
+        child.wait().unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_group_that_ignores_the_soft_signal_is_still_killed() {
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "trap '' TERM; echo ready; while :; do sleep 1; done"])
+            .process_group(0)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0_u8; 6];
+        std::io::Read::read_exact(child.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        terminate_process_group(child.id()).await;
+        assert_eq!(child.wait().unwrap().signal(), Some(nix::libc::SIGKILL));
+    }
+}
