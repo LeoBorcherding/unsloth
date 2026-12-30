@@ -35,10 +35,12 @@ import {
 } from "@/features/model-picker";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { cn, formatCompact } from "@/lib/utils";
+import { formatDownloadBytes } from "../download-manager/required-assets";
+import { Settings01Icon } from "@/lib/hugeicons-derived";
 import {
   Download01Icon,
   FavouriteIcon,
-  PackageIcon,
+  HardDriveIcon,
 } from "@hugeicons/core-free-icons";
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -72,12 +74,16 @@ const COARSE_POINTER =
   typeof window.matchMedia === "function" &&
   window.matchMedia("(pointer: coarse)").matches;
 
-// Defer the cached-size chip until first hover/focus to keep virtualized scrolling cheap.
-// Coarse pointers arm immediately; default true so out-of-row usage works.
+// Default true so out-of-row usage works.
 const CatalogRowInteractiveContext = createContext(true);
+
+function sizeLabel({ elsewhereBytes, totalBytes }: { elsewhereBytes: number; totalBytes: number }): string {
+  return elsewhereBytes > 0 ? formatDownloadBytes(totalBytes) : formatBytes(totalBytes);
+}
 
 function CachedSizeChip(props: {
   repoId: string;
+  elsewhereBytes: number;
   totalBytes: number;
   isGguf: boolean;
   isDataset?: boolean;
@@ -86,7 +92,7 @@ function CachedSizeChip(props: {
   const interactive = useContext(CatalogRowInteractiveContext);
   if (!interactive) {
     return (
-      <StatChip icon={PackageIcon} value={formatBytes(props.totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={sizeLabel(props)} />
     );
   }
   return <CachedSizeChipLive {...props} />;
@@ -94,12 +100,14 @@ function CachedSizeChip(props: {
 
 function CachedSizeChipLive({
   repoId,
+  elsewhereBytes,
   totalBytes,
   isGguf,
   isDataset = false,
   cachePath,
 }: {
   repoId: string;
+  elsewhereBytes: number;
   totalBytes: number;
   isGguf: boolean;
   isDataset?: boolean;
@@ -153,7 +161,7 @@ function CachedSizeChipLive({
       className="pointer-events-auto hub-modal-pe-guard"
       onClick={(e) => e.stopPropagation()}
     >
-      <StatChip icon={PackageIcon} value={formatBytes(totalBytes)} />
+      <StatChip icon={HardDriveIcon} value={sizeLabel({ elsewhereBytes, totalBytes })} />
     </span>
   );
 
@@ -166,7 +174,10 @@ function CachedSizeChipLive({
             size_bytes: variant.size_bytes,
           }))
         : null
-      : [{ label: repoId, size_bytes: totalBytes }];
+      : [{ label: repoId, size_bytes: totalBytes - elsewhereBytes }];
+  if (rows && elsewhereBytes > 0) {
+    rows.push({ label: "Files it uses from other repositories", size_bytes: elsewhereBytes });
+  }
   const variantMessage =
     currentVariantState.status === "loading"
       ? "Loading downloaded variants..."
@@ -194,7 +205,7 @@ function CachedSizeChipLive({
                 <span className="min-w-0 truncate">{row.label}</span>
                 <span className="ml-auto">
                   <StatChip
-                    icon={PackageIcon}
+                    icon={HardDriveIcon}
                     value={formatBytes(row.size_bytes)}
                     className="text-ui-11 text-(--tooltip-muted)"
                   />
@@ -295,6 +306,7 @@ function CatalogRow({
         type="button"
         aria-label={label}
         onClick={onClick}
+        data-pinned-row-press=""
         className={cn(
           "absolute inset-0 cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset",
           card ? "rounded-2xl" : "rounded-md",
@@ -560,15 +572,17 @@ export const DiscoverModelRow = memo(function DiscoverModelRow({
                 <StatusDot tone="success" label="On device" />
               )}
             </div>
-            <div className="flex shrink-0 items-center gap-2.5">
+            <div className="flex shrink-0 items-center gap-2.5" hidden={row.result.statsUnknown}>
               <StatChip
                 icon={FavouriteIcon}
                 value={formatCompact(row.result.likes)}
               />
-              <StatChip
-                icon={Download01Icon}
-                value={formatCompact(row.result.downloads)}
-              />
+              {row.result.downloads > 0 && (
+                <StatChip
+                  icon={Download01Icon}
+                  value={formatCompact(row.result.downloads)}
+                />
+              )}
             </div>
           </div>
           <div className="flex h-[calc(16px*var(--ui-space-scale,1))] min-w-0 items-center justify-between gap-2 text-ui-11p5 leading-ui-16 text-muted-foreground/85">
@@ -601,6 +615,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot = true,
   onSelect,
   onChange,
+  onConfigure,
 }: {
   row: CachedInventoryRow | LocalInventoryRow;
   selected: boolean;
@@ -611,6 +626,7 @@ export const InventoryRow = memo(function InventoryRow({
   showFormatDot?: boolean;
   onSelect: (id: string) => void;
   onChange?: () => void;
+  onConfigure?: (id: string) => void;
 }) {
   const rowModelId =
     row.kind === "cache"
@@ -648,9 +664,11 @@ export const InventoryRow = memo(function InventoryRow({
 
   const subLabel = row.owner;
   const trailing =
-    row.kind === "local" && row.updatedAt
-      ? formatLocalUpdated(row.updatedAt)
-      : null;
+    row.kind === "local" && !isDataset && row.bytes
+      ? formatBytes(row.bytes)
+      : row.kind === "local" && row.updatedAt
+        ? formatLocalUpdated(row.updatedAt)
+        : null;
   const cacheDeletableRepoId =
     row.kind === "cache"
       ? row.repoId
@@ -687,7 +705,9 @@ export const InventoryRow = memo(function InventoryRow({
       ? "GGUF"
       : row.modelFormat === "adapter"
         ? "Adapter"
-        : row.modelFormat === "safetensors" || row.modelFormat === "checkpoint"
+        : row.modelFormat === "safetensors" ||
+            row.modelFormat === "checkpoint" ||
+            (row.kind === "local" && row.path?.toLowerCase().endsWith(".safetensors"))
           ? "Safetensors"
           : null;
   const paramLabel = useMemo(() => paramLabelFromId(title), [title]);
@@ -773,18 +793,41 @@ export const InventoryRow = memo(function InventoryRow({
   const pinMenu = pinId
     ? {
         pinned: rowPinned,
-        pinLabel: "Pin",
-        unpinLabel: "Unpin",
+        pinLabel: "Favorite",
+        unpinLabel: "Remove favorite",
         onToggle: () => toggleRepoPinned(pinId),
       }
     : undefined;
   const localMenuRow = Boolean(localActionPath) && row.kind === "local";
+  const configureItems =
+    onConfigure &&
+    !isDataset &&
+    !row.partial &&
+    !row.companionPrefetch &&
+    // Media models load on their own page, which has no default config.
+    isChatGgufTask(row.pipelineTag)
+      ? [
+          {
+            key: "configure",
+            label: "Edit default config",
+            icon: (
+              <HugeiconsIcon
+                icon={Settings01Icon}
+                strokeWidth={1.75}
+                className="size-4"
+              />
+            ),
+            onSelect: () => onConfigure(row.id),
+          },
+        ]
+      : undefined;
   const rowMenu =
     deletableRepoId || (pinId && !localMenuRow) ? (
       <ModelRowMenu
         ariaLabel={`More options for ${deletableRepoId ?? rowModelId}`}
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
+        items={configureItems}
         cachePath={
           isDataset || !deletableRepoId
             ? undefined
@@ -808,12 +851,12 @@ export const InventoryRow = memo(function InventoryRow({
                 : row.isGguf
                   ? "and all of its downloaded quantizations"
                   : "and all of its downloaded files"}
-              {row.kind === "cache" ? ` (${formatBytes(row.bytes)})` : ""} from
+              {isDataset && row.kind === "cache" ? ` (${formatBytes(row.bytes)})` : ""} from
               disk. You can re-download it later.
             </>
           ),
           successMessage: `Deleted ${deletableRepoId}`,
-          onConfirm: async () => {
+          onConfirm: async (together) => {
             // Pass the owning cache path so only this row's copy is deleted.
             const rowCachePath =
               row.kind === "cache" ? (row.cachePath ?? undefined) : undefined;
@@ -825,6 +868,8 @@ export const InventoryRow = memo(function InventoryRow({
                 undefined,
                 undefined,
                 rowCachePath,
+                false,
+                together,
               );
               if (row.isGguf && isChatGgufTask(row.pipelineTag)) {
                 await reconcileGgufPinsAfterDelete(
@@ -863,6 +908,7 @@ export const InventoryRow = memo(function InventoryRow({
         buttonClassName="pointer-events-auto hub-modal-pe-guard size-6 rounded-full opacity-0 transition-opacity group-hover/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100 [@media(pointer:coarse)]:opacity-100"
         pin={pinMenu}
         onReveal={() => revealLocalModel(localActionPath, row.loadId)}
+        items={configureItems}
         del={
           DELETABLE_LOCAL_SOURCES.has(row.source)
             ? {
@@ -878,10 +924,12 @@ export const InventoryRow = memo(function InventoryRow({
                     .
                   </>
                 ),
+                local: { path: localActionPath, id: row.id },
                 successMessage: `Deleted ${title}`,
                 onConfirm: async () => {
-                  await deleteLocalModel(localActionPath, row.loadId);
+                  const result = await deleteLocalModel(localActionPath, row.id);
                   if (pinId) usePinnedModelsStore.getState().unpinRepo(pinId);
+                  return result;
                 },
                 onDeleted: onChange,
               }
@@ -909,7 +957,6 @@ export const InventoryRow = memo(function InventoryRow({
             owner={row.owner}
             repoName={title}
             className="size-8 shrink-0 rounded-sm text-ui-12"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -946,7 +993,8 @@ export const InventoryRow = memo(function InventoryRow({
             {row.kind === "cache" ? (
               <CachedSizeChip
                 repoId={row.repoId}
-                totalBytes={row.bytes}
+                elsewhereBytes={row.elsewhereBytes ?? 0}
+                totalBytes={row.totalBytes ?? row.bytes}
                 isGguf={row.isGguf}
                 isDataset={isDataset}
                 cachePath={row.cachePath}
@@ -980,7 +1028,6 @@ export const InventoryRow = memo(function InventoryRow({
             owner={row.owner}
             repoName={title}
             className="size-9 rounded-md"
-            remote={false}
           />
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5">
@@ -999,7 +1046,8 @@ export const InventoryRow = memo(function InventoryRow({
           {row.kind === "cache" ? (
             <CachedSizeChip
               repoId={row.repoId}
-              totalBytes={row.bytes}
+              elsewhereBytes={row.elsewhereBytes ?? 0}
+              totalBytes={row.totalBytes ?? row.bytes}
               isGguf={row.isGguf}
               isDataset={isDataset}
               cachePath={row.cachePath}

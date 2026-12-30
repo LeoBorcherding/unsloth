@@ -220,8 +220,7 @@ async def _read_recipe(
             f"{RECIPE_ROUTES}/jobs/{quote(job_id, safe = '')}/dataset",
             params = {"limit": rows, "offset": offset},
         )
-        # 404 while no rows are written yet, 422 when the job ended without any (its detail names host
-        # paths): the status still answers, without rows.
+        # 404: no rows yet; 422: job ended with none.
         page = None if response.status_code in (404, 422) else raise_for_route(response)
         if isinstance(page, dict):
             data_rows = [row for row in page.get("dataset") or [] if isinstance(row, dict)]
@@ -492,7 +491,22 @@ register(
         takes_id = False,
     )
 )
-register(Kind("load", read = _read_load, poll_after_s = 10))
+
+
+async def _cancel_load(caller: Caller, job_id: Optional[str], _save: bool) -> Stop:
+    stopped, message = await loading.cancel_load(caller, job_id or "")
+    return Stop(stopped, message, job_id)
+
+
+register(
+    Kind(
+        "load",
+        read = _read_load,
+        cancel = _cancel_load,
+        poll_after_s = 10,
+        needs_id = "the job_id load_model returned",
+    )
+)
 register(
     Kind(
         "download",
@@ -536,5 +550,23 @@ register(
         "dataset_download",
         cancel = _route_cancel("/api/hub/datasets/download/cancel", "repo_id", _cancelling),
         needs_id = "the dataset's repo_id",
+    )
+)
+
+
+async def _read_flow(caller: Caller, job_id: Optional[str], **_unused: Any) -> ToolResult:
+    if not job_id:
+        raise ToolError('get_job(kind="flow") needs id: the run id run_flow returned.')
+    from studio_mcp.tools.flows import read_run
+    return media_result([], await read_run(caller, job_id))
+
+
+register(
+    Kind(
+        "flow",
+        read = _read_flow,
+        cancel = _route_cancel("/api/flows/runs/{id}/cancel", None, _recipe_cancelling),
+        poll_after_s = 10,
+        needs_id = "the run id run_flow returned",
     )
 )

@@ -8,7 +8,7 @@ import type {
   NodeConfig,
   SamplerConfig,
 } from "../../types";
-import { removeRef, replaceRef } from "../../utils/refs";
+import { removeRef, renameRoot, replaceRef } from "../../utils/refs";
 
 function updateTemplateFields(
   config: NodeConfig,
@@ -31,9 +31,7 @@ function updateTemplateFields(
     return {
       ...config,
       prompt: nextPrompt,
-      // biome-ignore lint/style/useNamingConvention: api schema
       system_prompt: nextSystem,
-      // biome-ignore lint/style/useNamingConvention: api schema
       output_format: nextOutput,
     };
   }
@@ -69,9 +67,24 @@ export function applyRenameToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_parent: to,
     };
+  }
+  if (config.kind === "sampler" && config.conditional_params) {
+    // A sampler rule's condition (`topic == 'science'`) names columns too; its params stay.
+    const rules = Object.entries(config.conditional_params);
+    const renamed = rules.map(
+      ([condition, params]) =>
+        [renameRoot(condition, from, to), params] as const,
+    );
+    if (renamed.some(([condition], i) => condition !== rules[i][0])) {
+      const base = next as SamplerConfig;
+      next = {
+        ...base,
+        // biome-ignore lint/style/useNamingConvention: api schema
+        conditional_params: Object.fromEntries(renamed),
+      };
+    }
   }
   if (
     config.kind === "sampler" &&
@@ -81,7 +94,6 @@ export function applyRenameToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       reference_column_name: to,
     };
   }
@@ -101,13 +113,20 @@ export function applyRenameToConfig(
     const base = next as LlmConfig;
     next = { ...base, tool_alias: to };
   }
+  if (config.kind === "llm" && config.image_context?.column_name === from) {
+    const base = next as LlmConfig;
+    next = {
+      ...base,
+      // biome-ignore lint/style/useNamingConvention: api schema
+      image_context: { ...config.image_context, column_name: to },
+    };
+  }
   if (config.kind === "validator") {
     const targets = config.target_columns ?? [];
     if (targets.includes(from)) {
       const base = next as typeof config;
       next = {
         ...base,
-        // biome-ignore lint/style/useNamingConvention: api schema
         target_columns: targets.map((target) =>
           target === from ? to : target,
         ),
@@ -130,9 +149,7 @@ export function applyRemovalToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_parent: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       subcategory_mapping: {},
     };
   }
@@ -144,7 +161,6 @@ export function applyRemovalToConfig(
     const base = next as SamplerConfig;
     next = {
       ...base,
-      // biome-ignore lint/style/useNamingConvention: api schema
       reference_column_name: "",
     };
   }
@@ -154,7 +170,6 @@ export function applyRemovalToConfig(
       ...base,
       provider: "",
       model: "",
-      // biome-ignore lint/style/useNamingConvention: api schema
       gguf_variant: undefined,
     };
   }
@@ -178,7 +193,6 @@ export function applyRemovalToConfig(
       const base = next as typeof config;
       next = {
         ...base,
-        // biome-ignore lint/style/useNamingConvention: api schema
         target_columns: targets,
       };
     }

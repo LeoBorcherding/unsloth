@@ -50,6 +50,8 @@ type ExecutionsViewProps = {
   onSelectExecution: (id: string) => void;
   onCancelExecution: (id: string) => void;
   onLoadDatasetPage: (id: string, page: number) => void;
+  /** Flows: a run whose output is not the job's own dataset downloads it another way. */
+  downloadDataset?: (execution: RecipeExecutionRecord) => Promise<DownloadOutcome>;
 };
 
 function downloadOutcomeMessage(outcome: DownloadOutcome): string {
@@ -65,6 +67,7 @@ export function ExecutionsView({
   onSelectExecution,
   onCancelExecution,
   onLoadDatasetPage,
+  downloadDataset = downloadExecutionDataset,
 }: ExecutionsViewProps): ReactElement {
   const formatEta = (value: number | null | undefined): string =>
     typeof value === "number" && Number.isFinite(value)
@@ -100,18 +103,20 @@ export function ExecutionsView({
     }
     return hiddenDatasetColumnsByExecution[selectedExecutionIdSafe] ?? [];
   }, [hiddenDatasetColumnsByExecution, selectedExecutionIdSafe]);
+  // Not the whole record: a new log line must not rebuild the cells, which would remount them.
+  const selectedDataset = selectedExecution?.dataset;
   const datasetColumnNames = useMemo(() => {
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return [];
     }
     const names = new Set<string>();
-    for (const row of selectedExecution.dataset) {
+    for (const row of selectedDataset) {
       for (const key of Object.keys(row)) {
         names.add(key);
       }
     }
     return Array.from(names);
-  }, [selectedExecution]);
+  }, [selectedDataset]);
 
   const visibleDatasetColumnNames = useMemo(
     () =>
@@ -123,10 +128,10 @@ export function ExecutionsView({
 
   const wideColumns = useMemo(() => {
     const result = new Set<string>();
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return result;
     }
-    for (const row of selectedExecution.dataset) {
+    for (const row of selectedDataset) {
       for (const name of visibleDatasetColumnNames) {
         if (result.has(name)) {
           continue;
@@ -144,10 +149,10 @@ export function ExecutionsView({
       }
     }
     return result;
-  }, [selectedExecution, visibleDatasetColumnNames]);
+  }, [selectedDataset, visibleDatasetColumnNames]);
 
   const tableColumns = useMemo<ColumnDef<Record<string, unknown>>[]>(() => {
-    if (!selectedExecution) {
+    if (!selectedDataset) {
       return [];
     }
     return visibleDatasetColumnNames.map((name) => ({
@@ -189,7 +194,7 @@ export function ExecutionsView({
         );
       },
     }));
-  }, [selectedExecution, visibleDatasetColumnNames, wideColumns]);
+  }, [selectedDataset, visibleDatasetColumnNames, wideColumns]);
 
   const analysisColumns = useMemo(
     () => parseAnalysisColumns(selectedExecution?.analysis ?? null),
@@ -214,7 +219,9 @@ export function ExecutionsView({
       selectedExecution.kind === "full" &&
       selectedExecution.status === "completed" &&
       selectedExecution.jobId &&
-      selectedExecution.artifact_path,
+      selectedExecution.artifact_path &&
+      // Publishing sends the job's own dataset, which a Flows schema transform replaced.
+      !selectedExecution.output_ref,
   );
   const canDownload = Boolean(
     selectedExecution &&
@@ -474,6 +481,13 @@ export function ExecutionsView({
               </div>
             )}
 
+            {selectedExecution.status === "completed" && selectedExecution.error && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3">
+                <p className="text-sm font-semibold">Some rows were left out</p>
+                <p className="text-xs text-muted-foreground">{selectedExecution.error}</p>
+              </div>
+            )}
+
             <Tabs value={detailTab} onValueChange={setDetailTab}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <TabsList className="border border-border/60 bg-card/40">
@@ -496,7 +510,7 @@ export function ExecutionsView({
                           return;
                         }
                         setDownloadingDataset(true);
-                        downloadExecutionDataset(selectedExecution)
+                        downloadDataset(selectedExecution)
                           .then((outcome) => {
                             toastSuccess(downloadOutcomeMessage(outcome));
                           })

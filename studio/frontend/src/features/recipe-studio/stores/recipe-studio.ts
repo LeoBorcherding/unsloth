@@ -29,6 +29,7 @@ import type {
   SeedSourceType,
 } from "../types";
 import { swapSeedSourceType } from "../utils/config-factories";
+import { withDraftNames } from "../utils/draft-names";
 import { applyRecipeConnection, isValidRecipeConnection } from "../utils/graph";
 import { deriveDisplayGraph } from "../utils/graph/derive-display-graph";
 import {
@@ -43,13 +44,14 @@ import {
   centerModelInfraNodes,
   optimizeModelInfraEdgeHandles,
 } from "./helpers/model-infra-layout";
+import { syncConfigsForPatch } from "./helpers/config-patch";
 import { applyEdgeRemovals, applyNodeRemovals } from "./helpers/removals";
 import {
+  type NameEdit,
+  applyBlockNames,
   applyLayoutDirectionToNodes,
-  applyRenameToConfigs,
   buildNodeUpdate,
   syncEdgesForConfigPatch,
-  syncSubcategoryConfigsForCategoryUpdate,
   updateNodeData,
 } from "./recipe-studio-helpers";
 
@@ -70,6 +72,9 @@ type RecipeStudioState = {
   auxNodePositions: Record<string, XYPosition>;
   llmAuxVisibility: Record<string, boolean>;
   configs: Record<string, NodeConfig>;
+  // Names on screen that are empty or taken; `configs` keeps the last usable name.
+  nameDrafts: Record<string, string>;
+  nameEdit: NameEdit | null;
   processors: RecipeProcessorConfig[];
   sheetOpen: boolean;
   sheetView: SheetView;
@@ -135,6 +140,8 @@ const INITIAL_STATE = {
   auxNodePositions: {},
   llmAuxVisibility: {},
   configs: {},
+  nameDrafts: {},
+  nameEdit: null,
   processors: [],
   sheetOpen: false,
   sheetView: "root",
@@ -153,6 +160,8 @@ const INITIAL_STATE = {
   | "auxNodePositions"
   | "llmAuxVisibility"
   | "configs"
+  | "nameDrafts"
+  | "nameEdit"
   | "processors"
   | "sheetOpen"
   | "sheetView"
@@ -375,7 +384,7 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
         }),
         nodes: applyLayoutDirectionToNodes(
           state.nodes,
-          state.configs,
+          withDraftNames(state.configs, state.nameDrafts),
           direction,
         ),
       };
@@ -432,7 +441,7 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
         edges: optimizedEdges,
         nodes: applyLayoutDirectionToNodes(
           centeredNodes,
-          state.configs,
+          withDraftNames(state.configs, state.nameDrafts),
           state.layoutDirection,
         ),
       };
@@ -702,6 +711,8 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
   loadRecipe: (snapshot) =>
     set((state) => ({
       configs: snapshot.configs,
+      nameDrafts: {},
+      nameEdit: null,
       nodes: applyLayoutDirectionToNodes(
         snapshot.nodes,
         snapshot.configs,
@@ -743,64 +754,46 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
       if (!current) {
         return state;
       }
-      const next = { ...current, ...patch } as NodeConfig;
-      const oldName = current.name;
-      const newName = next.name;
-      const nameChanged = oldName !== newName;
-      let configs: Record<string, NodeConfig> = {
+      const next = { ...current, ...patch, name: current.name } as NodeConfig;
+      const withNext: Record<string, NodeConfig> = {
         ...state.configs,
         [id]: next,
       };
-      const nodes = updateNodeData(
-        state.nodes,
-        id,
-        next,
-        state.layoutDirection,
-      );
       const edges = syncEdgesForConfigPatch(
         current,
         patch,
-        configs,
+        withNext,
         state.edges,
         state.layoutDirection,
       );
-      configs = syncSubcategoryConfigsForCategoryUpdate(
-        current,
-        next,
-        configs,
-        oldName,
-        newName,
-        nameChanged,
+      let configs = syncConfigsForPatch(withNext, current, next);
+
+      let { nameDrafts, nameEdit } = state;
+      const shownName = patch.name ?? nameDrafts[id] ?? current.name;
+      if (shownName !== (nameDrafts[id] ?? current.name)) {
+        // Start from the run's base: a half-typed name must not take seed-column or Jinja-variable references.
+        const sameEdit =
+          nameEdit?.result === state.configs && Object.keys(patch).length === 1;
+        const base = sameEdit && nameEdit ? nameEdit.base : configs;
+        const names = Object.fromEntries(
+          Object.values(state.configs).map((config) => [
+            config.id,
+            config.id === id
+              ? shownName
+              : (nameDrafts[config.id] ?? config.name),
+          ]),
+        );
+        ({ configs, nameDrafts } = applyBlockNames(base, names));
+        nameEdit = { base, result: configs };
+      }
+      const nodes = updateNodeData(
+        state.nodes,
+        id,
+        { ...configs[id], name: shownName },
+        state.layoutDirection,
       );
 
-      if (nameChanged) {
-        configs = applyRenameToConfigs(configs, oldName, newName);
-      }
-
-      // Keep linked model_config nodes in sync when a provider toggles local/external.
-      if (current.kind === "model_provider" && next.kind === "model_provider") {
-        const prevIsLocal = current.is_local === true;
-        const nextIsLocal = next.is_local === true;
-        if (prevIsLocal !== nextIsLocal) {
-          const providerName = next.name;
-          for (const [cfgId, cfg] of Object.entries(configs)) {
-            if (cfg.kind !== "model_config" || cfg.provider !== providerName) {
-              continue;
-            }
-            configs = {
-              ...configs,
-              [cfgId]: {
-                ...cfg,
-                model: "",
-                // biome-ignore lint/style/useNamingConvention: api schema
-                gguf_variant: undefined,
-              },
-            };
-          }
-        }
-      }
-
-      return { configs, nodes, edges };
+      return { configs, nodes, edges, nameDrafts, nameEdit };
     };
     set(applyUpdate);
   },
@@ -840,7 +833,8 @@ export const useRecipeStudioStore = create<RecipeStudioState>((set, get) => ({
       return {
         nodes,
         edges: removed.edges,
-        configs: removed.configs,
+        ...(removedIds.length > 0 &&
+          applyBlockNames(removed.configs, state.nameDrafts)),
         llmAuxVisibility,
       };
     };

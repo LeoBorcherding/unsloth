@@ -53,6 +53,7 @@ const GO_ROWS: &[Row] = &[
     Row::Action("go-hub", "Model Hub", "Ctrl+3"),
     Row::Action("go-train", "Train", "Ctrl+4"),
     Row::Action("go-recipes", "Recipes", "Ctrl+5"),
+    Row::Action("go-flows", "Flows", ""),
     Row::Action("go-images", "Images", "Ctrl+6"),
     Row::Action("go-video", "Video", "Ctrl+7"),
     Row::Action("go-audio", "Audio", "Ctrl+8"),
@@ -73,15 +74,17 @@ const SETTINGS_ROWS: &[Row] = &[
     Row::Action("settings-import-export", "Import & export", ""),
     Row::Action("settings-data", "Data & Archive", ""),
     Row::Action("settings-sandbox", "Sandbox", ""),
+    Row::Action("settings-connectors", "Apps, MCP & Skills", ""),
     Row::Action("settings-api-keys", "API", ""),
+    Row::Action("settings-connections", "Model providers", ""),
     Row::Action("settings-remote-lan", "Remote & LAN", ""),
-    Row::Action("settings-connections", "Connections", ""),
     Row::Action("settings-accounts", "Accounts", ""),
     Row::Action("settings-agents", "Agents", ""),
     Row::Action("settings-voice", "Voice", ""),
     Row::Action("settings-browser", "Browser", ""),
     Row::Action("settings-computer-use", "Computer use", ""),
     Row::Action("settings-characters", "Characters", ""),
+    Row::Action("settings-assistants", "Your assistants", ""),
     Row::Action("settings-keyboard-shortcuts", "Shortcuts", ""),
     Row::Action("settings-library", "Library", ""),
     Row::Action("settings-knowledge", "Knowledge", ""),
@@ -108,8 +111,7 @@ const HELP_ROWS: &[Row] = &[
 #[cfg(target_os = "macos")]
 const ID_PREFIX: &str = "app-menu:";
 
-/// Not an action row: main.rs reloads the window itself, so it works when the renderer is gone.
-/// No accelerator: a key equivalent would also fire from a focused browser panel page.
+/// No accelerator, or it also fires in a focused panel page.
 #[cfg(target_os = "macos")]
 pub const RELOAD_WINDOW_MENU_ID: &str = "reload-window";
 

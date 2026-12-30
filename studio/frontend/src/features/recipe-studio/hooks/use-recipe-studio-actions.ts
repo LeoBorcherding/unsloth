@@ -38,6 +38,7 @@ type UseRecipeStudioActionsParams = {
 
 type UseRecipeStudioActionsResult = {
   initialRecipeReady: boolean;
+  loadError: string | null;
   workflowName: string;
   setWorkflowName: (value: string) => void;
   saveLoading: boolean;
@@ -65,7 +66,7 @@ type UseRecipeStudioActionsResult = {
   executions: RecipeExecutionRecord[];
   selectedExecutionId: string | null;
   setSelectedExecutionId: (id: string) => void;
-  persistRecipe: () => Promise<void>;
+  persistRecipe: () => Promise<boolean>;
   openRunDialog: (kind: RecipeExecutionKind) => void;
   runFromDialog: () => Promise<boolean>;
   validateFromDialog: () => Promise<boolean>;
@@ -122,6 +123,7 @@ export function useRecipeStudioActions({
 
   return {
     initialRecipeReady: persistence.initialRecipeReady,
+    loadError: persistence.loadError,
     workflowName: persistence.workflowName,
     setWorkflowName: persistence.setWorkflowName,
     saveLoading: persistence.saveLoading,
