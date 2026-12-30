@@ -112,9 +112,9 @@ class ManagedEngineLog:
             return b""
 
     def finish(self, returncode: int | None) -> None:
-        self.write_redacted(
-            "Still running." if returncode is None else f"Exited with code {returncode}."
-        )
+        last = "Still running." if returncode is None else f"Exited with code {returncode}."
+        # A child that died in the middle of a line left it open.
+        self.write_redacted(last if self.output()[-1:] in (b"", b"\n") else f"\n{last}")
         self.close()
         if returncode is not None:
             self._trim()
@@ -133,7 +133,7 @@ class ManagedEngineLog:
                 # Whole lines only: a cut inside a character makes the export call the line unreadable.
                 file.seek(file.read(half).rfind(b"\n") + 1)
                 file.write(b"Managed engine log size limit reached: the middle was left out.\n")
-                file.write(end[end.find(b"\n") + 1 :])
+                file.write(end.partition(b"\n")[2])
                 file.truncate()
         except OSError:
             get_logger(__name__).warning("Could not trim the managed engine log")
