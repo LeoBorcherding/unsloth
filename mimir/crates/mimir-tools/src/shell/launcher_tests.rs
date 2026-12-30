@@ -230,6 +230,26 @@ os.execvp(sys.argv[2], sys.argv[2:])
     assert!(offered[1].1.ends_with("sub"), "{offered:?}");
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launch_names_the_folder_a_link_leads_to() {
+    use std::os::unix::fs::symlink;
+
+    let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(root.path().join("real/sub")).unwrap();
+    symlink(outside.path(), root.path().join("real/link")).unwrap();
+    let project = root.path().join("project");
+    symlink(root.path().join("real"), &project).unwrap();
+    let (ctx, policy) = launched_ctx(&project, Ok(None));
+    for command in ["cd sub", "cd ../link", "true"] {
+        run(&ctx, serde_json::json!({"command": command})).await;
+    }
+    let folders = policy.offered.lock().unwrap().clone();
+    assert_eq!(folders[0].1, project);
+    assert_eq!(folders[1].1, project.join("sub"));
+    assert_eq!(folders[2].1, outside.path().canonicalize().unwrap());
+}
+
 #[tokio::test]
 async fn a_refused_launch_reports_the_reason_and_starts_nothing() {
     let workspace = tempfile::tempdir().unwrap();
