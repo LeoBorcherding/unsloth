@@ -252,6 +252,13 @@ class OwnerLoginAliasRequest(BaseModel):
     login_alias: Optional[str] = Field(
         None, description = 'Replaces "unsloth" at sign-in; null or empty picks a random name'
     )
+    only_if_unnamed: bool = Field(
+        False, description = "Keep, and return, a name that was saved since the caller last looked"
+    )
+
+
+class OwnerLoginAliasResponse(BaseModel):
+    login_alias: str
 
 
 class OwnerNameSuggestion(BaseModel):
@@ -268,3 +275,6 @@ class AccountSetupResponse(BaseModel):
     account: AccountResponse
     setup_code: str
     setup_code_expires_at: str
+    new_owner_name: Optional[str] = Field(
+        None, description = "The owner's sign-in name, when adding this account gave them one"
+    )

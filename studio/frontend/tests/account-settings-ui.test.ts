@@ -48,6 +48,8 @@ type TabOptions = {
   localProfile?: { displayName: string; avatarDataUrl: string | null };
   ownerPasswordPending?: boolean;
   statusError?: boolean;
+  newOwnerName?: string;
+  refreshError?: boolean;
 };
 function tab(
   owner = true,
@@ -80,7 +82,9 @@ function tab(
     username: "alice",
     setup_code: "one-time-secret",
     expires_at: "2026-09-06T13:00:00Z",
+    new_owner_name: options.newOwnerName ?? null,
   };
+  let ownerNameSaved: ((name: string) => void) | null = null;
   const api = loadWithStubs<{ AccountsTab: () => StubElement | null }>(tabUrl, {
     "react/jsx-runtime": stubJsxRuntime(),
     react: {
@@ -91,7 +95,7 @@ function tab(
         return [
           states[index],
           (value: unknown) => {
-            states[index] = value;
+            states[index] = typeof value === "function" ? value(states[index]) : value;
           },
         ];
       },
@@ -183,6 +187,7 @@ function tab(
       },
       fetchAccounts: async () => {
         calls.push("list");
+        if (options.refreshError && calls.length > 1) throw new Error("Failed to fetch");
         if (options.stallRefresh && calls.filter((c) => c === "list").length > 1) {
           await new Promise<void>((resolve) => {
             releaseRefresh = resolve;
@@ -207,7 +212,11 @@ function tab(
         calls.push(`delete:${accountId}`);
         accounts.splice(1);
       },
-      setOwnerLoginAlias: async (alias: string | null) => {
+      onOwnerNameSaved: (listener: (name: string) => void) => {
+        ownerNameSaved = listener;
+      },
+      setOwnerLoginAlias: async (alias: string | null, onlyIfUnnamed: boolean) => {
+        if (onlyIfUnnamed) calls.push("only-if-unnamed");
         calls.push(`alias:${alias}`);
         const stored = alias?.trim().toLowerCase() || "brave-otter-4821";
         accounts[0].login_alias = stored;
@@ -236,6 +245,7 @@ function tab(
     render,
     calls,
     releaseRefresh: () => releaseRefresh?.(),
+    ownerNameSaved: (name: string) => ownerNameSaved?.(name),
     initialize: async () => {
       render();
       for (const effect of effects.splice(0)) effect();
@@ -801,6 +811,32 @@ test("the owner sets a sign-in name and an empty one becomes a random name", asy
   assert.ok(ui.calls.includes("alias:"));
   assert.match(content(tree), /Signs in as brave-otter-4821/);
   assert.doesNotMatch(content(tree), /Signs in as (riley|unsloth)/);
+});
+
+test("the setup dialog names the owner's new sign-in name even when the list cannot refresh", async () => {
+  const ui = tab(true, null, { newOwnerName: "calm-fox-1000", refreshError: true });
+  await click(await ui.initialize(), "Create account");
+  const form = nodes(ui.render()).find((node) => node.type === "form");
+  (form?.props.onSubmit as (event: unknown) => void)({ preventDefault() {} });
+  await tick();
+  assert.match(content(ui.render()), /one-time-secret/);
+  assert.match(content(ui.render()), /Your sign-in name\s*:\s*calm-fox-1000/);
+});
+
+test("a name saved in the popup shows here, and an untouched empty field never replaces it", async () => {
+  const field = (tree: unknown) =>
+    nodes(tree).find((node) => node.props.id === "owner-sign-in-name")?.props.value;
+  const ui = tab();
+  await ui.initialize();
+  ui.ownerNameSaved("riley");
+  assert.match(content(ui.render()), /Signs in as riley/);
+  assert.equal(field(ui.render()), "riley");
+
+  const stale = tab();
+  await click(await stale.initialize(), "Save name");
+  assert.ok(stale.calls.includes("only-if-unnamed"));
+  await click(stale.render(), "Save name");
+  assert.equal(stale.calls.filter((call) => call === "only-if-unnamed").length, 1);
 });
 
 test("the owner row matches the sidebar's local profile before the server copy and offers a password change", async () => {

@@ -1204,6 +1204,46 @@ def test_only_a_browser_on_the_host_is_told_the_owners_name(auth_env):
     assert told("127.0.0.1", host = "studio.example.com") is None
 
 
+def test_another_site_open_on_the_host_cannot_read_the_owners_name(auth_env):
+    client, _, _ = auth_env
+    create(client, "alice")
+    with TestClient(
+        client.app, client = ("127.0.0.1", 5000), base_url = "http://127.0.0.1:8888"
+    ) as c:
+
+        def told(origin):
+            sent = c.get("/api/auth/status", headers = {"origin": origin})
+            return sent.json().get("owner_username")
+
+        for ours in ("http://127.0.0.1:8888", "tauri://localhost", "http://tauri.localhost"):
+            assert told(ours) == owner_name(), ours
+        for other in ("https://evil.example", "http://127.0.0.1:9999", "null", ""):
+            assert told(other) is None, other
+
+
+def test_a_second_naming_popup_keeps_the_name_already_saved(matrix):
+    client, _, _ = matrix
+
+    def answer(name):
+        return client.put(
+            "/api/accounts/owner/login-alias",
+            headers = headers(),
+            json = {"login_alias": name, "only_if_unnamed": True},
+        ).json()
+
+    assert answer("riley") == {"login_alias": "riley"}
+    assert answer("brave-otter-4821") == {"login_alias": "riley"}
+    assert login(client, "riley", "owner-password").status_code == 200
+    assert set_alias(client, "sam").json() == {"login_alias": "sam"}
+
+
+def test_adding_the_first_account_tells_the_owner_their_new_name(auth_env):
+    client, _, _ = auth_env
+    first = create(client, "alice").json()
+    assert first["new_owner_name"] == owner_name() is not None
+    assert create(client, "bob").json()["new_owner_name"] is None
+
+
 def test_guessing_at_a_replaced_unsloth_does_not_reveal_the_chosen_name(auth_env, monkeypatch):
     client, auth, _ = auth_env
     create(client, "alice")

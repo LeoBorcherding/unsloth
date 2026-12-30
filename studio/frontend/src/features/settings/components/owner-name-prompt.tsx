@@ -14,6 +14,7 @@ import {
 import { Input } from "@/components/ui/input";
 import { useIsAccountOwner, useLoginMode } from "@/features/auth";
 import { useT } from "@/i18n";
+import { toast } from "@/lib/toast";
 import { fetchSuggestedOwnerName, setOwnerLoginAlias } from "../api/accounts";
 
 /** Moves an owner who still signs in as unsloth to a name of their own. unsloth works until they save. */
@@ -47,8 +48,10 @@ export function OwnerNamePrompt() {
     setBusy(true);
     setError(null);
     try {
-      await setOwnerLoginAlias(name);
+      const saved = await setOwnerLoginAlias(name, true);
       setName(null);
+      // Another tab or device may have saved a different name first.
+      toast.success(t("settings.accounts.signsInAs", { username: saved }));
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : t("settings.accounts.failed"));
     } finally {

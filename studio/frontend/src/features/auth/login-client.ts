@@ -146,7 +146,7 @@ async function postLogin(path: string, body: Record<string, string>): Promise<To
   return response.json();
 }
 
-/** Only a rejected single-mode submit probes for an account created since page load. */
+/** Null when accounts were added or removed since page load, so the form asks for the wrong fields. */
 export async function loginFromForm(
   mode: LoginMode,
   username: string,
@@ -158,13 +158,9 @@ export async function loginFromForm(
       password,
     );
   } catch (error) {
-    if (
-      mode === "single" &&
-      error instanceof LoginError &&
-      error.status === 401
-    ) {
+    if (error instanceof LoginError && error.status === 401) {
       const status = await fetchAuthStatus().catch(() => null);
-      if (status?.login_mode === "multi") return null;
+      if (status?.login_mode && status.login_mode !== mode) return null;
     }
     throw error;
   }

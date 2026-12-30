@@ -344,10 +344,33 @@ test("401 after a second account is created rerenders username entry without sho
   assert.equal(statusReads, 2);
 });
 
-test("other login failures preserve the server error and only single-mode 401 probes status", async (t) => {
+test("401 after the last other account left goes back to the password-only form", async (t) => {
+  environment(t);
+  let statusReads = 0;
+  globalThis.fetch = async (path) =>
+    String(path).endsWith("/status")
+      ? Response.json({
+          initialized: true,
+          requires_password_change: false,
+          login_mode: ++statusReads === 1 ? "multi" : "single",
+        })
+      : Response.json({ detail: "bad password" }, { status: 401 });
+  const form = mountForm(client(), { access: null, change: false });
+  let tree = await form.initialize();
+  assert.ok(elements(tree).find((element) => element.props.id === "username"));
+  const submit = elements(tree).find((element) => element.type === "form")
+    ?.props.onSubmit as (event: unknown) => Promise<void>;
+  await submit({ preventDefault() {} });
+  tree = form.render();
+  assert.ok(!elements(tree).find((element) => element.props.id === "username"));
+  assert.ok(!textContent(tree).includes("bad password"));
+});
+
+test("other login failures preserve the server error and only a 401 probes status", async (t) => {
   environment(t);
   for (const [mode, status, reads] of [
-    ["multi", 401, 1],
+    ["multi", 401, 2],
+    ["multi", 429, 1],
     ["single", 429, 1],
     ["single", 401, 2],
   ] as const) {
@@ -355,7 +378,7 @@ test("other login failures preserve the server error and only single-mode 401 pr
     globalThis.fetch = async (path) => {
       count++;
       return String(path).endsWith("/status")
-        ? Response.json({ login_mode: "single" })
+        ? Response.json({ login_mode: mode })
         : Response.json({ detail: "Server detail" }, { status });
     };
     await assert.rejects(
@@ -771,6 +794,20 @@ test("multi mode asks for credentials, names the owner's sign-in name and offers
     assert.doesNotMatch(textContent(tree), /Continue as owner/);
     assert.deepEqual(form.routes, []);
   }
+});
+
+test("the login page shows the owner's name when the server tells it", async (t) => {
+  environment(t);
+  globalThis.fetch = async () =>
+    Response.json({
+      initialized: true,
+      requires_password_change: false,
+      login_mode: "multi",
+      owner_username: "riley",
+    });
+  const tree = await mountForm(client(), { access: null, change: false }).initialize();
+  assert.match(textContent(tree), /Installation owner: riley/);
+  assert.doesNotMatch(textContent(tree), /Forgot it\?/);
 });
 
 test("a desktop password sign-in clears the explicit sign-out", async (t) => {

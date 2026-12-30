@@ -45,6 +45,7 @@ from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
 from utils.client_ip import is_direct_local_request
+from utils.origin_policy import TAURI_ORIGINS, canonical_origin, origin_of
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -470,13 +471,25 @@ def auth_status(request: Request = None, response: Response = None) -> AuthStatu
         request is not None
         and result.login_mode == policy.LOGIN_MODE_MULTI
         and is_direct_local_request(request)
+        and _asked_by_our_own_page(request)
     ):
         # Whoever is at the host can look it up anyway, and forgetting it would lock them out.
+        if response is not None:
+            response.headers["Cache-Control"] = "no-store"
         result.owner_username = storage.owner_login_alias() or storage.DEFAULT_ADMIN_USERNAME
     if request is not None and (account := proxy_account(request)):
         response.headers["Cache-Control"] = "no-store"
         result.proxy_username = account["username"]
     return result
+
+
+def _asked_by_our_own_page(request: Request) -> bool:
+    """CORS lets any site the host's browser has open read this. Only valid with a loopback Host."""
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    own = canonical_origin(request.url.scheme, request.url.netloc)
+    return origin_of(origin) in (own, *map(origin_of, TAURI_ORIGINS)) and own is not None
 
 
 def _login_failure_detail() -> str:

@@ -23,6 +23,7 @@ from models.auth import (
     CreateAccountRequest,
     RenameAccountRequest,
     OwnerLoginAliasRequest,
+    OwnerLoginAliasResponse,
     OwnerNameSuggestion,
 )
 from hub.services.models import account_access
@@ -225,10 +226,14 @@ def suggest_owner_name():
     return {"suggested": storage.suggested_owner_name()}
 
 
-@router.put("/owner/login-alias", response_model = OwnerLoginAliasRequest)
+@router.put("/owner/login-alias", response_model = OwnerLoginAliasResponse)
 def set_owner_login_alias(payload: OwnerLoginAliasRequest):
     with _account_errors():
-        return {"login_alias": storage.set_owner_login_alias(payload.login_alias)}
+        return {
+            "login_alias": storage.set_owner_login_alias(
+                payload.login_alias, only_if_unnamed = payload.only_if_unnamed
+            )
+        }
 
 
 @router.post("", response_model = AccountSetupResponse, status_code = status.HTTP_201_CREATED)

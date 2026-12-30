@@ -62,6 +62,7 @@ import {
   setAccountActive,
   setAccountModelAllowlist,
   setAccountPermissions,
+  onOwnerNameSaved,
   setOwnerLoginAlias,
   ACCOUNT_PERMISSIONS,
   type AccountPermission,
@@ -132,7 +133,6 @@ function OwnerAccountsTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
-  const [ownerUnnamed, setOwnerUnnamed] = useState(false);
   const [ownerPasswordOpen, setOwnerPasswordOpen] = useState(false);
   const [passwordForCreate, setPasswordForCreate] = useState(false);
   const [ownerPasswordPending, ownerPasswordSet] = useOwnPasswordPending();
@@ -163,6 +163,19 @@ function OwnerAccountsTab() {
       canceled = true;
     };
   }, [t]);
+
+  useEffect(
+    () =>
+      onOwnerNameSaved((name) => {
+        setAccounts((list) =>
+          list.map((account) =>
+            account.role === "owner" ? { ...account, login_alias: name } : account,
+          ),
+        );
+        setAliasDraft((draft) => draft || name);
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (setup) copyButton.current?.focus();
@@ -217,7 +230,6 @@ function OwnerAccountsTab() {
   function create(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     if (busy) return;
-    setOwnerUnnamed(!ownerName(accounts));
     void perform(async () => {
       showSetup(await createAccount(username));
       setUsername("");
@@ -228,12 +240,12 @@ function OwnerAccountsTab() {
   function saveSignInName() {
     if (busy) return;
     void perform(async () => {
-      setAliasDraft((await setOwnerLoginAlias(aliasDraft)) ?? "");
+      // An empty field may only mean this list is older than a name saved elsewhere.
+      const onlyIfUnnamed = !aliasDraft.trim() && !ownerName(accounts);
+      setAliasDraft(await setOwnerLoginAlias(aliasDraft, onlyIfUnnamed));
     });
   }
 
-  // Adding the first account names an unnamed owner, who needs that name to sign in again.
-  const newOwnerName = ownerUnnamed ? ownerName(accounts) : null;
   const confirming = resetting ?? retiring;
   const editorOpen = creating || setup !== null;
   const filteredAccounts = accounts.filter((account) =>
@@ -267,7 +279,6 @@ function OwnerAccountsTab() {
     setCreating(false);
     setSetup(null);
     setUsername("");
-    setOwnerUnnamed(false);
     if (!setup) setError(null);
   }
 
@@ -742,10 +753,10 @@ function OwnerAccountsTab() {
               <p className="text-xs text-muted-foreground">
                 {t("settings.accounts.loginHint", { username: setup.username })}
               </p>
-              {newOwnerName && (
+              {setup.new_owner_name && (
                 <p className="text-xs text-muted-foreground" data-testid="owner-sign-in-name-notice">
                   {t("settings.accounts.signInName")}:{" "}
-                  <span className="font-medium text-foreground">{newOwnerName}</span>
+                  <span className="font-medium text-foreground">{setup.new_owner_name}</span>
                 </p>
               )}
               <p className="text-xs text-muted-foreground">
