@@ -138,14 +138,14 @@ fn project() -> Result<String, String> {
 
 /// Whether the shell, which remembers its last `cd`, is still in the project.
 fn is_inside(folder: &str, project: &str) -> bool {
+    // On Windows `\` separates names and their case doesn't matter. Elsewhere both are part of a name.
+    let windows = !project.starts_with('/');
     let names = |path: &str| {
-        // Only Windows paths have a drive or a backslash, and its names ignore case.
-        let windows = path.contains('\\') || path.as_bytes().get(1) == Some(&b':');
         let path = path
             .strip_prefix(r"\\?\UNC")
             .or_else(|| path.strip_prefix(r"\\?\"))
             .unwrap_or(path);
-        path.split(['/', '\\'])
+        path.split(|c| c == '/' || windows && c == '\\')
             .filter(|name| !name.is_empty())
             .map(|name| {
                 if windows {
@@ -705,6 +705,8 @@ mod tests {
         assert!(is_inside("/work/app", "/work/app/"));
         assert!(!is_inside("/work/app-old", "/work/app"));
         assert!(!is_inside("/work/App", "/work/app"));
+        assert!(!is_inside(r"/work/app\private", "/work/app"));
+        assert!(is_inside(r"/work/a\b/src", r"/work/a\b"));
         assert!(is_inside(r"C:\Work\app\src", r"\\?\c:\work\App"));
         assert!(is_inside(r"\\?\UNC\pc\share\app", r"\\pc\share\app"));
         assert!(!is_inside(r"C:\work\private", r"C:\work\app"));
