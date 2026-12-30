@@ -620,8 +620,8 @@ export async function runBenchmark(
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
       base: asLoaded || otherEngine
-        ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState(), sameModel))
-        : chatSettings(useChatRuntimeStore.getState(), sameModel),
+        ? loadedSettings(status, chatSettings(useChatRuntimeStore.getState(), sameModel, base))
+        : chatSettings(useChatRuntimeStore.getState(), sameModel, base),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
