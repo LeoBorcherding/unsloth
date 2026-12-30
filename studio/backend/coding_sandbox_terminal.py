@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Start a command Studio admitted, inside the sandbox of the selected Linux checkout."""
 
+import atexit
 import json
 import os
 from pathlib import Path
@@ -54,12 +55,14 @@ def launch(
     """Run the shell argv Mimir appended, confined to the checkout."""
     from core.inference import tools
 
-    # The shell's exports reach this process too. Nothing started outside the sandbox may follow them.
-    for name in env:
-        os.environ.pop(name, None)
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    # HOME is the checkout here, so Git would not find who is committing. A script may commit without the command saying so.
+    git_identity = tools._git_identity_env("git", root)
+    safe_env |= git_identity
+    for path in git_identity.values():
+        atexit.register(shutil.rmtree, os.path.dirname(path), ignore_errors = True)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -74,39 +77,26 @@ def launch(
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
-    # As in Chat, commits carry the user's name, from a copy of only that part of their Git settings.
-    identity = tools._git_identity_env("git", root)
-    safe_env.update(identity)
-    identity_folders = [os.path.dirname(path) for path in identity.values()]
-    try:
-        prepared = os_sandbox.prepare_tool_launch(
-            os_sandbox.ToolLaunchPlan(
-                # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
-                argv = (
-                    "env",
-                    "-C",
-                    start,
-                    *(f"{name}={value}" for name, value in env.items()),
-                    *command,
-                ),
-                workdir = root,
-                env = safe_env,
-                preexec_fn = tools._sandbox_preexec,
-                requested_mode = "required",
-                execution_kind = "terminal",
-                share_model_storage = False,
-                approved_write_paths = writable + (git_dirs if session == "build" else ()),
-                approved_read_paths = (
-                    *(git_dirs if session == "plan" else ()),
-                    *map(os.path.realpath, identity.values()),
-                ),
-            )
+    prepared = tools._prepare_tool_launch(
+        os_sandbox.ToolLaunchPlan(
+            # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
+            argv = (
+                "env",
+                "-C",
+                start,
+                *(f"{name}={value}" for name, value in env.items()),
+                *command,
+            ),
+            workdir = root,
+            env = safe_env,
+            preexec_fn = tools._sandbox_preexec,
+            requested_mode = "required",
+            execution_kind = "terminal",
+            share_model_storage = False,
+            approved_write_paths = writable + (git_dirs if session == "build" else ()),
+            approved_read_paths = git_dirs if session == "plan" else (),
         )
-        prepared.cleanup_paths.extend(identity_folders)
-    except BaseException:
-        for folder in identity_folders:
-            shutil.rmtree(folder, ignore_errors = True)
-        raise
+    )
     proc = None
     try:
         if session == "plan":
