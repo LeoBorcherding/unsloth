@@ -176,3 +176,15 @@ def test_a_server_that_never_ran_leaves_no_file(engine, monkeypatch):
     with pytest.raises(RuntimeError, match = "failed to spawn"):
         SdCppServer(binary).start(SdCppModelFiles(diffusion_model = "z.gguf"), startup_timeout = 5)
     assert texts() == []
+
+
+def test_no_credential_the_engine_printed_stays_in_its_log(monkeypatch, tmp_path):
+    from ._engine_log_secrets import LINES, assert_none_shown
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    log = EngineLog("sd-cli")
+    log.open_file(["sd-cli"])
+    for line in LINES:
+        log.feed(f"[E] {line}")
+    log.close_file("sd-cli exited (code 1)")
+    assert_none_shown("stable-diffusion.cpp")
