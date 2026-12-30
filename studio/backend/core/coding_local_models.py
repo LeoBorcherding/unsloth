@@ -70,7 +70,9 @@ def _template_file(row, load_id: str, variant: str | None) -> str | None:
     from utils.models.model_config import _find_local_gguf_by_variant, detect_gguf_model
 
     try:
-        return _find_local_gguf_by_variant(load_id, variant) if variant else detect_gguf_model(load_id)
+        return (
+            _find_local_gguf_by_variant(load_id, variant) if variant else detect_gguf_model(load_id)
+        )
     except OSError:
         return None
 
