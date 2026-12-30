@@ -423,10 +423,14 @@ export function loraVariants(
   return rows.map((r, i) => ({ ...r, label: labels[i] }));
 }
 
+/** The loader reads --lora_scaled too; the shared parser knows only the hyphen. */
+const hyphenated = (args: readonly string[]) =>
+  args.map((a) => a.replace(/^--lora_scaled(?==|$)/, "--lora-scaled"));
+
 /** The adapters in chat's extra arguments, at their scales: what a choice of adapters starts from. */
 export function lorasFromArgs(args: readonly string[] | null | undefined): BenchLora[] {
   const found = new Map<string, BenchLora>();
-  for (const { path, scale } of attachedLoraAdapters(args))
+  for (const { path, scale } of attachedLoraAdapters(hyphenated(args ?? [])))
     found.set(path, { path, name: loraAdapterLabel(path), scale: scale ?? 1 });
   return [...found.values()];
 }
@@ -448,8 +452,7 @@ export function loraChoices(variants: readonly Variant[]): number {
 
 /** ARGS with LORAS as the only adapters. */
 export function withOnlyLoras(args: readonly string[], loras: readonly BenchLora[]): string[] {
-  // The loader reads --lora_scaled too; the shared parser knows only the hyphen.
-  let out = args.map((a) => a.replace(/^--lora_scaled(?==|$)/, "--lora-scaled"));
+  let out = hyphenated(args);
   for (const { path } of attachedLoraAdapters(out)) out = withoutLoraAdapter(out, path) ?? [];
   for (const { path, scale } of loras) out = withLoraScale(out, path, scale);
   return out;

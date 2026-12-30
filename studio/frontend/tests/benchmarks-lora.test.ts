@@ -69,6 +69,11 @@ test("the sweep starts from the adapters chat has loaded, at their scales", () =
   ]);
 });
 
+test("an adapter chat loaded with the older --lora_scaled spelling is still chat's", () => {
+  for (const args of [["--lora_scaled", "/x/a.gguf:0.5"], ["--lora_scaled=/x/a.gguf:0.5"]])
+    assert.deepEqual(math.lorasFromArgs(args), [{ path: "/x/a.gguf", name: "a", scale: 0.5 }]);
+});
+
 test("chat's own adapters are never dropped to make room for another", () => {
   assert.equal(math.lorasFromArgs(["--lora", "/1,/2,/3,/4,/5"]).length, 5);
   const full = math.lorasFromArgs(["--lora", "/1,/2,/3,/4"]);
