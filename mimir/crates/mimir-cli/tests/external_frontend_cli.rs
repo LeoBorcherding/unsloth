@@ -747,18 +747,18 @@ fn eof_and_interrupt_await_native_process_cleanup() {
                 .join(if interrupt { "signal.pid" } else { "eof.pid" });
         agent_request(&provider).tool("held-shell", "shell", &json!({"command":format!("echo $$ > '{}'; exec sleep 60", pid_path.display()),"timeout_seconds":120,"yield_time_ms":1000}));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !pid_path.is_file() {
+        // The shell creates the file before it writes to it.
+        let pid = loop {
+            let published = fs::read_to_string(&pid_path).unwrap_or_default();
+            if let Ok(pid) = published.trim().parse::<i32>() {
+                break pid;
+            }
             assert!(
                 std::time::Instant::now() < deadline,
                 "native process did not publish PID"
             );
             std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let pid = fs::read_to_string(&pid_path)
-            .unwrap()
-            .trim()
-            .parse::<i32>()
-            .unwrap();
+        };
         if interrupt {
             frontend.interrupt();
         }

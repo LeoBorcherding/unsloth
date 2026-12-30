@@ -20,7 +20,9 @@ on:
       - 'scripts/package_mimir.py'
       - 'studio/backend/coding_sandbox_terminal.py'
       - 'studio/backend/core/coding_*.py'
-      - 'studio/backend/routes/coding.py'
+      - 'studio/backend/routes/coding*.py'
+      - 'studio/backend/tests/test_coding_real_agent.py'
+      - 'unsloth_cli/commands/agent.py'
       - 'studio/tools/coding_*.py'
       - '.github/workflows/mimir-build.yml'
   push:
@@ -139,6 +141,60 @@ jobs:
           path: ${{ runner.temp }}/agent
           if-no-files-found: error
 
+  studio:
+    name: With Studio (${{ matrix.artifact }})
+    needs: agent
+    # GitHub often has no Mac free. The other systems do not wait for that one.
+    if: ${{ !cancelled() && !inputs.ref }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {artifact: macos-aarch64, os: macos-latest}
+          - {artifact: linux-x64, os: ubuntu-22.04}
+          - {artifact: windows-x64, os: windows-latest}
+    steps:
+      - *harden
+      - *checkout
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Studio's backend
+        shell: bash
+        env:
+          UV_NO_CONFIG: '1'
+          UV_INDEX_STRATEGY: unsafe-best-match
+        run: |
+          python -m pip install uv
+          uv pip install --system -r studio/backend/requirements/studio.txt \
+            python-multipart aiofiles sqlalchemy psutil pyyaml mammoth unpdf requests \
+            'pytest<9.2' pytest-asyncio pytest-timeout
+
+      - name: Install the sandbox Studio uses on Linux
+        if: runner.os == 'Linux'
+        run: |
+          bash .github/scripts/retry-with-apt-lock.sh sudo sh -c \
+            'apt-get install -y --no-install-recommends bubblewrap || { apt-get update && apt-get install -y --no-install-recommends bubblewrap; }'
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: mimir-{plugins,${{ matrix.artifact }}}
+          path: ${{ runner.temp }}/mimir
+
+      - name: Use the agent through Studio and in a terminal
+        shell: bash
+        env:
+          UNSLOTH_TEST_AGENT: ${{ github.workspace }}/studio/src-tauri/mimir
+        run: |
+          set -euo pipefail
+          python scripts/package_mimir.py stage \
+            --agent "$RUNNER_TEMP/mimir/mimir-${{ matrix.artifact }}" --plugins "$RUNNER_TEMP/mimir/mimir-plugins"
+          cd studio/backend
+          python -m pytest -q -rs tests/test_coding_real_agent.py tests/test_coding_terminal.py tests/test_coding_attach.py
+
   test:
     name: Agent tests
     if: ${{ !inputs.ref }}
@@ -153,6 +209,17 @@ jobs:
         with:
           workspaces: mimir
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install wasm-tools
+        env:
+          WASM_TOOLS: wasm-tools-1.264.0-x86_64-linux
+          SHA256: cd8f0476b2cf39b5ea938b1617cfd26b288323049ba623db111b49da718fd4a1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLO --retry 3 "https://github.com/bytecodealliance/wasm-tools/releases/download/v1.264.0/$WASM_TOOLS.tar.gz"
+          echo "$SHA256  $WASM_TOOLS.tar.gz" | sha256sum -c
+          tar -xzf "$WASM_TOOLS.tar.gz"
+          echo "$RUNNER_TEMP/$WASM_TOOLS" >> "$GITHUB_PATH"
+
       - name: Format, lint and test
         working-directory: mimir
         run: |
