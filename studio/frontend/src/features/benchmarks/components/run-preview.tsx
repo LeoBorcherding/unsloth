@@ -21,6 +21,7 @@ import { snapshotChatTurn } from "../api/chat-session";
 import {
   type BaseSetting,
   type ChatFeatures,
+  chatFeaturesShort,
   chatFeaturesText,
   modelShort,
   SESSION_PROMPT_ID,
@@ -111,7 +112,7 @@ export function SettingsPopover({
         className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
       >
         <p className="mb-2 text-xs font-semibold">
-          {varied.size ? "From chat's Run Settings" : "What the model runs with"}
+          {varied.size ? "From chat's settings" : "What the model runs with"}
         </p>
         <div className="flex flex-col gap-1">
           {settings.map((b) => (
@@ -180,12 +181,12 @@ export function SettingsRows({
       {session && chatFeatures && (
         <MetaRow
           label="Chat"
-          value={chatFeaturesText(chatFeatures)}
+          value={chatFeaturesShort(chatFeatures)}
           title={chatFeaturesText(chatFeatures)}
         />
       )}
       <MetaRow
-        label="Run Settings"
+        label="Run settings"
         value={<SettingsPopover settings={settings} varied={varied} />}
       />
     </>
