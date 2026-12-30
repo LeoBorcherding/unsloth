@@ -728,7 +728,7 @@ fn saved_blocks_preserve_display_text_and_drop_thinking_and_model_context() {
     assert!(!serde_json::to_string(&rows).unwrap().contains("PRIVATE_"));
 }
 #[test]
-fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_complete() {
+fn large_public_entries_are_complete() {
     let item = api::DisplayEntry {
         at: "2026-12-09T10:24:00.000Z".into(),
         answer: None,
@@ -739,25 +739,6 @@ fn saved_compactions_do_not_leak_model_messages_and_large_public_entries_are_com
     assert_eq!(rows[0]["text"], "\0".repeat(MAX_TEXT));
     assert_eq!(rows[0]["clipped"], false);
     assert_eq!(rows[0]["entry_id"], "entry");
-    let compacted = api::DisplayEntry {
-        at: "2026-12-09T10:24:00.000Z".into(),
-        answer: None,
-        id: "compaction".into(),
-        item: api::DisplayItem::Compaction(api::Compaction {
-            trigger: api::CompactionTrigger::Automatic,
-            checkpoint_id: "checkpoint".into(),
-            measurement: None,
-            messages: vec![agent::Message::User(agent::UserMessage {
-                content: agent::MessageContent::Text("PRIVATE_COMPACTION_MODEL_MESSAGES".into()),
-                details: mimir_plugin_sdk::json::encode(Value::Null),
-            })],
-        }),
-    };
-    assert!(
-        !serde_json::to_string(&entry(&compacted))
-            .unwrap()
-            .contains("PRIVATE_")
-    );
 }
 
 #[test]

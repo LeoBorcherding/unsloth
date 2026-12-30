@@ -3,7 +3,7 @@
 // Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
 
 interface session-observation {
-    use mimir:agent/agent-types@8.0.0.{message, usage, thinking-kind, tool-outcome};
+    use mimir:agent/agent-types@8.0.0.{usage, thinking-kind, tool-outcome};
     use mimir:presentation/types@4.0.0.{tool-presentation, tool-row-style, display-content, tool-output-profile};
 
     record question-option {
@@ -184,7 +184,6 @@ interface session-observation {
         generation: u64,
         active-leaf: string,
         projected-entry-count: u64,
-        model-messages: list<message>,
         display-item-count: u64,
         mode: option<mode>,
         cumulative-usage: usage,
@@ -213,7 +212,8 @@ interface session-observation {
     }
     record run-complete {
         stop-reason: string,
-        message: message,
+        /// The final reply's visible text.
+        text: string,
         usage: usage,
         turns: u32,
         tool-calls: list<tool-finished>,
@@ -221,6 +221,7 @@ interface session-observation {
         goal-completion: option<goal-completion>,
     }
 
+    /// Keep `message` out of payloads: bindings expand nested types in place, so plugins that read views would compile many times slower.
     variant event {
         content-block-start(content-block-start),
         text-delta(indexed-value),

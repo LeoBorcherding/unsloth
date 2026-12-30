@@ -382,12 +382,6 @@ pub(super) fn display_entry(
                     Trigger::PlanHandoff => api::CompactionTrigger::PlanHandoff,
                 },
                 checkpoint_id: compaction.checkpoint_id.clone(),
-                messages: compaction
-                    .messages
-                    .iter()
-                    .map(|message| message_to_wit(&public_message(message, artifacts)))
-                    .collect::<Result<_, _>>()
-                    .map_err(SessionError::Failed)?,
                 measurement: compaction.measurement.as_ref().map(|measurement| {
                     api::CompactionMeasurement {
                         basis: match measurement.basis {

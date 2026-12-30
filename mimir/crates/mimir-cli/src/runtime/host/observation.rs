@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 // Modified for Studio on 2026-12-23. The copyright above covers Unsloth's contributions only.
 
-use crate::agent::guest_interception_codec::{message_to_wit, tool_outcome_to_wit, usage_to_wit};
+use crate::agent::guest_interception_codec::{tool_outcome_to_wit, usage_to_wit};
 
 pub(crate) fn guest_observation(
     observation: &mimir_agent::SessionObservation,
@@ -405,7 +405,7 @@ pub(super) fn guest_observation_event(
             }),
             RunEvent::Complete(output) => guest::Event::RunComplete(guest::RunComplete {
                 stop_reason: guest_stop_reason(&output.stop_reason).to_string(),
-                message: message_to_wit(&output.message)?,
+                text: output.message.display_text(),
                 usage: usage_to_wit(&output.usage)?,
                 turns: output.turns,
                 tool_calls: output.tool_calls.iter().map(guest_finished_tool).collect(),
@@ -506,11 +506,6 @@ pub(super) fn guest_projection_snapshot(
         generation: projection.generation,
         active_leaf: guest_leaf(&projection.active_leaf),
         projected_entry_count: usize_to_u64(projection.projected_entries.len()),
-        model_messages: projection
-            .model_messages
-            .iter()
-            .map(message_to_wit)
-            .collect::<Result<_, _>>()?,
         display_item_count: usize_to_u64(projection.display_items.len()),
         mode: projection.mode.map(guest_mode),
         cumulative_usage: usage_to_wit(&projection.usage)?,

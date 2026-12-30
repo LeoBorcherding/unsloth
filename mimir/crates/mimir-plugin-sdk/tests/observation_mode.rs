@@ -49,7 +49,6 @@ fn projection_mode_is_optional_and_uses_the_observation_enum() {
             generation: 1,
             active_leaf: "root".into(),
             projected_entry_count: 0,
-            model_messages: vec![],
             display_item_count: 0,
             mode,
             cumulative_usage: Usage {
