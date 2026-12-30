@@ -136,9 +136,11 @@ export function DetailRow({
 function SettingsPopover({
   settings,
   variants,
+  fromChat,
 }: {
   settings: BaseSetting[];
   variants: Variant[];
+  fromChat: boolean;
 }): ReactElement {
   return (
     <Popover>
@@ -156,7 +158,7 @@ function SettingsPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className={cn(DETAILS_POPOVER, "w-80")}>
-        <p className="mb-2 text-xs font-semibold">{settingsTitle(variedFields(variants).size > 0)}</p>
+        <p className="mb-2 text-xs font-semibold">{settingsTitle(fromChat)}</p>
         <SettingsList settings={settings} variants={variants} />
       </PopoverContent>
     </Popover>
@@ -189,6 +191,7 @@ export function SettingsRows({
   const settings =
     live?.run.base ??
     (loaded ? loadedSettings(loaded, chatSettings) : chatSettings);
+  const fromChat = varied.size > 0 && !(live ? live.run.meta.engine : loaded);
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
     (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
@@ -218,7 +221,9 @@ export function SettingsRows({
       )}
       <MetaRow
         label="Run settings"
-        value={<SettingsPopover settings={settings} variants={active} />}
+        value={
+          <SettingsPopover settings={settings} variants={active} fromChat={fromChat} />
+        }
       />
     </>
   );
