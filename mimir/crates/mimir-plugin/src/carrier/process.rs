@@ -194,21 +194,26 @@ fn signal_group(group: nix::unistd::Pid, signal: nix::sys::signal::Signal) -> Pr
 #[cfg(target_os = "macos")]
 fn has_protected_member(group: nix::unistd::Pid) -> bool {
     let mut members: [nix::libc::pid_t; 256] = [0; 256];
-    let Ok(size) = nix::libc::c_int::try_from(std::mem::size_of_val(&members)) else {
-        return true;
-    };
+    // An unreadable or overfull list can't rule a protected process out.
+    list_members(group, &mut members).is_none_or(|count| {
+        count >= members.len()
+            || members.iter().take(count).any(|pid| {
+                nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid), None)
+                    == Err(nix::errno::Errno::EPERM)
+            })
+    })
+}
+
+/// A failed lookup also returns 0, so only errno tells it from a group that is gone.
+#[cfg(target_os = "macos")]
+fn list_members(group: nix::unistd::Pid, members: &mut [nix::libc::pid_t]) -> Option<usize> {
+    let size = nix::libc::c_int::try_from(std::mem::size_of_val(members)).ok()?;
+    nix::errno::Errno::clear();
     // SAFETY: the kernel writes at most `size` bytes, the size of `members`.
     let count =
         unsafe { nix::libc::proc_listpgrppids(group.as_raw(), members.as_mut_ptr().cast(), size) };
-    // An unreadable or overfull list can't rule a protected process out.
-    let Ok(count) = usize::try_from(count) else {
-        return true;
-    };
-    count >= members.len()
-        || members.iter().take(count).any(|pid| {
-            nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid), None)
-                == Err(nix::errno::Errno::EPERM)
-        })
+    let failed = count <= 0 && nix::errno::Errno::last_raw() != 0;
+    usize::try_from(count).ok().filter(|_| !failed)
 }
 
 fn spawn_process(
@@ -516,7 +521,7 @@ impl super::bindings::mimir::host::host_paths::Host for GuestStore {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
-    use super::{has_protected_member, stop_group};
+    use super::{has_protected_member, list_members, stop_group};
     use nix::{
         errno::Errno,
         sys::signal::{kill, killpg},
@@ -550,5 +555,14 @@ mod tests {
         if kill(launchd, None) == Err(Errno::EPERM) {
             assert!(has_protected_member(launchd));
         }
+    }
+
+    #[test]
+    fn a_failed_member_lookup_is_not_an_empty_group() {
+        let launchd = Pid::from_raw(1);
+        assert_eq!(list_members(launchd, &mut [0; 4]), Some(1));
+        // No room for a single process makes the lookup fail.
+        assert_eq!(list_members(launchd, &mut []), None);
+        assert_eq!(list_members(Pid::from_raw(i32::MAX), &mut [0; 4]), Some(0));
     }
 }
