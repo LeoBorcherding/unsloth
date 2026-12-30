@@ -13,19 +13,9 @@ export function syncConfigsForPatch(
   current: NodeConfig,
   next: NodeConfig,
 ): Record<string, NodeConfig> {
-  const oldName = current.name;
-  const newName = next.name;
-  const nameChanged = oldName !== newName;
-  let result = syncSubcategoryConfigsForCategoryUpdate(
-    current,
-    next,
-    configs,
-    oldName,
-    newName,
-    nameChanged,
-  );
-  if (nameChanged) {
-    result = applyRenameToConfigs(result, oldName, newName);
+  let result = syncSubcategoryConfigsForCategoryUpdate(current, next, configs);
+  if (current.name !== next.name) {
+    result = applyRenameToConfigs(result, current.name, next.name);
   }
   // Keep linked model_config nodes in sync when a provider toggles local/external.
   if (
