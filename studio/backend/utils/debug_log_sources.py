@@ -24,6 +24,7 @@ def _server_engine_log_families() -> dict:
 
 
 MANAGED_ENGINE_LOG_FAMILIES = {
+    "llama-prompt-enhancer": ("logs/llama-prompt-enhancer", "llama-prompt-enhancer-*.log"),
     "sglang": ("logs/sglang", "sglang-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
     **_server_engine_log_families(),

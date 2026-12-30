@@ -26,6 +26,7 @@ from typing import Any, Iterator, Optional
 
 from loggers import get_logger
 from core.inference import torch_free
+from core.inference.managed_engine_log import ManagedEngineLog
 from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
 from utils.windows_power import full_speed_without_window
@@ -1415,6 +1416,7 @@ class PromptUpsamplerSidecar:
         # One request at a time (--parallel 1); also serialises load against use.
         self._request_lock = threading.Lock()
         self._process: Optional[subprocess.Popen] = None
+        self._log: Optional[ManagedEngineLog] = None
         self._port: Optional[int] = None
         self._api_key: Optional[str] = None
         self._key: Optional[tuple] = None
@@ -1489,6 +1491,9 @@ class PromptUpsamplerSidecar:
             gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
             self._process = None
+            log, self._log = self._log, None
+            if log is not None:
+                log.finish(None if process is None else process.poll())
             self._port = None
             self._api_key = None
             self._key = None
@@ -1683,9 +1688,16 @@ class PromptUpsamplerSidecar:
             raise UpsamplerCancelledError("The prompt upsampler load was cancelled.")
         # Undrained pipes would block llama-server.
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
-        log_file = open(log_path, "ab") if log_path else None
+        log = None if log_path else ManagedEngineLog.open("llama-prompt-enhancer")
+        if log is not None:
+            log.write_redacted(" ".join(cmd))
+        log_file = open(log_path, "ab") if log_path else log and log.hand_over()
+        process = None
         try:
             env = {**_llama_server_child_env(binary), **key_env}
+            if log is not None:
+                # Raised, llama-server prints the prompt, which must not reach the log.
+                env.pop("LLAMA_ARG_LOG_VERBOSITY", None)
             if mask := _child_device_mask(ordinal):
                 env.update(mask)
                 # The ordinal counts in Studio's own card order.
@@ -1726,6 +1738,7 @@ class PromptUpsamplerSidecar:
             penalize_prompt_supported = _server_has_penalize_prompt(port, api_key)
             with self._lock:
                 self._process = process
+                self._log = log
                 self._port = port
                 self._api_key = api_key
                 self._penalize_prompt_supported = penalize_prompt_supported
@@ -1736,9 +1749,16 @@ class PromptUpsamplerSidecar:
                 self._context_tokens = context_tokens
                 self._generation += 1
         finally:
-            if log_file is not None:
-                with suppress(OSError):
-                    log_file.close()
+            if log is None:
+                if log_file is not None:
+                    with suppress(OSError):
+                        log_file.close()
+            elif self._log is not log:
+                if process is None:
+                    log.write_redacted("Could not be started.")
+                    log.close()
+                else:
+                    log.finish(process.poll())
 
     def generate(
         self,

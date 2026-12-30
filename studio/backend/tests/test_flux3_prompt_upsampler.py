@@ -6,6 +6,8 @@ from __future__ import annotations
 import base64
 import hashlib
 import io
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1085,6 +1087,51 @@ def test_vulkan_build_pins_the_image_models_card_by_name(spawn_argv, warmable):
     assert run()[0][-2:] == ["--device", "Vulkan2"]
     assert sidecar.warm(binary = "b", model = model, mmproj = None) == "started"
     sidecar._cancel_idle_locked()
+
+
+_REAL_POPEN = subprocess.Popen
+
+
+def test_a_helper_that_fails_to_load_leaves_its_output_in_a_listed_log(
+    spawn_argv, monkeypatch, tmp_path
+):
+    from core.inference import llama_cpp, stt_mtmd_sidecar
+    from utils import debug_log_sources
+
+    def popen(cmd, **kwargs):
+        script = "print('error loading model: bad magic'); raise SystemExit(3)"
+        verbosity.append(kwargs.pop("env").get("LLAMA_ARG_LOG_VERBOSITY"))
+        return _REAL_POPEN([sys.executable, "-c", script], **kwargs)
+
+    def logs():
+        return [
+            Path(source.realpath).read_text(encoding = "utf-8")
+            for source in debug_log_sources.list_sources()
+            if source.family == "llama-prompt-enhancer"
+        ]
+
+    verbosity = []
+    monkeypatch.setattr(
+        stt_mtmd_sidecar, "_llama_server_child_env", lambda _b: {"LLAMA_ARG_LOG_VERBOSITY": "5"}
+    )
+    monkeypatch.setattr(pup.subprocess, "Popen", popen)
+    monkeypatch.setattr(llama_cpp, "keep_vulkan_kernels", lambda *a: None)
+    sidecar = pup.PromptUpsamplerSidecar()
+    with pytest.raises(RuntimeError, match = "did not become ready"):
+        sidecar._spawn_server("/x/llama-server", __file__, None)
+    (text,) = logs()
+    assert "/x/llama-server" in text and "error loading model: bad magic" in text
+    assert text.rstrip().endswith("Exited with code 3.")
+
+    # A log file the user asked for is used instead.
+    own = tmp_path / "own.log"
+    monkeypatch.setenv(pup.ENV_SERVER_LOG, str(own))
+    with pytest.raises(RuntimeError, match = "did not become ready"):
+        sidecar._spawn_server("/x/llama-server", __file__, None)
+    assert "error loading model: bad magic" in own.read_text(encoding = "utf-8")
+    assert len(logs()) == 1
+    # Raised, llama-server prints the prompt: only a log the user asked for gets that.
+    assert verbosity == [None, "5"]
 
 
 def test_vulkan_build_leaves_an_unmatched_card_unpinned(spawn_argv, warmable, monkeypatch):

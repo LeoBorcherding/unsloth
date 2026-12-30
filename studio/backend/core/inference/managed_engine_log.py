@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import threading
 import time
@@ -13,13 +14,16 @@ from typing import TextIO
 
 from loggers import get_logger
 from utils.debug_log_sources import MANAGED_ENGINE_LOG_FAMILIES
-from utils.log_retention import prune_log_dir
+from utils.log_retention import OPEN_LOGS, prune_log_dir
 
 
 _LOG_LIMIT_BYTES = 16 * 1024 * 1024
+_OUTPUT_TAIL_BYTES = 256 * 1024
 
 
 class ManagedEngineLog:
+    _output_start = 0
+
     def __init__(self, path: Path, stream: TextIO):
         self.path = str(path)
         self._stream = stream
@@ -49,6 +53,7 @@ class ManagedEngineLog:
             return None
 
         path = Path(stream.name)
+        OPEN_LOGS.add(str(path))
         log = cls(path, stream)
         if not log.write_redacted("Starting managed engine."):
             try:
@@ -84,7 +89,46 @@ class ManagedEngineLog:
             self._close()
 
     def _close(self) -> None:
+        OPEN_LOGS.discard(self.path)
         try:
             self._stream.close()
         except OSError:
             pass
+
+    def hand_over(self) -> TextIO:
+        """The stdout of a child that prints no user text: it writes here itself, so finish() trims it."""
+        self._output_start = self._bytes
+        return self._stream
+
+    def output(self) -> bytes:
+        """The end of what the child printed after hand_over."""
+        try:
+            with open(self.path, "rb") as file:
+                file.seek(max(self._output_start, file.seek(0, os.SEEK_END) - _OUTPUT_TAIL_BYTES))
+                return file.read()
+        except OSError:
+            return b""
+
+    def finish(self, returncode: int | None) -> None:
+        self.write_redacted(
+            "Still running." if returncode is None else f"Exited with code {returncode}."
+        )
+        self.close()
+        if returncode is not None:
+            self._trim()
+
+    def _trim(self) -> None:
+        """Cuts the middle out of a log past the size limit."""
+        half = _LOG_LIMIT_BYTES // 2
+        try:
+            with open(self.path, "r+b") as file:
+                if file.seek(0, os.SEEK_END) <= _LOG_LIMIT_BYTES:
+                    return
+                file.seek(-half, os.SEEK_END)
+                end = file.read()
+                file.seek(half)
+                file.write(b"\nManaged engine log size limit reached: the middle was left out.\n")
+                file.write(end)
+                file.truncate()
+        except OSError:
+            get_logger(__name__).warning("Could not trim the managed engine log")

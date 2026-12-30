@@ -278,6 +278,34 @@ def test_all_retained_attempts_are_resolvable_alongside_existing_sources(engine_
         assert debug_log_sources.resolve_source_id(source.id) == Path(source.realpath)
 
 
+def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    monkeypatch.setattr(managed_engine_log, "_OUTPUT_TAIL_BYTES", 30)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = "print('first'); print('x' * 5000); print('last')"
+    child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
+    assert log.output().split()[-1] == b"last" and len(log.output()) == 30
+    log.finish(child.returncode)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text.startswith("Starting managed engine.\nfirst\n") and "was left out" in text
+    assert text.endswith("last\nExited with code 0.\n") and len(text) < 600
+
+
+def test_an_open_log_outlives_the_launches_after_it(engine_name):
+    from utils.log_retention import DEFAULT_KEEP, OPEN_LOGS
+
+    live = managed_engine_log.ManagedEngineLog.open(engine_name)
+    os.utime(live.path, (1, 1))
+    for _ in range(DEFAULT_KEEP + 1):
+        managed_engine_log.ManagedEngineLog.open(engine_name).close()
+    assert len(list(Path(live.path).parent.glob("*.log"))) == DEFAULT_KEEP
+    assert live.write_redacted("still here") and "still here" in Path(live.path).read_text()
+    live.close()
+    assert live.path not in OPEN_LOGS
+
+
 def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
     # Strata prints its masked key with U+2022; a cp932 pipe made it exit (#22399).
     import psutil  # noqa: F401  (refuses to import once sys.platform reads win32)
