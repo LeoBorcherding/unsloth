@@ -172,7 +172,8 @@ class _Part(NamedTuple):
     words: list[str | None]
     # Redirection targets and the values of leading VAR=value assignments.
     paths: list[str | None]
-    writes: bool
+    # Those of the redirection targets that the command writes to.
+    writes: list[str | None]
     assigns: bool
 
 
@@ -287,7 +288,7 @@ def _scan(
 
 def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
     parts = []
-    part = _Part([], [], False, False)
+    part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
         if not is_operator:
@@ -305,11 +306,11 @@ def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
             if value != "<<<":
                 part.paths.append(target)
                 if ">" in value and target != "/dev/null":
-                    part = part._replace(writes = True)
+                    part.writes.append(target)
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
     if part.words or part.paths:
         parts.append(part)
     return parts
@@ -433,7 +434,7 @@ def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
             if not (_escapes(path, cwd) or _escapes(os.path.realpath(path), os.path.realpath(cwd))):
                 continue
             written = (
-                part.writes
+                word in part.writes
                 if redirected
                 else program in _MAKES or program in _COPIES and i == len(operands) - 1
             )
