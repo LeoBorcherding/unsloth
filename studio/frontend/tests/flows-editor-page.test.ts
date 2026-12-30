@@ -67,7 +67,7 @@ test("leaving the editor waits for a successful save, or an explicit Leave anywa
 });
 
 test("a read-only flow's toolbar cannot edit the document", () => {
-  const ui = { saveState: "saved", snapToGrid: false, wireStyle: "bus", tidyDirection: "LR" };
+  const ui = { saveState: "saved", snapToGrid: false, wireStyle: "bus" };
   const docState = { meta: { name: "F", kind: "pipeline" }, past: [1], future: [1] };
   const bar = loadWithStubs<{
     Toolbar: (p: { readOnly?: boolean }) => unknown;
