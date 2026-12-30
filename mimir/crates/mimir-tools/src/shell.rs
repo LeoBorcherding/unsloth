@@ -2643,7 +2643,7 @@ mod tests {
         assert_eq!(metadata["requestedTimeoutSeconds"], 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_result_says_that_background_processes_ended_with_the_command() {
         for (command, stopped) in [
@@ -2665,6 +2665,35 @@ mod tests {
                 result.content
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_background_process_is_gone_when_its_command_has_ended() {
+        let ctx = test_ctx("background-process-gone");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 60 > /dev/null 2>&1 & echo pid=$!"}),
+                &ctx,
+            )
+            .await;
+        let pid = result
+            .content
+            .split("pid=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<i32>().ok())
+            .expect("the command prints the process");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        let mut alive = true;
+        for _ in 0..20 {
+            alive = nix::sys::signal::kill(pid, None).is_ok();
+            if !alive {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        assert!(!alive, "{}", result.content);
     }
 
     #[test]
