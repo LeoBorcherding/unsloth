@@ -658,3 +658,22 @@ test("the shell searches the full Code catalog by name and folder only in Code",
   showArchived = true;
   assert.equal(filterRows(rows(), "hidden").length, 1);
 });
+
+test("the delete box shows which chat goes and that it can't come back", () => {
+  const part = (props: Props) => h("div", { className: props.className as string }, props.children as React.ReactNode);
+  const { DeleteChatDialog } = loadWithStubs<{ DeleteChatDialog: React.ComponentType<Record<string, unknown>> }>(
+    new URL("../src/features/coding/coding-sidebar/delete-chat-dialog.tsx", import.meta.url),
+    {
+      "react/jsx-runtime": jsxRuntime,
+      react: React,
+      "@/components/ui/checkbox": { Checkbox: () => null },
+      "@/components/ui/dialog": { Dialog: part, DialogContent: part, DialogDescription: part, DialogTitle: part },
+      "../ui": { PillButton: ({ children }: Props) => h("button", null, children as React.ReactNode) },
+    },
+  );
+  const html = renderToStaticMarkup(
+    h(DeleteChatDialog, { chat: { title: "Fix the calculator tests" }, worktree: null }),
+  );
+  assert.match(html, /permanently deletes “Fix the calculator tests”.*cannot be undone/s);
+  assert.doesNotMatch(html, /sr-only/);
+});
