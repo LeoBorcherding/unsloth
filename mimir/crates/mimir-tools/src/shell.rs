@@ -2044,6 +2044,23 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_text_piped_into_a_program_survives_a_locked_down_pc() {
+        let setup = crate::tool_primitives::shell::POWERSHELL_UTF8_PREFIX;
+        let command = format!(
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{setup}'größe 日本' | findstr.exe /v nothing"
+        );
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let output = std::process::Command::new(&shell.path)
+            .args(shell.command_args(&command))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("größe 日本"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_powershell_cmdlets_work_through_intermediate_process() {
         let Ok(inherited) = std::process::Command::new("pwsh")
             .args([
