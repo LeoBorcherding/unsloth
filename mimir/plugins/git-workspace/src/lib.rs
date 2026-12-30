@@ -59,6 +59,7 @@ impl Git<'_> {
             ["rev-parse" | "symbolic-ref" | "for-each-ref", ..]
                 | ["remote"]
                 | ["config", "--get", _]
+                | ["config", "-z", "--get-regexp", review::PLAIN_SETTINGS]
                 | ["worktree", "list", ..]
                 | ["hash-object", "-t", "tree", "--stdin"]
                 | ["ls-files", "--others", ..]

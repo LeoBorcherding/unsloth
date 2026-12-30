@@ -24,6 +24,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -55,8 +56,10 @@ def run(
     env = (os.environ if env is None else env).copy()
     env.pop("MIMIR_WATCH_PASSWORD", None)
     env.pop("UNSLOTH_STUDIO_PASSWORD", None)
+    # On Windows npm is `npm.cmd`, which is only found by looking it up.
+    program = shutil.which(argv[0]) or argv[0]
     try:
-        result = subprocess.run(argv, cwd = cwd, env = env)
+        result = subprocess.run([program, *argv[1:]], cwd = cwd, env = env)
     except OSError as error:
         raise DevError(f"Could not run {argv[0]} in {cwd}: {error}") from error
     if result.returncode:

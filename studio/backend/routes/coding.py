@@ -791,10 +791,13 @@ def _browse(
     hidden: bool = False,
 ) -> dict:
     """Read host folders only. Completion never grants project execution authority."""
+    from utils.paths.external_media import windows_drive_roots
     try:
         query = (path or "").strip()
         if len(query) >= 2 and query[0] == query[-1] and query[0] in ("'", '"'):
             query = query[1:-1]
+        if os.name == "nt" and query.endswith(":"):
+            query += os.sep  # `D:` alone means Studio's current folder on that drive.
         target = Path(query).expanduser() if query else Path.home()
         leaf = ""
         try:
@@ -833,6 +836,10 @@ def _browse(
                     }
                 )
         entries.sort(key = lambda entry: entry["name"].casefold())
+        if target.parent == target and not leaf:
+            # Nothing is above a drive on Windows, so its root leads to the others.
+            drives = [str(drive) for drive in windows_drive_roots() if drive != target]
+            entries[:0] = [{"name": drive, "path": drive, "is_git": False} for drive in drives]
         return {
             "path": str(target),
             "parent": str(target.parent) if target.parent != target else None,

@@ -193,7 +193,8 @@ jobs:
           python scripts/package_mimir.py stage \
             --agent "$RUNNER_TEMP/mimir/mimir-${{ matrix.artifact }}" --plugins "$RUNNER_TEMP/mimir/mimir-plugins"
           cd studio/backend
-          python -m pytest -q -rs tests/test_coding_real_agent.py tests/test_coding_terminal.py tests/test_coding_attach.py
+          python -m pytest -q -rs tests/test_coding_real_agent.py tests/test_coding_terminal.py \
+            tests/test_coding_sandbox_terminal.py tests/test_coding_attach.py
 
   test:
     name: Agent tests
