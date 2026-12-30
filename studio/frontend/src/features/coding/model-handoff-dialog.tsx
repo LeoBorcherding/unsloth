@@ -151,7 +151,7 @@ function HandoffDialog({
       }}
     >
       <DialogContent
-        className="gap-5 sm:max-w-xl"
+        className="gap-5 sm:max-w-3xl"
         data-testid="coding-handoff-dialog"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
