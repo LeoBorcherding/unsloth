@@ -3025,6 +3025,19 @@ test("canonical overlap warning precedes prompt submission and durable pending i
   h.run.detach();
 });
 
+test("leaving for the other chat hands the overlap's unsent message back once", async () => {
+  const h = harness();
+  h.api.checkOverlap = async () => overlap;
+  await h.start();
+  await h.run.send("overlapping draft");
+  assert.deepEqual(h.run.takeOverlap(), { text: "overlapping draft" });
+  assert.equal(h.run.takeOverlap(), null);
+  assert.equal(h.run.getSnapshot().overlapWarning, null);
+  assert.equal(h.run.getSnapshot().rejectedSubmission, null);
+  assert.deepEqual(h.submissions, []);
+  h.run.detach();
+});
+
 test("explicit overlap continuation submits the same warned text/key once, without an optimistic transcript", async () => {
   const h = harness();
   h.api.checkOverlap = async () => overlap;
