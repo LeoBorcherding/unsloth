@@ -314,6 +314,18 @@ def test_a_stolen_browser_mark_still_waits_and_covers_one_account(clock, install
     assert sign_in(installation("192.0.2.77", mark), username = "alice").status_code == 429
 
 
+def test_strangers_behind_the_same_proxy_never_make_a_known_browser_or_the_host_wait(
+    clock, installation
+):
+    mark = sign_in(installation("198.51.100.9")).cookies
+    codes = [attempt("127.0.0.1", headers = through_proxy("203.0.113.5")) for _ in range(6)]
+    assert codes == [401] * 5 + [429]
+    assert sign_in(installation("127.0.0.1")).status_code == 429
+    assert sign_in(installation("127.0.0.1", mark)).status_code == 200
+    host = installation("127.0.0.1", base_url = "http://127.0.0.1:8888")
+    assert sign_in(host).status_code == 200
+
+
 @pytest.mark.parametrize("change", ["signature", "browser", "garbage"])
 def test_a_forged_browser_mark_is_ignored(clock, installation, change):
     ((name, value),) = sign_in(installation("198.51.100.9")).cookies.items()

@@ -535,9 +535,9 @@ async def login(
 
     # Their own counts, so strangers behind the same address cannot use up these tries.
     if browser := known_browser.recognise(request, username):
-        guard_key = login_guard.browser_key(browser, key[1])
+        key = guard_key = login_guard.browser_key(browser, key[1])
     elif is_direct_local_request(request):
-        guard_key = (login_guard.LOCAL, key[1])
+        key = guard_key = (login_guard.LOCAL, key[1])
     elif relayed := reported_client(request):
         guard_key = login_guard.relayed_key(_network(relayed), key[1])
     elif _is_loopback_ip(key[0]):
