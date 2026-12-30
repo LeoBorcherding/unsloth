@@ -615,9 +615,12 @@ export function SetupPanel({
                       color={colors[g.family]}
                       state={allHere ? "on" : activeHere > 0 ? "some" : "off"}
                     />
-                    <span className="min-w-0 truncate">
-                      {g.name}
-                    </span>
+                    <span className="min-w-0 truncate">{g.name}</span>
+                    {g.rows[0].group && sizes?.has(g.rows[0].label) && (
+                      <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+                        {fmtSize(sizes.get(g.rows[0].label))}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
