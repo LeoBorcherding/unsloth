@@ -94,20 +94,59 @@ async fn git_cmd_without_filters(path: &Path, args: &[&str]) -> Result<String, G
 }
 
 /// The settings above are read before this Git starts, so a command still running could change them in between.
-/// With no process left to its limit Git can't start any program. Threads count too, so it gets none. Root is exempt.
+/// The kernel therefore refuses this Git every new process, though not new threads.
 #[cfg(target_os = "linux")]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the constants of a filter are small and positive"
+)]
 fn allow_no_programs(command: &mut tokio::process::Command) {
-    use nix::libc;
+    use nix::libc::{self, BPF_JUMP, BPF_STMT};
 
-    command.args(["-c", "core.preloadIndex=false", "-c", "index.threads=1"]);
-    let none = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
+    // Where `seccomp_data` keeps the call's number and its first argument, which holds the flags of `clone`.
+    const NUMBER: u32 = 0;
+    const FLAGS: u32 = 16;
+    const LOAD: u16 = (libc::BPF_LD | libc::BPF_W | libc::BPF_ABS) as u16;
+    const EQUALS: u16 = (libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K) as u16;
+    const HAS: u16 = (libc::BPF_JMP | libc::BPF_JSET | libc::BPF_K) as u16;
+    const RETURN: u16 = (libc::BPF_RET | libc::BPF_K) as u16;
+    // Only x86-64 has these two next to `clone`. No call has the number that stands in for them.
+    #[cfg(target_arch = "x86_64")]
+    let (fork, vfork) = (libc::SYS_fork as u32, libc::SYS_vfork as u32);
+    #[cfg(not(target_arch = "x86_64"))]
+    let (fork, vfork) = (u32::MAX, u32::MAX);
+
+    // SAFETY: these two only build a value.
+    let filter = unsafe {
+        [
+            BPF_STMT(LOAD, NUMBER),
+            // The flags of `clone3` can't be read here. Without it, libc starts its threads with `clone`.
+            BPF_JUMP(EQUALS, libc::SYS_clone3 as u32, 0, 1),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ERRNO | libc::ENOSYS as u32),
+            BPF_JUMP(EQUALS, fork, 4, 0),
+            BPF_JUMP(EQUALS, vfork, 3, 0),
+            BPF_JUMP(EQUALS, libc::SYS_clone as u32, 0, 3),
+            BPF_STMT(LOAD, FLAGS),
+            BPF_JUMP(HAS, libc::CLONE_THREAD as u32, 1, 0),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ERRNO | libc::EPERM as u32),
+            BPF_STMT(RETURN, libc::SECCOMP_RET_ALLOW),
+        ]
     };
-    // SAFETY: setrlimit is async-signal-safe and only reads the limits this closure owns.
+    // SAFETY: prctl is async-signal-safe and only reads the filter this closure owns.
     unsafe {
         command.pre_exec(move || {
-            if libc::setrlimit(libc::RLIMIT_NPROC, &raw const none) == 0 {
+            let program = libc::sock_fprog {
+                len: filter.len() as u16,
+                filter: filter.as_ptr().cast_mut(),
+            };
+            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
+                && libc::prctl(
+                    libc::PR_SET_SECCOMP,
+                    libc::SECCOMP_MODE_FILTER,
+                    &raw const program,
+                ) == 0
+            {
                 Ok(())
             } else {
                 Err(std::io::Error::last_os_error())
@@ -306,15 +345,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn a_program_named_after_the_settings_were_read_does_not_start_either() {
-        // SAFETY: geteuid has no arguments and cannot fail.
-        if unsafe { nix::libc::geteuid() } == 0 {
-            return;
-        }
         let temp = tempfile::tempdir().unwrap();
         let (repo, mark) = (temp.path().join("repo"), temp.path().join("mark"));
         std::fs::create_dir(&repo).unwrap();
         git(&repo, &["init", "-q", "-b", "main"]);
-        // Enough files for Git to use threads, if it may.
+        // Enough files for Git to use threads, which it still may.
         for index in 0..1200 {
             std::fs::write(repo.join(format!("{index}.txt")), "one\n").unwrap();
         }
