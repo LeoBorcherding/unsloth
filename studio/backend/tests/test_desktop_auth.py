@@ -836,6 +836,8 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     sandbox_capability_module.router = APIRouter()
     unsloth_instance_module = ModuleType("routes.unsloth_instance")
     unsloth_instance_module.router = APIRouter()
+    colab_launch_module = ModuleType("routes.colab_launch")
+    colab_launch_module.router = APIRouter()
     systemone_module = ModuleType("routes.systemone")
     systemone_module.router = APIRouter()
     from fastmcp import FastMCP
@@ -889,6 +891,7 @@ def test_health_response_reports_desktop_capability_fields(monkeypatch):
     monkeypatch.setitem(sys.modules, "routes.library", library_module)
     monkeypatch.setitem(sys.modules, "routes.sandbox_capability", sandbox_capability_module)
     monkeypatch.setitem(sys.modules, "routes.unsloth_instance", unsloth_instance_module)
+    monkeypatch.setitem(sys.modules, "routes.colab_launch", colab_launch_module)
     monkeypatch.setitem(sys.modules, "routes.systemone", systemone_module)
     monkeypatch.setitem(sys.modules, "routes.browser", browser_module)
     monkeypatch.setitem(sys.modules, "routes.network_settings", network_settings_module)

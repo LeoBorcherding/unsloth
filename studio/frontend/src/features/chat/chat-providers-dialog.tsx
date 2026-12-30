@@ -63,6 +63,8 @@ import { useIsAccountOwner, useLoginMode } from "@/features/auth";
 import { useSettingsDialogStore } from "@/features/settings";
 import { useT } from "@/i18n";
 import { ApiProviderLogo } from "./api-provider-logo";
+import { ColabSection, ColabVmFooter } from "./colab-section";
+import { useColabVms } from "./use-colab-vms";
 import { ConnectionGallery, buildConnectionGallery } from "./connection-gallery";
 import { ConnectionModelList } from "./connection-model-list";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
@@ -2135,6 +2137,15 @@ export function ChatProvidersSettings({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openProviderId, providers, providersReady, onOpenProviderConsumed, registry]);
 
+  const colab = useColabVms({
+    enabled: isAccountOwner === true,
+    onConnectionsChanged: async () => {
+      const synced = await syncExternalProvidersFromBackend(providersRef.current);
+      providersRef.current = synced;
+      onProvidersChange(synced);
+    },
+  });
+
   async function refreshAfterClaudeAgentTurnedOn() {
     const [registryRows, synced] = await Promise.all([
       listProviderRegistry(),
@@ -3747,6 +3758,7 @@ export function ChatProvidersSettings({
               ]
                 .filter(Boolean)
                 .join(" · ");
+              const colabVm = colab.sessions.find((vm) => vm.provider_id === provider.id);
               return (
                 <ConnectionRow
                   key={provider.id}
@@ -3791,10 +3803,15 @@ export function ChatProvidersSettings({
                   checking={checkingIds[provider.id] === true}
                   onEdit={() => void editProvider(provider)}
                   onCheck={() => void checkConnection(provider, { interactive: true })}
-                  onDelete={() => setPendingDeleteProvider(provider)}
+                  // Deleting only the connection would leave the VM billing.
+                  onDelete={() =>
+                    colabVm ? colab.setStopTarget(colabVm) : setPendingDeleteProvider(provider)
+                  }
                   onEnabledChange={(next) => void setProviderEnabled(provider, next)}
                   footer={
-                    mayManageServerModels(provider, {
+                    colabVm ? (
+                      <ColabVmFooter vm={colabVm} colab={colab} />
+                    ) : mayManageServerModels(provider, {
                       enabled,
                       isOwner: isAccountOwner === true,
                     }) ? (
@@ -3811,6 +3828,15 @@ export function ChatProvidersSettings({
           )}
         </SettingsSection>
       </div>
+
+      {isAccountOwner ? (
+        <div className="max-w-[calc(760px*var(--ui-space-scale,1))]">
+          <ColabSection
+            colab={colab}
+            providerIds={new Set(allProviders.map((provider) => provider.id))}
+          />
+        </div>
+      ) : null}
 
       <div className="flex max-w-[calc(760px*var(--ui-space-scale,1))] flex-col gap-3 pb-8">
         <ConnectionGallery

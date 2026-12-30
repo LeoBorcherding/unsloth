@@ -568,6 +568,7 @@ from routes.llama import router as llama_router
 from routes.engines import router as engines_router
 from routes.llama_compat import is_engine_probe_path, router as llama_compat_router
 from routes.unsloth_instance import router as unsloth_instance_router
+from routes.colab_launch import router as colab_launch_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.media_catalog_updates import router as media_catalog_updates_router
@@ -1353,6 +1354,11 @@ async def lifespan(app: FastAPI):
     from core.inference.llama_http import aclose as _close_llama_http
 
     await _close_llama_http()
+
+    # Its own thread stops the VM: an embedded host lives on, and an exiting one waits at exit.
+    from core.colab_launcher import cancel_launch as _cancel_colab_launch
+
+    _cancel_colab_launch()
 
     from core.systemone.laya_runtime import shutdown as shutdown_decisions
 
@@ -2424,6 +2430,8 @@ app.include_router(llama_compat_router, tags = ["openai-compat"])
 app.include_router(unsloth_instance_router, prefix = "/v1/unsloth", tags = ["openai-compat"])
 app.include_router(preview_router, prefix = "/p", tags = ["preview"])
 app.include_router(providers_router, prefix = "/api/providers", tags = ["providers"])
+
+app.include_router(colab_launch_router, prefix = "/api/colab", tags = ["providers"])
 
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
