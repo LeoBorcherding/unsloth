@@ -129,9 +129,11 @@ class ManagedEngineLog:
                     return
                 file.seek(-half, os.SEEK_END)
                 end = file.read()
-                file.seek(half)
-                file.write(b"\nManaged engine log size limit reached: the middle was left out.\n")
-                file.write(end)
+                file.seek(0)
+                # Whole lines only: a cut inside a character makes the export call the line unreadable.
+                file.seek(file.read(half).rfind(b"\n") + 1)
+                file.write(b"Managed engine log size limit reached: the middle was left out.\n")
+                file.write(end[end.find(b"\n") + 1 :])
                 file.truncate()
         except OSError:
             get_logger(__name__).warning("Could not trim the managed engine log")
