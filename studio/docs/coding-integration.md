@@ -210,7 +210,7 @@ To answer, call `POST /conversations/{id}/user-requests/{user_request_id}/answer
 - `outside_project` is true when a path or a `cd` leaves the folder. It is `null` when an expansion hides a path.
 - `always_allow` is the prefix to store, such as `npm test` or `git status`, or `null`.
 
-A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
+A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. On a computer with a sandbox, the sandbox can hold that folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
 
 ## Shell commands
 
@@ -234,7 +234,7 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. On such a Linux folder every command asks first, in every mode but Full access. The exception is one the user chose to always allow there, unless it reads credentials or reaches outside the folder. On macOS and Windows a risky one does. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. On such a Linux folder every command asks first, in every mode but Full access. On macOS and Windows a risky one does. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
 ### Ask, Auto, Off and Full
 

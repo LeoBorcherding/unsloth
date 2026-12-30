@@ -56,6 +56,11 @@ def contains(path: str) -> bool:
     return True
 
 
+def uncontained(path: str) -> bool:
+    """Whether this computer has a sandbox that can't hold this folder. Nothing runs there unasked."""
+    return SANDBOXED and not contains(path)
+
+
 def checkout(mode: str, path: str) -> str:
     """The project folder of a command that Studio's sandbox starts."""
     _authorize(mode, path)
@@ -103,14 +108,11 @@ def decide(mode: str, command: str, cwd: str) -> dict:
     root, sandboxed = os.path.realpath(cwd), SANDBOXED
     try:
         _authorize(mode, cwd)
-        if sandboxed and not contains(cwd):
-            sandboxed = False
-            # The sandbox was promised here, so nothing runs outside it unasked.
-            mode = "full" if mode == "full" else "ask"
-        decision, reason = (
-            ("ask" if asks(mode, command, root, sandboxed = sandboxed) else "run"),
-            None,
-        )
+        if uncontained(cwd):
+            sandboxed, ask = False, mode != "full"
+        else:
+            ask = asks(mode, command, root, sandboxed = sandboxed)
+        decision, reason = "ask" if ask else "run", None
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:

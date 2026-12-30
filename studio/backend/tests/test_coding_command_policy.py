@@ -7,10 +7,16 @@ from pathlib import Path
 import httpx
 import pytest
 
+from core import coding_terminal
 from core.coding_command_policy import allows, classify, powershell_is_risky, set_allowed
 from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
 
 PROJECT = "/work/project"
+
+
+@pytest.fixture(autouse = True)
+def no_sandbox(monkeypatch):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", False)
 
 
 @pytest.mark.parametrize(
@@ -360,6 +366,30 @@ async def test_a_shell_approval_in_the_view_carries_its_command_policy(coding_ap
     ]
     for sent, received in zip(events[3:-1], observed[3:-1]):
         assert received == sent
+
+
+@pytest.mark.asyncio
+async def test_a_folder_the_sandbox_cannot_hold_never_offers_always_allow(
+    monkeypatch, coding_app, tmp_path
+):
+    app, headers = coding_app
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    held = {str(tmp_path): False, PROJECT: True}
+    monkeypatch.setattr(coding_terminal, "contains", lambda path: held.get(path, False))
+    states = [
+        _approval("shell", {"command": "git status"}, cwd = str(tmp_path)),
+        _approval("shell", {"command": "git status"}),
+    ]
+    _, observed = await _stream(coding_app, states)
+    assert _policies(observed) == [[GIT_STATUS | {"always_allow": None}], [GIT_STATUS]]
+    async with httpx.AsyncClient(
+        transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers
+    ) as client:
+        refused = await client.post(
+            "/api/coding/command-allowlist",
+            json = {"project": str(tmp_path), "command": "git status"},
+        )
+    assert refused.status_code == 409
 
 
 @pytest.mark.asyncio

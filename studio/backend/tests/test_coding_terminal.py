@@ -94,16 +94,12 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
         for mode in ("ask", "auto", "off"):
             assert decide(command, home, mode) == ("ask", False)
         assert decide(command, home, "full") == ("run", False)
-    # Except what the user always allows there, which never covers a credential or another folder.
-    allowed = {str(home.resolve()): ["cat"]}
+    # Also a command always allowed there before, which could follow a link out of the folder.
+    allowed = {str(folder.resolve()): ["cat"] for folder in (home, project)}
     monkeypatch.setattr(coding_terminal.command_policy, "allowlists", lambda: allowed)
-    for command, answer in (
-        ("cat notes.txt", "run"),
-        ("cat .ssh/id_rsa", "ask"),
-        ("cat ../other/notes.txt", "ask"),
-        ("ls", "ask"),
-    ):
-        assert decide(command, home, "auto") == (answer, False)
+    assert decide("cat notes.txt", project, "ask") == ("run", True)
+    for mode in ("ask", "auto", "off"):
+        assert decide("cat notes.txt", home, mode) == ("ask", False)
     assert coding_terminal.contains(str(project)) and not coding_terminal.contains(str(home))
     for folder in (studio, studio / "coding", chat.parent):
         assert decide("ls", folder)[0] == "refuse"
