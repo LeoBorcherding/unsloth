@@ -45,6 +45,17 @@ def _containable(path: str) -> str:
     return root
 
 
+def contains(path: str) -> bool:
+    """Whether Studio's sandbox holds the commands of this folder."""
+    if not SANDBOXED:
+        return False
+    try:
+        _containable(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def checkout(mode: str, path: str) -> str:
     """The project folder of a command that Studio's sandbox starts."""
     _authorize(mode, path)
