@@ -51,6 +51,22 @@ def checkout(mode: str, path: str) -> str:
     return _containable(path)
 
 
+def require_sandbox() -> None:
+    """Say how to get the sandbox when this computer cannot start one."""
+    from core.inference import os_sandbox
+
+    capability = os_sandbox.capability_snapshot(execution_kind = "terminal")
+    if not capability.available:
+        # A failure is remembered, and the person may have fixed it since.
+        capability = os_sandbox.capability_snapshot(execution_kind = "terminal", force = True)
+    if not capability.available:
+        fix = capability.remediation.replace(os_sandbox._FALLBACK_NOTE, "").strip()
+        raise ValueError(
+            "Commands run in Studio's sandbox, which this computer cannot start. "
+            f"{fix} Until then, commands run only with Full access, without a sandbox."
+        )
+
+
 def asks(
     mode: str,
     command: str,
@@ -98,6 +114,8 @@ def decide(mode: str, command: str, cwd: str) -> dict:
             except ValueError:
                 # As on macOS and Windows, a risky command then asks first.
                 sandboxed = False
+            if sandboxed and mode != "full":
+                require_sandbox()
         decision, reason = (
             ("ask" if asks(mode, command, root, sandboxed = sandboxed) else "run"),
             None,

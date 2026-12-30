@@ -144,7 +144,7 @@ def test_sandboxed_launches_refuse_when_isolation_is_unavailable(
     monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: False)
     monkeypatch.setattr(tools, "_refresh_sandbox_memory_limit", lambda: None)
     monkeypatch.chdir(tmp_path)
-    with pytest.raises(sandbox.SandboxUnavailableError, match = "OS_ISOLATION_UNAVAILABLE"):
+    with pytest.raises(ValueError, match = "which this computer cannot start"):
         terminal.launch(mode, session, str(tmp_path), {}, (), ["/bin/sh", "-c", "touch marker"])
     assert not (tmp_path / "marker").exists()
 
