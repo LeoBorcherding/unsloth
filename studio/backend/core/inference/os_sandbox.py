@@ -211,6 +211,8 @@ class ToolLaunchPlan:
     private_temp_dir: str | None = None
     # Code decides on links and incomplete scans before admitting each terminal call.
     admitted_terminal_root: str | None = None
+    # Toolchain folders outside the workdir, mounted read-only like Studio's own runtime.
+    toolchain_paths: tuple[str, ...] = ()
 
 
 @dataclass
