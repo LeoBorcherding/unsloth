@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { beforeEach, test } from "node:test";
 import type * as Runner from "../src/features/benchmarks/api/bench-runner.ts";
+import type * as Apply from "../src/features/benchmarks/api/apply-to-chat.ts";
 import type * as ChatBase from "../src/features/benchmarks/api/chat-base.ts";
 import type * as Quants from "../src/features/benchmarks/api/quants.ts";
 import * as math from "../src/features/benchmarks/lib/bench-math.ts";
@@ -63,6 +64,7 @@ const chatState = {
   customContextLength: null as number | null,
   loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
+  disableVision: false,
   gpuMemoryMode: "auto",
   gpuLayers: -1,
   reasoningBudget: -1,
@@ -144,11 +146,21 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
   },
 );
 let flags: Body | null = null;
+/** Settings chat saved for a model, by the name it is loaded under. */
+let saved: Record<string, Body> = {};
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
-  "@/features/model-picker": runSettings,
+  "@/features/model-picker": {
+    ...runSettings,
+    resolveResidentInitialConfig: (id: string, variant: string | null) => {
+      const config = saved[`${id}:${variant}`];
+      return { config: config ?? {}, remembered: Boolean(config) };
+    },
+    resolvePickConfig: async (_: string, __: string, ___: string | null, local: () => Body | null) => local(),
+  },
   "@/features/model-picker/api/llama-flags": { loadManagedLlamaFlags: async () => flags },
+  react: {},
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
 });
@@ -192,8 +204,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/hub": modelIdentity,
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
-  "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
-  "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
+  "../lib/machine-gpus": { machineGpus: () => ({ usedGb: null }) },
   "./chat-session": {
     createReplyRecorder: () => ({ add() {}, content: () => [], toolNames: () => [] }),
     snapshotChatTurn: async () => {
@@ -255,6 +266,8 @@ beforeEach(() => {
   caps = {};
   disk = { Q4_K_M: 1e9, Q8_0: 2e9 };
   gpuGb = 24;
+  saved = {};
+  chatState.disableVision = false;
   system = {};
   hardware = {};
   adopted = [];
@@ -513,6 +526,73 @@ test("a picked model kept loaded beside the primary is the one measured", async 
   const result = await run({ tuneModel: other, tuneVariant: "Q8_0" });
   assert.equal(result.model, other);
   assert.deepEqual(loads().map((c) => c.body.model_path), [other, other, MODEL]);
+});
+
+test("a picked model loads with its own Vision setting, not the one chat's model has", async () => {
+  const other = "unsloth/other-GGUF";
+  const vision = async () => {
+    calls = [];
+    status = { ...status, active_model: MODEL };
+    const { base } = await run({ tuneModel: other, tuneVariant: "Q8_0" });
+    return [loads().map((c) => c.body.disable_vision), base?.find((b) => b.field === "disable_vision")?.value];
+  };
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant };
+    return loaded();
+  };
+  chatState.disableVision = true;
+  assert.deepEqual(await vision(), [[false, false, true], "on"]);
+  saved[`${other}:Q8_0`] = { disableVision: true };
+  chatState.disableVision = false;
+  assert.deepEqual(await vision(), [[true, true, false], "off"]);
+});
+
+test("another quant takes the Vision setting chat would switch to, chat's own keeps the sheet's", async () => {
+  onLoad = async (body) => {
+    await servesQuants(body);
+    status.is_vision = !body.disable_vision;
+    return { model: String(body.model_path) };
+  };
+  const vision = async () => {
+    calls = [];
+    const done = await run({ sweep: "none", variants: await quantRows() });
+    assert.deepEqual(done.outcomes.map((o) => o.state), ["done", "done"]);
+    return [
+      loads().map((c) => [c.body.gguf_variant, c.body.disable_vision]),
+      done.base?.find((b) => b.field === "disable_vision")?.value,
+    ];
+  };
+  const sent = (small: boolean, big: boolean) => [["Q4_K_M", small], ["Q8_0", big], ["Q4_K_M", small]];
+  // Turned off in chat for the loaded quant only: chat turns it back on when it switches.
+  chatState.disableVision = true;
+  assert.deepEqual(await vision(), [sent(true, false), "each quant's own"]);
+  saved[`${MODEL}:Q8_0`] = { disableVision: true };
+  assert.deepEqual(await vision(), [sent(true, true), "off"]);
+  chatState.disableVision = false;
+  assert.deepEqual(await vision(), [sent(false, true), "each quant's own"]);
+});
+
+test("applying a quant's row loads it with that quant's Vision setting", async () => {
+  onLoad = servesQuants;
+  chatState.disableVision = true;
+  const { applyVariantToChat } = loadWithStubs<typeof Apply>(api("apply-to-chat"), {
+    "@/features/chat": {
+      ...chat,
+      useChatRuntimeStore: Object.assign(() => undefined, chat.useChatRuntimeStore, { setState: () => {} }),
+    },
+    "../lib/bench-math": math,
+    "./chat-base": chatBase,
+  });
+  // A run of several quants has none of its own.
+  for (const row of await quantRows()) await applyVariantToChat(row, MODEL, null);
+  saved[`${MODEL}:Q8_0`] = { disableVision: true };
+  status.gguf_variant = "Q4_K_M";
+  await applyVariantToChat((await quantRows())[1], MODEL, null);
+  assert.deepEqual(loads().map((c) => [c.body.gguf_variant, c.body.disable_vision]), [
+    ["Q4_K_M", true],
+    ["Q8_0", false],
+    ["Q8_0", true],
+  ]);
 });
 
 test("Benchmarks reads chat's own model, not the primary one", async () => {
@@ -895,7 +975,7 @@ test("a model picked in the header doesn't get the adapters of the one chat has 
   const done = await run({ sweep: "kv", variants: math.sweepVariants("kv"), tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
   // The details say what the rows ran, not what chat had.
   assert.equal(recorded(done).llama_extra_args, "--threads 8");
-  const before = chatBase.chatSettings(chatState as never, false, undefined, false);
+  const before = chatBase.chatSettings(chatState as never, false, undefined, undefined, false);
   assert.equal(before.find((b) => b.field === "llama_extra_args")?.value, "--threads 8");
   const sent = loads().map((c) => c.body);
   assert.ok(sent.length > 3);

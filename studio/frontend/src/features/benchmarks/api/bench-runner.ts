@@ -18,8 +18,6 @@ import {
 import { pinnedCheckpoint } from "@/features/hub";
 import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
 import { ggufOnManagedEngine } from "@/lib/managed-engine";
-import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
-import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   assistantMessage,
@@ -31,6 +29,7 @@ import {
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
 import { loraSkipReason, refusedLoras, runsChatLoras } from "../lib/lora-fit";
+import { machineGpus } from "../lib/machine-gpus";
 import {
   type ChatSampling,
   adoptLoadedModel,
@@ -39,6 +38,7 @@ import {
   chatSettings,
   getChatModelStatus,
   loadedModelKey,
+  visionOffFor,
 } from "./chat-base";
 import { needsDownload, quantSkipReason } from "./quants";
 import {
@@ -61,6 +61,7 @@ import {
   completionTokens,
   repRate,
   spilled,
+  tooSlowReason,
   heldFromChat,
   heldMismatch,
   pinFromServed,
@@ -269,8 +270,8 @@ async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
     if (!res.ok) return null;
     const sys = (await res.json()) as SystemInfoResponse;
     const gpu = sys.inference_gpu?.available ? sys.inference_gpu : sys.gpu;
-    const used = resolveGpuVramUsedGb(gpuMemoryDisplay(gpu).usageGpu);
-    return used === null ? null : Math.round(used * 10) / 10;
+    const { usedGb } = machineGpus(gpu);
+    return usedGb === null ? null : Math.round(usedGb * 10) / 10;
   } catch {
     return null;
   }
@@ -579,6 +580,21 @@ export async function runBenchmark(
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
     const base = withModelArgs(await chatBaseLoad(status, sameModel), original);
     const quants = rowQuants(config.variants);
+    // Chat resets Vision when it switches quant, unless that quant has its own saved.
+    const visionOff = new Map(
+      await Promise.all(
+        quants.map(async (quant): Promise<[string, boolean]> => [
+          quant,
+          original.active_model === base.model_path && sameQuant(quant, original.gguf_variant)
+            ? Boolean(originalLoad.disable_vision)
+            : await visionOffFor({ id: base.model_path, variant: quant }),
+        ]),
+      ),
+    );
+    const rowBase = (v: Variant): LoadPayload => ({
+      ...base,
+      disable_vision: visionOff.get(v.load.gguf_variant ?? "") ?? base.disable_vision,
+    });
     const sampling = chatSampling(useChatRuntimeStore.getState());
     config = { ...config, temperature: sampling.temperature };
     const chatTurn = session ? await snapshotChatTurn() : null;
@@ -592,7 +608,12 @@ export async function runBenchmark(
       context: status.context_length ?? null,
       config,
       meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
-      base: chatSettings(useChatRuntimeStore.getState(), sameModel, base),
+      base: chatSettings(
+        useChatRuntimeStore.getState(),
+        sameModel,
+        base,
+        visionOff.size ? [...visionOff.values()] : base.disable_vision,
+      ),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
     };
@@ -631,6 +652,7 @@ export async function runBenchmark(
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     // What the first measured row ran: every later row must match it in all it doesn't vary.
     let firstServed: Record<string, unknown> | null = null;
+    let firstVisionOff: boolean | null | undefined;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const loraReason = loraSkipReason(variant.load.loras, base.model_path, wrongLoras);
@@ -687,7 +709,7 @@ export async function runBenchmark(
       let modelId: string;
       try {
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
-          benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
+          benchLoad(variantLoad(rowBase(variant), withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
         );
         // A bare repo id goes to whichever of its kept quants was used last.
         modelId = pinnedCheckpoint(loaded.model, rowQuant);
@@ -721,7 +743,15 @@ export async function runBenchmark(
         servedMismatch(withPin(variant, pin), {
           ...served,
           draft_cache_type: typeof draftCacheType === "boolean" ? draftCacheType : null,
-        }) ?? (firstServed ? heldMismatch(config.sweep, base, variant, firstServed, served) : null);
+        }) ?? (firstServed ? heldMismatch(
+                config.sweep,
+                base,
+                variant,
+                firstServed,
+                served,
+                rowBase(variant).disable_vision !== firstVisionOff,
+              )
+            : null);
       if (mismatch) {
         if (kind && served.spec_fallback_reason === "drafter_not_found")
           noDrafter.set(kind, mismatch);
@@ -745,6 +775,7 @@ export async function runBenchmark(
       });
       if (!firstServed) {
         firstServed = servedInfo;
+        firstVisionOff = rowBase(variant).disable_vision;
         pin = { ...pinFromServed(config.sweep, base, servedInfo), ...chatHeld };
       }
       const total = config.warmup + config.repetitions;
@@ -878,7 +909,7 @@ export async function runBenchmark(
               });
         for (const { rate, decode } of rates) {
           if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
-            rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+            rowFailure = tooSlowReason(rate, variant.load);
             rowFailureLimited = true;
             rowFloorStop = true;
           }
