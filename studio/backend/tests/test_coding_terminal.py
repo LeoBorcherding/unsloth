@@ -84,6 +84,7 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     monkeypatch.setattr("hub.storage.scan_folders.is_denied_system_path", lambda _: False)
     monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    monkeypatch.setattr(coding_terminal, "require_sandbox", lambda: None)
 
     def decide(command, folder):
         answer = run_as(OWNER, coding_terminal.decide, "off", command, str(folder))
@@ -101,6 +102,7 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
 def sandboxed_project(monkeypatch, owner_only, tmp_path):
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
     monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    monkeypatch.setattr(coding_terminal, "require_sandbox", lambda: None)
     project = tmp_path / "project"
     project.mkdir()
     return project
@@ -139,6 +141,37 @@ def test_a_project_too_large_to_check_asks_about_risky_commands(monkeypatch, san
     for mode in ("auto", "off"):
         assert _decision(mode, "npm test", sandboxed_project) == "run"
         assert _decision(mode, "rm -rf old", sandboxed_project) == "ask"
+
+
+def test_a_computer_that_cannot_start_the_sandbox_says_how_to_fix_it(
+    monkeypatch, owner_only, tmp_path
+):
+    from core.inference import os_sandbox
+
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    fix = f"Install bubblewrap. {os_sandbox._FALLBACK_NOTE}"
+    broken = os_sandbox.SandboxCapability("none", False, "probe failed", remediation = fix)
+    working = os_sandbox.SandboxCapability("bubblewrap", True, "ok")
+
+    def decide(mode, then):
+        # The first answer is the remembered one, the second a fresh check.
+        monkeypatch.setattr(
+            os_sandbox,
+            "capability_snapshot",
+            lambda *, force = False, **_: then if force else broken,
+        )
+        return run_as(OWNER, coding_terminal.decide, mode, "ls", str(tmp_path))
+
+    for mode in ("ask", "auto", "off"):
+        answer = decide(mode, broken)
+        assert answer["decision"] == "refuse"
+        assert answer["reason"] == (
+            "Commands run in Studio's sandbox, which this computer cannot start. Install "
+            "bubblewrap. Until then, commands run only with Full access, without a sandbox."
+        )
+    assert decide("full", broken)["decision"] == "run"
+    assert decide("off", working)["decision"] == "run", "fixed since"
 
 
 def test_full_access_rechecks_the_owner(monkeypatch, owner_only, tmp_path):
