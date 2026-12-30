@@ -1980,8 +1980,9 @@ export const nl = {
       signsInAs: "Logt in als {username}",
       signInName: "Je inlognaam",
       signInNameDescription:
-        "De naam die je typt om in te loggen als deze installatie meer dan één account heeft. Deze naam vervangt unsloth. Laat leeg om alleen unsloth te gebruiken.",
+        "De naam die je typt om in te loggen als deze installatie meer dan één account heeft. Deze naam vervangt unsloth. Laat leeg voor een willekeurige naam.",
       signInNameSave: "Naam opslaan",
+      randomName: "Laat leeg voor een willekeurige naam",
       title: "Accounts",
       description:
         "Maak privé-Unsloth-accounts aan. Nieuwe gebruikers loggen in met een eenmalige installatiecode en kiezen een wachtwoord.",

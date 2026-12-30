@@ -1966,8 +1966,9 @@ export const vi = {
       signsInAs: "Đăng nhập với tên {username}",
       signInName: "Tên đăng nhập của bạn",
       signInNameDescription:
-        "Tên bạn nhập để đăng nhập khi bản cài đặt này có nhiều tài khoản. Tên này thay thế unsloth. Để trống để chỉ dùng unsloth.",
+        "Tên bạn nhập để đăng nhập khi bản cài đặt này có nhiều tài khoản. Tên này thay thế unsloth. Để trống để nhận một tên ngẫu nhiên.",
       signInNameSave: "Lưu tên",
+      randomName: "Để trống để nhận tên ngẫu nhiên",
       title: "Tài khoản",
       description:
         "Tạo tài khoản Unsloth riêng tư. Người dùng mới đăng nhập bằng mã thiết lập dùng một lần và tự chọn mật khẩu.",

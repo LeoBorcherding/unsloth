@@ -1968,8 +1968,9 @@ export const cs = {
       signsInAs: "Přihlašuje se jako {username}",
       signInName: "Vaše přihlašovací jméno",
       signInNameDescription:
-        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Nahrazuje jméno unsloth. Pokud chcete používat jen unsloth, ponechte pole prázdné.",
+        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Nahrazuje jméno unsloth. Pokud pole necháte prázdné, vybere se náhodné jméno.",
       signInNameSave: "Uložit jméno",
+      randomName: "Prázdné pole = náhodné jméno",
       title: "Účty",
       description:
         "Vytvářejte soukromé účty Unsloth. Noví uživatelé se přihlásí pomocí jednorázového kódu nastavení a zvolí si heslo.",

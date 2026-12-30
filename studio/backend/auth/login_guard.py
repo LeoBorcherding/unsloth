@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Hourly password-guess limits for /login, on top of its per-minute buckets."""
+"""Growing waits between password guesses for /login, on top of its per-minute buckets."""
 
 from __future__ import annotations
 
@@ -9,55 +9,62 @@ import threading
 import time
 from collections import OrderedDict, deque
 
-WINDOW_SECONDS = 3600.0
-# One network guessing at one account.
-MAX_PER_NETWORK = 10
+# Misses one network may make on one account before it waits, then the wait after each more.
+FREE_MISSES = 5
+WAITS_SECONDS = (60, 120, 300, 600, 900, 1800)
+# A day without a miss starts over. Nobody is ever locked out for good.
+FORGET_SECONDS = 86400.0
+
 # Every unfamiliar network together, so rotating addresses buys nothing.
 MAX_PER_ACCOUNT = 20
+ACCOUNT_WINDOW_SECONDS = 3600.0
+
 MAX_TRACKED = 8192
 MAX_FAMILIAR = 1024
 
-# Not addresses, so neither can collide with a network.
+# Not an address, so it cannot collide with a network.
 LOCAL = "local"
-_ANY_NETWORK = "*"
 
 _lock = threading.Lock()
-_guesses: dict[tuple[str, str], deque] = {}
+# (network, name) -> (misses, when the last one was)
+_misses: dict[tuple[str, str], tuple[int, float]] = {}
+# name -> when unfamiliar networks guessed at it
+_strangers: dict[str, deque] = {}
 _familiar: OrderedDict[tuple[str, str], None] = OrderedDict()
 
 
 def reset() -> None:
     with _lock:
-        _guesses.clear()
+        _misses.clear()
+        _strangers.clear()
         _familiar.clear()
 
 
-def _live(key: tuple[str, str], now: float) -> deque:
-    stamps = _guesses.get(key)
-    if stamps is None:
-        return deque()
-    while stamps and now - stamps[0] >= WINDOW_SECONDS:
-        stamps.popleft()
-    if not stamps:
-        del _guesses[key]
-    return stamps
+def _own_misses(key: tuple[str, str], now: float) -> tuple[int, float]:
+    count, last = _misses.get(key, (0, now))
+    return (0, now) if now - last >= FORGET_SECONDS else (count, last)
 
 
-def _wait(key: tuple[str, str], limit: int, now: float) -> int:
-    stamps = _live(key, now)
-    if len(stamps) < limit:
+def _own_wait(key: tuple[str, str], now: float) -> float:
+    count, last = _own_misses(key, now)
+    if count < FREE_MISSES:
         return 0
-    return max(1, int(WINDOW_SECONDS - (now - stamps[-limit])))
+    return WAITS_SECONDS[min(count - FREE_MISSES, len(WAITS_SECONDS) - 1)] - (now - last)
 
 
-def _add(key: tuple[str, str], now: float) -> None:
-    stamps = _live(key, now)
-    if not stamps:
-        if len(_guesses) >= MAX_TRACKED:
-            # Fewest guesses goes first, so a flood of made-up names cannot reset a real account.
-            del _guesses[min(_guesses, key = lambda k: len(_guesses[k]))]
-        _guesses[key] = stamps
-    stamps.append(now)
+def _account_wait(name: str, now: float) -> float:
+    stamps = _strangers.get(name)
+    while stamps and now - stamps[0] >= ACCOUNT_WINDOW_SECONDS:
+        stamps.popleft()
+    if not stamps or len(stamps) < MAX_PER_ACCOUNT:
+        return 0
+    return ACCOUNT_WINDOW_SECONDS - (now - stamps[0])
+
+
+def _make_room(table: dict, size) -> None:
+    # Fewest guesses goes first, so a flood of made-up names cannot reset a real account.
+    if len(table) >= MAX_TRACKED:
+        del table[min(table, key = lambda k: size(table[k]))]
 
 
 def take(key: tuple[str, str]) -> int:
@@ -67,31 +74,34 @@ def take(key: tuple[str, str]) -> int:
     limit, so a stranger's guesses cannot lock the owner out.
     """
     now = time.monotonic()
-    shared = (_ANY_NETWORK, key[1])
+    name = key[1]
     with _lock:
-        exempt = key[0] == LOCAL or key in _familiar
-        wait = _wait(key, MAX_PER_NETWORK, now)
-        if not exempt:
-            wait = max(wait, _wait(shared, MAX_PER_ACCOUNT, now))
-        if wait:
-            return wait
-        _add(key, now)
-        if not exempt:
-            _add(shared, now)
+        stranger = key[0] != LOCAL and key not in _familiar
+        wait = _own_wait(key, now)
+        if stranger:
+            wait = max(wait, _account_wait(name, now))
+        if wait > 0:
+            return max(1, int(wait))
+        count = _own_misses(key, now)[0]
+        if key not in _misses:
+            _make_room(_misses, lambda entry: entry[0])
+        _misses[key] = (count + 1, now)
+        if stranger:
+            if name not in _strangers:
+                _make_room(_strangers, len)
+                _strangers[name] = deque()
+            _strangers[name].append(now)
         return 0
 
 
 def signed_in(key: tuple[str, str]) -> None:
-    """Forget this network's guesses and stop holding the account-wide limit against it."""
-    shared = (_ANY_NETWORK, key[1])
+    """Forget this network's misses and stop holding the account-wide limit against it."""
     with _lock:
-        own = _guesses.pop(key, None)
-        total = _guesses.get(shared)
+        _, last = _misses.pop(key, (0, None))
+        stamps = _strangers.get(key[1])
         # Give back only this sign-in: earlier misses may have been guesses.
-        if own and total and own[-1] in total:
-            total.remove(own[-1])
-            if not total:
-                del _guesses[shared]
+        if stamps and last in stamps:
+            stamps.remove(last)
         _familiar[key] = None
         _familiar.move_to_end(key)
         if len(_familiar) > MAX_FAMILIAR:

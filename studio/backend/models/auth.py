@@ -60,6 +60,9 @@ class AuthStatusResponse(BaseModel):
 
     proxy_username: Optional[str] = Field(None, description = "Account offered by the trusted proxy")
     initialized: bool = Field(..., description = "True if the auth database contains a login user")
+    owner_username: Optional[str] = Field(
+        None, description = "The owner's sign-in name, told only to a browser on the host itself"
+    )
     default_username: str = Field(
         "unsloth",
         description = "Default admin username for first-boot UI prefill.",
@@ -183,13 +186,22 @@ class ApiKeyListResponse(BaseModel):
     api_keys: list[ApiKeyResponse]
 
 
-class CreateAccountRequest(BaseModel):
+class RenameAccountRequest(BaseModel):
     username: str
 
     @field_validator("username")
     @classmethod
     def validate_username(cls, value: str) -> str:
         return validate_account_username(value)
+
+
+class CreateAccountRequest(BaseModel):
+    username: str = Field("", description = "Empty picks a random name")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        return validate_account_username(value) if value.strip() else ""
 
 
 class AccountActiveRequest(BaseModel):
@@ -238,7 +250,7 @@ class AccountResponse(BaseModel):
 
 class OwnerLoginAliasRequest(BaseModel):
     login_alias: Optional[str] = Field(
-        None, description = 'Replaces "unsloth" at sign-in; null, empty or "unsloth" restores it'
+        None, description = 'Replaces "unsloth" at sign-in; null or empty picks a random name'
     )
 
 

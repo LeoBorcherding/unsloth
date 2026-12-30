@@ -1908,8 +1908,9 @@ export const zhTW = {
       signsInAs: "以 {username} 登入",
       signInName: "您的登入名稱",
       signInNameDescription:
-        "此安裝有多個帳號時，登入所輸入的名稱。它會取代 unsloth。留空則只使用 unsloth。",
+        "此安裝有多個帳號時，登入所輸入的名稱。它會取代 unsloth。留空則使用隨機名稱。",
       signInNameSave: "儲存名稱",
+      randomName: "留空則使用隨機名稱",
       title: "帳號",
       description:
         "建立私人 Unsloth 帳號。新使用者以一次性設定碼登入，並自行設定密碼。",

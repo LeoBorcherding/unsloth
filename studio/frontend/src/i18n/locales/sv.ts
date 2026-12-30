@@ -1917,8 +1917,9 @@ export const sv = {
       ownerPasswordDescription: "Välj installationsägarens lösenord innan du lägger till ett konto till. Du använder det för att logga in när installationen har flera konton.",
       signsInAs: "Loggar in som {username}",
       signInName: "Ditt inloggningsnamn",
-      signInNameDescription: "Namnet du skriver för att logga in när installationen har mer än ett konto. Det ersätter unsloth. Lämna tomt för att bara använda unsloth.",
+      signInNameDescription: "Namnet du skriver för att logga in när installationen har mer än ett konto. Det ersätter unsloth. Lämna tomt för att få ett slumpat namn.",
       signInNameSave: "Spara namn",
+      randomName: "Lämna tomt för ett slumpat namn",
       title: "Konton",
       description:
         "Skapa privata Unsloth-konton. Nya användare loggar in med en engångskod för konfiguration och väljer ett lösenord.",

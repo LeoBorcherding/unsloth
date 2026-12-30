@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import importlib.util
+import re
 import secrets
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -120,7 +121,7 @@ def test_desktop_sets_owner_password_before_creating_managed_account(auth_env):
             "login_required": True,
             "login_mode": "multi",
         }
-    assert login(client, "unsloth", "chosen-password").status_code == 200
+    assert login(client, owner_name(), "chosen-password").status_code == 200
 
 
 @pytest.mark.parametrize("actor", ["unsloth", "alice", "bob"])
@@ -224,7 +225,6 @@ def test_accounts_requires_authentication(auth_env, method, suffix, payload):
         ("a" * 32, True, "a" * 32),
         ("ab", False, None),
         ("a" * 33, False, None),
-        ("", False, None),
         ("alice ", False, None),
         (" ali", False, None),
         ("a.b", False, None),
@@ -388,7 +388,7 @@ def test_setup_login_uses_existing_casefolded_rate_limit_buckets(auth_env):
     blocked = login(client, "alice", alice["setup_code"])
     assert blocked.status_code == 429 and "Retry-After" in blocked.headers
     assert login(client, "bob", bob["setup_code"]).status_code == 200
-    assert login(client, "unsloth", "owner-password").status_code == 200
+    assert login(client, owner_name(), "owner-password").status_code == 200
 
 
 def test_multi_login_requires_username(matrix):
@@ -418,7 +418,7 @@ def test_login_and_refresh_carry_the_immutable_account_id(auth_env):
     assert replacement.status_code == 200
     assert replacement.json()["account_id"] == second["account"]["account_id"]
     assert replacement.json()["account_id"] != first_id
-    assert login(client, "unsloth", "owner-password").json()["account_id"] == "owner"
+    assert login(client, owner_name(), "owner-password").json()["account_id"] == "owner"
 
 
 @pytest.mark.parametrize("must_change", [False, True])
@@ -1058,6 +1058,10 @@ def test_keyless_callers_cannot_manage_accounts(auth_env):
     assert refused.value.status_code == 403
 
 
+def owner_name():
+    return next(a["login_alias"] for a in storage.list_accounts() if a["role"] == "owner")
+
+
 def set_alias(
     client,
     alias,
@@ -1084,8 +1088,8 @@ def test_owner_signs_in_with_a_chosen_name_in_any_case(auth_env):
         if a["role"] == "owner"
     )
     assert owner["username"] == "unsloth" and owner["login_alias"] == "riley"
-    assert set_alias(client, "unsloth").json() == {"login_alias": None}
-    assert login(client, "riley", "owner-password").status_code == 401
+    assert set_alias(client, "unsloth").status_code == 400
+    assert login(client, "riley", "owner-password").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -1095,9 +1099,10 @@ def test_owner_signs_in_with_a_chosen_name_in_any_case(auth_env):
 def test_owner_sign_in_name_is_validated_like_a_username(auth_env, alias, status):
     client, _, _ = auth_env
     create(client, "alice")
+    before = owner_name()
     response = set_alias(client, alias)
     assert response.status_code == status
-    assert storage.list_accounts()[0]["login_alias"] is None
+    assert (owner_name() == before) == (status != 200)
 
 
 def test_owner_sign_in_name_cannot_be_taken_by_a_new_account(auth_env):
@@ -1113,19 +1118,93 @@ def test_only_the_owner_sets_the_sign_in_name(matrix):
     assert storage.list_accounts()[0]["login_alias"] is None
 
 
-def test_a_chosen_sign_in_name_replaces_unsloth_until_it_is_cleared(auth_env):
+RANDOM_NAME = r"[a-z]+-[a-z]+-[1-9][0-9]{3}"
+
+
+def test_the_first_account_gives_an_unnamed_owner_a_random_name(auth_env):
     client, _, _ = auth_env
-    create(client, "alice")
     assert login(client, "unsloth", "owner-password").status_code == 200
-    set_alias(client, "riley")
+    create(client, "alice")
+    name = owner_name()
+    assert re.fullmatch(RANDOM_NAME, name)
+    assert storage.validate_account_username(name) == name
     refused = login(client, "Unsloth", "owner-password")
     unknown = login(client, "nobody", "owner-password")
     assert (refused.status_code, refused.json()) == (unknown.status_code, unknown.json())
     assert refused.status_code == 401
-    assert login(client, "riley", "owner-password").json()["account_id"] == "owner"
-    set_alias(client, None)
-    assert login(client, "riley", "owner-password").status_code == 401
+    assert login(client, name, "owner-password").json()["account_id"] == "owner"
+    create(client, "bob")
+    assert owner_name() == name
+
+
+def test_a_name_the_owner_chose_survives_the_first_account(auth_env):
+    client, _, _ = auth_env
+    set_alias(client, "riley")
+    create(client, "alice")
+    assert owner_name() == "riley"
+
+
+def test_an_owner_with_accounts_from_before_keeps_unsloth_until_naming_it(matrix):
+    client, _, _ = matrix
+    create(client, "carol")
+    assert owner_name() is None
     assert login(client, "unsloth", "owner-password").status_code == 200
+    name = set_alias(client, "").json()["login_alias"]
+    assert re.fullmatch(RANDOM_NAME, name) and owner_name() == name
+    assert login(client, "unsloth", "owner-password").status_code == 401
+    assert login(client, name, "owner-password").status_code == 200
+
+
+def test_an_account_created_without_a_name_gets_a_random_unused_one(auth_env, monkeypatch):
+    from auth import random_names
+
+    client, _, _ = auth_env
+    offered = iter(["calm-fox-1000", "calm-fox-1000", "kind-owl-2000", "calm-fox-1000", "shy-elk-3000"])
+    monkeypatch.setattr(random_names, "random_name", lambda: next(offered))
+    assert create(client, " ").json()["account"]["username"] == "calm-fox-1000"
+    assert owner_name() == "kind-owl-2000"
+    assert create(client, "").json()["account"]["username"] == "shy-elk-3000"
+    alice = storage.get_account("calm-fox-1000").account_id
+    blank = client.put(f"/api/accounts/{alice}/username", headers = headers(), json = {"username": ""})
+    assert blank.status_code == 422
+
+
+def test_only_a_browser_on_the_host_is_told_the_owners_name(auth_env):
+    client, _, _ = auth_env
+
+    def told(peer, **sent):
+        with TestClient(client.app, client = (peer, 5000), base_url = "http://127.0.0.1:8888") as c:
+            return c.get("/api/auth/status", headers = sent).json().get("owner_username")
+
+    assert told("127.0.0.1") is None
+    create(client, "alice")
+    assert told("127.0.0.1") == owner_name()
+    assert told("203.0.113.5") is None
+    assert told("127.0.0.1", **{"x-forwarded-for": "203.0.113.5"}) is None
+    assert told("127.0.0.1", host = "studio.example.com") is None
+
+
+def test_scheduled_tasks_run_under_the_new_name_after_a_rename(matrix):
+    from storage import scheduled_tasks_db
+    from studio.backend.tests.test_scheduled_tasks import make_task
+
+    client, _, _ = matrix
+    task_id = run_as(storage.get_account("alice"), make_task)["id"]
+    assert rename(client, "alice", "alicia").status_code == 200
+    renamed = storage.get_account("alicia")
+    assert run_as(renamed, scheduled_tasks_db.get_task, task_id)["ownerSubject"] == "alicia"
+
+
+def test_lookups_by_account_id_use_an_index(auth_env):
+    conn = storage.get_connection()
+    try:
+        for table in ("auth_user", "api_keys", "account_api_keys"):
+            plan = conn.execute(
+                f"EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE account_id = ?", ("x",)
+            ).fetchall()
+            assert "USING INDEX" in plan[0]["detail"], table
+    finally:
+        conn.close()
 
 
 def test_guessing_at_a_replaced_unsloth_does_not_reveal_the_chosen_name(auth_env, monkeypatch):
@@ -1165,11 +1244,10 @@ def test_account_list_shows_each_profile_name_and_avatar_without_creating_databa
     assert not bob_db.exists()
 
 
-@pytest.mark.parametrize("alias,stored", [("  Riley  ", "riley"), ("   ", None), ("UNSLOTH", None)])
-def test_owner_sign_in_name_trims_and_unsloth_or_blank_clears_it(auth_env, alias, stored):
+def test_owner_sign_in_name_is_trimmed_and_blank_picks_a_random_one(auth_env):
     client, _, _ = auth_env
-    set_alias(client, "before")
-    assert set_alias(client, alias).json() == {"login_alias": stored}
+    assert set_alias(client, "  Riley  ").json() == {"login_alias": "riley"}
+    assert re.fullmatch(RANDOM_NAME, set_alias(client, "   ").json()["login_alias"])
 
 
 def test_owner_sign_in_name_and_usernames_collide_after_case_folding_either_way(auth_env):

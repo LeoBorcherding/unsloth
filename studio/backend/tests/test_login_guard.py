@@ -84,8 +84,27 @@ def guesses_checked(
     return checked
 
 
-def test_one_network_gets_ten_guesses_an_hour(clock):
-    assert guesses_checked(clock, ["203.0.113.1"], hours = 0.9) == login_guard.MAX_PER_NETWORK
+def test_each_miss_past_the_fifth_makes_one_network_wait_longer(clock):
+    waits = []
+    for _ in range(login_guard.FREE_MISSES + 8):
+        while (wait := login_guard.take(("203.0.113.1", "unsloth"))) > 0:
+            waits.append(wait)
+            clock.now += wait
+    assert waits == [60, 120, 300, 600, 900, 1800, 1800, 1800]
+
+
+def test_four_typos_cost_nothing_and_signing_in_starts_over(clock):
+    for _ in range(3):
+        for _ in range(login_guard.FREE_MISSES - 1):
+            assert attempt("203.0.113.1") == 401
+        assert attempt("203.0.113.1", PASSWORD) == 200
+
+
+def test_a_day_without_a_miss_starts_over(clock):
+    guesses_checked(clock, ["203.0.113.1"], hours = 2)
+    assert attempt("203.0.113.1", PASSWORD) == 429
+    clock.now += login_guard.FORGET_SECONDS
+    assert guesses_checked(clock, ["203.0.113.1"], hours = 0.02) == login_guard.FREE_MISSES
 
 
 def test_rotating_addresses_shares_one_budget_per_account(clock):
@@ -103,13 +122,14 @@ def test_a_made_up_name_is_throttled_like_a_real_one(clock):
 def test_the_budget_comes_back_after_an_hour(clock):
     guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
     assert attempt("198.51.100.9", PASSWORD) == 429
-    clock.now += login_guard.WINDOW_SECONDS
+    clock.now += login_guard.ACCOUNT_WINDOW_SECONDS
     assert attempt("198.51.100.9", PASSWORD) == 200
 
 
 def test_an_ipv6_customer_cannot_rotate_inside_its_64(clock):
     peers = [f"2001:db8:0:1::{i:x}" for i in range(1, 40)]
-    assert guesses_checked(clock, peers, hours = 0.9) == login_guard.MAX_PER_NETWORK
+    alone = guesses_checked(clock, peers[:1], hours = 0.9, username = "other")
+    assert guesses_checked(clock, peers, hours = 0.9) == alone < login_guard.MAX_PER_ACCOUNT
     assert auth_routes._client_network(_Request("::ffff:203.0.113.7")) == "203.0.113.7"
     assert auth_routes._client_network(_Request("::ffff:203.0.113.8")) == "203.0.113.8"
 
@@ -126,7 +146,7 @@ def test_strangers_cannot_lock_out_a_network_that_signed_in_before(clock):
 
 def test_a_familiar_network_still_has_its_own_limit(clock):
     assert attempt("198.51.100.9", PASSWORD) == 200
-    assert guesses_checked(clock, ["198.51.100.9"], hours = 0.9) == login_guard.MAX_PER_NETWORK
+    assert guesses_checked(clock, ["198.51.100.9"], hours = 0.9) <= login_guard.FREE_MISSES + 6
 
 
 def test_strangers_cannot_lock_out_the_host_directly_or_through_a_relay(clock):
@@ -154,12 +174,13 @@ def test_a_flood_of_names_stays_bounded_and_keeps_the_target_counted(clock, monk
         login_guard.take((f"198.51.100.{i}", f"name-{i}"))
         login_guard.signed_in((f"198.51.100.{i}", f"name-{i}"))
         login_guard.take((f"192.0.2.{i}", f"junk-{i}"))
-    assert len(login_guard._guesses) <= 20 and len(login_guard._familiar) <= 5
+    assert len(login_guard._misses) <= 20 and len(login_guard._strangers) <= 20
+    assert len(login_guard._familiar) <= 5
     assert login_guard.take(("192.0.2.250", "unsloth")) > 0
 
 
 def test_a_long_wait_is_told_in_minutes(clock):
-    guesses_checked(clock, ["203.0.113.1"], hours = 0.1)
+    guesses_checked(clock, ["203.0.113.1"], hours = 0.2)
     with pytest.raises(HTTPException) as exc:
         asyncio.run(
             auth_routes.login(

@@ -1976,8 +1976,9 @@ export const pl = {
       signsInAs: "Logowanie jako {username}",
       signInName: "Twoja nazwa logowania",
       signInNameDescription:
-        "Nazwa wpisywana przy logowaniu, gdy ta instalacja ma więcej niż jedno konto. Zastępuje nazwę unsloth. Pozostaw puste, aby używać tylko nazwy unsloth.",
+        "Nazwa wpisywana przy logowaniu, gdy ta instalacja ma więcej niż jedno konto. Zastępuje nazwę unsloth. Pozostaw puste, aby otrzymać losową nazwę.",
       signInNameSave: "Zapisz nazwę",
+      randomName: "Pozostaw puste, aby otrzymać losową nazwę",
       title: "Konta",
       description:
         "Twórz prywatne konta Unsloth. Nowi użytkownicy logują się jednorazowym kodem konfiguracji i wybierają hasło.",

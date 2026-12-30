@@ -1962,8 +1962,9 @@ export const tr = {
       signsInAs: "{username} olarak oturum açar",
       signInName: "Oturum açma adınız",
       signInNameDescription:
-        "Bu kurulumda birden fazla hesap olduğunda oturum açmak için yazdığınız ad. Bu ad unsloth adının yerini alır. Yalnızca unsloth kullanmak için boş bırakın.",
+        "Bu kurulumda birden fazla hesap olduğunda oturum açmak için yazdığınız ad. Bu ad unsloth adının yerini alır. Rastgele bir ad için boş bırakın.",
       signInNameSave: "Adı kaydet",
+      randomName: "Rastgele bir ad için boş bırakın",
       title: "Hesaplar",
       description:
         "Özel Unsloth hesapları oluşturun. Yeni kullanıcılar tek kullanımlık bir kurulum koduyla oturum açar ve bir parola seçer.",

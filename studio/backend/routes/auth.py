@@ -481,6 +481,13 @@ def auth_status(request: Request = None, response: Response = None) -> AuthStatu
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if (
+        request is not None
+        and result.login_mode == policy.LOGIN_MODE_MULTI
+        and is_direct_local_request(request)
+    ):
+        # Whoever is at the host can look it up anyway, and forgetting it would lock them out.
+        result.owner_username = storage.owner_login_alias() or storage.DEFAULT_ADMIN_USERNAME
     if request is not None and (account := proxy_account(request)):
         response.headers["Cache-Control"] = "no-store"
         result.proxy_username = account["username"]
