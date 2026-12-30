@@ -398,6 +398,27 @@ async def test_a_shell_launch_names_its_folder_with_a_tilde_for_the_host_home(co
 
 
 @pytest.mark.asyncio
+async def test_a_shell_launch_says_whether_the_sandbox_holds_it(monkeypatch, coding_app):
+    from core import coding_terminal
+
+    def containable(path):
+        if path == "/home/someone":
+            raise ValueError("a home folder")
+
+    states = [
+        _approval("shell", {"command": "rm ../notes"}, cwd = cwd)
+        for cwd in ("/work/project", "/home/someone")
+    ]
+    monkeypatch.setattr(coding_terminal, "_containable", containable)
+    for sandboxed, expected in ((True, [True, False]), (False, [False, False])):
+        monkeypatch.setattr(coding_terminal, "SANDBOXED", sandboxed)
+        _, observed = await _stream(coding_app, states)
+        assert [
+            event["state"]["user_requests"][0]["approval"]["sandbox"] for event in observed[:2]
+        ] == expected
+
+
+@pytest.mark.asyncio
 async def test_inspecting_or_stopping_a_retained_shell_session_gets_no_command_policy(coding_app):
     states = [
         _approval("shell", {"action": "inspect", "session_id": 3, "yield_time_ms": 10000}),
