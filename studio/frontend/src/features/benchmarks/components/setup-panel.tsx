@@ -343,6 +343,9 @@ export function SetupPanel({
   otherEngine,
   offer,
   loadsFirst,
+  unread,
+  offerFailed,
+  summary,
   footer,
 }: {
   maxContext: number | null;
@@ -353,6 +356,11 @@ export function SetupPanel({
   offer: EngineOffer | null;
   /** The run loads the model on this engine before it measures. */
   loadsFirst: boolean;
+  /** That list isn't in yet, so the rows in the store are another engine's. */
+  unread: boolean;
+  /** Its list could not be read; the footer says so and offers a retry. */
+  offerFailed: boolean;
+  summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -386,7 +394,7 @@ export function SetupPanel({
   ];
 
   return (
-    <SetupCard footer={footer}>
+    <SetupCard summary={summary} footer={footer}>
       {!otherEngine && (
         <Tabs
           value={kind}
@@ -402,7 +410,17 @@ export function SetupPanel({
         </Tabs>
       )}
 
-      {kind === "sweep" ? (
+      {unread ? (
+        !offerFailed && (
+          <Field label="Sweep" hint="Which load setting changes from row to row.">
+            <Select disabled={true}>
+              <SelectTrigger className="w-full">
+                <SelectValue placeholder={`Reading ${otherEngine}'s settings`} />
+              </SelectTrigger>
+            </Select>
+          </Field>
+        )
+      ) : kind === "sweep" ? (
         <Field
           label="Sweep"
           hint={`Which load setting changes from row to row. ${otherEngine ? (loadsFirst ? "Everything else is the engine's default." : "Everything else stays as the model is loaded now.") : "Everything else comes from chat's settings."} ${engineBlurb(config.sweep, offer)}`}
@@ -434,11 +452,11 @@ export function SetupPanel({
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
-          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+          {SWEEP_BLURB.tune} A simpler setting that ties the fastest wins.
         </p>
       )}
 
-      {config.sweep !== "loaded" && <Field
+      {!unread && config.sweep !== "loaded" && <Field
         label="Compare"
         hint="Each row is one model load. The others are measured against the baseline."
         aside={

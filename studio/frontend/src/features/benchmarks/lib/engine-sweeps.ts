@@ -256,14 +256,23 @@ export function rowStreams(sweep: SweepKind, load: VariantLoad): number {
     : 1;
 }
 
-/** What holds Run while another engine (`loadsOn`, null when nothing loads) hasn't said it can read the model. */
+/** Whether the rows on the page are another engine's, because this one's list isn't in yet. */
+export function rowsUnread(
+  engine: string | null,
+  config: Pick<BenchConfig, "sweep" | "variants">,
+  offer: EngineOffer | null,
+): boolean {
+  return engine !== null && (!offer || !sweepFits(config, offer));
+}
+
+/** What holds Run until another engine (null on llama.cpp) has said what it takes for this model. */
 export function offerHold(
-  loadsOn: string | null,
+  engine: string | null,
   offer: EngineOffer | null,
   failed: boolean,
 ): { pending: boolean; error: string | null } {
-  if (!loadsOn || offer) return { pending: false, error: null };
+  if (!engine || offer) return { pending: false, error: null };
   return failed
-    ? { pending: false, error: `Couldn't check this model on ${loadsOn}. Try again, or pick another model.` }
+    ? { pending: false, error: `Couldn't check this model on ${engine}. Try again, or pick another model.` }
     : { pending: true, error: null };
 }

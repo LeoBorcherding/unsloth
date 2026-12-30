@@ -148,11 +148,14 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 export function SettingsRows({
   ownModel = true,
   otherEngine = false,
+  unread = false,
   adapt,
 }: {
   ownModel?: boolean;
   /** The rows load on an engine other than llama.cpp, so chat's sheet isn't where they come from. */
   otherEngine?: boolean;
+  /** The rows here are another engine's, so none of them says what is swept. */
+  unread?: boolean;
   /** What the rows start from, given chat's settings; left out when chat's are used as they are. */
   adapt?: (chat: BaseSetting[]) => BaseSetting[];
 }): ReactElement {
@@ -161,7 +164,7 @@ export function SettingsRows({
   const live = useBenchmarksStore((s) => s.live);
   const active =
     live?.run.config.variants ??
-    config.variants.filter((v) => !disabled.includes(v.label));
+    (unread ? [] : config.variants.filter((v) => !disabled.includes(v.label)));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const chatSettings = useChatSettings(ownModel);
@@ -204,28 +207,21 @@ export function SettingsRows({
   );
 }
 
-export function RunFooter({
-  status,
-  engineName,
-  loadsFirst,
-  noModel,
-  metadataPending = false,
-  metadataError = null,
-  onRetryMetadata,
-  onRun,
-}: {
+/** What Run measures on this tab. */
+interface RunTarget {
   status: InferenceStatusResponse | null;
   /** The tab's engine when it isn't llama.cpp. */
   engineName: string | null;
+  /** The rows here aren't this engine's: its list of sweeps isn't in yet. */
+  unread: boolean;
   /** The run loads the model on this engine before it measures. */
   loadsFirst: boolean;
   /** Why the loaded model can't be used here; null when it can. */
   noModel: string | null;
-  metadataPending?: boolean;
-  metadataError?: string | null;
-  onRetryMetadata?: () => void;
-  onRun: () => void;
-}): ReactElement {
+}
+
+/** The model the next run measures, and whether it is the one chat has loaded. */
+function useRunModel({ status, engineName, loadsFirst, noModel }: RunTarget) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
@@ -247,23 +243,47 @@ export function RunFooter({
     : loaded
       ? loaded.active_model
       : null;
+  return { config, rows, ownModel, modelPath, adapt };
+}
+
+export function RunSummary(target: RunTarget): ReactElement {
+  const { config, rows, ownModel, adapt } = useRunModel(target);
+  return (
+    <>
+      <MetaRow
+        label="Generations"
+        value={target.unread ? "–" : rows * (config.warmup + config.repetitions)}
+      />
+      <SettingsRows
+        ownModel={ownModel}
+        otherEngine={Boolean(target.engineName)}
+        unread={target.unread}
+        adapt={adapt}
+      />
+    </>
+  );
+}
+
+export function RunFooter({
+  metadataPending = false,
+  metadataError = null,
+  onRetryMetadata,
+  onRun,
+  ...target
+}: RunTarget & {
+  metadataPending?: boolean;
+  metadataError?: string | null;
+  onRetryMetadata?: () => void;
+  onRun: () => void;
+}): ReactElement {
+  const { noModel, loadsFirst } = target;
+  const { config, rows, modelPath } = useRunModel(target);
   const hasModel = Boolean(modelPath);
-  const ready = hasModel && rows > 0 && !metadataPending && !metadataError;
+  const ready =
+    hasModel && rows > 0 && !target.unread && !metadataPending && !metadataError;
 
   return (
     <>
-      <div className="flex flex-col gap-2">
-        <MetaRow
-          label="Generations"
-          value={rows * (config.warmup + config.repetitions)}
-        />
-        <SettingsRows
-          ownModel={ownModel}
-          otherEngine={Boolean(engineName)}
-          adapt={adapt}
-        />
-      </div>
-
       {metadataError && (
         <ErrorNote>
           {metadataError}
@@ -295,7 +315,7 @@ export function RunFooter({
             ? noModel
               ? "No model for this engine"
               : "Load a model first"
-            : rows === 0
+            : rows === 0 && !target.unread
               ? "Pick a row to compare"
               : config.sweep === "tune"
                 ? "Run auto-tune"

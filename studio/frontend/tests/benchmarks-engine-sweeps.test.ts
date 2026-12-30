@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { SWEEP_KINDS, sweepVariants } from "../src/features/benchmarks/lib/bench-math.ts";
 import {
-  offerHold,
   type EngineOffer,
   engineMismatch,
   engineTitle,
   engineVariants,
   offeredKinds,
+  offerHold,
+  rowsUnread,
   sweepFits,
   settingText,
   shortValue,
@@ -75,15 +76,6 @@ test("a row the server ran differently is not charted under its label", () => {
   assert.equal(engineMismatch(mtp, { speculative_type: "mtp", spec_drafter_kind: "mtp" }, null), null);
 });
 
-test("Run waits for the engine it would load on, and a failed answer is an error", () => {
-  const offer = { engine: "strata", name: "Strata", sweeps: [] };
-  assert.deepEqual(offerHold("Strata", null, false), { pending: true, error: null });
-  assert.match(offerHold("Strata", null, true).error ?? "", /Couldn't check this model on Strata/);
-  assert.deepEqual(offerHold("Strata", offer, false), { pending: false, error: null });
-  // Nothing to load: the model already runs there.
-  assert.deepEqual(offerHold(null, null, true), { pending: false, error: null });
-});
-
 test("a setting reads the way Run Settings words it, not as the server reports it", () => {
   assert.deepEqual(
     [
@@ -105,4 +97,23 @@ test("a setting reads the way Run Settings words it, not as the server reports i
     ["Weights · Full precision", "Context 8K"].map(shortValue),
     ["Full precision", "Context 8K"],
   );
+});
+
+test("Run waits for another engine's list, and a failed answer is an error", () => {
+  const offer = { engine: "strata", name: "Strata", sweeps: [] };
+  assert.deepEqual(offerHold("Strata", null, false), { pending: true, error: null });
+  assert.match(offerHold("Strata", null, true).error ?? "", /Couldn't check this model on Strata/);
+  assert.deepEqual(offerHold("Strata", offer, false), { pending: false, error: null });
+  assert.deepEqual(offerHold(null, null, true), { pending: false, error: null });
+});
+
+test("llama.cpp's rows are never shown as another engine's", () => {
+  const spec = { sweep: "spec" as const, variants: sweepVariants("spec") };
+  const loaded = { sweep: "loaded" as const, variants: sweepVariants("loaded") };
+  const offer = { engine: "vllm", name: "vLLM", sweeps: [] };
+  assert.equal(rowsUnread("vLLM", spec, null), true);
+  assert.equal(rowsUnread("vLLM", spec, offer), true);
+  assert.equal(rowsUnread("vLLM", loaded, null), true);
+  assert.equal(rowsUnread("vLLM", loaded, offer), false);
+  assert.equal(rowsUnread(null, spec, null), false);
 });

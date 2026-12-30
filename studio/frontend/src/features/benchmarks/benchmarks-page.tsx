@@ -27,7 +27,7 @@ import { EmptyPanel } from "./components/bench-parts";
 import { BENCH_CARD, BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
-import { RunFooter } from "./components/run-preview";
+import { RunFooter, RunSummary } from "./components/run-preview";
 import { RunningPanel } from "./components/running-panel";
 import {
   SetupPanel,
@@ -52,7 +52,7 @@ import {
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
-import { type EngineOffer, offerHold, sweepFits } from "./lib/engine-sweeps";
+import { type EngineOffer, offerHold, rowsUnread, sweepFits } from "./lib/engine-sweeps";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
 
 function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
@@ -488,6 +488,7 @@ export function BenchmarksPage(): ReactElement {
   }, [followContext, contextSweep, running, engine.engine, contextWindow, offer]);
   // Until the engine answers, its rows can't be judged; the runner checks them again anyway.
   const sweepOffered = otherEngine && !offer ? true : sweepFits(config, offer);
+  const unread = rowsUnread(otherEngine, config, offer);
   useEffect(() => {
     if (!sweepOffered && !live) choosePreset("loaded");
   }, [sweepOffered, live, choosePreset]);
@@ -537,13 +538,11 @@ export function BenchmarksPage(): ReactElement {
       : pickedContextMissing
         ? "Couldn't read this model's context window. Retry, or pick another model."
         : null;
-  const hold = offerHold(loadsFirst ? otherEngine : null, offer, offerFailed);
+  const hold = offerHold(otherEngine, offer, offerFailed);
+  const target = { status, engineName: otherEngine, unread, loadsFirst, noModel };
   const footer = (
     <RunFooter
-      status={status}
-      engineName={otherEngine}
-      loadsFirst={loadsFirst}
-      noModel={noModel}
+      {...target}
       metadataPending={rowsPending || unconfirmed || hold.pending}
       metadataError={
         hold.error ??
@@ -629,6 +628,9 @@ export function BenchmarksPage(): ReactElement {
                     otherEngine={otherEngine}
                     offer={offer}
                     loadsFirst={loadsFirst}
+                    unread={unread}
+                    offerFailed={offerFailed}
+                    summary={<RunSummary {...target} />}
                     footer={footer}
                   />
                 )}
