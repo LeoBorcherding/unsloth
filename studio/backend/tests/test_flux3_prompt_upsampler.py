@@ -1134,6 +1134,21 @@ def test_a_helper_that_fails_to_load_leaves_its_output_in_a_listed_log(
     assert verbosity == [None, "5"]
 
 
+def test_a_helper_that_died_by_itself_has_its_log_finished_by_the_next_start(monkeypatch):
+    from core.inference.managed_engine_log import ManagedEngineLog
+    from utils.log_retention import OPEN_LOGS
+
+    sidecar = pup.PromptUpsamplerSidecar()
+    log = sidecar._log = ManagedEngineLog.open("llama-prompt-enhancer")
+    sidecar._process = _REAL_POPEN([sys.executable, "-c", "raise SystemExit(9)"])
+    sidecar._process.wait(30)
+    monkeypatch.setattr(sidecar, "_wait_for_render_slot", lambda: None)
+    monkeypatch.setattr(sidecar, "_spawn_server", lambda *a, **k: None)
+    sidecar._launch("b", "m", None)
+    assert Path(log.path).read_text(encoding = "utf-8").endswith("Exited with code 9.\n")
+    assert log.path not in OPEN_LOGS and sidecar._log is None
+
+
 def test_vulkan_build_leaves_an_unmatched_card_unpinned(spawn_argv, warmable, monkeypatch):
     state, run = spawn_argv
     sidecar, launched, _memory, model, _mmproj = warmable

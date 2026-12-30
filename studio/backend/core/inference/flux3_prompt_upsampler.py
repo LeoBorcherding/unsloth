@@ -1480,6 +1480,11 @@ class PromptUpsamplerSidecar:
                 return
             self._release_locked()
 
+    def _finish_log_locked(self) -> None:
+        log, self._log = self._log, None
+        if log is not None:
+            log.finish(None if self._process is None else self._process.poll())
+
     def _release_locked(self) -> None:
         from core.inference.stt_mtmd_sidecar import _reap
 
@@ -1490,10 +1495,8 @@ class PromptUpsamplerSidecar:
             _reap(process)
             gpu_stop.wake_card_if_it_worked(f"port {self._port}")
         finally:
+            self._finish_log_locked()
             self._process = None
-            log, self._log = self._log, None
-            if log is not None:
-                log.finish(None if process is None else process.poll())
             self._port = None
             self._api_key = None
             self._key = None
@@ -1562,6 +1565,7 @@ class PromptUpsamplerSidecar:
         self._load_cancel.clear()
         with self._lock:
             self._loading = True
+            self._finish_log_locked()  # a server that died by itself was never released
         slot = None
         try:
             # Waits for a render still peaking, as layers size to free memory; never call inside a render.
