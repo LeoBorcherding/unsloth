@@ -206,6 +206,13 @@ class MimirDevTests(unittest.TestCase):
                 self.assertNotIn("UNSLOTH_STUDIO_PASSWORD", call.kwargs["env"])
         self.assertEqual(self.launch()[1]["UNSLOTH_STUDIO_PASSWORD"], "initial-only")
 
+    def test_a_batch_file_on_the_path_runs(self):
+        name, text = ("npm.cmd", "@exit /b 0\n") if os.name == "nt" else ("npm", "#!/bin/sh\n")
+        (self.root / name).write_text(text, encoding = "utf-8")
+        (self.root / name).chmod(0o755)
+        os.environ["PATH"] = str(self.root)
+        dev.run(["npm", "ci"], self.root)
+
     def test_watch_signs_out_only_its_own_device_even_when_restart_is_refused(self):
         os.environ["MIMIR_WATCH_PASSWORD"] = "watch-only"
         os.environ.pop("UNSLOTH_STUDIO_PASSWORD", None)

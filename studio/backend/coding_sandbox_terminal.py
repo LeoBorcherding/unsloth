@@ -118,6 +118,8 @@ def launch(
     mounts, path, variables = toolchains(_home(), root)
     # After the system's folders, so nothing there shadows a system command.
     safe_env.update(variables, PATH = os.pathsep.join((safe_env["PATH"], *path)))
+    # HOME is the checkout here, so Git would not find who is committing.
+    safe_env |= tools._git_identity_env(command[-1], root)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
