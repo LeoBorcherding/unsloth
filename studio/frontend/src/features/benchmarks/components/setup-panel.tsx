@@ -357,11 +357,13 @@ function QuantPicker({
   const ticked = quants.filter((q) =>
     picked.length ? picked.some((p) => sameQuant(p, q.quant)) : sameQuant(q.quant, current),
   );
-  const text = !model
+  const full = !model
     ? "No model loaded"
     : ticked.length > 0
       ? ticked.map((q) => q.label).join(", ")
       : (current ?? "The loaded file");
+  // Two names fit the closed box, three don't.
+  const text = ticked.length > 2 ? `${ticked.length} quants` : full;
   const note = !model
     ? "Load a GGUF model to see its downloaded quants."
     : listing.pending
@@ -376,8 +378,8 @@ function QuantPicker({
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          title={text}
-          aria-label={`Quants: ${text}`}
+          title={full}
+          aria-label={`Quants: ${full}`}
           className="flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
         >
           <span className="min-w-0 truncate">{text}</span>
@@ -433,6 +435,7 @@ export function SetupPanel({
   shape,
   model,
   listing,
+  summary,
   footer,
 }: {
   maxContext: number | null;
@@ -441,6 +444,7 @@ export function SetupPanel({
   model: string | null;
   /** The read of its downloaded quants. */
   listing: { pending: boolean; error: string | null; retry: () => void };
+  summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -489,7 +493,7 @@ export function SetupPanel({
   ];
 
   return (
-    <SetupCard footer={footer}>
+    <SetupCard summary={summary} footer={footer}>
       <Tabs
         value={kind}
         onValueChange={(v) => chooseKind(v as BenchKind)}
@@ -535,7 +539,7 @@ export function SetupPanel({
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
-          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+          {SWEEP_BLURB.tune} A simpler setting that ties the fastest wins.
         </p>
       )}
 

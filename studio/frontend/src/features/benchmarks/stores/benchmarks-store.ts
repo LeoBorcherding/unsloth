@@ -34,7 +34,7 @@ import {
   sameQuant,
   sweepVariants,
   tooManyRows,
-  tuneVerdict,
+  simplestTied,
 } from "../lib/bench-math";
 
 export type BenchKind = "sweep" | "tune";
@@ -243,7 +243,7 @@ export const useBenchmarksStore = create<BenchmarksState>()(
         const done = new Set(
           run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
         );
-        const verdict = tuneVerdict(
+        const verdict = simplestTied(
           aggregate(run.results, run.config.variants, null).filter((r) =>
             done.has(r.label),
           ),
