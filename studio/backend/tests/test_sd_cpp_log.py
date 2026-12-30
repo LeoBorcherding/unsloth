@@ -1,13 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from core.inference import sd_cpp_log
+from core.inference.sd_cpp_args import SdCppGenParams, SdCppModelFiles
+from core.inference.sd_cpp_engine import SdCppEngine
 from core.inference.sd_cpp_log import EngineLog
 from core.inference.sd_cpp_server import SdCppServer
+from utils import debug_log_sources
 
 PROMPT = "a red fox under the northern lights\nwith an error in the sky"
 
@@ -80,8 +85,6 @@ def test_the_line_after_a_long_message_is_logged_again(said):
 
 
 def test_a_real_engine_process_reaches_the_log(said, tmp_path):
-    import subprocess
-
     code = "print('[I] starts --- a.cpp:1'); print('[E] device lost --- b.cpp:2')"
     proc = subprocess.Popen([sys.executable, "-c", code], stdout = subprocess.PIPE, text = True)
     SdCppServer(str(tmp_path / "sd-server"))._drain_stdout(proc)
@@ -90,3 +93,86 @@ def test_a_real_engine_process_reaches_the_log(said, tmp_path):
         ("debug", "[sd-server] [I] starts --- a.cpp:1"),
         ("error", "[sd-server] [E] device lost --- b.cpp:2"),
     ]
+
+
+def test_engine_lines_without_a_level_are_logged_after_one_with_its_origin_first(said):
+    _feed(
+        "[INFO ] main.cpp:9 - hi",
+        "/src/ggml.c:12: GGML_ASSERT(a) failed",
+        "ggml_metal_library_init_from_source: error compiling source",
+        "  |=>  | 1/2 - 1.00s/it",
+    )
+    assert [level for level, _ in said] == ["debug", "warning", "warning", "debug"]
+
+
+_ENGINE = """
+import sys
+print("[I] loading model from 'z.gguf' --- stable-diffusion.cpp:301")
+print("[D] after extract and remove lora: a red fox --- stable-diffusion.cpp:9")
+print("  |====>     | 3/20 - 1.20s/it")
+print("[E] vk::Queue::submit: ErrorDeviceLost --- ggml_extend.hpp:83")
+sys.exit(3)
+"""
+
+
+@pytest.fixture
+def engine(monkeypatch, tmp_path):
+    """A binary that runs _ENGINE, and the texts Settings > Logs lists for stable-diffusion.cpp."""
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    binary = tmp_path / "sd-engine"
+    binary.write_bytes(b"")
+    popen = subprocess.Popen
+
+    def launch(command, *args, **kwargs):
+        if command[0] == str(binary):
+            command = [sys.executable, "-c", _ENGINE]
+        return popen(command, *args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", launch)
+
+    def texts():
+        return [
+            Path(source.realpath).read_text(encoding = "utf-8")
+            for source in debug_log_sources.list_sources()
+            if source.family == "stable-diffusion.cpp"
+        ]
+
+    return str(binary), texts
+
+
+def _assert_whole_story(text, name):
+    assert f"{name}: " in text and "z.gguf" in text
+    assert "3/20" in text and "ErrorDeviceLost" in text
+    assert text.rstrip().endswith(f"{name} exited (code 3)")
+    assert "fox" not in text and "northern" not in text
+
+
+def test_a_failed_server_has_its_own_log(engine):
+    binary, texts = engine
+    with pytest.raises(RuntimeError, match = "failed to become ready"):
+        SdCppServer(binary).start(SdCppModelFiles(diffusion_model = "z.gguf"), startup_timeout = 30)
+    (text,) = texts()
+    _assert_whole_story(text, "sd-server")
+
+
+def test_a_failed_picture_has_its_own_log_without_the_prompt(engine, tmp_path):
+    binary, texts = engine
+    with pytest.raises(RuntimeError, match = "sd-cli exited 3"):
+        SdCppEngine(binary).generate(
+            SdCppModelFiles(diffusion_model = "z.gguf"),
+            SdCppGenParams(prompt = PROMPT),
+            output_path = str(tmp_path / "out.png"),
+        )
+    (text,) = texts()
+    _assert_whole_story(text, "sd-cli")
+
+
+def test_a_server_that_never_ran_leaves_no_file(engine, monkeypatch):
+    def refuse(*args, **kwargs):
+        raise PermissionError("blocked")
+
+    binary, texts = engine
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    with pytest.raises(RuntimeError, match = "failed to spawn"):
+        SdCppServer(binary).start(SdCppModelFiles(diffusion_model = "z.gguf"), startup_timeout = 5)
+    assert texts() == []

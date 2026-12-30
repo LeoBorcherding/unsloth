@@ -25,6 +25,7 @@ def _server_engine_log_families() -> dict:
 
 MANAGED_ENGINE_LOG_FAMILIES = {
     "sglang": ("logs/sglang", "sglang-*.log"),
+    "stable-diffusion.cpp": ("logs/stable-diffusion.cpp", "stable-diffusion.cpp-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
     **_server_engine_log_families(),
 }

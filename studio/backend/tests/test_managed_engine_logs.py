@@ -278,6 +278,34 @@ def test_all_retained_attempts_are_resolvable_alongside_existing_sources(engine_
         assert debug_log_sources.resolve_source_id(source.id) == Path(source.realpath)
 
 
+def test_a_rolling_log_goes_on_in_a_new_file(engine_name, monkeypatch):
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name, rolls = True)
+    first = Path(log.path)
+    for index in range(20):
+        assert log.write_redacted(f"line {index:02d} " + "x" * 30)
+    log.close()
+    files = sorted(first.parent.glob("*.log"))
+    assert files[0] == first and files[-1] == Path(log.path)
+    assert files[1].name in first.read_text(encoding = "utf-8")
+    assert "line 19" in files[-1].read_text(encoding = "utf-8")
+    text = "".join(path.read_text(encoding = "utf-8") for path in files)
+    assert all(f"line {index:02d}" in text for index in range(20))
+
+
+def test_an_open_log_outlives_the_launches_after_it(engine_name):
+    from utils.log_retention import DEFAULT_KEEP, OPEN_LOGS
+
+    live = managed_engine_log.ManagedEngineLog.open(engine_name)
+    os.utime(live.path, (1, 1))
+    for _ in range(DEFAULT_KEEP + 1):
+        managed_engine_log.ManagedEngineLog.open(engine_name).close()
+    assert len(list(Path(live.path).parent.glob("*.log"))) == DEFAULT_KEEP
+    assert live.write_redacted("still here") and "still here" in Path(live.path).read_text()
+    live.close()
+    assert live.path not in OPEN_LOGS
+
+
 def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
     # Strata prints its masked key with U+2022; a cp932 pipe made it exit (#22399).
     import psutil  # noqa: F401  (refuses to import once sys.platform reads win32)
