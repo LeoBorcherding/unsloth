@@ -697,6 +697,7 @@ export function CodingModelSelector({
             label={lastUsedModel}
             disabled={blocked}
             onSwitch={switchBack}
+            className="max-w-none"
           />,
           hosts.modelNotice,
         )}

@@ -203,7 +203,7 @@ export function CodingPage() {
               {state.active && (
                 <div
                   ref={setModelNoticeHost}
-                  className="flex min-w-0 items-center empty:hidden"
+                  className="ml-1.5 flex min-w-0 items-center empty:hidden"
                 />
               )}
               {state.pending && (

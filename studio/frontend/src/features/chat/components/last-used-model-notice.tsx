@@ -16,14 +16,17 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 
 /** The header pill shared by Chat and Code; each decides when to show it. */
 export function LastUsedModelNotice({
   label,
   disabled,
   onSwitch,
+  className,
 }: {
   label: string;
+  className?: string;
   disabled?: boolean;
   onSwitch: () => void;
 }) {
@@ -36,7 +39,10 @@ export function LastUsedModelNotice({
               type="button"
               data-chat-model-notice=""
               aria-label={`Last used model: ${label}`}
-              className="flex h-[var(--studio-chat-control-height,34px)] min-w-[calc(30px*var(--ui-space-scale,1))] max-w-56 shrink cursor-pointer items-center rounded-[10px] px-2 text-ui-13 text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white max-sm:min-w-[calc(22px*var(--ui-space-scale,1))] max-sm:px-1"
+              className={cn(
+                "flex h-[var(--studio-chat-control-height,34px)] min-w-[calc(30px*var(--ui-space-scale,1))] max-w-56 shrink cursor-pointer items-center rounded-[10px] px-2 text-ui-13 text-nav-fg transition-colors hover:bg-nav-surface-hover hover:text-black focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring aria-expanded:bg-nav-surface-hover aria-expanded:text-black dark:hover:text-white dark:aria-expanded:text-white max-sm:min-w-[calc(22px*var(--ui-space-scale,1))] max-sm:px-1",
+                className,
+              )}
             >
               <HugeiconsIcon
                 icon={ArrowTurnBackwardIcon}
