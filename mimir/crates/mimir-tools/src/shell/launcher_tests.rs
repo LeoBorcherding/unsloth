@@ -148,6 +148,7 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
 import json, os, sys
 with open(sys.argv[1], "w") as seen:
     seen.write(os.environ.get("LAUNCH_EXPORT", "not exported to the launcher"))
+    seen.write(", HOME kept" if "HOME" in os.environ else ", HOME lost")
 os.environ.update(json.load(sys.stdin)["env"])
 os.execvp(sys.argv[2], sys.argv[2:])
 "#
@@ -165,14 +166,20 @@ os.execvp(sys.argv[2], sys.argv[2:])
     assert!(!first.is_error, "{}", first.content);
     let (second, _) = run(
         &ctx,
-        serde_json::json!({"command": "pwd; echo \"export=$LAUNCH_EXPORT\""}),
+        serde_json::json!({"command": "pwd; echo \"export=$LAUNCH_EXPORT\"; unset HOME"}),
     )
     .await;
     assert!(second.content.contains("/sub\n"), "{}", second.content);
     assert!(second.content.contains("export=kept"), "{}", second.content);
+    let (third, _) = run(
+        &ctx,
+        serde_json::json!({"command": "echo \"home=${HOME-unset}\""}),
+    )
+    .await;
+    assert!(third.content.contains("home=unset"), "{}", third.content);
     assert_eq!(
         std::fs::read_to_string(&seen).unwrap(),
-        "not exported to the launcher"
+        "not exported to the launcher, HOME kept"
     );
 
     let offered = policy.offered.lock().unwrap().clone();

@@ -43,7 +43,7 @@ pub struct ShellLaunch {
 }
 
 /// The shell runs `program arguments... <shell> <shell arguments...>` with JSON `env` and `writable` on stdin.
-/// Variables that earlier commands exported are only in that `env`, never in the launcher's own environment.
+/// What earlier commands exported or unset reaches only the shell, never the launcher's own environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLauncher {
     pub program: String,
@@ -380,7 +380,7 @@ impl PreparedShellCommand {
 
     fn script(&self, command: &str) -> String {
         if self.launcher.is_some() {
-            wrap_launched_state_command(self.shell.kind, command)
+            wrap_launched_state_command(self.shell.kind, command, &self.env_remove)
         } else {
             wrap_state_command(self.shell.kind, command)
         }
