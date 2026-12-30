@@ -373,6 +373,24 @@ def test_loading_state_matches_exact_quant_and_account_across_observers(monkeypa
     assert not inference.model_load_pending("org/repo:Q4_K_M", "account-a")
 
 
+def test_a_custom_folder_model_lists_its_thinking_before_it_loads(monkeypatch, tmp_path):
+    from core import coding_local_models
+    from utils.models import gguf_metadata
+
+    for quant in ("Q4_K_M", "Q8_0"):
+        (tmp_path / f"model-{quant}.gguf").write_bytes(b"GGUF")
+    coding_local_models._template_reasoning.cache_clear()
+    monkeypatch.setattr(
+        gguf_metadata,
+        "read_gguf_chat_template",
+        lambda read: "{% if enable_thinking %}<think>{% endif %}" if "Q8_0" in read else None,
+    )
+    for quant, thinking in (("Q8_0", True), ("Q4_K_M", False)):
+        choice = local_choice(row(load_id = str(tmp_path), format_variant = quant))
+        assert choice["reasoning"]["thinking"] is thinking
+        assert choice["reasoning"]["toggle"] is thinking
+
+
 @pytest.mark.parametrize("default", [True, False])
 def test_preserve_capability_retains_model_template_default(monkeypatch, tmp_path, default):
     from core import coding_local_models

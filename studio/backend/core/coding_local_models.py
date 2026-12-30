@@ -61,6 +61,17 @@ def _template_reasoning(
     return True, True, levels if style == "enable_thinking_effort" else (), preserve
 
 
+def _template_file(load_id: str, variant: str | None) -> str | None:
+    """The GGUF that carries the chat template. A custom folder names its quant separately."""
+    if load_id.lower().endswith(".gguf"):
+        return load_id
+    if not variant or not os.path.isdir(load_id):
+        return None
+    from utils.models.model_config import _find_local_gguf_by_variant
+
+    return _find_local_gguf_by_variant(load_id, variant)
+
+
 def local_choice(row) -> dict:
     # Use the existing semantic inventory identity; the fallback covers old rows.
     identity = row.inventory_id or row.load_id or row.id
@@ -73,8 +84,7 @@ def local_choice(row) -> dict:
         f"{load_id}:{variant}" if variant and not load_id.lower().endswith(".gguf") else load_id
     )
     reasoning = getattr(row, "reasoning", None) or reasoning_controls(
-        load_id if load_id.lower().endswith(".gguf") else None,
-        load_id,
+        _template_file(load_id, variant), load_id
     )
     return {
         "id": identifier,
