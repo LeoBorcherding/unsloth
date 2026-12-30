@@ -168,13 +168,15 @@ def test_signing_in_often_never_uses_up_the_account_budget(clock):
 def test_a_flood_of_names_stays_bounded_and_keeps_the_target_counted(clock, monkeypatch):
     monkeypatch.setattr(login_guard, "MAX_TRACKED", 20)
     monkeypatch.setattr(login_guard, "MAX_FAMILIAR", 5)
+    monkeypatch.setattr(login_guard, "ACCOUNT_SLOTS", 50)
     for i in range(login_guard.MAX_PER_ACCOUNT):
         assert login_guard.take((f"203.0.113.{i}", "unsloth")) == 0
-    for i in range(200):
-        login_guard.take((f"198.51.100.{i}", f"name-{i}"))
+    # Every made-up name guessed at as often as the target.
+    for i in range(300):
+        for peer in range(login_guard.MAX_PER_ACCOUNT):
+            login_guard.take((f"192.0.{i}.{peer}", f"junk-{i}"))
         login_guard.signed_in((f"198.51.100.{i}", f"name-{i}"))
-        login_guard.take((f"192.0.2.{i}", f"junk-{i}"))
-    assert len(login_guard._misses) <= 20 and len(login_guard._strangers) <= 20
+    assert len(login_guard._misses) <= 20 and len(login_guard._strangers) <= 50
     assert len(login_guard._familiar) <= 5
     assert login_guard.take(("192.0.2.250", "unsloth")) > 0
 

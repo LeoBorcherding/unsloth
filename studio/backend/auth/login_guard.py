@@ -21,6 +21,8 @@ ACCOUNT_WINDOW_SECONDS = 3600.0
 
 MAX_TRACKED = 8192
 MAX_FAMILIAR = 1024
+# Names share this many counters, so no flood of made-up names can push a real one out.
+ACCOUNT_SLOTS = 8192
 
 # Not an address, so it cannot collide with a network.
 LOCAL = "local"
@@ -28,8 +30,8 @@ LOCAL = "local"
 _lock = threading.Lock()
 # (network, name) -> (misses, when the last one was)
 _misses: dict[tuple[str, str], tuple[int, float]] = {}
-# name -> when unfamiliar networks guessed at it
-_strangers: dict[str, deque] = {}
+# slot -> when unfamiliar networks guessed at a name in it
+_strangers: dict[int, deque] = {}
 _familiar: OrderedDict[tuple[str, str], None] = OrderedDict()
 
 
@@ -38,6 +40,11 @@ def reset() -> None:
         _misses.clear()
         _strangers.clear()
         _familiar.clear()
+
+
+def _slot(name: str) -> int:
+    # str hashes are seeded per process, so nobody can aim two names at one slot.
+    return hash(name) % ACCOUNT_SLOTS
 
 
 def _own_misses(key: tuple[str, str], now: float) -> tuple[int, float]:
@@ -53,7 +60,7 @@ def _own_wait(key: tuple[str, str], now: float) -> float:
 
 
 def _account_wait(name: str, now: float) -> float:
-    stamps = _strangers.get(name)
+    stamps = _strangers.get(_slot(name))
     while stamps and now - stamps[0] >= ACCOUNT_WINDOW_SECONDS:
         stamps.popleft()
     if not stamps or len(stamps) < MAX_PER_ACCOUNT:
@@ -61,17 +68,11 @@ def _account_wait(name: str, now: float) -> float:
     return ACCOUNT_WINDOW_SECONDS - (now - stamps[0])
 
 
-def _make_room(table: dict, size) -> None:
-    # Fewest guesses goes first, so a flood of made-up names cannot reset a real account.
-    if len(table) >= MAX_TRACKED:
-        del table[min(table, key = lambda k: size(table[k]))]
-
-
 def take(key: tuple[str, str]) -> int:
     """Seconds to wait, or 0 after counting this guess. Unknown names count like real ones.
 
     The host itself and networks that already signed in to the account skip the account-wide
-    limit, so a stranger's guesses cannot lock the owner out.
+    limit, so a stranger's guesses cannot lock the owner out of either.
     """
     now = time.monotonic()
     name = key[1]
@@ -83,14 +84,12 @@ def take(key: tuple[str, str]) -> int:
         if wait > 0:
             return max(1, int(wait))
         count = _own_misses(key, now)[0]
-        if key not in _misses:
-            _make_room(_misses, lambda entry: entry[0])
+        if key not in _misses and len(_misses) >= MAX_TRACKED:
+            # The account-wide limit still holds for whichever entry this forgets.
+            del _misses[min(_misses, key = lambda k: _misses[k][0])]
         _misses[key] = (count + 1, now)
         if stranger:
-            if name not in _strangers:
-                _make_room(_strangers, len)
-                _strangers[name] = deque()
-            _strangers[name].append(now)
+            _strangers.setdefault(_slot(name), deque()).append(now)
         return 0
 
 
@@ -98,7 +97,7 @@ def signed_in(key: tuple[str, str]) -> None:
     """Forget this network's misses and stop holding the account-wide limit against it."""
     with _lock:
         _, last = _misses.pop(key, (0, None))
-        stamps = _strangers.get(key[1])
+        stamps = _strangers.get(_slot(key[1]))
         # Give back only this sign-in: earlier misses may have been guesses.
         if stamps and last in stamps:
             stamps.remove(last)

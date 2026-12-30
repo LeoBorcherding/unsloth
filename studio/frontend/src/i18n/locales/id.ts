@@ -1965,11 +1965,11 @@ export const id = {
     accounts: {
       ownerPasswordDescription: "Tetapkan kata sandi pemilik instalasi sebelum menambahkan akun lain. Anda akan menggunakannya untuk masuk setelah instalasi ini memiliki beberapa akun.",
       signsInAs: "Masuk sebagai {username}",
+      signsInAsOwner: "Masuk sebagai {alias} atau {username}",
       signInName: "Nama masuk Anda",
       signInNameDescription:
-        "Nama yang Anda ketik untuk masuk saat instalasi ini memiliki lebih dari satu akun. Nama ini menggantikan unsloth. Biarkan kosong untuk mendapatkan nama acak.",
+        "Nama yang Anda ketik untuk masuk saat instalasi ini memiliki lebih dari satu akun. unsloth juga selalu berfungsi. Biarkan kosong untuk hanya menggunakan unsloth.",
       signInNameSave: "Simpan nama",
-      randomName: "Biarkan kosong untuk nama acak",
       title: "Akun",
       description:
         "Buat akun Unsloth pribadi. Pengguna baru masuk dengan kode penyiapan sekali pakai dan memilih kata sandi.",

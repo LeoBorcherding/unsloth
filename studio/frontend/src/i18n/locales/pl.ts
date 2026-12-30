@@ -1974,11 +1974,11 @@ export const pl = {
     accounts: {
       ownerPasswordDescription: "Przed dodaniem kolejnego konta ustaw hasło właściciela instalacji. Będziesz go używać do logowania, gdy ta instalacja będzie miała wiele kont.",
       signsInAs: "Logowanie jako {username}",
+      signsInAsOwner: "Logowanie jako {alias} lub {username}",
       signInName: "Twoja nazwa logowania",
       signInNameDescription:
-        "Nazwa wpisywana przy logowaniu, gdy ta instalacja ma więcej niż jedno konto. Zastępuje nazwę unsloth. Pozostaw puste, aby otrzymać losową nazwę.",
+        "Nazwa wpisywana przy logowaniu, gdy ta instalacja ma więcej niż jedno konto. Nazwa unsloth również zawsze działa. Pozostaw puste, aby używać tylko nazwy unsloth.",
       signInNameSave: "Zapisz nazwę",
-      randomName: "Pozostaw puste, aby otrzymać losową nazwę",
       title: "Konta",
       description:
         "Twórz prywatne konta Unsloth. Nowi użytkownicy logują się jednorazowym kodem konfiguracji i wybierają hasło.",

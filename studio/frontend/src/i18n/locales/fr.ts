@@ -1867,10 +1867,10 @@ export const fr = {
     accounts: {
       ownerPasswordDescription: "Définissez le mot de passe du propriétaire de l’installation avant d’ajouter un autre compte. Vous l’utiliserez pour vous connecter une fois que cette installation aura plusieurs comptes.",
       signsInAs: "Se connecte en tant que {username}",
+      signsInAsOwner: "Se connecte en tant que {alias} ou {username}",
       signInName: "Votre nom de connexion",
-      signInNameDescription: "Le nom à saisir pour vous connecter quand cette installation compte plusieurs comptes. Il remplace unsloth. Laissez vide pour obtenir un nom aléatoire.",
+      signInNameDescription: "Le nom à saisir pour vous connecter quand cette installation compte plusieurs comptes. unsloth fonctionne toujours aussi. Laissez vide pour n'utiliser que unsloth.",
       signInNameSave: "Enregistrer le nom",
-      randomName: "Laissez vide pour un nom aléatoire",
       title: "Comptes",
       description: "Créez des comptes Unsloth privés. Les nouveaux utilisateurs se connectent avec un code de configuration à usage unique et choisissent un mot de passe.",
       username: "Nom d'utilisateur",

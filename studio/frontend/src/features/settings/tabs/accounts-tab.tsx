@@ -100,10 +100,6 @@ export function AccountsTab() {
   return owner ? <OwnerAccountsTab /> : null;
 }
 
-function ownerName(accounts: StudioAccount[]) {
-  return accounts.find((account) => account.role === "owner")?.login_alias;
-}
-
 function OwnerAccountsTab() {
   const t = useT();
   const locale = useLocale();
@@ -132,7 +128,6 @@ function OwnerAccountsTab() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [aliasDraft, setAliasDraft] = useState("");
-  const [ownerUnnamed, setOwnerUnnamed] = useState(false);
   const [ownerPasswordOpen, setOwnerPasswordOpen] = useState(false);
   const [passwordForCreate, setPasswordForCreate] = useState(false);
   const [ownerPasswordPending, ownerPasswordSet] = useOwnPasswordPending();
@@ -146,7 +141,9 @@ function OwnerAccountsTab() {
       .then((result) => {
         if (canceled) return;
         setAccounts(result);
-        setAliasDraft(ownerName(result) ?? "");
+        setAliasDraft(
+          result.find((account) => account.role === "owner")?.login_alias ?? "",
+        );
       })
       .catch((reason: unknown) => {
         if (!canceled)
@@ -173,11 +170,7 @@ function OwnerAccountsTab() {
     setBusy(true);
     try {
       await action();
-      const refreshed = await fetchAccounts();
-      setAccounts(refreshed);
-      const saved = ownerName(refreshed) ?? "";
-      // Keep what is being typed.
-      setAliasDraft((draft) => (draft === (ownerName(accounts) ?? "") ? saved : draft));
+      setAccounts(await fetchAccounts());
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -216,8 +209,7 @@ function OwnerAccountsTab() {
 
   function create(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
-    setOwnerUnnamed(!ownerName(accounts));
+    if (busy || !username.trim()) return;
     void perform(async () => {
       showSetup(await createAccount(username));
       setUsername("");
@@ -232,8 +224,6 @@ function OwnerAccountsTab() {
     });
   }
 
-  // Adding the first account names an unnamed owner, who needs that name to sign in again.
-  const newOwnerName = ownerUnnamed ? ownerName(accounts) : null;
   const confirming = resetting ?? retiring;
   const editorOpen = creating || setup !== null;
   const filteredAccounts = accounts.filter((account) =>
@@ -267,7 +257,6 @@ function OwnerAccountsTab() {
     setCreating(false);
     setSetup(null);
     setUsername("");
-    setOwnerUnnamed(false);
     if (!setup) setError(null);
   }
 
@@ -396,9 +385,14 @@ function OwnerAccountsTab() {
                             : t("settings.accounts.privateAccount")}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {t("settings.accounts.signsInAs", {
-                            username: account.login_alias || account.username,
-                          })}
+                          {account.role === "owner" && account.login_alias
+                            ? t("settings.accounts.signsInAsOwner", {
+                                alias: account.login_alias,
+                                username: account.username,
+                              })
+                            : t("settings.accounts.signsInAs", {
+                                username: account.username,
+                              })}
                         </p>
                         {account.role !== "owner" &&
                           account.model_allowlist?.length ? (
@@ -672,6 +666,7 @@ function OwnerAccountsTab() {
             onKeyDown={(event) => {
               if (event.key === "Enter") saveSignInName();
             }}
+            placeholder="unsloth"
             autoCapitalize="none"
             autoComplete="off"
             spellCheck={false}
@@ -742,12 +737,6 @@ function OwnerAccountsTab() {
               <p className="text-xs text-muted-foreground">
                 {t("settings.accounts.loginHint", { username: setup.username })}
               </p>
-              {newOwnerName && (
-                <p className="text-xs text-muted-foreground" data-testid="owner-sign-in-name-notice">
-                  {t("settings.accounts.signInName")}:{" "}
-                  <span className="font-medium text-foreground">{newOwnerName}</span>
-                </p>
-              )}
               <p className="text-xs text-muted-foreground">
                 {t("settings.accounts.expires", {
                   expiry: new Date(setup.expires_at).toLocaleString(locale),
@@ -796,7 +785,7 @@ function OwnerAccountsTab() {
                   autoCapitalize="none"
                   spellCheck={false}
                   readOnly={busy}
-                  placeholder={t("settings.accounts.randomName")}
+                  required
                 />
               </div>
               <DialogFooter>
@@ -811,7 +800,7 @@ function OwnerAccountsTab() {
                 <Button
                   type="submit"
                   variant="dark"
-                  disabled={busy}
+                  disabled={busy || !username.trim()}
                 >
                   {!busy && <HugeiconsIcon icon={PlusSignIcon} data-icon="inline-start" />}
                   {busy && <Spinner label={t("common.loading")} />}

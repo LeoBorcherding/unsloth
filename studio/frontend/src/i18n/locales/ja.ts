@@ -1861,10 +1861,10 @@ export const ja = {
     accounts: {
       ownerPasswordDescription: "別のアカウントを追加する前に、所有者のパスワードを設定してください。このインストール環境に複数のアカウントがある場合は、そのパスワードでサインインします。",
       signsInAs: "{username} としてサインイン",
+      signsInAsOwner: "{alias} または {username} としてサインイン",
       signInName: "サインイン名",
-      signInNameDescription: "このインストールに複数のアカウントがあるときにサインインで入力する名前です。unsloth の代わりになります。空欄にするとランダムな名前になります。",
+      signInNameDescription: "このインストールに複数のアカウントがあるときにサインインで入力する名前です。unsloth も常に使えます。空欄にすると unsloth のみになります。",
       signInNameSave: "名前を保存",
-      randomName: "空欄にするとランダムな名前になります",
       title: "アカウント",
       description: "個別の Unsloth アカウントを作成します。新しいユーザーは一度きりのセットアップコードでサインインし、パスワードを設定します。",
       username: "ユーザー名",

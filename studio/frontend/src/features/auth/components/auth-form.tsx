@@ -83,7 +83,6 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
   const [requiresPasswordChange, setRequiresPasswordChange] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [proxyUsername, setProxyUsername] = useState<string | null>(null);
-  const [ownerUsername, setOwnerUsername] = useState<string | null>(null);
   const [deadlineAt, setDeadlineAt] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const reloadReadySent = useRef(false);
@@ -114,7 +113,6 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
           : result.requires_password_change;
         if (!canceled) {
           setInitialized(result.initialized);
-          setOwnerUsername(result.owner_username ?? null);
           setRequiresPasswordChange(requiresChange);
           // One clock sample, or the request duration skews the countdown.
           const sampledNow = Date.now();
@@ -436,9 +434,7 @@ export function AuthForm({ mode }: AuthFormProps): ReactElement | null {
               {t("auth.setupCodeHint")}
             </p>
             <p className="text-sm text-muted-foreground">
-              {ownerUsername
-                ? `${t("settings.accounts.owner")}: ${ownerUsername}`
-                : t("auth.ownerHint")}
+              {t("auth.ownerHint")}
             </p>
           </div>
         )}

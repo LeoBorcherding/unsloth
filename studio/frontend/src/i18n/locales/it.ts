@@ -1615,10 +1615,10 @@ export const it = {
     accounts: {
       ownerPasswordDescription: "Imposta la password del proprietario dell'installazione prima di aggiungere un altro account. La userai per accedere quando questa installazione avrà più account.",
       signsInAs: "Accede come {username}",
+      signsInAsOwner: "Accede come {alias} o {username}",
       signInName: "Il tuo nome di accesso",
-      signInNameDescription: "Il nome da digitare per accedere quando questa installazione ha più di un account. Sostituisce unsloth. Lascia vuoto per ottenere un nome casuale.",
+      signInNameDescription: "Il nome da digitare per accedere quando questa installazione ha più di un account. Anche unsloth funziona sempre. Lascia vuoto per usare solo unsloth.",
       signInNameSave: "Salva nome",
-      randomName: "Lascia vuoto per un nome casuale",
       title: "Account",
       description: "Crea account Unsloth privati. I nuovi utenti accedono con un codice di configurazione monouso e scelgono una password.",
       username: "Nome utente",

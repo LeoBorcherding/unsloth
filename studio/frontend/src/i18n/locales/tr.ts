@@ -1960,11 +1960,11 @@ export const tr = {
     accounts: {
       ownerPasswordDescription: "Başka bir hesap eklemeden önce kurulum sahibinin parolasını belirleyin. Bu kurulumda birden fazla hesap olduğunda oturum açmak için bu parolayı kullanacaksınız.",
       signsInAs: "{username} olarak oturum açar",
+      signsInAsOwner: "{alias} veya {username} olarak oturum açar",
       signInName: "Oturum açma adınız",
       signInNameDescription:
-        "Bu kurulumda birden fazla hesap olduğunda oturum açmak için yazdığınız ad. Bu ad unsloth adının yerini alır. Rastgele bir ad için boş bırakın.",
+        "Bu kurulumda birden fazla hesap olduğunda oturum açmak için yazdığınız ad. unsloth da her zaman çalışır. Yalnızca unsloth kullanmak için boş bırakın.",
       signInNameSave: "Adı kaydet",
-      randomName: "Rastgele bir ad için boş bırakın",
       title: "Hesaplar",
       description:
         "Özel Unsloth hesapları oluşturun. Yeni kullanıcılar tek kullanımlık bir kurulum koduyla oturum açar ve bir parola seçer.",

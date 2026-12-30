@@ -770,7 +770,7 @@ test("rows show each profile name and avatar with the name to sign in with", asy
   const avatar = nodes(ownerRow).find((node) => node.type === "UserAvatar");
   assert.deepEqual([avatar?.props.name, avatar?.props.imageUrl], ["Riley", "data:image/png;base64,AAAA"]);
   assert.match(content(ownerRow), /Riley/);
-  assert.match(content(ownerRow), /Signs in as riley(?! or)/);
+  assert.match(content(ownerRow), /Signs in as riley or unsloth/);
   const aliceRow = nodes(tree).find((node) => node.props["data-testid"] === "account-alice");
   const aliceAvatar = nodes(aliceRow).find((node) => node.type === "UserAvatar");
   assert.deepEqual([aliceAvatar?.props.name, aliceAvatar?.props.imageUrl], ["alice", null]);
@@ -795,12 +795,12 @@ test("the owner sets a sign-in name and an empty one falls back to unsloth", asy
   type("Riley");
   await submit();
   assert.ok(ui.calls.includes("alias:Riley"));
-  assert.match(content(tree), /Signs in as riley(?! or)/);
+  assert.match(content(tree), /Signs in as riley or unsloth/);
   type("");
   await submit();
   assert.ok(ui.calls.includes("alias:"));
   assert.match(content(tree), /Signs in as unsloth/);
-  assert.doesNotMatch(content(tree), /Signs in as riley/);
+  assert.doesNotMatch(content(tree), /riley or unsloth/);
 });
 
 test("the owner row matches the sidebar's local profile before the server copy and offers a password change", async () => {

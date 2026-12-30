@@ -21,7 +21,6 @@ from models.auth import (
     AccountResponse,
     AccountSetupResponse,
     CreateAccountRequest,
-    RenameAccountRequest,
     OwnerLoginAliasRequest,
 )
 from hub.services.models import account_access
@@ -272,7 +271,7 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
 
 
 @router.put("/{account_id}/username", response_model = AccountResponse)
-def rename_account(account_id: str, payload: RenameAccountRequest):
+def rename_account(account_id: str, payload: CreateAccountRequest):
     with _account_errors():
         result = storage.rename_account(account_id, payload.username)
     account = AccountContext(result["account_id"], result["username"], result["role"])
