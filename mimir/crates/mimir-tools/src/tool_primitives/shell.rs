@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 const STATE_VERSION: u8 = 1;
 const RAW_ENV_BEGIN: &str = "__MIMIR_ENV_BEGIN__";
-const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\ntry { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n";
+// `Encoding::UTF8` would put a byte-order mark in front of text piped into a program.
+const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
