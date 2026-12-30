@@ -89,6 +89,8 @@ function ResultsTable({
   const colors = useFamilyColors();
   const showVram = Object.keys(vram).length > 0;
   const showServed = rows.some((r) => served[r.label]);
+  // When Unsloth timed every row, the chip above the table already says so.
+  const tagTiming = rows.some((r) => r.timedBy !== "client");
   return (
     <div className="min-w-0 overflow-x-auto [scrollbar-width:thin]">
       <table className="w-full border-collapse text-ui-12">
@@ -122,7 +124,7 @@ function ResultsTable({
                     aria-hidden={true}
                   />
                   {r.label}
-                  {timedByTag(r) && (
+                  {tagTiming && timedByTag(r) && (
                     <span className="text-ui-11 text-muted-foreground">
                       {timedByTag(r)}
                     </span>
