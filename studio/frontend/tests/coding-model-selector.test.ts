@@ -614,6 +614,37 @@ test("Run settings checks free memory after an unload without polling a hidden p
   assert.equal(view.render(props).source.resident?.freeMemoryStale, true);
   cleanup();
 });
+test("a model loaded with too little context for Code says so and can be reloaded", async () => {
+  const preloads: unknown[][] = [];
+  const local: LocalStub = {
+    models: downloadedModels, residency: { state: "loading" }, unload: async () => {},
+    preload: (...args: unknown[]) => { preloads.push(args); },
+  };
+  const view = mount(0, local);
+  const props = localProps(async () => {});
+  view.render(props);
+  const cleanup = view.start();
+  await tick();
+  const noticeWith = (context_length: number, native_context_length: number | null) => {
+    local.residency.state = "loaded";
+    local.status = { context_length, native_context_length };
+    return view.render(props).notice;
+  };
+  assert.equal(noticeWith(65536, 262144), null);
+  assert.equal(noticeWith(8192, 262144), null);
+  assert.equal(noticeWith(4096, 4096), null, "the model has no more to give");
+  const notice = feedbackProps(noticeWith(2816, 262144)![0]);
+  assert.match(notice.message, /only 2,816 tokens, too few for Code/);
+  notice.dismiss();
+  assert.equal(noticeWith(2816, 262144), null);
+  notice.retry!();
+  assert.deepEqual(preloads, [["exact-Q4", { forceReload: true }]]);
+  local.residency.state = "loading";
+  assert.equal(view.render(props).notice, null);
+  assert.ok(noticeWith(2816, 262144), "a retry that comes out just as short says so again");
+  cleanup();
+});
+
 const localMeta = { source: "hub" as const, isLora: false, isDownloaded: true, ggufVariant: "Q8" };
 
 test("local picker clears unloaded selections and restores controls only while loading or loaded", async () => {
