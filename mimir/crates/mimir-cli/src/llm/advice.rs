@@ -78,7 +78,7 @@ pub(crate) fn next_step(error: &str, base_url: Option<&str>) -> Option<String> {
             "Load this model on the server, or choose another one with /model.".into()
         }
         Cause::Window(Some(window)) if window < FIXED_REQUEST_TOKENS * 2 => format!(
-            "Mimir's instructions and tools alone take about {FIXED_REQUEST_TOKENS} tokens. Start the server with a larger context, 16384 or more (llama-server: -c 16384, Unsloth Studio: Context Length), then open a /new session."
+            "The agent's instructions and tools alone take about {FIXED_REQUEST_TOKENS} tokens. Start the server with a larger context, 16384 or more (llama-server: -c 16384, Unsloth Studio: Context Length), then open a /new session."
         ),
         Cause::Window(_) => {
             "The request does not fit the context window. /compress shortens the conversation, /new starts a fresh one.".into()

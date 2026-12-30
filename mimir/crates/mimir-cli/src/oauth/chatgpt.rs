@@ -205,7 +205,7 @@ pub async fn wait_for_browser_callback_on_listener(
         let request = std::str::from_utf8(&buffer[..read])
             .map_err(|error| format!("ChatGPT OAuth callback was not UTF-8: {error}"))?;
         let input = parse_callback_request(request)?;
-        let body = "ChatGPT login complete. You can return to Mimir.";
+        let body = "ChatGPT login complete. You can return to your terminal.";
         let response = format!(
             "HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{}",
             body.len(),

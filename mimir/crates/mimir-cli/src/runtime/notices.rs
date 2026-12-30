@@ -162,7 +162,7 @@ fn plugin_status_notice(status: &PluginStatus) -> (String, PluginNotice) {
                 }) => (
                     format!("; restarting ({attempt}/{limit})"),
                     format!(
-                        "Mimir restarts it in {} s; {UNAVAILABLE}.",
+                        "It restarts in {} s; {UNAVAILABLE}.",
                         delay.as_secs().max(1)
                     ),
                 ),

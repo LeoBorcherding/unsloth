@@ -499,7 +499,7 @@ fn a_second_process_opens_a_conversation_only_after_its_owner_closes_it() {
     assert!(
         refused["error"]
             .as_str()
-            .is_some_and(|error| error.contains("another Mimir process")),
+            .is_some_and(|error| error.contains("already open somewhere else")),
         "{refused}"
     );
     let catalog = second.call(2, "catalog", json!({"cwd":sandbox.project()}));

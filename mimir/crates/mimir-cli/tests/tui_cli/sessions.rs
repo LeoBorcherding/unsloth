@@ -145,7 +145,7 @@ fn resume_refuses_a_session_another_process_holds() {
     let args = ["--no-approve", "--resume", "offline-restore"];
     let tui = PtyProcess::spawn(&sandbox, &args, 30, 100);
     let screen = tui.wait_until(
-        |screen| screen.contains("open in another Mimir process"),
+        |screen| screen.contains("already open somewhere else"),
         "held session refused",
     );
     drop(tui);

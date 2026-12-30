@@ -26,7 +26,7 @@ pub(crate) use self::skills::SkillPolicyDocument;
 
 use self::models_dev::{load_models_dev_catalog, refresh_models_dev_catalog};
 pub(crate) use self::provider_discovery::same_provider_endpoint;
-use self::provider_models::apply_models_file;
+use self::provider_models::{apply_host_file, apply_models_file};
 use self::settings::apply_settings_file;
 
 mod hooks;
@@ -272,6 +272,9 @@ impl ConfigStore {
             cached_catalog.as_ref()
         };
         apply_models_file(&self.models_path(), &mut settings, &mut warnings, catalog);
+        if let Some(host) = mimir_tools::host_config::path() {
+            apply_host_file(&host, &mut settings, &mut warnings, catalog);
+        }
 
         provider_discovery::apply_cached_provider_discovery(
             &self.provider_discovery_cache_path(),

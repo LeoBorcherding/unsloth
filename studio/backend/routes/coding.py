@@ -23,7 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from auth import storage as auth_storage
 from auth.authentication import current_session_id, get_current_credential
-from core import coding_chats
+from core import coding_attach, coding_chats, coding_terminal
 from core.coding_command_policy import allowlists, classify, set_allowed
 from core.coding_runtime import (
     VIEW_BUFFER_BYTES,
@@ -35,7 +35,7 @@ from core.coding_terminals import served_url
 from core.coding_worktree import worktree_project
 from loggers import get_logger
 from models.model_load_config import ModelLoadConfig
-from utils.account_context import current_account, current_account_id
+from utils.account_context import current_account, current_account_id, run_as
 from utils.paths import studio_root
 
 logger = get_logger(__name__)
@@ -57,6 +57,8 @@ async def _coding_credential(request: Request, _ = Depends(get_current_credentia
 # Only these four callbacks accept the private local-model lease. A lease
 # cannot be used to browse a project, join a session or change permissions.
 _local_models = APIRouter(dependencies = [Depends(get_current_credential)])
+# Its key is the running agent's own, so it needs no Studio credential and works in the sandbox check only.
+_terminal = APIRouter()
 _interactive = APIRouter(dependencies = [Depends(_coding_credential)])
 Generation = Annotated[int, Header(alias = "X-Mimir-Runtime-Generation", ge = 1, le = 9007199254740991)]
 
@@ -617,8 +619,10 @@ def _local_serving(
     header = request.headers.get("authorization", "")
     token = header[7:] if header.lower().startswith("bearer ") else ""
     runtime = getattr(request.app.state, "coding_runtime", None)
+    servings = [attachment.serving for attachment in coding_attach.attachments(request.app)]
     if runtime is not None and (cleanup or not getattr(runtime, "_closing", False)):
-        serving = runtime.local_serving
+        servings.append(runtime.local_serving)
+    for serving in servings:
         if (
             serving is not None
             and not serving.closing
@@ -627,6 +631,51 @@ def _local_serving(
         ):
             return serving
     raise HTTPException(403, "The local model session for this request has ended.")
+
+
+async def _terminal_plugin(request: Request):
+    import secrets
+
+    runtime = getattr(request.app.state, "coding_runtime", None)
+    scheme, _, token = request.headers.get("authorization", "").partition(" ")
+    if (
+        runtime is None
+        or runtime._closing
+        or scheme.lower() != "bearer"
+        or not secrets.compare_digest(token.encode(), runtime.terminal_key.encode())
+    ):
+        raise HTTPException(403, "This Code session has ended.")
+    return runtime
+
+
+class TerminalCommand(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+    mode: Literal["ask", "auto", "off", "full"]
+    command: str = Field(pattern = r"^[^\x00]*[^\s\x00][^\x00]*$")
+    cwd: str = Field(min_length = 1, max_length = 32768)
+
+
+@_terminal.post("/terminal/check")
+async def check_terminal_command(body: TerminalCommand, runtime = Depends(_terminal_plugin)):
+    """Judge one command for the terminal plugin, before any approval prompt."""
+    return await asyncio.to_thread(
+        run_as, runtime._account, coding_terminal.decide, body.mode, body.command, body.cwd
+    )
+
+
+@_interactive.post("/attach")
+async def attach_terminal(request: Request):
+    """Hold open while `unsloth` runs in a terminal. Closing the request ends what it was lent."""
+    from core.coding_runtime import _studio_origin
+
+    origin = _studio_origin(request)
+    if not origin:
+        raise HTTPException(503, "Studio's address is unknown, so it can't be used from a terminal.")
+    return StreamingResponse(
+        coding_attach.attached(request.app, origin),
+        media_type = "application/x-ndjson",
+        headers = {"Cache-Control": "no-store"},
+    )
 
 
 class LocalModelLoad(BaseModel):
@@ -2250,3 +2299,4 @@ async def conversation_summaries(request: Request):
 router = APIRouter()
 router.include_router(_interactive)
 router.include_router(_local_models)
+router.include_router(_terminal)

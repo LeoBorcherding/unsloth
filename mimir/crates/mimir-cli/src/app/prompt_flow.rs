@@ -757,7 +757,7 @@ impl App {
         });
         let message = if local {
             format!(
-                "Mimir does not know how to switch thinking for this model. For a local server, add this to the model in {}:\n\"reasoning\": true, \"reasoningOptions\": [{{\"type\": \"toggle\"}}]\nThen /effort off and /effort high work in the next session.",
+                "This model does not say how its thinking is switched. For a local server, add this to the model in {}:\n\"reasoning\": true, \"reasoningOptions\": [{{\"type\": \"toggle\"}}]\nThen /effort off and /effort high work in the next session.",
                 self.config_store.config_store().models_path().display()
             )
         } else {

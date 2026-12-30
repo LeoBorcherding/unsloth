@@ -169,6 +169,7 @@ def show_version(value: bool):
 
 
 _ARGV_META_KEY = "unsloth.invocation_args"
+_RESUME_META_KEY = "unsloth.resumed_chat"
 
 try:
     from typer.core import TyperGroup as _TyperGroup
@@ -190,6 +191,10 @@ if _TyperGroup is not None:
 
         def parse_args(self, ctx, args):
             ctx.meta.setdefault(_ARGV_META_KEY, list(args))
+            if len(args) == 2 and args[0] in ("-r", "--resume") and not args[1].startswith("-"):
+                # click has no option with an optional value, and would read the chat as a command.
+                ctx.meta[_RESUME_META_KEY] = args[1]
+                args = args[:1]
             return super().parse_args(ctx, args)
 
 else:  # pragma: no cover
@@ -214,9 +219,15 @@ def _invocation_args(ctx):
     return [ctx.invoked_subcommand, *(list(getattr(ctx, "args", None) or []) or ["..."])]
 
 
-@app.callback()
+@app.callback(invoke_without_command = True)
 def main(
     ctx: typer.Context,
+    continue_: bool = typer.Option(
+        False, "--continue", "-c", help = "Continue the coding agent's last chat in this folder."
+    ),
+    resume: bool = typer.Option(
+        False, "--resume", "-r", help = "Pick a coding agent chat to go back to, or name one."
+    ),
     version: bool = typer.Option(
         None,
         "--version",
@@ -242,6 +253,23 @@ def main(
         typer.secho(_message, fg = _colour, err = True)
     if _fatal:
         raise typer.Exit(code = 1)
+    if ctx.invoked_subcommand is None:
+        chat = [ctx.meta[_RESUME_META_KEY]] if _RESUME_META_KEY in ctx.meta else []
+        _open_agent(ctx, ["--continue"] * continue_ + ["--resume"] * resume + chat)
+
+
+def _open_agent(ctx, arguments):
+    # A script that leaves out the command still gets an error, not an agent.
+    if not all(stream and stream.isatty() for stream in (_sys.stdin, _sys.stdout)):
+        ctx.fail("Missing command.")
+    from unsloth_cli.commands.agent import installed, open_agent
+
+    agent = installed()
+    if agent is None:
+        typer.echo(ctx.get_help())
+        typer.echo("The coding agent comes with the Unsloth desktop app: https://unsloth.ai/download")
+        raise typer.Exit(code = 2)
+    raise typer.Exit(code = open_agent(agent, arguments))
 
 
 _LAZY_COMMANDS = (

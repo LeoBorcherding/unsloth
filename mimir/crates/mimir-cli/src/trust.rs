@@ -315,7 +315,7 @@ fn prompt_project_trust(cwd: &Path) -> io::Result<ProjectTrustChoice> {
     eprintln!("Trust project folder?");
     eprintln!("{}", display_path(&cwd));
     eprintln!(
-        "This allows Mimir to load executable and model-visible project resources (settings, hooks, MCP servers, skills, and custom agents)."
+        "This allows the agent to load executable and model-visible project resources (settings, hooks, MCP servers, skills, and custom agents)."
     );
     for (index, (label, _choice)) in choices.iter().enumerate() {
         eprintln!("  {}. {label}", index + 1);

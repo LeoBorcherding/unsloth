@@ -37,7 +37,7 @@ def shared_http_server(row: dict | None) -> bool:
     return bool(row and row["is_enabled"] and mcp_coding_limit(row) is None)
 
 
-def write_catalog(path: Path) -> None:
+def write_catalog(path: Path, providers: dict | None = None) -> None:
     bridge = Path(__file__).resolve().parents[1] / "coding_mcp_bridge.py"
     servers = {
         "studio-" + row["id"]: {
@@ -51,6 +51,7 @@ def write_catalog(path: Path) -> None:
         {
             "mcpServers": servers,
             "agentSkillDirectories": [str(p) for p in skills.enabled_skill_directories()],
+            **({"providers": providers} if providers is not None else {}),
         }
     ).encode()
     if path.is_file() and path.read_bytes() == content:
