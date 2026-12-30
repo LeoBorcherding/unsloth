@@ -242,7 +242,9 @@ def run_concurrency_scenarios(
     expect(dialog.get_by_test_id("coding-overlap-cwd")).to_have_text(str(first))
     expect(dialog).to_contain_text("Your message hasn't been sent")
     expect(dialog).to_contain_text("both chats can change the same files")
-    expect(dialog.get_by_role("listitem", include_hidden = True)).to_have_text([first_id])
+    others = dialog.get_by_role("listitem", include_hidden = True)
+    expect(others).to_have_count(1)
+    expect(others).not_to_contain_text(first_id)
     expect(dialog.get_by_role("button", name = "Cancel prompt", exact = True)).to_be_focused()
     assert len(prompts) == count, "Warning came after prompt HTTP submission"
     snapshot(page, "concurrency-overlap-desktop")
