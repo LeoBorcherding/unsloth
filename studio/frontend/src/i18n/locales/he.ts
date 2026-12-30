@@ -1895,9 +1895,8 @@ export const he = {
     accounts: {
       ownerPasswordDescription: "יש להגדיר את סיסמת בעל ההתקנה לפני הוספת חשבון נוסף. הסיסמה תשמש לכניסה לאחר שיהיו בהתקנה כמה חשבונות.",
       signsInAs: "מתחבר בתור {username}",
-      signsInAsOwner: "מתחבר בתור {alias} או {username}",
       signInName: "שם ההתחברות שלך",
-      signInNameDescription: "השם שמקלידים כדי להתחבר כשבהתקנה הזו יש יותר מחשבון אחד. גם unsloth תמיד עובד. השאירו ריק כדי להשתמש רק ב-unsloth.",
+      signInNameDescription: "השם שמקלידים כדי להתחבר כשבהתקנה הזו יש יותר מחשבון אחד. הוא מחליף את unsloth. השאירו ריק כדי להשתמש רק ב-unsloth.",
       signInNameSave: "שמירת השם",
       title: "חשבונות",
       description:

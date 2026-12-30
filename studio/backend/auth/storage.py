@@ -434,7 +434,7 @@ _ACCOUNT_COLUMNS = (
     ("account_jwt_secret", "TEXT"),
     # JSON list of repo ids / ``org/*`` patterns; NULL = every model (#11650).
     ("model_allowlist", "TEXT"),
-    # Owner's extra sign-in name; NULL = "unsloth" only.
+    # Replaces "unsloth" as the owner's sign-in name; NULL = "unsloth".
     ("login_alias", "TEXT"),
     # NULL preserves existing grants on upgrade.
     ("denied_permissions", "TEXT"),
@@ -1043,6 +1043,17 @@ def resolve_login_username(username: str) -> str:
     finally:
         conn.close()
     return row["username"] if row else username
+
+
+def owner_login_alias() -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT login_alias FROM auth_user WHERE username = ?", (DEFAULT_ADMIN_USERNAME,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return row["login_alias"] if row else None
 
 
 def set_owner_login_alias(alias: Optional[str]) -> Optional[str]:

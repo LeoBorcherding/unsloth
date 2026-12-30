@@ -1966,10 +1966,9 @@ export const cs = {
     accounts: {
       ownerPasswordDescription: "Před přidáním dalšího účtu nastavte heslo vlastníka instalace. Až bude mít instalace více účtů, budete ho používat k přihlášení.",
       signsInAs: "Přihlašuje se jako {username}",
-      signsInAsOwner: "Přihlašuje se jako {alias} nebo {username}",
       signInName: "Vaše přihlašovací jméno",
       signInNameDescription:
-        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Jméno unsloth funguje vždy. Pokud chcete používat jen unsloth, ponechte pole prázdné.",
+        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Nahrazuje jméno unsloth. Pokud chcete používat jen unsloth, ponechte pole prázdné.",
       signInNameSave: "Uložit jméno",
       title: "Účty",
       description:

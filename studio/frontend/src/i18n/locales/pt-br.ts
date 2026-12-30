@@ -1864,9 +1864,8 @@ export const ptBR = {
     accounts: {
       ownerPasswordDescription: "Defina a senha do proprietário da instalação antes de adicionar outra conta. Você usará essa senha para entrar quando esta instalação tiver várias contas.",
       signsInAs: "Entra como {username}",
-      signsInAsOwner: "Entra como {alias} ou {username}",
       signInName: "Seu nome de login",
-      signInNameDescription: "O nome que você digita para entrar quando esta instalação tem mais de uma conta. unsloth também funciona sempre. Deixe vazio para usar só unsloth.",
+      signInNameDescription: "O nome que você digita para entrar quando esta instalação tem mais de uma conta. Ele substitui unsloth. Deixe vazio para usar só unsloth.",
       signInNameSave: "Salvar nome",
       title: "Contas",
       description: "Crie contas privadas do Unsloth. Novos usuários entram com um código de configuração de uso único e escolhem uma senha.",

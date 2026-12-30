@@ -1972,10 +1972,9 @@ export const es419 = {
     accounts: {
       ownerPasswordDescription: "Elige la contraseña del propietario de la instalación antes de agregar otra cuenta. La usarás para iniciar sesión cuando esta instalación tenga varias cuentas.",
       signsInAs: "Inicia sesión como {username}",
-      signsInAsOwner: "Inicia sesión como {alias} o {username}",
       signInName: "Tu nombre de inicio de sesión",
       signInNameDescription:
-        "El nombre que escribes para iniciar sesión cuando esta instalación tiene más de una cuenta. unsloth también funciona siempre. Déjalo vacío para usar solo unsloth.",
+        "El nombre que escribes para iniciar sesión cuando esta instalación tiene más de una cuenta. Reemplaza a unsloth. Déjalo vacío para usar solo unsloth.",
       signInNameSave: "Guardar nombre",
       title: "Cuentas",
       description:
