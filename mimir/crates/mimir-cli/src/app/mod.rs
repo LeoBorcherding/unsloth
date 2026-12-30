@@ -16,7 +16,7 @@ mod retained_terminals;
 mod session_events;
 mod session_flow;
 mod transition;
-pub(crate) use transition::resolve_and_configure_connection;
+pub(crate) use transition::connect_default_model;
 
 mod extensions_flow;
 mod shell_flow;
@@ -520,7 +520,7 @@ impl App {
     }
 
     pub(crate) fn footer_model_name(&self) -> Option<&str> {
-        self.session.connection.as_ref().map(Connection::model)
+        self.session.connection.as_ref().map(Connection::model_name)
     }
 
     pub(crate) fn footer_thinking_effort_label(&self) -> &'static str {
@@ -858,6 +858,9 @@ impl App {
                 self.handle_provider_models_refreshed(request_id, results);
             }
 
+            AppEvent::StudioModelsRefreshed(result) => {
+                self.handle_studio_models_refreshed(result);
+            }
             AppEvent::ModelsDevCatalogRefreshed { result } => {
                 self.handle_models_dev_catalog_refreshed(result);
             }

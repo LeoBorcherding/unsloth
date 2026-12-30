@@ -145,7 +145,8 @@ async def test_closing_the_terminal_releases_the_model_it_holds(studio, monkeypa
     app, headers = studio
     released = []
     monkeypatch.setattr(
-        "core.inference.llama_keepwarm.release_coding_model", lambda operation: released.append(operation)
+        "core.inference.llama_keepwarm.release_coding_model",
+        lambda operation: released.append(operation),
     )
 
     async def work():

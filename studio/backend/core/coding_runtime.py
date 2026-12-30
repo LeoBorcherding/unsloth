@@ -233,7 +233,9 @@ class CodingRuntime:
         # Membership can change during a conversation. Studio checks it before
         # any approval and again at launch, without restarting Mimir.
         if self._owner_session and self._connection_origin:
-            environment["UNSLOTH_CODING_TERMINAL_HOST"] = self._connection_origin.partition("://")[2]
+            environment["UNSLOTH_CODING_TERMINAL_HOST"] = self._connection_origin.partition("://")[
+                2
+            ]
             environment["UNSLOTH_CODING_TERMINAL_KEY"] = self.terminal_key
             if coding_terminal.SANDBOXED:
                 environment["UNSLOTH_CODING_SANDBOX_PYTHON"] = sys.executable

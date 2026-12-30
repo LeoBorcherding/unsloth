@@ -384,7 +384,12 @@ impl SessionConfig {
         self.default_model = settings.default_model;
         self.summary_model = settings.summary_model;
         self.hidden_models = settings.hidden_models;
+        // Only Studio knows its local models; settings files never hold them.
+        let studio = self
+            .custom_providers
+            .remove_entry(crate::runtime::studio_local::PROVIDER);
         self.custom_providers = settings.custom_providers;
+        self.custom_providers.extend(studio);
         self.default_project_trust = settings.default_project_trust;
         self.web_search_provider = settings.web_search_provider;
         self.web_tools = settings.web_tools;

@@ -299,8 +299,6 @@ fn skill_source(skill: &mimir_tools::prompt_context::PinnedSkill) -> ExtensionDe
         ExtensionDetail::Path("Path", PathBuf::from(path))
     } else if let Some(plugin) = skill.owner().guest_qualifier() {
         ExtensionDetail::Field("Source", format!("plugin {plugin}"))
-    } else if skill.bundled() {
-        ExtensionDetail::Field("Source", "built in".into())
     } else {
         ExtensionDetail::Field("Source", "built in".into())
     }

@@ -28,9 +28,7 @@ def checkout(mode: str, path: str) -> str:
 
     root = validate_folder_path(path)
     within = os_sandbox._is_within
-    if any(
-        within(root, state) or within(state, root) for state in os_sandbox.studio_state_roots()
-    ):
+    if any(within(root, state) or within(state, root) for state in os_sandbox.studio_state_roots()):
         raise ValueError("Select a project checkout outside Studio storage.")
     return root
 

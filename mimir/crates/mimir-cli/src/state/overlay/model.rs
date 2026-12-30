@@ -125,6 +125,9 @@ impl ProviderRow<'_> {
         if !self.eligible {
             return format!("{name} models need a credential saved through setup.");
         }
+        if self.id == crate::runtime::studio_local::PROVIDER {
+            return "Download a model in Unsloth, then F5.".to_string();
+        }
         match self.status {
             Some(ProviderStatus::Checking) => {
                 format!("Still checking whether {name} is reachable.")

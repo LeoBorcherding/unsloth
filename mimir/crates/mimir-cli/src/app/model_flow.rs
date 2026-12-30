@@ -12,6 +12,7 @@ use mimir_provider::registry::{
 };
 
 use crate::llm::connection::{self, ConnectionDraft};
+use crate::runtime::studio_local;
 use crate::state::{
     LoginOverlay, LoginStage, ModelChoice, ModelInventory, ModelOverlay, Overlay, ProviderEntry,
     ProviderStatus,
@@ -96,6 +97,21 @@ fn endpoint_status(dialog: Option<&ModelOverlay>, spec: &ProviderSpec) -> Option
     dialog
         .and_then(|dialog| dialog.provider_at_endpoint(spec))
         .map(|entry| entry.status)
+}
+
+/// Only Studio can say whether its local model is still there, and configuring the session asks it.
+pub(super) fn check_selection(
+    provider_id: &str,
+    model: &str,
+    config: &crate::session::SessionConfig,
+    credentials: &HashMap<String, ProviderCredential>,
+) -> Result<(), String> {
+    if provider_id == studio_local::PROVIDER {
+        return Ok(());
+    }
+    connection::connection_for_saved_model(provider_id, model, config, credentials)
+        .map(drop)
+        .map_err(|error| error.to_string())
 }
 
 fn refresh_drafts(
@@ -223,6 +239,38 @@ impl App {
             .collect();
         self.spawn_provider_reachability_checks(generation, unauthenticated);
         self.refresh_provider_models(false);
+        self.refresh_studio_models();
+    }
+
+    fn refresh_studio_models(&mut self) {
+        let Some(studio) = self.config_store.studio().cloned() else {
+            return;
+        };
+        let sender = self.events.sender();
+        let cancellation = self.model_work.token(true);
+        let handle = tokio::spawn(async move {
+            if let Some(result) = cancellation.run_until_cancelled(studio.catalog()).await {
+                let _ = sender.send(crate::app::events::Event::App(
+                    crate::app::events::AppEvent::StudioModelsRefreshed(result),
+                ));
+            }
+        });
+        self.model_work.retain(handle);
+    }
+
+    pub(super) fn handle_studio_models_refreshed(&mut self, result: Result<ProviderSpec, String>) {
+        let models = &mut self.session.config.custom_providers;
+        match result {
+            Ok(studio) => {
+                models.insert(studio_local::PROVIDER.into(), studio);
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Studio local models are unavailable");
+                models.remove(studio_local::PROVIDER);
+            }
+        }
+        self.replace_model_inventory();
+        self.state.request_redraw();
     }
 
     /// Credential saves and finished transitions call this so browsing never shows stale status.
@@ -275,6 +323,7 @@ impl App {
         let keyless = overlay.restart_reachability(generation);
         self.spawn_provider_reachability_checks(generation, keyless);
         self.refresh_provider_models(true);
+        self.refresh_studio_models();
     }
 
     /// Choosing providers probes endpoints and reads the cache, so it runs on an owned blocking thread.
@@ -453,17 +502,17 @@ impl App {
         } else {
             Ok(choice.provider_id.clone())
         };
-        let connection = provider_id.and_then(|provider_id| {
-            connection::connection_for_saved_model(
+        let selection = provider_id.and_then(|provider_id| {
+            check_selection(
                 &provider_id,
                 &choice.model,
                 &self.session.config,
                 &self.provider_credentials,
-            )
-            .map_err(|error| error.to_string())
+            )?;
+            Ok((provider_id, choice.model.clone()))
         });
-        let connection = match connection {
-            Ok(connection) => connection,
+        let selection = match selection {
+            Ok(selection) => selection,
             Err(error) => {
                 if let Some(overlay) = model_dialog(&mut self.state.view.overlay) {
                     overlay.error(format!("Could not use {}: {error}", choice.display_label()));
@@ -471,7 +520,7 @@ impl App {
                 return;
             }
         };
-        if let Some(transition) = self.connect_in_background(Some(connection), true)
+        if let Some(transition) = self.connect_in_background(selection)
             && let Some(overlay) = model_dialog(&mut self.state.view.overlay)
         {
             overlay.begin_pending(transition);
@@ -534,9 +583,12 @@ impl App {
         let registry = connection::registry_for_session(&self.session.config);
         let models = self.selectable_model_choices(dialog);
         let builtin = ProviderRegistry::builtin();
+        let hosted = self.config_store.studio().is_some();
         let mut providers = Vec::new();
         for spec in registry.providers() {
-            let status = if spec.requires_auth() {
+            let status = if spec.id == studio_local::PROVIDER {
+                ProviderStatus::Reachable
+            } else if spec.requires_auth() {
                 let configured = self
                     .provider_credentials
                     .get(spec.id.as_str())
@@ -552,6 +604,13 @@ impl App {
             } else {
                 ProviderStatus::Checking
             };
+            let builtin = builtin.provider(&spec.id).is_some();
+            let unused = match status {
+                ProviderStatus::Unconfigured => hosted || !builtin,
+                ProviderStatus::Configured | ProviderStatus::Reachable => false,
+                // Studio lends the services set up there, so a built-in one waits until it answers.
+                _ => hosted && builtin,
+            };
             let entry = ProviderEntry {
                 id: spec.id.clone(),
                 name: spec.name.clone(),
@@ -560,9 +619,7 @@ impl App {
                     &spec.id,
                     &self.provider_credentials,
                 ),
-                search_only: status == ProviderStatus::Unconfigured
-                    && builtin.provider(&spec.id).is_none()
-                    && !models.iter().any(|choice| choice.provider_id == spec.id),
+                search_only: unused && !models.iter().any(|choice| choice.provider_id == spec.id),
                 spec: Some(spec.clone()),
             };
             providers.push(entry);

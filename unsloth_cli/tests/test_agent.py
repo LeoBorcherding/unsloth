@@ -130,6 +130,20 @@ def test_the_agent_gets_studios_models_until_it_exits(monkeypatch, tmp_path):
     assert len(os.listdir("/dev/fd")) <= descriptors
 
 
+def test_a_studio_that_does_not_start_says_why(monkeypatch, capsys):
+    import typer
+
+    from unsloth_cli.commands import studio
+
+    monkeypatch.delenv("UNSLOTH_STUDIO_URL", raising = False)
+    monkeypatch.setattr(agent, "find_studio_server", lambda **_: None)
+    failing = [sys.executable, "-c", "print('No space left on device')"]
+    monkeypatch.setattr(studio, "_managed_cli_argv", lambda _: failing)
+    with pytest.raises(typer.Exit):
+        agent._start_studio()
+    assert "didn't start: No space left on device" in capsys.readouterr().err
+
+
 def test_anothers_studio_is_refused(monkeypatch, capsys):
     import typer
 

@@ -135,6 +135,15 @@ class NativeCodingBoundary:
 
 
 FACTORIES = {
+    "routes.coding_connections:GET:/{connection_id}/v1/models": Factory(
+        "coding-conversation",
+        extra_params = {"connection_id": "hosted"},
+        success = 403,
+        owner = (403,),
+        wrong = (403,),
+        deactivated = (403,),
+        reason = "Only a live Coding runtime capability lists a connection's models.",
+    ),
     "routes.coding_connections:POST:/{connection_id}/v1/chat/completions": Factory(
         "coding-conversation",
         {"model": "my-model", "messages": [], "stream": True},
