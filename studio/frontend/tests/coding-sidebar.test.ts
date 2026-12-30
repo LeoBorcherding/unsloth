@@ -258,6 +258,13 @@ test("a chat's menu offers only what it can do", () => {
   assert.match(row(marked, "a"), /<span class="sr-only">, archived<\/span>/);
 });
 
+test("the time's cell takes the title's line height, so a one-line row stays centred", () => {
+  const markup = list([{ ...conversation("a", "/p"), updated_at: Date.now() }]);
+  const [, cell] =
+    row(markup, "a").match(/<span class="([^"]*)"><span[^>]*>now</) ?? [];
+  assert.match(cell ?? "", /(^| )leading-ui-18( |$)/);
+});
+
 test("the second line says what needs you, what it does, or its branch; compact keeps one line", () => {
   const conversations = [
     conversation("ask", null),
