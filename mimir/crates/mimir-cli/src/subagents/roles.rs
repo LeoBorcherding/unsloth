@@ -79,7 +79,9 @@ mod tests {
         git(&["commit", "-q", "--allow-empty", "-m", "first"]);
         for has_submodules in [false, true] {
             if has_submodules {
-                std::fs::write(repo.join(".gitmodules"), "").unwrap();
+                // No `.gitmodules`: Git goes by the index, also after that file is deleted.
+                let entry = format!("160000,{},module", "1".repeat(40));
+                git(&["update-index", "--add", "--cacheinfo", &entry]);
             }
             for role in [SubagentRole::Explore, SubagentRole::Review] {
                 let context = role_context(repo, Some(role)).await.unwrap().unwrap();
