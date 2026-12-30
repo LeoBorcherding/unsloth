@@ -323,8 +323,18 @@ def test_install_that_exits_zero_without_the_marker_fails_and_stops_the_vm(monke
     assert providers_db.list_providers() == []
 
 
-def test_capacity_error_names_the_gpu_and_stops(monkeypatch):
-    fake = FakeColab(new = (1, "HTTP 412 Precondition Failed: TooManyAssignments"))
+@pytest.mark.parametrize(
+    "output",
+    [
+        # What colab 0.8.0 prints when Colab answers 412, 503 and 400.
+        "[colab] Allocation refused (precondition failed). This can mean too many active sessions",
+        "ColabRequestError: Failed to issue request POST \n"
+        "https://colab.research.google.com/tun/m/assign?variant=GPU&accelerator=H100: Service\nUnavailable",
+        "[colab] Backend rejected accelerator 'H100'. You may not have quota or entitlement for this",
+    ],
+)
+def test_capacity_error_names_the_gpu_and_stops(monkeypatch, output):
+    fake = FakeColab(new = (1, output))
     monkeypatch.setattr(cl, "run_shell", fake)
     job = _job(gpu = "H100", name = "colab-h100")
     cl._run_job(job)

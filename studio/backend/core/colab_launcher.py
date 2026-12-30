@@ -58,6 +58,8 @@ _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 CAPACITY_MARKERS = (
     "toomanyassignments",
     "precondition failed",
+    "service unavailable",
+    "backend rejected accelerator",
     "no quota for",
     "no accelerator quota",
     "resource exhausted",
@@ -340,7 +342,8 @@ def _terminate(proc: subprocess.Popen) -> None:
 
 
 def classify(text: str) -> Optional[str]:
-    low = (text or "").lower()
+    # The CLI wraps its errors at 80 columns, so a marker can be split over two lines.
+    low = " ".join((text or "").lower().split())
     if any(m in low for m in CAPACITY_MARKERS):
         return "capacity"
     if any(m in low for m in AUTH_MARKERS):
@@ -700,7 +703,7 @@ def _run_job(job: LaunchJob) -> None:
             kind = classify(result.output)
             if kind == "capacity":
                 raise LaunchError(
-                    f"Colab has no {job.gpu} for this account right now. Try a smaller GPU, or stop "
+                    f"Colab has no {job.gpu} for this account right now. Try another GPU, or stop "
                     "other Colab sessions (browser tabs count too) and retry."
                 )
             if kind == "auth":
