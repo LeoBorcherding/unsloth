@@ -179,8 +179,6 @@ from core.inference import tool_facts
 from core.inference.nearest_text import nearest_text
 from core.inference.tool_confinement import ToolConfinementUnavailable, account_confinement
 from core.inference.tool_time_zone import time_zone_env
-from integrations.blender import hosted as hosted_blender
-from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
 from pathlib import Path
@@ -10349,6 +10347,12 @@ def _is_trusted_windows_program_dir(path: str) -> bool:
     return False
 
 
+def _sanitize_public_query(query: str, **kwargs) -> str:
+    # Imported here for the same reason as hosted_runtime below: its patterns take a while to compile.
+    from core.research.redaction import _sanitize_public_query
+    return _sanitize_public_query(query, **kwargs)
+
+
 def hosted_runtime(server: dict):
     # Imported here: it loads every request model, and each sandboxed Code command imports this module.
     from integrations import editors
@@ -15793,6 +15797,8 @@ def _runs_local_mcp(server: dict) -> bool:
 
 
 def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
+    from integrations.blender import hosted as hosted_blender
+
     if hosted_blender.is_server(server):
         return include_stdio and hosted_blender.authorized()
     if runtime := hosted_runtime(server):
@@ -15801,6 +15807,8 @@ def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
 
 
 def _listed_tools(server: dict) -> list[dict] | None:
+    from integrations.blender import hosted as hosted_blender
+
     if runtime := hosted_runtime(server):
         return runtime.tools()
     if hosted_blender.is_server(server):
@@ -16417,6 +16425,8 @@ def cached_mcp_tools(*, inventory: dict | None = None) -> tuple[list[dict], bool
 
 
 async def _discover_mcp_tools(server: dict) -> list[dict]:
+    from integrations.blender import hosted as hosted_blender
+
     if server.get("builtin_id") == "blender":
         from integrations.blender import runtime_ready
         from integrations.blender.runtime import ensure_runtime
@@ -16582,6 +16592,8 @@ def mcp_server_notes(tools, *, compact: bool = False) -> str:
 async def get_enabled_mcp_tools(
     include_stdio: bool = True, server_ids: set[str] | None = None
 ) -> list[dict]:
+    from integrations.blender import hosted as hosted_blender
+
     servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
@@ -16874,6 +16886,8 @@ def execute_tool(
     agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
+    from integrations.blender import hosted as hosted_blender
+
     from state.tool_policy import require_tool_access
 
     require_tool_access(disable_sandbox = disable_sandbox)

@@ -13,8 +13,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # The backend logs to sys.stdout, and a launch's stdout is the command's output.
 sys.stdout = open(os.devnull, "w", encoding = "utf-8")
 
-from fastapi import HTTPException
-
 from core.coding_terminal import MODES, checkout
 from core.coding_worktree import worktree_repository
 from core.inference import os_sandbox
@@ -145,11 +143,16 @@ def main() -> int:
             )
         env, writable = launch_request(sys.stdin.read())
         return launch(mode, session, root, env, writable, command)
-    except HTTPException as exc:
-        print(f"Studio terminal: {exc.detail}", file = sys.stderr)
-        return 125
     except (OSError, ValueError, os_sandbox.SandboxUnavailableError) as exc:
         print(f"Studio terminal: {exc}", file = sys.stderr)
+        return 125
+    except Exception as exc:
+        # Imported here: only a refusal needs FastAPI, and every command would wait for it.
+        from fastapi import HTTPException
+
+        if not isinstance(exc, HTTPException):
+            raise
+        print(f"Studio terminal: {exc.detail}", file = sys.stderr)
         return 125
 
 

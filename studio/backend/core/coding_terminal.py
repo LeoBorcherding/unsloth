@@ -37,7 +37,7 @@ def _authorize(mode: str, path: str) -> None:
 def _containable(path: str) -> str:
     """The folder a sandboxed command may change. A home or system folder holds too much for that."""
     from core.inference import os_sandbox
-    from core.rag.folder_sync import validate_folder_path
+    from core.rag.folder_paths import validate_folder_path
 
     root = validate_folder_path(path)
     if any(os_sandbox._is_within(state, root) for state in os_sandbox.studio_state_roots()):
