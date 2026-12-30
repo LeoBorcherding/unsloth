@@ -106,13 +106,13 @@ jobs:
 
       - name: Rust unit tests (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo test --no-fail-fast
+        run: cargo test --locked --no-fail-fast
 
       - name: Tauri debug build (Linux, no bundle, no codesign)
         env:
           TAURI_SIGNING_PRIVATE_KEY: ''
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
-        run: npx --prefix studio tauri build --debug --no-bundle
+        run: npx --prefix studio tauri build --debug --no-bundle -- --locked
 
       - name: Inspect produced binary
         run: |

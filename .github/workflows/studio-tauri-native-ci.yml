@@ -145,12 +145,12 @@ jobs:
 
       - name: Rust unit tests (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo test --no-fail-fast
+        run: cargo test --locked --no-fail-fast
 
       # The browser guard is under `not(debug_assertions)`, so check the release profile.
       - name: Rust release type check (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo check --all-targets --release
+        run: cargo check --locked --all-targets --release
 
       - name: Install pinned Tauri CLI (matches release-desktop.yml)
         run: npm ci --prefix studio --no-fund --no-audit
@@ -159,7 +159,7 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ''
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
-        run: npx --prefix studio tauri build --debug --no-bundle
+        run: npx --prefix studio tauri build --debug --no-bundle -- --locked
 
       # --disable-gpu must reach WebView2 without dropping wry's default flags.
       - name: GPU rendering Off reaches WebView2
@@ -274,15 +274,15 @@ jobs:
 
       - name: Rust unit tests (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo test --no-fail-fast
+        run: cargo test --locked --no-fail-fast
 
       - name: Rust release type check (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo check --all-targets --release
+        run: cargo check --locked --all-targets --release
 
       - name: Debug build (studio/src-tauri)
         working-directory: studio/src-tauri
-        run: cargo build
+        run: cargo build --locked
 
       - name: Renderer crash reloads the window
         run: |
