@@ -197,7 +197,9 @@ export function SettingsRows({
   const pinned = pinnedFields(active);
   const chatSettings = useChatSettings(ownModel);
   const settings = live?.run.base ?? adapt?.(chatSettings) ?? chatSettings;
-  const fromChat = varied.size > 0 && !(live ? live.run.meta.engine : otherEngine);
+  const fromChat =
+    (live?.run.config.sweep ?? config.sweep) !== "loaded" &&
+    !(live ? live.run.meta.engine : otherEngine);
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
     (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
