@@ -33,7 +33,7 @@ const LINES_PER_PAGE = 200;
 /** Finds the diff row holding a DOM selection end. */
 const rowOf = (node: Node | null) =>
   (node instanceof Element ? node : node?.parentElement)?.closest<HTMLElement>(
-    "[data-diff-row]",
+    "[data-review-line]",
   );
 
 /** A unified diff. Picking lines (gutter, Shift with arrows or a text drag) offers Add to chat and Ask. */
@@ -119,7 +119,7 @@ export function GitReviewDiff({
           event.currentTarget.contains(from) &&
           event.currentTarget.contains(to)
         )
-          select(Number(to.dataset.diffRow), Number(from.dataset.diffRow));
+          select(Number(to.dataset.reviewLine), Number(from.dataset.reviewLine));
       }}
     >
       {visible.map(({ raw, index, before, after, hunk }, position) => {
@@ -145,7 +145,7 @@ export function GitReviewDiff({
         return (
           <div
             key={index}
-            data-diff-row={index}
+            data-review-line={index}
             className={cn(
               "relative flex",
               added && "bg-[rgb(23_184_139_/_calc(0.10*var(--contrast-wash-gain,1)))]",
@@ -185,7 +185,7 @@ export function GitReviewDiff({
                   event.currentTarget
                     .closest("[data-git-patch]")
                     ?.querySelector<HTMLButtonElement>(
-                      `[data-diff-row="${next}"] > button`,
+                      `[data-review-line="${next}"] > button`,
                     )
                     ?.focus();
                   if (event.shiftKey)
