@@ -142,6 +142,7 @@ def test_sandboxed_launches_refuse_when_isolation_is_unavailable(
         lambda **_: sandbox.SandboxCapability("none", False, "unavailable"),
     )
     monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: False)
+    monkeypatch.setattr(coding_terminal, "_refusal", None)
     monkeypatch.setattr(tools, "_refresh_sandbox_memory_limit", lambda: None)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match = "which this computer cannot start"):

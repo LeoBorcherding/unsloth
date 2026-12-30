@@ -101,25 +101,40 @@ def test_a_computer_that_cannot_start_the_sandbox_says_how_to_fix_it(
     monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
     fix = f"Install bubblewrap. {os_sandbox._FALLBACK_NOTE}"
     broken = os_sandbox.SandboxCapability("none", False, "probe failed", remediation = fix)
+    undecided = replace(broken, protection_state = "undecided")
     working = os_sandbox.SandboxCapability("bubblewrap", True, "ok")
 
-    def decide(mode, then):
+    checks = []
+
+    def decide(
+        mode,
+        then,
+        first = broken,
+    ):
         # The first answer is the remembered one, the second a fresh check.
-        monkeypatch.setattr(
-            os_sandbox,
-            "capability_snapshot",
-            lambda *, force = False, **_: then if force else broken,
-        )
+        def snapshot(*, force = False, **_):
+            checks.append(force)
+            return then if force else first
+
+        monkeypatch.setattr(os_sandbox, "capability_snapshot", snapshot)
         return run_as(OWNER, coding_terminal.decide, mode, "ls", str(tmp_path))
 
     for mode in ("ask", "auto", "off"):
+        monkeypatch.setattr(coding_terminal, "_refusal", None)
         answer = decide(mode, broken)
         assert answer["decision"] == "refuse"
         assert answer["reason"] == (
             "Commands run in Studio's sandbox, which this computer cannot start. Install "
-            "bubblewrap. Until then, commands run only with Full access, without a sandbox."
+            "bubblewrap. Until then, commands run only in Build mode with Full access, without a sandbox."
         )
+    # A failing check can be slow, so the next commands don't each repeat it.
+    checks.clear()
+    assert decide("off", working)["decision"] == "refuse" and not checks
     assert decide("full", broken)["decision"] == "run"
+    monkeypatch.setattr(coding_terminal, "_RECHECK_SECONDS", 0.0)
+    monkeypatch.setattr(coding_terminal, "_refusal", None)
+    assert decide("off", working, undecided)["decision"] == "refuse"
+    assert checks == [False], "an undecided check just ran, so it isn't repeated at once"
     assert decide("off", working)["decision"] == "run", "fixed since"
 
 
