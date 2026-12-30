@@ -19,7 +19,7 @@ from auth.authentication import create_access_token
 from core.coding_runtime import CodingRuntime, CodingRuntimeError
 from routes.coding import router
 from .coding_transport_faults import CodingTransportFaults
-from .coding_component_fixtures import catalog_script
+from .coding_component_fixtures import catalog_script, program
 from .test_coding import coding_app
 from .test_coding_local_transport import configure_local
 from .test_coding_maintenance import child_runtime
@@ -219,13 +219,15 @@ def replacement_frontend(tmp_path, runtime):
     """Real owned framed child consuming the private provider bootstrap, no model."""
     bootstrap = tmp_path / "replacement-bootstrap.json"
     trace = tmp_path / "replacement-commands.jsonl"
-    executable = tmp_path / "replacement-frontend"
-    executable.write_text(f"""#!{sys.executable}
-import sys,os,struct,json
+    executable = program(
+        tmp_path / "replacement-frontend",
+        f"""import sys,os,struct,json
 {catalog_script()}
 fd=os.environ.get('MIMIR_STUDIO_LOCAL_FD')
-provider=json.loads(os.read(int(fd),4096)) if fd else None
-if fd: os.close(int(fd))
+fd=int(fd) if fd else None
+if fd and os.name=='nt': import msvcrt; fd=msvcrt.open_osfhandle(fd,os.O_RDONLY)
+provider=json.loads(os.read(fd,4096)) if fd else None
+if fd: os.close(fd)
 with open({str(bootstrap)!r}, 'w') as output: json.dump(provider,output)
 while True:
     header=sys.stdin.buffer.read(4)
@@ -235,9 +237,9 @@ while True:
     result={{'protocol':1,'plugin':'studio.frontend'}} if command['method']=='ping' else {{'cleanup_confirmed':True}}
     payload=json.dumps({{'id':command['id'],'result':result}}).encode()
     sys.stdout.buffer.write(struct.pack('>I',len(payload))+payload);sys.stdout.buffer.flush()
-""")
-    executable.chmod(0o700)
-    runtime.executable, runtime.bundle = str(executable), None
+""",
+    )
+    runtime.executable, runtime.bundle = executable, None
     return bootstrap, trace
 
 
@@ -311,6 +313,15 @@ async def test_local_provider_is_fresh_and_authenticated_after_explicit_restart(
     finally:
         await runtime.close()
     assert storage.validate_api_key(runtime.local_serving.key) is None
+
+
+@pytest.mark.asyncio
+async def test_coding_can_start_without_local_serving(coding_app, monkeypatch):
+    app, _ = coding_app
+    monkeypatch.setenv("UNSLOTH_MIMIR_LOCAL_SERVING", "0")
+    runtime = CodingRuntime()
+    await configure_local(runtime, app)
+    assert runtime.local_serving is None
 
 
 @pytest.mark.asyncio
