@@ -1134,6 +1134,20 @@ def test_a_helper_that_fails_to_load_leaves_its_output_in_a_listed_log(
     assert verbosity == [None, "5"]
 
 
+def test_no_credential_the_helper_printed_stays_in_its_log(spawn_argv, monkeypatch):
+    from core.inference import llama_cpp, stt_mtmd_sidecar
+    from ._engine_log_secrets import PRINT, assert_none_shown
+
+    monkeypatch.setattr(stt_mtmd_sidecar, "_llama_server_child_env", lambda _b: {})
+    monkeypatch.setattr(
+        pup.subprocess, "Popen", lambda _cmd, **kw: _REAL_POPEN([sys.executable, "-c", PRINT], **kw)
+    )
+    monkeypatch.setattr(llama_cpp, "keep_vulkan_kernels", lambda *a: None)
+    with pytest.raises(RuntimeError, match = "did not become ready"):
+        pup.PromptUpsamplerSidecar()._spawn_server("/x/llama-server", __file__, None)
+    assert_none_shown("llama-prompt-enhancer")
+
+
 def test_a_helper_that_died_by_itself_has_its_log_finished_by_the_next_start(monkeypatch):
     from core.inference.managed_engine_log import ManagedEngineLog
     from utils.log_retention import OPEN_LOGS

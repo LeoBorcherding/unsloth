@@ -29,6 +29,7 @@ from core.inference import torch_free
 from core.inference.managed_engine_log import ManagedEngineLog
 from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
+from utils.log_redaction import redact_log_text
 from utils.windows_power import full_speed_without_window
 
 logger = get_logger(__name__)
@@ -1694,7 +1695,7 @@ class PromptUpsamplerSidecar:
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
         log = None if log_path else ManagedEngineLog.open("llama-prompt-enhancer")
         if log is not None:
-            log.write_redacted(" ".join(cmd))
+            log.write_redacted(redact_log_text(" ".join(cmd)))
         log_file = open(log_path, "ab") if log_path else log and log.hand_over()
         process = None
         try:
