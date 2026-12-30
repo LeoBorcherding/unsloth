@@ -88,11 +88,13 @@ def local_choice(row) -> dict:
 async def _cached_gguf_rows() -> tuple[list, set[str]]:
     """One row per fully downloaded quant, as Chat's On Device list shows them."""
     from hub.services.models.cache_inventory import list_cached_gguf_response
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
 
     repos = [
         repo
         for repo in (await list_cached_gguf_response())["cached"]
-        if (repo.get("capabilities") or {}).get("can_chat")
+        # Picture, video and speech repositories say can_chat too.
+        if (repo.get("capabilities") or {}).get("can_chat") and repo.get("task") in CHAT_GGUF_TASKS
     ]
     return await _quant_rows(repos), {repo["repo_id"] for repo in repos}
 
