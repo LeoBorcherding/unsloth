@@ -8,6 +8,7 @@ import os
 import re
 import sqlite3
 import sys
+import threading
 import time
 
 from auth.policy import installation_has_managed_accounts
@@ -55,6 +56,7 @@ def checkout(mode: str, path: str) -> str:
 # A failing check can take 30 seconds, so the commands of the next few get the same answer.
 _RECHECK_SECONDS = 15.0
 _refusal: tuple[float, str] | None = None
+_checking = threading.Lock()
 
 
 def require_sandbox() -> None:
@@ -62,22 +64,24 @@ def require_sandbox() -> None:
     global _refusal
     from core.inference import os_sandbox
 
-    if _refusal and time.monotonic() < _refusal[0]:
-        raise ValueError(_refusal[1])
-    capability = os_sandbox.capability_snapshot(execution_kind = "terminal")
-    if not capability.available and capability.protection_state != "undecided":
-        # This failure is remembered, and the person may have fixed it since. An undecided one is never kept.
-        capability = os_sandbox.capability_snapshot(execution_kind = "terminal", force = True)
-    if capability.available:
-        _refusal = None
-        return
-    fix = capability.remediation.replace(os_sandbox._FALLBACK_NOTE, "").strip()
-    reason = (
-        "Commands run in Studio's sandbox, which this computer cannot start. "
-        f"{fix} Until then, commands run only in Build mode with Full access, without a sandbox."
-    )
-    _refusal = (time.monotonic() + _RECHECK_SECONDS, reason)
-    raise ValueError(reason)
+    # Commands asked about at once wait here for one answer.
+    with _checking:
+        if _refusal and time.monotonic() < _refusal[0]:
+            raise ValueError(_refusal[1])
+        capability = os_sandbox.capability_snapshot(execution_kind = "terminal")
+        if not capability.available and capability.protection_state != "undecided":
+            # This failure is remembered, and the person may have fixed it since. An undecided one is never kept.
+            capability = os_sandbox.capability_snapshot(execution_kind = "terminal", force = True)
+        if capability.available:
+            _refusal = None
+            return
+        fix = capability.remediation.replace(os_sandbox._FALLBACK_NOTE, "").strip()
+        reason = (
+            "Commands run in Studio's sandbox, which this computer cannot start. "
+            f"{fix} Until then, commands run only in Build mode with Full access, without a sandbox."
+        )
+        _refusal = (time.monotonic() + _RECHECK_SECONDS, reason)
+        raise ValueError(reason)
 
 
 def asks(

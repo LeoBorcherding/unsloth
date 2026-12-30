@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Studio's answer to the terminal plugin, and where Studio finds the agent."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+import time
 from types import SimpleNamespace
 
 import httpx
@@ -136,6 +138,27 @@ def test_a_computer_that_cannot_start_the_sandbox_says_how_to_fix_it(
     assert decide("off", working, undecided)["decision"] == "refuse"
     assert checks == [False], "an undecided check just ran, so it isn't repeated at once"
     assert decide("off", working)["decision"] == "run", "fixed since"
+
+
+def test_commands_asked_about_at_once_share_one_sandbox_check(monkeypatch):
+    from core.inference import os_sandbox
+
+    checks = []
+
+    def snapshot(**_):
+        checks.append(None)
+        time.sleep(0.2)
+        return os_sandbox.SandboxCapability("none", False, "slow", protection_state = "undecided")
+
+    def refused(_):
+        with pytest.raises(ValueError, match = "cannot start"):
+            coding_terminal.require_sandbox()
+
+    monkeypatch.setattr(os_sandbox, "capability_snapshot", snapshot)
+    monkeypatch.setattr(coding_terminal, "_refusal", None)
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(refused, range(4)))
+    assert len(checks) == 1
 
 
 def test_full_access_rechecks_the_owner(monkeypatch, owner_only, tmp_path):
