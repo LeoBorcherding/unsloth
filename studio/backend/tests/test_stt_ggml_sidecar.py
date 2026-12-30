@@ -6,6 +6,7 @@ import http.server
 import io
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -33,6 +34,7 @@ from core.inference.stt_sidecar import (
     SttModelNotDownloadedError,
     SttUnavailableError,
 )
+from utils import debug_log_sources
 
 
 def _shared_setup_1(monkeypatch):
@@ -1344,3 +1346,56 @@ def test_both_unload_callables_accept_the_arguments_the_route_passes(monkeypatch
 
     for unload in (registry_unload, orchestrator_unload):
         inspect.signature(unload).bind(["whisper"], expected_model = "whisper-small")
+
+
+_WHISPER = """
+import sys
+print("whisper_init_from_file: loading model from 'ggml.bin'")
+print("error: failed to initialize whisper context", file = sys.stderr)
+sys.exit(3)
+"""
+
+
+def _listed_logs():
+    return [
+        Path(source.realpath).read_text(encoding = "utf-8")
+        for source in debug_log_sources.list_sources()
+        if source.family == "whisper.cpp"
+    ]
+
+
+def test_a_failed_start_leaves_a_log_without_the_secret_route(monkeypatch):
+    _available(monkeypatch)
+    monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
+    monkeypatch.setattr(ggml_module, "_supports_request_path", lambda binary: True)
+    monkeypatch.setattr(ggml_module, "_training_active", lambda: False)
+    commands = []
+    popen = subprocess.Popen
+
+    def launch(command, **kwargs):
+        commands.append(command)
+        return popen([sys.executable, "-c", _WHISPER], **kwargs)
+
+    monkeypatch.setattr(ggml_module.subprocess, "Popen", launch)
+    with pytest.raises(SttEngineUnavailableError, match = "exited before becoming ready"):
+        GgmlSttSidecar().load("small")
+    (text,) = _listed_logs()
+    assert "failed to initialize whisper context" in text and "/tmp/ggml.bin" in text
+    assert text.rstrip().endswith("Exited with code 3.")
+    route = commands[0][commands[0].index("--request-path") + 1]
+    assert len(route) > 16 and route not in text and route.strip("/") not in text
+
+
+def test_a_start_the_system_refuses_says_so_in_the_log(monkeypatch):
+    _available(monkeypatch)
+    monkeypatch.setattr(ggml_module, "_cached_model_path", lambda model_id: "/tmp/ggml.bin")
+    monkeypatch.setattr(ggml_module, "_training_active", lambda: False)
+
+    def refuse(*args, **kwargs):
+        raise PermissionError("blocked by the system")
+
+    monkeypatch.setattr(ggml_module.subprocess, "Popen", refuse)
+    with pytest.raises(PermissionError):
+        GgmlSttSidecar().load("small")
+    (text,) = _listed_logs()
+    assert "Could not be started: blocked by the system" in text
