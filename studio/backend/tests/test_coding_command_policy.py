@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 
 import httpx
 import pytest
@@ -428,7 +429,8 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         ("auto", "wc -l *", True),
         ("auto", "cat ../outside.txt", True),
     ):
-        assert asks(mode, command, root) is expected, (mode, command)
+        # POSIX commands in every case, so not read as PowerShell on Windows.
+        assert asks(mode, command, root, powershell = False) is expected, (mode, command)
 
 
 @pytest.fixture
@@ -443,11 +445,13 @@ def unsandboxed(tmp_path):
     (project / "calc.py").write_text("print(1)\n")
     (project / "src" / "a.py").write_text("print(2)\n")
     (project / "out.py").write_text("open('../private/made.txt', 'w').write('x')\n")
-    try:
+    if sys.platform == "win32":
+        # A symbolic link would need administrator rights there.
+        import _winapi
+        _winapi.CreateJunction(str(private), str(project / "link"))
+    else:
         (project / "link").symlink_to(private, target_is_directory = True)
         (project / "src" / "diary").symlink_to(private / "diary.txt")
-    except OSError:
-        pytest.skip("needs symlinks")
     root = os.path.realpath(project)
     return lambda command, powershell: asks(
         "auto", command, root, sandboxed = False, powershell = powershell
@@ -478,7 +482,7 @@ def unsandboxed(tmp_path):
         "gci -Path:..\\private",
         "'..\\private' | gci",
         "cd ..\\private",
-        "cd src; cat diary",
+        "cd src; cat ..\\link\\diary.txt",
         "cat C:\\Users\\me\\tax.txt",
         "cat \\\\server\\share\\x",
         "'x' > $HOME\\a.txt",
@@ -532,6 +536,7 @@ def test_everyday_powershell_runs(unsandboxed, command):
     assert not unsandboxed(command, True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
 @pytest.mark.parametrize(
     "command",
     [
@@ -560,6 +565,7 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
     assert unsandboxed(command, False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
 @pytest.mark.parametrize(
     "command",
     [
