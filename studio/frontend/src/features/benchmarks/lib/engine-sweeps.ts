@@ -209,10 +209,14 @@ export function engineMismatch(
       return `The server ran ${what} ${st[field] ?? "default"} instead of ${load[field] ?? "auto"}`;
   }
   const kv = load.mlx_kv_quant;
-  if (kv !== undefined && kv !== "auto" && !st.mlx_kv_quant)
-    return typeof st.mlx_kv_quant_reason === "string" && st.mlx_kv_quant_reason
-      ? st.mlx_kv_quant_reason
-      : "MLX kept this model's KV cache unquantized";
+  const ranKv = st.mlx_kv_quant ?? "auto";
+  if (kv !== undefined && ranKv !== kv) {
+    if (typeof st.mlx_kv_quant_reason === "string" && st.mlx_kv_quant_reason)
+      return st.mlx_kv_quant_reason;
+    return ranKv === "auto"
+      ? "MLX kept this model's KV cache unquantized"
+      : `The server ran a KV cache of ${ranKv} instead of ${kv}`;
+  }
   const spec = load.speculative_type;
   if (typeof spec === "string" && !["off", "auto", "ngram"].includes(spec) && !st.spec_drafter_kind)
     return servedMismatch(variant, st) ?? "No drafter for this mode was attached";

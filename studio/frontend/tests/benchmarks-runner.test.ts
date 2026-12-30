@@ -689,15 +689,18 @@ test("an NPU power sweep reloads on the NPU, and a slow mode is not read as a sp
 test("an MLX row the model can't run is skipped with the server's reason", async () => {
   status = engineStatus({ is_mlx: true, engine: "auto", load_in_4bit: true, mlx_kv_quant_requested: null, speculative_type: "auto", requested_context_length: 0 });
   onLoad = echo((b) => ({
-    mlx_kv_quant: null,
-    mlx_kv_quant_reason: b.mlx_kv_quant === "4" ? "This model's cache cannot be quantized" : null,
+    // What the backend reports for a cache it left alone.
+    mlx_kv_quant: b.mlx_kv_quant === "8" ? "4" : "auto",
+    mlx_kv_quant_reason: b.mlx_kv_quant === "4" ? "This model's cache cannot be quantized" : "",
   }));
-  answers.sweeps = offer("mlx", "mlx_kv_quant", ["auto", "4"]);
+  answers.sweeps = offer("mlx", "mlx_kv_quant", ["auto", "4", "tq-4", "8"]);
   const variants = sweeps.engineVariants("kv", answers.sweeps as sweeps.EngineOffer);
   const { outcomes } = await run({ sweep: "kv", variants });
   assert.deepEqual(outcomes.map((o) => [o.state, o.reason]), [
     ["done", undefined],
     ["skipped", "This model's cache cannot be quantized"],
+    ["skipped", "MLX kept this model's KV cache unquantized"],
+    ["skipped", "The server ran a KV cache of 4 instead of 8"],
   ]);
 });
 
