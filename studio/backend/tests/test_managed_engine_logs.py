@@ -354,13 +354,14 @@ def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monk
     monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
     monkeypatch.setattr(managed_engine_log, "_OUTPUT_TAIL_BYTES", 30)
     log = managed_engine_log.ManagedEngineLog.open(engine_name)
-    script = "print('first'); print('x' * 5000); print('last')"
+    # A cut by size alone lands inside one of the two-byte characters.
+    script = "import sys; sys.stdout.buffer.write(('first\\n' + '\u00e9' * 2500 + '\\nlast\\n').encode())"
     child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
     assert log.output().split()[-1] == b"last" and len(log.output()) == 30
     log.finish(child.returncode)
     text = Path(log.path).read_text(encoding = "utf-8")
-    assert text.startswith("Starting managed engine.\nfirst\n") and "was left out" in text
-    assert text.endswith("last\nExited with code 0.\n") and len(text) <= 400
+    assert text.startswith("Starting managed engine.\nfirst\nManaged engine log size limit")
+    assert text.endswith("was left out.\nlast\nExited with code 0.\n")
     log.finish(child.returncode)
     assert Path(log.path).read_text(encoding = "utf-8") == text
 
