@@ -283,6 +283,27 @@ def test_an_admitted_command_starts_in_a_project_studio_asked_about(tmp_path, ha
     assert "No such file" in result.stderr, "the rest of the computer stays outside"
 
 
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_a_sandboxed_command_cannot_link_a_file_from_outside_into_the_project(tmp_path):
+    root, state = tmp_path / "checkout", tmp_path / "state"
+    root.mkdir()
+    state.write_text("outside")
+    result = helper(
+        tmp_path,
+        root,
+        "off",
+        "build",
+        root,
+        "/bin/sh",
+        "-c",
+        f"cat {state}; ln {state} linked; ln /etc/hosts hosts; ls",
+        stdin = json.dumps({"env": {}, "writable": [str(state)]}),
+    )
+    # The one outside file it may write, and one it may read: both are other mounts.
+    assert result.stdout == "outside", result.stderr
+    assert result.stderr.count("cross-device") == 2, result.stderr
+
+
 def _git(cwd, *args):
     subprocess.run(
         [

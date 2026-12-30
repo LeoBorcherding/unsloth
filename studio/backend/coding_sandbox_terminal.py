@@ -84,7 +84,9 @@ def launch(
             env = safe_env,
             preexec_fn = tools._sandbox_preexec,
             requested_mode = "required",
-            # Studio scanned the checkout when it admitted the command, and asked about what it found.
+            # Studio's check asked about what a scan found, except under Full access and for a command
+            # that only reads the project. A second scan here adds nothing: a sandboxed command cannot
+            # link a file from outside, and anyone else could still do it after the start.
             workdir_scanned = True,
             execution_kind = "terminal",
             share_model_storage = False,

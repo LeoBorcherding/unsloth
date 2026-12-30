@@ -119,7 +119,9 @@ def test_a_project_with_a_way_out_of_the_sandbox_asks(sandboxed_project, tmp_pat
     for mode in ("ask", "auto", "off"):
         assert _decision(mode, "npm test", sandboxed_project) == "ask"
     for mode in ("auto", "off"):
-        assert _decision(mode, "ls -1", sandboxed_project) == "run", "reading changes nothing outside"
+        assert (
+            _decision(mode, "ls -1", sandboxed_project) == "run"
+        ), "reading changes nothing outside"
     assert _decision("full", "npm test", sandboxed_project) == "run"
 
 
