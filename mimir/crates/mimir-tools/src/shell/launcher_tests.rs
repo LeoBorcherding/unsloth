@@ -163,7 +163,7 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
         offered[0],
         (
             "cd sub && export LAUNCH_EXPORT=kept".into(),
-            workspace.path().canonicalize().unwrap()
+            workspace.path().to_path_buf()
         )
     );
     assert!(offered[1].1.ends_with("sub"), "{offered:?}");
@@ -172,15 +172,21 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_launch_names_the_folder_a_link_leads_to() {
-    let (workspace, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    std::os::unix::fs::symlink(outside.path(), workspace.path().join("link")).unwrap();
-    let (ctx, policy) = launched_ctx(workspace.path(), Ok(None));
-    run(&ctx, serde_json::json!({"command": "cd link"})).await;
-    run(&ctx, serde_json::json!({"command": "true"})).await;
-    assert_eq!(
-        policy.offered.lock().unwrap()[1].1,
-        outside.path().canonicalize().unwrap()
-    );
+    use std::os::unix::fs::symlink;
+
+    let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(root.path().join("real/sub")).unwrap();
+    symlink(outside.path(), root.path().join("real/link")).unwrap();
+    let project = root.path().join("project");
+    symlink(root.path().join("real"), &project).unwrap();
+    let (ctx, policy) = launched_ctx(&project, Ok(None));
+    for command in ["cd sub", "cd ../link", "true"] {
+        run(&ctx, serde_json::json!({"command": command})).await;
+    }
+    let folders = policy.offered.lock().unwrap().clone();
+    assert_eq!(folders[0].1, project);
+    assert_eq!(folders[1].1, project.join("sub"));
+    assert_eq!(folders[2].1, outside.path().canonicalize().unwrap());
 }
 
 #[tokio::test]
