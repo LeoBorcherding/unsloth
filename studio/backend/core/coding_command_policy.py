@@ -562,6 +562,11 @@ _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 _MAX_SCRIPT_BYTES = 512 * 1024
 
 
+def _files(names: list[str], folders: list[str]) -> list[str]:
+    paths = [os.path.join(folder, name) for folder in folders for name in names]
+    return list(filter(os.path.isfile, paths))
+
+
 def _python_is_known(words: list[str], folders: list[str], written: list[str]) -> bool:
     """Whether Studio's Python check finds nothing risky in the code this runs. It cannot see into imports."""
     from core.inference.tools import _python_is_high_risk
@@ -574,25 +579,28 @@ def _python_is_known(words: list[str], folders: list[str], written: list[str]) -
         return True
     if words[0] == "-c":
         return len(words) > 1 and not _python_is_high_risk(words[1])
-    names = words[:1]
+    names, packages = words[:1], []
     if words[0] == "-m":
         if len(words) < 2 or words[1] in _PYTHON_MODULES:
             return len(words) > 1
-        module = words[1].replace(".", "/")
+        parts = words[1].split(".")
+        module = "/".join(parts)
         names = [f"{module}.py", f"{module}/__main__.py"]
-    paths = [os.path.join(folder, name) for folder in folders for name in names]
-    scripts = list(filter(os.path.isfile, paths))
-    for path in scripts:
-        # The file on disk isn't what runs if this command changes it first.
-        if any(fnmatch.fnmatch(os.path.basename(path), _name(word)) for word in written):
-            return False
+        # Python runs these first.
+        packages = [f"{'/'.join(parts[:n])}/__init__.py" for n in range(1, len(parts) + 1)]
+    # The file on disk isn't what runs if this command changes it first.
+    if any(fnmatch.fnmatch(_name(n), _name(word)) for n in names + packages for word in written):
+        return False
+    if not (scripts := _files(names, folders)):
+        return False
+    for path in scripts + _files(packages, folders):
         with open(path, "rb") as stream:
             source = stream.read(_MAX_SCRIPT_BYTES + 1)
         if len(source) > _MAX_SCRIPT_BYTES or _python_is_high_risk(
             source.decode("utf-8", "replace")
         ):
             return False
-    return bool(scripts)
+    return True
 
 
 def _is_known(part: _Part, folders: list[str], written: list[str]) -> bool:
