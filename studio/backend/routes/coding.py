@@ -64,6 +64,8 @@ Generation = Annotated[int, Header(alias = "X-Mimir-Runtime-Generation", ge = 1,
 
 
 _STREAM_LOGIN_INTERVAL = 3.0
+# WebKit can hold the last updates until more bytes arrive, so the first keepalive follows soon.
+_FIRST_KEEPALIVE = 0.1
 _stream_logins: dict[tuple, _StreamLogin] = {}
 
 
@@ -2220,12 +2222,15 @@ async def conversation_events(conversation_id: str, request: Request, generation
             handoff = metas.get(conversation_id, coding_chats.DEFAULT_META)["plan_handoff"]
             # An event the harness split, until its last part; a new view starts without one.
             parts: list[dict] = []
+            quiet = _FIRST_KEEPALIVE
             while not await request.is_disconnected():
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                    item = await asyncio.wait_for(queue.get(), timeout = quiet)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+                    quiet = min(quiet * 2, 10)
                     continue
+                quiet = _FIRST_KEEPALIVE
                 if isinstance(item, CodingRuntimeError):
                     yield _disconnected(item)
                     return
@@ -2275,12 +2280,15 @@ async def conversation_summaries(request: Request):
     async def events():
         queue = runtime.summaries.watch()
         try:
+            quiet = _FIRST_KEEPALIVE
             while not await request.is_disconnected():
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                    item = await asyncio.wait_for(queue.get(), timeout = quiet)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+                    quiet = min(quiet * 2, 10)
                     continue
+                quiet = _FIRST_KEEPALIVE
                 if isinstance(item, CodingRuntimeError):
                     yield (
                         "event: disconnected\ndata: "
