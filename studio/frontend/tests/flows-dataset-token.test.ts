@@ -22,9 +22,14 @@ test("the dataset viewer reads with this account's Hugging Face token", async ()
       JSON.stringify({ rows: [], total: 0, offset: 0, view_rows: 1000 }),
     );
   });
+  const token = useHfTokenStore.getState().token;
   useHfTokenStore.setState({ token: "hf_private" });
-  await datasetRows({ kind: "dataset", source: "hf", ref: "org/gated" }, 0, 20);
-  setFlowsTransport(null);
+  try {
+    await datasetRows({ kind: "dataset", source: "hf", ref: "org/gated" }, 0, 20);
+  } finally {
+    setFlowsTransport(null);
+    useHfTokenStore.setState({ token });
+  }
   assert.equal(seen[0]["X-Unsloth-HF-Token"], "hf_private");
   assert.equal(seen[0]["Content-Type"], "application/json");
 });

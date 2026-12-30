@@ -110,47 +110,67 @@ def guarded_request(
     ok, reason, addresses = web._validate_and_resolve_host(parts.hostname, port)
     if not ok:
         raise FlowNodeError(reason)
+    # Every connection the opener makes, so Stop and the deadline reach a peer slow to send headers too.
+    conns: list = []
+
+    def _capture(make: Any) -> Any:
+        def connection(host: str, **kwargs: Any) -> Any:
+            conns.append(make(host, **kwargs))
+            return conns[-1]
+
+        return connection
+
+    pinned = web._PinnedHTTPHandler(addresses, origin = parts.hostname)
+    pinned._pinned_connection = _capture(pinned._pinned_connection)
+    sni = web._SNIHTTPSHandler(parts.hostname, addresses, origin = parts.hostname)
+    sni._sni_connection = _capture(sni._sni_connection)
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        _NoRedirect.handler(),
-        web._PinnedHTTPHandler(addresses, origin = parts.hostname),
-        web._SNIHTTPSHandler(parts.hostname, addresses, origin = parts.hostname),
+        urllib.request.ProxyHandler({}), _NoRedirect.handler(), pinned, sni
     )
     request = urllib.request.Request(url, data = body, method = method, headers = headers)
-    try:
-        response = opener.open(request, timeout = timeout)
-    except urllib.error.HTTPError as exc:
-        response = exc
-    except (urllib.error.URLError, OSError) as exc:
-        raise FlowNodeError(f"The request failed: {getattr(exc, 'reason', exc)}") from None
-    # read(n) waits for all n bytes, so a peer trickling bytes outlasts the deadline and Stop. read1 returns per
-    # receive, and the watcher shuts the socket down so a blocked receive returns too.
-    read = getattr(response, "read1", None) or response.read
     finished = threading.Event()
-    sock = _raw_socket(response)
+    body_sock: list = []
 
     def _overdue() -> bool:
         return time.monotonic() > deadline or (stop is not None and stop.is_set())
 
-    def _watch() -> None:
-        while not finished.wait(0.05):
-            if _overdue():
-                try:
-                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
-                except OSError:
-                    pass
-                return
+    def _check() -> None:
+        if time.monotonic() > deadline:
+            raise FlowNodeError(f"The response took longer than {int(timeout)} seconds")
+        if stop is not None and stop.is_set():
+            raise FlowNodeError("Stopped")
 
-    if sock is not None:
-        threading.Thread(target = _watch, name = "flows-http-watch", daemon = True).start()
-    with response:
+    def _watch() -> None:
+        # Shutting the socket down makes a blocked connect, send or receive return.
+        done: set = set()
+        while not finished.wait(0.05):
+            if not _overdue():
+                continue
+            for sock in body_sock + [getattr(c, "sock", None) for c in conns]:
+                if isinstance(sock, socket.socket) and id(sock) not in done:
+                    done.add(id(sock))
+                    try:
+                        socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+
+    threading.Thread(target = _watch, name = "flows-http-watch", daemon = True).start()
+    try:
         try:
+            response = opener.open(request, timeout = timeout)
+        except urllib.error.HTTPError as exc:
+            response = exc
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as exc:
+            _check()
+            raise FlowNodeError(f"The request failed: {getattr(exc, 'reason', exc)}") from None
+        # read(n) waits for all n bytes, so a peer trickling bytes outlasts the deadline and Stop. read1 returns
+        # per receive, and the watcher shuts the socket down so a blocked receive returns too.
+        read = getattr(response, "read1", None) or response.read
+        body_sock.append(_raw_socket(response))
+        with response:
             chunks, size = [], 0
             while True:
-                if time.monotonic() > deadline:
-                    raise FlowNodeError(f"The response took longer than {int(timeout)} seconds")
-                if stop is not None and stop.is_set():
-                    raise FlowNodeError("Stopped")
+                _check()
                 try:
                     chunk = read(64 * 1024)
                 except (OSError, ValueError, http.client.HTTPException) as exc:
@@ -172,8 +192,8 @@ def guarded_request(
                 response.headers.get("content-type") or "",
                 b"".join(chunks),
             )
-        finally:
-            finished.set()
+    finally:
+        finished.set()
 
 
 @handler("http.request")

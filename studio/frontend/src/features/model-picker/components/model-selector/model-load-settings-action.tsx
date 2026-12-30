@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import "@/i18n/en/surfaces";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
-import { cn } from "@/lib/utils";
+import { useT } from "@/i18n";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
+import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useHasRememberedRunSettings } from "../../model-config/remembered-run-settings";
 import type { ModelPickTarget } from "./types";
@@ -16,19 +18,22 @@ export function ModelLoadSettingsAction({
   ariaLabel,
   onConfigure,
   className,
-  tooltip = "Configure run settings before loading model",
+  iconClassName,
+  tooltip,
   savedFor,
 }: {
   ariaLabel: string;
   onConfigure: () => void;
   className?: string;
+  iconClassName?: string;
   /** Hover copy. The default describes a local load, so Connected rows override it. */
   tooltip?: string;
   savedFor?: ModelPickTarget;
 }) {
+  const t = useT();
   const saved = useHasRememberedRunSettings(savedFor ?? null);
   return (
-    <Tooltip delayDuration={0}>
+    <Tooltip delayDuration={0} disableHoverableContent={true}>
       <TooltipTrigger asChild={true}>
         <button
           type="button"
@@ -47,12 +52,12 @@ export function ModelLoadSettingsAction({
           <HugeiconsIcon
             icon={Settings01Icon}
             strokeWidth={1.75}
-            className="size-3"
+            className={cn("size-3", iconClassName)}
           />
         </button>
       </TooltipTrigger>
       <TooltipContent side="top" className="tooltip-compact">
-        {saved ? "Edit saved run settings" : tooltip}
+        {saved ? t("composerModelPicker.loadSettings.editSaved") : (tooltip ?? t("composerModelPicker.loadSettings.configure"))}
       </TooltipContent>
     </Tooltip>
   );

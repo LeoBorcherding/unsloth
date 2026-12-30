@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
 import hashlib
 import io
 import json
@@ -258,8 +259,14 @@ def test_invoke_entrypoint_errors(flows_client):
     assert refused.status_code == 422 and "entry point" in refused.json()["detail"]
 
 
-def test_asset_ids_are_content_hashes():
-    assert hashlib.sha256(PNG).hexdigest() == PNG_SHA
+def test_asset_ids_are_content_hashes(flows_client):
+    other = PNG[:-12] + b"\x00" * 12
+    refs = [
+        flows_client.post("/api/flows/assets", content = blob).json()["media"]["ref"]
+        for blob in (PNG, other, PNG)
+    ]
+    assert refs[0] == refs[2] == f"sha256:{hashlib.sha256(PNG).hexdigest()}"
+    assert refs[1] == f"sha256:{hashlib.sha256(other).hexdigest()}" != refs[0]
 
 
 def test_event_replay_pages_past_one_stored_page(flows_client, monkeypatch):
@@ -388,10 +395,19 @@ def test_mp4_handler_scan_stops_early_on_a_crafted_file():
 
     from core.flows import assets as asset_store
 
-    crafted = b"\x00\x00\x00\x20ftypisom" + b"hdlrxxxxxxxxsoun" * 2_000_000
+    class Counted(bytes):
+        finds = 0
+
+        def find(self, *args):
+            Counted.finds += 1
+            return super().find(*args)
+
+    crafted = Counted(b"\x00\x00\x00\x20ftypisom" + b"hdlrxxxxxxxxsoun" * 2_000_000)
     started = _time.perf_counter()
-    asset_store.sniff_mime(crafted)
-    assert _time.perf_counter() - started < 0.5
+    assert asset_store.sniff_mime(crafted) == "audio/mp4"
+    # Bounded by handler count, not file size; the clock only catches a gross regression.
+    assert Counted.finds <= 33
+    assert _time.perf_counter() - started < 5
 
 
 def _webm(video):
@@ -499,3 +515,26 @@ def test_download_check_needs_the_weights_and_the_selected_quant(monkeypatch, tm
     assert flows_routes._hub_cached("org/other-quant-GGUF") is True
     _snapshot(tmp_path, "org/split-GGUF", "Q4_K_M/model-Q4_K_M-00002-of-00002.gguf")
     assert flows_routes._hub_cached("org/split-GGUF", "Q4_K_M") is True
+    # Other weights in a snapshot are not the pinned quant.
+    assert flows_routes._hub_cached("org/full", "Q4_K_M") is False
+
+
+def test_a_resident_repo_does_not_vouch_for_a_pinned_quant(monkeypatch):
+    from core.flows import compiler
+
+    async def resident(_request):
+        return {"llm": ["org/quant-GGUF"]}
+
+    monkeypatch.setattr(flows_routes, "_resident", resident)
+    monkeypatch.setattr(
+        compiler,
+        "model_needs",
+        lambda plan: [
+            {"kind": "chat", "repo": "org/quant-GGUF", "variant": "Q4_K_M"},
+            {"kind": "chat", "repo": "org/quant-GGUF", "variant": None},
+        ],
+    )
+    monkeypatch.setattr(flows_routes, "_hub_cached", lambda repo, variant = None: False)
+    pinned, plain = asyncio.run(flows_routes._model_report(None, None))
+    assert pinned["loaded"] and pinned["downloaded"] is False
+    assert plain["loaded"] and plain["downloaded"] is True

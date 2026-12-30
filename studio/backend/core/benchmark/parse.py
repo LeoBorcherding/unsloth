@@ -179,10 +179,11 @@ def parse_run_summary(
     }
 
 
-# lm_eval writes per-sample metric values under version-dependent keys:
-# older releases use the bare metric name ("exact_match"), newer ones append
-# the filter group ("exact_match,strict-match"). Prefer the strict-match EM so
-# per-sample correctness stays consistent with the headline metric.
+def _passes(metric: str, val: float) -> bool:
+    # mc2 is the probability mass on the true answers and never reaches 1.0: most of it passes.
+    if metric.startswith("mc2"):
+        return val > 0.5
+    return val >= 1.0
 
 
 def _sample_correct(s: dict) -> bool:
@@ -190,21 +191,20 @@ def _sample_correct(s: dict) -> bool:
 
     Reuses the same priority ordering used to pick the headline metric in
     ``parse_run_summary`` so per-sample correctness stays consistent with the
-    score shown in the UI. Every metric in ``_DEFAULT_METRIC_PRIORITY`` is
-    normalized to 0–1, where 1.0 means fully correct (this covers both
-    log_likelihood tasks that score with ``acc``/``acc_norm`` and generation
-    tasks that score with ``exact_match``/``pass@1``/``f1``).
+    score shown in the UI. ``acc``/``acc_norm``/``exact_match``/``pass@1`` are
+    0 or 1 per sample; ``f1`` is partial credit, a pass only on a full token
+    match; ``mc2`` is a probability mass, a pass above one half.
     """
     for candidate in _DEFAULT_METRIC_PRIORITY:
         val = s.get(candidate)
         if isinstance(val, (int, float)):
-            return val >= 1.0
+            return _passes(candidate, val)
     # Fallback: any exact_match/acc-style key present on the sample.
     for key, val in s.items():
         if key.endswith("_stderr,none") or key.endswith("_stderr"):
             continue
         if key.startswith(("exact_match", "acc", "mc2", "pass")) and isinstance(val, (int, float)):
-            return val >= 1.0
+            return _passes(key, val)
     return False
 
 

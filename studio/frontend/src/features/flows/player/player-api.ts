@@ -143,12 +143,44 @@ export function mediaPath(media: MediaValue): string {
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve, reject) => {
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => {
+    if (signal?.aborted) {
+      reject(new DOMException("aborted", "AbortError"));
+      return;
+    }
+    const onAbort = () => {
       clearTimeout(t);
       reject(new DOMException("aborted", "AbortError"));
-    });
+    };
+    const t = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
   });
+
+/** Status reads in a row a reroll rides out (a restart, a dropped connection) before giving up. */
+const STATUS_RETRIES = 4;
+
+async function runStatus(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<{ status: RunStatus; error?: string | null }> {
+  for (let failures = 0; ; failures++) {
+    try {
+      const snap = await json<{
+        run: { status: RunStatus; error?: string | null };
+      }>(await authFetch(`/api/flows/runs/${enc(runId)}`, { signal }));
+      return snap.run;
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      const status = e instanceof PlayerApiError ? e.status : 0;
+      // 4xx other than a timeout or rate limit will not change on a retry.
+      const lasting = status >= 400 && status < 500 && status !== 408 && status !== 429;
+      if (lasting || failures + 1 >= STATUS_RETRIES) throw e;
+      await sleep(1500, signal);
+    }
+  }
+}
 
 export const playerApi: PlayerApi = {
   async flowInfo(flowId) {
@@ -239,19 +271,26 @@ export const playerApi: PlayerApi = {
         signal,
       }),
     );
-    for (;;) {
-      await sleep(1500, signal);
-      const snap = await json<{
-        run: { status: RunStatus; error?: string | null };
-      }>(await authFetch(`/api/flows/runs/${enc(run_id)}`, { signal }));
-      onStatus?.(snap.run.status);
-      if (snap.run.status === "completed") return;
-      if (["failed", "cancelled", "interrupted"].includes(snap.run.status)) {
-        throw new PlayerApiError(
-          snap.run.error || `The run ${snap.run.status}`,
-          500,
-        );
+    try {
+      for (;;) {
+        await sleep(1500, signal);
+        const run = await runStatus(run_id, signal);
+        onStatus?.(run.status);
+        if (run.status === "completed") return;
+        if (["failed", "cancelled", "interrupted"].includes(run.status)) {
+          throw new PlayerApiError(
+            run.error || `The run ${run.status}`,
+            500,
+          );
+        }
       }
+    } catch (e) {
+      // Leaving or cancelling stops the server run too, not just the polling.
+      if (signal?.aborted)
+        void authFetch(`/api/flows/runs/${enc(run_id)}/cancel`, {
+          method: "POST",
+        }).catch(() => undefined);
+      throw e;
     }
   },
   async mediaBlob(media) {
@@ -285,16 +324,18 @@ export function mediaObjectUrl(
     if (urlCache.get(key) === p) readyUrls.set(key, url);
     return url;
   });
-  p.catch(() => urlCache.delete(key));
+  p.catch(() => {
+    if (urlCache.get(key) === p) urlCache.delete(key);
+  });
   urlCache.set(key, p);
-  while (urlCache.size > MAX_URLS) {
-    const [oldKey, oldUrl] = urlCache.entries().next().value as [
-      string,
-      Promise<string>,
-    ];
+  // Only settled URLs are evicted; a still-loading one is awaited by a caller that would get a dead URL.
+  for (const oldKey of [...urlCache.keys()]) {
+    if (urlCache.size <= MAX_URLS) break;
+    const ready = readyUrls.get(oldKey);
+    if (ready === undefined) continue;
     urlCache.delete(oldKey);
     readyUrls.delete(oldKey);
-    oldUrl.then((u) => URL.revokeObjectURL(u)).catch(() => undefined);
+    URL.revokeObjectURL(ready);
   }
   return p;
 }

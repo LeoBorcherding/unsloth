@@ -6,7 +6,16 @@ from pathlib import Path
 
 import pytest
 
-from core.flows.expr import ExprError, Prng, apply_sets, eval_expr, roll_dice, seed_from
+from core.flows.expr import (
+    MAX_LIST,
+    MAX_TEXT,
+    ExprError,
+    Prng,
+    apply_sets,
+    eval_expr,
+    roll_dice,
+    seed_from,
+)
 
 FIXTURES = json.loads(
     (Path(__file__).parent / "fixtures" / "flows_expr_cases.json").read_text(encoding = "utf-8")
@@ -64,18 +73,25 @@ def test_dice_range():
 
 
 def test_round_and_multiply_stay_bounded():
-    import time
+    # Bounded by work, not the clock: the digits are refused before 10 ** digits is built, and a product
+    # stops at the first step past the largest double instead of growing a 1.5M-digit int.
+    for digits in (1_000_000, -10_000_000):
+        with pytest.raises(ExprError, match = "round digits"):
+            eval_expr({"op": "round", "args": [1, digits]})
+    with pytest.raises(ExprError, match = "out of range"):
+        eval_expr({"op": "round", "args": [1e300, 100]})
+    steps = []
 
-    start = time.monotonic()
-    for expr in (
-        {"op": "round", "args": [1, 1_000_000]},
-        {"op": "round", "args": [1, -10_000_000]},
-        {"op": "round", "args": [1e300, 100]},
-        {"op": "*", "args": [{"var": "x"}] * 5000},
-    ):
-        with pytest.raises(ExprError):
-            eval_expr(expr, {"x": 10**300})
-    assert time.monotonic() - start < 1.0
+    class Big(int):
+        def __mul__(self, other):
+            steps.append(1)
+            return int(self) * other
+
+        __rmul__ = __mul__
+
+    with pytest.raises(ExprError, match = "out of range"):
+        eval_expr({"op": "*", "args": [{"var": "x"}] * 5000}, {"x": Big(10**300)})
+    assert len(steps) <= 2
     assert eval_expr({"op": "round", "args": [1.23456, 2]}) == 1.23
     assert eval_expr({"op": "*", "args": [2, 3, 4]}) == 24
 
@@ -83,3 +99,16 @@ def test_round_and_multiply_stay_bounded():
 def test_multiply_keeps_float_accumulator_like_browser():
     # 1.5 * 2 * 9007199254740991 in a JS double is 27021597764222972.
     assert eval_expr({"op": "*", "args": [1.5, 2, 9007199254740991]}) == 27021597764222972
+
+
+def test_text_and_lists_a_chain_could_double_are_capped():
+    half = "x" * (MAX_TEXT // 2)
+    assert (
+        len(eval_expr({"op": "+", "args": [{"var": "s"}, {"var": "s"}]}, {"s": half})) == MAX_TEXT
+    )
+    for op in ("+", "concat"):
+        with pytest.raises(ExprError, match = "text too long"):
+            eval_expr({"op": op, "args": [{"var": "s"}, {"var": "s"}, "x"]}, {"s": half})
+    items = [0] * (MAX_LIST // 2 + 1)
+    with pytest.raises(ExprError, match = "list too long"):
+        eval_expr({"op": "+", "args": [{"var": "l"}, {"var": "l"}]}, {"l": items})

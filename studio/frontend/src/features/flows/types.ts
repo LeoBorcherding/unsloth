@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Mirror of studio/backend/core/flows/schema.py and specs.py; keep the two in sync.
+// Documents and run events from studio/backend/core/flows/schema.py, node specs from specs.py.
+// PortType is the set specs.py's ports use (PORT_COLORS), wider than schema.py's PortType.
 
 export const FLOW_FORMAT = "unsloth-flow";
 export const FLOW_FORMAT_VERSION = 1;

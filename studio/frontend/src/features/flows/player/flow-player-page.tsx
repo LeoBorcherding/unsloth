@@ -56,6 +56,8 @@ export function FlowPlayerPage({
   const [rerolling, setRerolling] = useState<RunStatus | "starting" | null>(
     null,
   );
+  const [rerollError, setRerollError] = useState<string | null>(null);
+  const rerollRun = useRef<AbortController | null>(null);
   const [full, setFull] = useState(false);
   const box = useRef<HTMLDivElement>(null);
 
@@ -92,6 +94,8 @@ export function FlowPlayerPage({
   }, [api, flowId, version]);
 
   useEffect(() => () => clearMediaUrls(), []);
+  // Leaving the page stops a reroll's polling and its server run.
+  useEffect(() => () => rerollRun.current?.abort(), []);
 
   useEffect(() => {
     const onFs = () => setFull(document.fullscreenElement === box.current);
@@ -103,18 +107,38 @@ export function FlowPlayerPage({
     (n) => n.type === GENERATORS[doc.kind] && !n.disabled,
   );
   const reroll = useCallback(async () => {
+    rerollRun.current?.abort();
+    const run = new AbortController();
+    rerollRun.current = run;
+    setRerollError(null);
     setRerolling("starting");
     try {
       const seed = Math.floor(Math.random() * 2 ** 31);
-      await api.reroll(flowId, seed, (s) => setRerolling(s));
+      await api.reroll(
+        flowId,
+        seed,
+        (s) => {
+          if (!run.signal.aborted) setRerolling(s);
+        },
+        run.signal,
+      );
+      if (run.signal.aborted) return;
       setLoaded(null);
       setVersion((v) => v + 1);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // A failed reroll keeps the story that was playing; only cancelling says nothing.
+      if (!run.signal.aborted)
+        setRerollError(e instanceof Error ? e.message : String(e));
     } finally {
-      setRerolling(null);
+      if (rerollRun.current === run) rerollRun.current = null;
+      if (!run.signal.aborted) setRerolling(null);
     }
   }, [api, flowId]);
+
+  const cancelReroll = () => {
+    rerollRun.current?.abort();
+    setRerolling(null);
+  };
 
   const toggleFull = () => {
     if (document.fullscreenElement) void document.exitFullscreen();
@@ -196,6 +220,41 @@ export function FlowPlayerPage({
             <p className="text-sm text-white/50">
               {rerolling === "starting" ? "Starting" : rerolling}
             </p>
+            <button
+              type="button"
+              onClick={cancelReroll}
+              className="mt-2 rounded-full bg-white/10 px-5 py-2 text-sm text-white/80 hover:bg-white/20 hover:text-white"
+              data-testid="flow-player-reroll-cancel"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : rerollError ? (
+          <div className="absolute inset-0 z-50 flex flex-col items-center justify-center gap-4 bg-black/75 p-8 text-center text-white backdrop-blur-sm">
+            <p className="font-semibold text-xl">
+              Could not write a new story
+            </p>
+            <p className="max-w-lg text-white/65">{rerollError}</p>
+            <p className="max-w-lg text-sm text-white/45">
+              The story you were playing is still here. Open the flow in the
+              editor to see which step failed.
+            </p>
+            <div className="mt-2 flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => setRerollError(null)}
+                className="rounded-full bg-white px-5 py-2 font-medium text-black"
+              >
+                Back to the story
+              </button>
+              <button
+                type="button"
+                onClick={exit}
+                className="flex items-center gap-2 rounded-full bg-white/10 px-5 py-2 font-medium text-white hover:bg-white/20"
+              >
+                <ArrowLeftIcon className="size-4" /> Back to the editor
+              </button>
+            </div>
           </div>
         ) : null}
         <button

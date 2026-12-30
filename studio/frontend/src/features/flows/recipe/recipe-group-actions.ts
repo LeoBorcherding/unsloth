@@ -126,7 +126,8 @@ export function hubSeedInspect(hub: Record<string, unknown>) {
   return {
     // biome-ignore lint/style/useNamingConvention: api schema
     dataset_name: String(hub.path).trim(),
-    split: typeof hub.split === "string" ? hub.split : "train",
+    // A blank split reads as train, as the run's `source.get("split") or "train"` does.
+    split: typeof hub.split === "string" && hub.split ? hub.split : "train",
     subset: typeof hub.subset === "string" ? hub.subset : undefined,
     // biome-ignore lint/style/useNamingConvention: api schema
     hf_token: typeof hub.token === "string" && hub.token ? hub.token : undefined,

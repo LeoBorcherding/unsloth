@@ -22,6 +22,7 @@ import { runFlow } from "./run-controller";
 import { historyAction, isTyping } from "./history-keys";
 import { selectAllIds, selectedBlocks } from "./super-cards";
 import { flushSave } from "./use-autosave";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 
 const CLIPBOARD_KIND = "unsloth-flow-fragment";
 let clipboard: GraphFragment | null = null;
@@ -43,9 +44,7 @@ export function copySelection(): GraphFragment | null {
       .filter((e) => set.has(e.source) && set.has(e.target)),
   };
   clipboard = fragment;
-  void navigator.clipboard
-    ?.writeText(JSON.stringify({ kind: CLIPBOARD_KIND, ...fragment }))
-    .catch(() => undefined);
+  void copyToClipboard(JSON.stringify({ kind: CLIPBOARD_KIND, ...fragment }));
   return fragment;
 }
 

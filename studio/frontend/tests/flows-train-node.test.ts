@@ -137,7 +137,7 @@ const visibility: [string, Record<string, unknown>, string, boolean][] = [
   ["offload VRAM hidden for count offload", { offload_layers: "count" }, "offload_vram_gb", false],
 ];
 for (const [name, values, id, shown] of visibility) {
-  test(`drafter fields show only for SFT with the drafter on, LoRA fields only for adapter methods: ${name}`, () => {
+  test(`train fields follow the method and task: ${name}`, () => {
     assert.equal(visible(values).includes(id), shown);
   });
 }

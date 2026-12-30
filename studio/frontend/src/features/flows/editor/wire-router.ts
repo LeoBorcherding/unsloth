@@ -332,15 +332,11 @@ function markZones(
       for (let j = j0; j <= j1; j += 1) {
         const p = i * ny + j;
         // Borders count as inside, so a wire that may not enter can't run along the frame either.
-        const insideX = i >= i0 && i <= i1;
-        const insideY = j >= j0 && j <= j1;
-        if (insideX && insideY) {
-          point[p] = index;
-        }
-        if (insideY && i < i1) {
+        point[p] = index;
+        if (i < i1) {
           horizontal[p] = index;
         }
-        if (insideX && j < j1) {
+        if (j < j1) {
           vertical[p] = index;
         }
       }
@@ -350,14 +346,21 @@ function markZones(
 
 // Cards are hard obstacles; the clearance band around them only costs extra, so a port that
 // sits close to another card can still get out.
-function buildGrid(
+type GridLines = {
+  xs: number[];
+  ys: number[];
+  inner: { x0: number; x1: number; y0: number; y1: number };
+  outer: WireRect[];
+};
+
+function gridLines(
   cards: WireRect[],
   margins: WireRect[],
   zones: WireRect[],
   extraXs: number[],
   extraYs: number[],
   ring: number,
-): Grid {
+): GridLines {
   const rawXs = [...extraXs];
   const rawYs = [...extraYs];
   let minX = Number.POSITIVE_INFINITY;
@@ -389,8 +392,24 @@ function buildGrid(
   rawXs.push(minX - ring, maxX + ring);
   rawYs.push(minY - ring, maxY + ring);
 
-  const xs = withChannelMidlines(sortedUnique(rawXs));
-  const ys = withChannelMidlines(sortedUnique(rawYs));
+  return {
+    xs: withChannelMidlines(sortedUnique(rawXs)),
+    ys: withChannelMidlines(sortedUnique(rawYs)),
+    inner: { x0: minX, x1: maxX, y0: minY, y1: maxY },
+    outer,
+  };
+}
+
+function buildGrid(
+  cards: WireRect[],
+  margins: WireRect[],
+  zones: WireRect[],
+  extraXs: number[],
+  extraYs: number[],
+  ring: number,
+  lines: GridLines = gridLines(cards, margins, zones, extraXs, extraYs, ring),
+): Grid {
+  const { xs, ys, inner, outer } = lines;
   const nx = xs.length;
   const ny = ys.length;
   const size = nx * ny;
@@ -427,7 +446,7 @@ function buildGrid(
     sinkV: buffers.sinkV,
     reservedNet: buffers.reservedNet,
     reservedSink: buffers.reservedSink,
-    inner: { x0: minX, x1: maxX, y0: minY, y1: maxY },
+    inner,
     stamp: buffers.stamp,
     closed: buffers.closed,
     gScore: buffers.gScore,
@@ -1826,9 +1845,6 @@ export function routeWires(
     blocked: true,
   });
 
-  const lineCount =
-    sortedUnique([...extraXs, ...obstacles.flatMap((r) => [r.x, r.x + r.width])]).length *
-    sortedUnique([...extraYs, ...obstacles.flatMap((r) => [r.y, r.y + r.height])]).length;
 
   const localRoute = (item: Prepared, by: number): WirePoint[] | null => {
     let points: WirePoint[] | null = null;
@@ -1880,7 +1896,10 @@ export function routeWires(
     return points;
   };
 
-  if (lineCount * 2 > costs.cellBudget) {
+  // Cards grow by the hard clearance: no wire may run closer than that to one.
+  const globalCards = rects.map((rect) => inflate(rect, hard));
+  const lines = gridLines(globalCards, obstacles, zones, extraXs, extraYs, clearance * 2);
+  if (lines.xs.length * lines.ys.length > costs.cellBudget) {
     // Too big for one grid: local grids; lanes, hops and junctions below still apply to all.
     for (const index of order) {
       const item = prepared[index];
@@ -1888,15 +1907,7 @@ export function routeWires(
       raw[index] = points ? { key: item.key, points, blocked: false } : blockedRoute(item);
     }
   } else {
-    // Cards grow by the hard clearance: no wire may run closer than that to one.
-    const grid = buildGrid(
-      rects.map((rect) => inflate(rect, hard)),
-      obstacles,
-      zones,
-      extraXs,
-      extraYs,
-      clearance * 2,
-    );
+    const grid = buildGrid(globalCards, obstacles, zones, extraXs, extraYs, clearance * 2, lines);
     for (const item of prepared) {
       const at = (point: WirePoint): number =>
         indexOf(grid.xs, point.x) * grid.ny + indexOf(grid.ys, point.y);

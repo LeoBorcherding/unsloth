@@ -17,6 +17,7 @@ import {
   TrainModelSelector,
 } from "@/features/train-model-picker";
 import { type ComponentProps, useEffect, useState } from "react";
+import type { TrainingMethod } from "@/types/training";
 import { choiceFromPick } from "./model-choice";
 import type { ModelChoice } from "../types";
 
@@ -100,15 +101,10 @@ export function FlowModelPicker({
       loadedMark="check"
       // Names the picked quant in the trigger ("GGUF · Q4_K_M"), as Chat does for the loaded one.
       activeGgufVariant={choice.variant ?? null}
-      selectedGgufVariant={choice.variant ?? null}
       onValueChange={(id, meta) => onChange(choiceFromPick(id, meta))}
       variant="ghost"
-      size="sm"
       placeholder={`Choose a ${kind === "tts" ? "speech" : kind} model`}
       className="nodrag -ml-2 h-8 w-fit max-w-[calc(100%+0.5rem)] !pl-2 !pr-1.5"
-      // Chat's header size and no-shrink name overflow an inspector column; the name truncates here.
-      triggerLabelClassName="shrink text-ui-13"
-      contentClassName="nodrag nowheel"
       {...KIND_PROPS[kind]}
     />
   );
@@ -117,17 +113,28 @@ export function FlowModelPicker({
 /** The On device copy a Fine-tune base model was picked from, as the run sends it. */
 export type BaseModelCache = { known_cached: true; local_path: string | null };
 
+/** The Train page's method for a Fine-tune node's params, unset ones at their defaults. */
+export function fineTuneMethod(params: Record<string, unknown> | undefined): TrainingMethod {
+  const type = params?.training_type ?? "lora";
+  if (type === "full" || type === "cpt") return type;
+  return params?.load_in_4bit === false ? "lora" : "qlora";
+}
+
 /** The Train page's picker; stored as a plain repo string. */
 export function FlowTrainModelPicker({
   value,
   onChange,
+  params,
 }: {
   value: string;
   onChange: (model: string, cache: BaseModelCache | null) => void;
+  /** The node's params, so the fit badges follow its method rather than the Train page's. */
+  params?: Record<string, unknown>;
 }) {
   return (
     <TrainModelSelector
       value={value}
+      trainingMethod={fineTuneMethod(params)}
       onValueChange={(model, cache: TrainModelCachePick | null) =>
         onChange(model, cache ? { known_cached: true, local_path: cache.localPath } : null)
       }

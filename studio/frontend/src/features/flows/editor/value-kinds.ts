@@ -241,8 +241,17 @@ export function tensorAsHeatmap(tensor: TensorValue): HeatmapValue | null {
   if (tensor.shape.length !== 2 || !Array.isArray(tensor.data)) return null;
   const [h, w] = tensor.shape;
   const data = tensor.data;
-  const rows: (number | null)[][] = [];
   const nested = Array.isArray(data[0]);
+  // The loop below runs h x w times: a shape the data doesn't fill (`[1e5, 1e5]` over 3 numbers) would hang the tab.
+  if (!Number.isInteger(h) || !Number.isInteger(w) || h < 0 || w < 0) return null;
+  if (
+    nested
+      ? data.length !== h ||
+        !data.every((row) => Array.isArray(row) && row.length === w)
+      : data.length !== h * w
+  )
+    return null;
+  const rows: (number | null)[][] = [];
   for (let r = 0; r < h; r++) {
     const row: (number | null)[] = [];
     for (let c = 0; c < w; c++) {

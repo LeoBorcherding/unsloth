@@ -98,12 +98,14 @@ function ParamRow({
   value,
   onChange,
   onPatch,
+  params,
 }: {
   param: ParamSpec;
   bound: boolean;
   value: unknown;
   onChange: (value: unknown) => void;
   onPatch?: (patch: Record<string, unknown>) => void;
+  params?: Record<string, unknown>;
 }) {
   return (
     <div className="grid gap-1.5">
@@ -113,17 +115,28 @@ function ParamRow({
           Set by its connected input
         </p>
       ) : (
-        <ParamField spec={param} value={value} onChange={onChange} onPatch={onPatch} />
+        <ParamField
+          spec={param}
+          value={value}
+          onChange={onChange}
+          onPatch={onPatch}
+          params={params}
+        />
       )}
     </div>
   );
 }
 
-function InspectorImpl() {
+function InspectorImpl({ readOnly = false }: { readOnly?: boolean }) {
   const nodeId = useUiStore((s) => s.inspectorNodeId);
   const node = useDocStore((s) => (nodeId ? s.graph.nodes[nodeId] : undefined));
   const inLoop = useDocStore(
-    (s) => !!nodeId && loopMembers(Object.values(s.graph.nodes)).has(nodeId),
+    (s) =>
+      !!nodeId &&
+      loopMembers(
+        Object.values(s.graph.nodes),
+        Object.values(s.graph.edges),
+      ).has(nodeId),
   );
   const fullSpec = useCatalogStore((s) =>
     node ? s.specs[node.type] : undefined,
@@ -169,7 +182,7 @@ function InspectorImpl() {
     [nodeId],
   );
 
-  if (!nodeId || !node || !spec) return <SetupInspector />;
+  if (!nodeId || !node || !spec) return readOnly ? null : <SetupInspector />;
   const isColumn = node.type === COLUMN_TYPE;
   const look = NODE_LOOKS[node.type];
 
@@ -188,7 +201,7 @@ function InspectorImpl() {
           <input
             aria-label="Node name"
             value={isColumn ? columnName(node) : (node.label ?? "")}
-            readOnly={isColumn}
+            readOnly={isColumn || readOnly}
             title={
               isColumn
                 ? "Rename it in Column name below; references follow"
@@ -219,164 +232,171 @@ function InspectorImpl() {
           <HugeiconsIcon icon={Cancel01Icon} size={15} />
         </Button>
       </header>
-      <div className="flex flex-wrap gap-1.5 border-border/60 border-b px-4 py-2">
-        {!spec.design && (
-          <>
-            <Button
-              type="button"
-              variant="dark"
-              size="xs"
-              onClick={() => void runToNode(node.id)}
-              title="Run only what this node needs"
-            >
-              <HugeiconsIcon icon={PlayIcon} size={12} /> Run to here
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => void rerollNode(node.id)}
-              title="Run this node again, ignoring the cache (new seed when it has one)"
-            >
-              <HugeiconsIcon icon={DiceIcon} size={12} /> Re-roll
-            </Button>
-            {node.type !== GENERATE_TYPE && (
+      {!readOnly && (
+        <div className="flex flex-wrap gap-1.5 border-border/60 border-b px-4 py-2">
+          {!spec.design && (
+            <>
+              <Button
+                type="button"
+                variant="dark"
+                size="xs"
+                onClick={() => void runToNode(node.id)}
+                title="Run only what this node needs"
+              >
+                <HugeiconsIcon icon={PlayIcon} size={12} /> Run to here
+              </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
-                onClick={() => {
-                  const doc = useDocStore.getState();
-                  const fragment = cloneFragment(doc.graph, [node.id], [40, 40]);
-                  doc.insertFragment(fragment);
-                  useUiStore.getState().setSelection(
-                    fragment.nodes.map((n) => n.id),
-                    [],
-                  );
-                }}
+                onClick={() => void rerollNode(node.id)}
+                title="Run this node again, ignoring the cache (new seed when it has one)"
               >
-                <HugeiconsIcon icon={Copy01Icon} size={12} /> Duplicate
+                <HugeiconsIcon icon={DiceIcon} size={12} /> Re-roll
               </Button>
-            )}
-          </>
-        )}
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={() =>
-            useDocStore
-              .getState()
-              .updateNode(node.id, { disabled: !node.disabled })
-          }
-        >
-          {node.disabled ? "Enable" : "Disable"}
-        </Button>
-        <Button
-          type="button"
-          variant="outline"
-          size="xs"
-          onClick={() =>
-            useDocStore
-              .getState()
-              .updateNode(node.id, { collapsed: !node.collapsed })
-          }
-        >
-          {node.collapsed ? "Expand" : "Collapse"}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          aria-label="Delete node"
-          onClick={() => {
-            removeNodes([node.id]);
-            useUiStore.getState().openInspector(null);
-          }}
-          className="ml-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-        >
-          <HugeiconsIcon icon={Delete02Icon} size={14} />
-        </Button>
-      </div>
+              {node.type !== GENERATE_TYPE && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    const doc = useDocStore.getState();
+                    const fragment = cloneFragment(doc.graph, [node.id], [40, 40]);
+                    doc.insertFragment(fragment);
+                    useUiStore.getState().setSelection(
+                      fragment.nodes.map((n) => n.id),
+                      [],
+                    );
+                  }}
+                >
+                  <HugeiconsIcon icon={Copy01Icon} size={12} /> Duplicate
+                </Button>
+              )}
+            </>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              useDocStore
+                .getState()
+                .updateNode(node.id, { disabled: !node.disabled })
+            }
+          >
+            {node.disabled ? "Enable" : "Disable"}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() =>
+              useDocStore
+                .getState()
+                .updateNode(node.id, { collapsed: !node.collapsed })
+            }
+          >
+            {node.collapsed ? "Expand" : "Collapse"}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            aria-label="Delete node"
+            onClick={() => {
+              removeNodes([node.id]);
+              useUiStore.getState().openInspector(null);
+            }}
+            className="ml-auto text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+          >
+            <HugeiconsIcon icon={Delete02Icon} size={14} />
+          </Button>
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto">
-        {isColumn && (
-          <section className="flex flex-col gap-4 px-4 py-3">
-            <Suspense fallback={null}>
-              <ColumnForm key={node.id} node={node} />
-            </Suspense>
-            <ColumnPanel node={node} />
-          </section>
-        )}
-        {!isColumn && (
-          <section className="flex flex-col gap-4 px-4 py-3">
-            {spec.params.length === 0 && (
-              <p className="text-xs text-muted-foreground">
-                This node has no settings.
-              </p>
+        {/* Read-only still shows every setting; a disabled fieldset turns off each control in it. */}
+        <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
+          {isColumn && (
+            <section className="flex flex-col gap-4 px-4 py-3">
+              <Suspense fallback={null}>
+                <ColumnForm key={node.id} node={node} />
+              </Suspense>
+              <ColumnPanel node={node} />
+            </section>
+          )}
+          {!isColumn && (
+            <section className="flex flex-col gap-4 px-4 py-3">
+              {spec.params.length === 0 && (
+                <p className="text-xs text-muted-foreground">
+                  This node has no settings.
+                </p>
+              )}
+              {spec.type === HF_DATASET_NODE ? (
+                <FlowHfDatasetFields params={node.params} onChange={setParams} />
+              ) : (
+                spec.params
+                .filter(
+                  (param) =>
+                    !param.advanced &&
+                    paramVisible(param, node.params, spec.params),
+                )
+                .map((param) => (
+                  <ParamRow
+                    key={param.id}
+                    param={param}
+                    bound={param.bindable === true && boundParams.has(param.id)}
+                    value={node.params[param.id]}
+                    onChange={(value) => setParam(param.id, value)}
+                    onPatch={setParams}
+                    params={node.params}
+                  />
+                ))
             )}
-            {spec.type === HF_DATASET_NODE ? (
-              <FlowHfDatasetFields params={node.params} onChange={setParams} />
-            ) : (
-              spec.params
-              .filter(
-                (param) =>
-                  !param.advanced &&
-                  paramVisible(param, node.params, spec.params),
-              )
-              .map((param) => (
-                <ParamRow
-                  key={param.id}
-                  param={param}
-                  bound={param.bindable === true && boundParams.has(param.id)}
-                  value={node.params[param.id]}
-                  onChange={(value) => setParam(param.id, value)}
-                  onPatch={setParams}
-                />
-              ))
+            {spec.params.some((param) => param.advanced) && (
+              <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
+                <CollapsibleTrigger asChild={true}>
+                  <CollapsibleSectionTriggerButton
+                    label="Advanced"
+                    open={advancedOpen}
+                  />
+                </CollapsibleTrigger>
+                <CollapsibleContent className="mt-3 flex flex-col gap-4">
+                  {spec.params
+                    .filter(
+                      (param) =>
+                        param.advanced &&
+                        paramVisible(param, node.params, spec.params),
+                    )
+                    .map((param, i, shown) => (
+                      <Fragment key={param.id}>
+                        {param.group && param.group !== shown[i - 1]?.group && (
+                          <p className="border-border/60 border-t pt-3 text-xs font-medium text-foreground first:border-t-0 first:pt-0">
+                            {param.group}
+                          </p>
+                        )}
+                        <ParamRow
+                          param={param}
+                          bound={param.bindable === true && boundParams.has(param.id)}
+                          value={node.params[param.id]}
+                          onChange={(value) => setParam(param.id, value)}
+                          onPatch={setParams}
+                          params={node.params}
+                        />
+                      </Fragment>
+                    ))}
+                </CollapsibleContent>
+              </Collapsible>
+            )}
+          </section>
           )}
-          {spec.params.some((param) => param.advanced) && (
-            <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen}>
-              <CollapsibleTrigger asChild={true}>
-                <CollapsibleSectionTriggerButton
-                  label="Advanced"
-                  open={advancedOpen}
-                />
-              </CollapsibleTrigger>
-              <CollapsibleContent className="mt-3 flex flex-col gap-4">
-                {spec.params
-                  .filter(
-                    (param) =>
-                      param.advanced &&
-                      paramVisible(param, node.params, spec.params),
-                  )
-                  .map((param, i, shown) => (
-                    <Fragment key={param.id}>
-                      {param.group && param.group !== shown[i - 1]?.group && (
-                        <p className="border-border/60 border-t pt-3 text-xs font-medium text-foreground first:border-t-0 first:pt-0">
-                          {param.group}
-                        </p>
-                      )}
-                      <ParamRow
-                        param={param}
-                        bound={param.bindable === true && boundParams.has(param.id)}
-                        value={node.params[param.id]}
-                        onChange={(value) => setParam(param.id, value)}
-                        onPatch={setParams}
-                      />
-                    </Fragment>
-                  ))}
-              </CollapsibleContent>
-            </Collapsible>
+          {node.type === GENERATE_TYPE && <RecipePanel node={node} />}
+          {spec.type.startsWith("trigger.") && (
+            <TriggerPanel nodeId={node.id} kind={spec.type} />
           )}
-        </section>
-        )}
-        {node.type === GENERATE_TYPE && <RecipePanel node={node} />}
-        {spec.type.startsWith("trigger.") && (
-          <TriggerPanel nodeId={node.id} kind={spec.type} />
-        )}
-        {fullSpec && LLM_SETTINGS_NODES.has(spec.type) && (
-          <LlmSettingsPanel node={node} spec={fullSpec} />
-        )}
+          {fullSpec && LLM_SETTINGS_NODES.has(spec.type) && (
+            <LlmSettingsPanel node={node} spec={fullSpec} />
+          )}
+        </fieldset>
         <NodeOutputs nodeId={node.id} spec={spec} />
         {viewed && (
           <section className="flex flex-col gap-2 border-border/60 border-t px-4 py-3">
@@ -397,7 +417,7 @@ function InspectorImpl() {
             )}
           </section>
         )}
-        <NodeHistory nodeId={node.id} onView={setViewed} canPin={!inLoop} />
+        <NodeHistory nodeId={node.id} onView={setViewed} canPin={!inLoop && !readOnly} />
       </div>
     </aside>
   );

@@ -166,7 +166,12 @@ def test_wan_is_not_equivalent_to_other_encoders():
     assert not tpq.te_base_equivalent(WAN_BASES[2], "Qwen/Qwen-Image")
 
 
-def test_wan_int8_resolves_the_convrot_file_then_the_fp8_one():
+@pytest.fixture
+def rows_published(monkeypatch):
+    monkeypatch.setattr(tpq, "te_int8_convrot_published", lambda *a, **k: True)
+
+
+def test_wan_int8_resolves_the_convrot_file_then_the_fp8_one(rows_published):
     for name in ("wan2.2-ti2v-5b", "wan2.2-t2v-a14b", "wan2.1-t2v-1.3b", "wan2.1-t2v-14b"):
         source = tpq.resolve_te_prequant_source(_family(name), "text_encoder", "int8")
         assert source.location == WAN_REPO
@@ -177,7 +182,7 @@ def test_wan_int8_resolves_the_convrot_file_then_the_fp8_one():
         ), name
 
 
-def test_wan_int8_needs_no_lm_head_trim(monkeypatch):
+def test_wan_int8_needs_no_lm_head_trim(monkeypatch, rows_published):
     """UMT5EncoderModel has no lm_head, so the keep-lm_head switch cannot push it onto the fp8 file."""
     from core.inference.diffusion_text_encoder_trim import KEEP_LM_HEAD_ENV
 
@@ -279,6 +284,25 @@ def test_a_umt5_int8_convrot_file_builds_and_matches_its_dequantized_weights(kee
     ids = torch.randint(0, 64, (1, 11))
     expected = _hidden(_dequantized(_umt5(seed = 3), state), ids)
     torch.testing.assert_close(_hidden(encoder, ids), expected, rtol = 1e-4, atol = 1e-4)
+
+
+def test_fp32_compute_doubles_the_dense_tensors_of_an_int8_convrot_file():
+    """Why the GPU residency price leaves a pre-cast encoder unpriced on a Mac without bf16."""
+    from transformers import UMT5EncoderModel
+
+    def loaded(dtype):
+        state = _int8_state(_umt5(), keep_wo = False)
+        encoder = tpq._build_int8_convrot_encoder(
+            UMT5EncoderModel, _umt5_config(), state, dtype = dtype, trim = False
+        )
+        sizes = {torch.int8: 0, dtype: 0}
+        for tensor in {id(t): t for t in encoder.parameters()}.values():
+            sizes[tensor.dtype] = sizes.get(tensor.dtype, 0) + tensor.nbytes
+        return sizes[torch.int8], sizes[dtype]
+
+    int8, dense = loaded(torch.bfloat16)
+    assert dense > 0
+    assert loaded(torch.float32) == (int8, 2 * dense)
 
 
 def test_a_dense_kept_umt5_wo_stays_float32_under_a_bf16_load():
@@ -520,6 +544,87 @@ def test_the_transformers_builder_honours_keep_dense(tmp_path):
     assert "encoder.block.0.layer.1.DenseReluDense.wo.weight_scale" not in keys
     # T5 keeps ``wo`` in float32, and a dense one is stored that way.
     assert wo.dtype == torch.float32
+
+
+def test_wan_plan_reuses_the_shared_encoder_after_a_cache_move(tmp_path, monkeypatch):
+    import huggingface_hub as hub
+    from huggingface_hub import constants
+    from core.inference import video
+    from utils import hf_cache_settings
+
+    old, live = tmp_path / "old", tmp_path / "live"
+    monkeypatch.setattr(constants, "HF_HUB_CACHE", str(old))
+    monkeypatch.setattr(hf_cache_settings, "active_hf_hub_cache", lambda: str(live))
+    monkeypatch.setattr(video, "resolve_diffusion_device_target", lambda **kw: CUDA_BF16)
+    monkeypatch.delenv(tpq.TE_PREQUANT_MIRROR_ENV, raising = False)
+    monkeypatch.delenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER", raising = False)
+    monkeypatch.delenv("UNSLOTH_DIFFUSION_NO_MIRROR", raising = False)
+    sha = "a" * 40
+    encoder = EXPECTED_DEFAULTS["wan2.2-ti2v-5b"][2]
+    files = {
+        "model_index.json": 5,
+        "text_encoder/config.json": 11,
+        "transformer/diffusion_pytorch_model.safetensors": 23,
+        "vae/diffusion_pytorch_model.safetensors": 13,
+    }
+    info = types.SimpleNamespace(
+        sha = sha,
+        siblings = [
+            types.SimpleNamespace(rfilename = name, size = size)
+            for name, size in {**files, encoder: 31}.items()
+        ],
+    )
+
+    def listing(self, repo, **kwargs):
+        assert repo == WAN_REPO
+        return info
+
+    monkeypatch.setattr(hub.HfApi, "model_info", listing)
+    backend = video.VideoBackend()
+
+    def plan():
+        return backend.download_plan(WAN_BASES[0], model_kind = "pipeline")
+
+    def put(root, name, size):
+        repo = root / ("models--" + WAN_REPO.replace("/", "--"))
+        (repo / "refs").mkdir(parents = True, exist_ok = True)
+        (repo / "refs/main").write_text(sha)
+        path = repo / "snapshots" / sha / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"x" * size)
+        return path
+
+    total = sum(files.values())
+    assert plan()["total_bytes"] == total + 31
+    cached = put(old, encoder, 31)
+    cached.write_bytes(b"x" * 30)
+    assert plan()["total_bytes"] == total + 31
+    cached.write_bytes(b"x" * 31)
+    first = plan()
+    assert first["required_bytes"] == total + 31
+    assert first["total_bytes"] == total
+    assert set(first["entries"][0]["files"]) == set(files)
+    assert first["entries"][0]["checkpoint"]
+    put(live, "model_index.json", 5)
+    assert plan()["entries"][0]["files"] == first["entries"][0]["files"]
+    for name, size in files.items():
+        put(live, name, size)
+    assert plan()["entries"] == []
+    prior = _family("wan2.1-t2v-1.3b")
+    source = tpq.resolve_te_prequant_source(prior, "text_encoder", "fp8")
+    assert tpq._resolve_checkpoint_path(
+        source, None, cache_dir = str(live), local_files_only = True
+    ) == str(cached)
+    monkeypatch.setenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER", "0")
+    assert plan()["total_bytes"] == 31
+    monkeypatch.delenv("UNSLOTH_WAN_REUSE_CACHED_ENCODER")
+    info.sha = "b" * 40
+    assert plan()["total_bytes"] == 31
+    info.sha = sha
+    put(live, encoder, 30)
+    assert plan()["total_bytes"] == 31
+    (live / ("models--" + WAN_REPO.replace("/", "--")) / "refs/main").write_text("b" * 40)
+    assert encoder in plan()["entries"][0]["files"]
 
 
 def test_a_wan_load_claims_the_hosted_encoder_repo_while_it_fetches():

@@ -228,7 +228,7 @@ def spec(
     if requires:
         found["requires"] = list(requires)
     if exclusive_gpu:
-        # exclusive_gpu: hold the Studio-wide GPU lease while the node runs; such a node always runs on the GPU lane.
+        # exclusive_gpu: hold the GPU lease while the node runs, on the GPU lane. No built-in node sets it yet.
         found["exclusive_gpu"] = True
         found["lane"] = "gpu"
     if requires_approval:

@@ -11,16 +11,23 @@ export const SETTINGS_TABS = [
   "appearance",
   "resources",
   "chat",
+  "characters",
+  "assistants",
+  "personalization",
   "sandbox",
   "voice",
   "connections",
+  "connectors",
   "library",
+  "knowledge",
   "data",
+  "import-export",
   "api-keys",
   "remote-lan",
   "agents",
   "keyboard-shortcuts",
   "browser",
+  "computer-use",
   "debugging",
   "about",
 ] as const;
@@ -37,7 +44,11 @@ export type SettingsScrollTarget =
   | "api-keys-agents"
   | "api-keys-mcp"
   | "appearance-sidebar-nav"
+  | "appearance-profile-menu"
   | "chat-composer"
+  | "chat-menu"
+  | "chat-memory"
+  | "connections-remote-tools"
   | "browser-html-network"
   | "general-hub"
   | "general-rag-embedding"
@@ -45,7 +56,9 @@ export type SettingsScrollTarget =
   | "general-permissions"
   | "library-storage"
   | "remote-lan-keyless"
+  | "remote-lan-cors"
   | "resources-caches"
+  | "resources-engines"
   | "resources-model-memory"
   | "sandbox-os"
   | "sandbox-permissions";
@@ -84,6 +97,7 @@ export interface TrainingApiRequest {
 export type ArchivedShelf = "chats" | "images" | "videos" | "audio";
 
 interface OpenDialogOptions {
+  memoryScope?: { projectId: string | null };
   scrollTarget?: SettingsScrollTarget;
   focusFallback?: HTMLElement | null;
   opener?: HTMLElement | null;
@@ -110,10 +124,12 @@ interface SettingsDialogState {
   decisionTryRequested: string | null;
   mediaApiRequested: MediaApiRequest | null;
   trainingApiRequested: TrainingApiRequest | null;
+  memoryScopeRequested: NonNullable<OpenDialogOptions["memoryScope"]> | null;
+  consumeMemoryScopeRequest: () => void;
   openDialog: (tab?: SettingsTab, options?: OpenDialogOptions) => void;
   openArchivedChats: () => void;
   openArchivedMedia: (shelf: Exclude<ArchivedShelf, "chats">) => void;
-  openConnectionSettings: (providerId: string) => void;
+  openConnectionSettings: (providerId: string, scrollTarget?: SettingsScrollTarget) => void;
   openAudioApi: (request: AudioApiRequest) => void;
   consumeAudioApiRequest: () => void;
   consumeArchivedChatsRequest: () => void;
@@ -182,6 +198,9 @@ function loadInitialTab(): SettingsTab {
 /** A navigation elsewhere abandons the scroll target. */
 const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "chat-composer": "chat",
+  "chat-menu": "chat",
+  "chat-memory": "personalization",
+  "connections-remote-tools": "connections",
   "about-updates": "about",
   "agents-mcp": "agents",
   "api-keys-audio-api": "api-keys",
@@ -191,13 +210,16 @@ const SCROLL_TARGET_TAB: Record<SettingsScrollTarget, SettingsTab> = {
   "api-keys-agents": "api-keys",
   "api-keys-mcp": "api-keys",
   "appearance-sidebar-nav": "appearance",
+  "appearance-profile-menu": "appearance",
   "browser-html-network": "browser",
   "general-hub": "general",
   "general-rag-embedding": "general",
   "general-permissions": "sandbox",
   "library-storage": "library",
   "remote-lan-keyless": "remote-lan",
+  "remote-lan-cors": "remote-lan",
   "resources-caches": "resources",
+  "resources-engines": "resources",
   "resources-model-memory": "resources",
   "sandbox-os": "sandbox",
   "sandbox-permissions": "sandbox",
@@ -210,6 +232,10 @@ export function resolveScrollRequest(
 ): { tab: SettingsTab | undefined; target: SettingsScrollTarget | undefined } {
   if (target === "general-permissions" || target === "sandbox-permissions") {
     return { tab: "sandbox", target: "sandbox-permissions" };
+  }
+  // Memory moved from Chat to Personalization.
+  if (target === "chat-memory") {
+    return { tab: "personalization", target };
   }
   return { tab, target };
 }
@@ -231,6 +257,8 @@ function requestsFor(state: SettingsDialogState, tab: SettingsTab) {
     connectionRequested:
       tab === "connections" ? state.connectionRequested : null,
     audioApiRequested: tab === "api-keys" ? state.audioApiRequested : null,
+    memoryScopeRequested:
+      tab === "personalization" ? state.memoryScopeRequested : null,
   };
 }
 
@@ -251,6 +279,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
   open: false,
   activeTab: loadInitialTab(),
   scrollTarget: null,
+  memoryScopeRequested: null,
   opener: null,
   openerFallback: null,
   archivedRequested: null,
@@ -272,6 +301,10 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
         activeTab: next,
         // A caller that names a target replaces whatever was still pending.
         scrollTarget: target ?? pending.scrollTarget,
+        memoryScopeRequested:
+          next === "personalization"
+            ? options?.memoryScope ?? pending.memoryScopeRequested
+            : null,
         archivedRequested: pending.archivedRequested,
         logFamilyRequested: pending.logFamilyRequested,
         logSourcePathRequested: pending.logSourcePathRequested,
@@ -285,6 +318,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "data",
       scrollTarget: null,
+      memoryScopeRequested: null,
       archivedRequested: "chats",
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -297,6 +331,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "data",
       scrollTarget: null,
+      memoryScopeRequested: null,
       archivedRequested: shelf,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -304,11 +339,12 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       audioApiRequested: null,
       ...focusForOpen(state),
     })),
-  openConnectionSettings: (providerId) =>
+  openConnectionSettings: (providerId, scrollTarget) =>
     set((state) => ({
       open: true,
       activeTab: "connections",
-      scrollTarget: null,
+      scrollTarget: scrollTarget ?? null,
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -321,6 +357,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "api-keys",
       scrollTarget: "api-keys-audio-api",
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -335,6 +372,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "debugging",
       scrollTarget: null,
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: family ?? null,
       logSourcePathRequested: sourcePath ?? null,
@@ -351,6 +389,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "api-keys",
       scrollTarget: "api-keys-decision-api",
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -364,6 +403,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "api-keys",
       scrollTarget: "api-keys-media-api",
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -379,6 +419,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       open: true,
       activeTab: "api-keys",
       scrollTarget: "api-keys-training-api",
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
@@ -389,6 +430,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
       ...focusForOpen(state),
     })),
   consumeTrainingApiRequest: () => set({ trainingApiRequested: null }),
+  consumeMemoryScopeRequest: () => set({ memoryScopeRequested: null }),
   consumeScrollTarget: (target) =>
     set((state) => ({
       scrollTarget: state.scrollTarget === target ? null : state.scrollTarget,
@@ -398,6 +440,7 @@ export const useSettingsDialogStore = create<SettingsDialogState>((set) => ({
     set({
       open: false,
       scrollTarget: null,
+      memoryScopeRequested: null,
       archivedRequested: null,
       logFamilyRequested: null,
       logSourcePathRequested: null,
