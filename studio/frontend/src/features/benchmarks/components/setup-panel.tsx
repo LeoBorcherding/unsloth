@@ -5,6 +5,12 @@
 
 import { SegmentedTabsList } from "@/components/segmented-tabs";
 import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
   Select,
   SelectContent,
   SelectItem,
@@ -43,9 +49,18 @@ import {
   SWEEP_TITLE,
   type SweepKind,
   type Variant,
+  combinedText,
   familyOf,
+  fileSizes,
+  fmtSize,
+  sameQuant,
 } from "../lib/bench-math";
-import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
+import { isSingleFile } from "../api/quants";
+import {
+  type BenchKind,
+  quantRows,
+  useBenchmarksStore,
+} from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
 import {
   CountInput,
@@ -120,14 +135,15 @@ const ROW =
 const ROW_TOGGLE =
   "flex min-w-0 flex-1 items-center gap-2.5 self-stretch rounded-lg pl-2 text-left text-ui-12p5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
-function shortLabel(label: string, family: Family): string {
-  const prefix = `${FAMILY_LABEL[family]} \u00b7 `;
+function shortLabel(label: string, group: string): string {
+  const prefix = `${group} \u00b7 `;
   return label.startsWith(prefix) ? label.slice(prefix.length) : label;
 }
 
 function VariantRow({
   label,
   title,
+  note,
   color,
   active,
   isBase,
@@ -136,6 +152,7 @@ function VariantRow({
 }: {
   label: string;
   title: string;
+  note?: string;
   color: string;
   active: boolean;
   isBase: boolean;
@@ -159,6 +176,11 @@ function VariantRow({
         <span className="min-w-0 truncate pointer-coarse:whitespace-normal">
           {label}
         </span>
+        {note && (
+          <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+            {note}
+          </span>
+        )}
       </button>
       <button
         type="button"
@@ -316,14 +338,111 @@ export function SweepsModelPicker({
   );
 }
 
+/** Which downloaded quants to run. The menu stays open, so several can be ticked in one go. */
+function QuantPicker({
+  model,
+  listing,
+}: {
+  model: string | null;
+  listing: { pending: boolean; error: string | null; retry: () => void };
+}): ReactElement {
+  const all = useBenchmarksStore((s) => s.quants);
+  const quantsOf = useBenchmarksStore((s) => s.quantsOf);
+  const current = useBenchmarksStore((s) => s.currentQuant);
+  const picked = useBenchmarksStore((s) => s.tickedQuants);
+  const toggle = useBenchmarksStore((s) => s.toggleQuant);
+  // A list read for the last model says nothing about this one.
+  const quants = quantsOf === model ? [...all].sort((a, b) => a.sizeBytes - b.sizeBytes) : [];
+  const ticked = quants.filter((q) =>
+    picked.length ? picked.some((p) => sameQuant(p, q.quant)) : sameQuant(q.quant, current),
+  );
+  const full = !model
+    ? "No model loaded"
+    : ticked.length > 0
+      ? ticked.map((q) => q.label).join(", ")
+      : (current ?? "The loaded file");
+  // Two names fit the closed box, three don't.
+  const text = ticked.length > 2 ? `${ticked.length} quants` : full;
+  const note = !model
+    ? "Load a GGUF model to see its downloaded quants."
+    : listing.pending
+      ? "Looking for downloaded quants…"
+      : isSingleFile(model)
+        ? "This model was opened as a single file, so its other quants can't be found. Pick it from the model list to compare them."
+        : quants.length < 2
+          ? "Download another quant of this model to compare it here."
+          : null;
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild={true}>
+        <button
+          type="button"
+          title={full}
+          aria-label={`Quants: ${full}`}
+          className="flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
+        >
+          <span className="min-w-0 truncate">{text}</span>
+          <HugeiconsIcon
+            icon={ChevronDownStandardIcon}
+            strokeWidth={2}
+            className="size-4 shrink-0 text-muted-foreground"
+          />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="max-h-[min(50vh,var(--radix-dropdown-menu-content-available-height))] w-[max(var(--radix-dropdown-menu-trigger-width),14rem)] overflow-y-auto"
+      >
+        {quants.map((q) => (
+          <DropdownMenuCheckboxItem
+            key={q.quant}
+            checked={ticked.includes(q)}
+            // One always stays on: a run needs something to load.
+            disabled={ticked.length === 1 && ticked[0] === q}
+            onCheckedChange={() => toggle(q.quant)}
+            onSelect={(e) => e.preventDefault()}
+          >
+            <span className="min-w-0 flex-1 truncate">{q.label}</span>
+            <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+              {fmtSize(q.sizeBytes)}
+            </span>
+          </DropdownMenuCheckboxItem>
+        ))}
+        {listing.error ? (
+          <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-destructive">
+            The downloaded quants could not be read: {listing.error}{" "}
+            <button
+              type="button"
+              onClick={listing.retry}
+              className="font-medium underline underline-offset-2 hover:no-underline"
+            >
+              Try again
+            </button>
+          </p>
+        ) : (
+          note && (
+            <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-muted-foreground">{note}</p>
+          )
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export function SetupPanel({
   maxContext,
   shape,
+  model,
+  listing,
   summary,
   footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
+  /** The model the rows will run. */
+  model: string | null;
+  /** The read of its downloaded quants. */
+  listing: { pending: boolean; error: string | null; retry: () => void };
   summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
@@ -338,16 +457,31 @@ export function SetupPanel({
   const on = config.variants.filter((v) => !disabled.includes(v.label)).length;
   const allOn = on === config.variants.length;
   const groups = useMemo(() => {
-    const out: { family: Family; rows: Variant[] }[] = [];
+    // Rows of several quants list under their quant, the others under their family.
+    const out: { key: string; name: string; family: Family; rows: Variant[] }[] =
+      [];
     for (const v of config.variants) {
-      const family = familyOf(v.load);
-      const group = out.find((g) => g.family === family);
+      const family = v.group ? "other" : familyOf(v.load);
+      const key = v.group ?? family;
+      const group = out.find((g) => g.key === key);
       if (group) group.rows.push(v);
-      else out.push({ family, rows: [v] });
+      else
+        out.push({ key, name: v.group ?? FAMILY_LABEL[family], family, rows: [v] });
     }
     return out;
   }, [config.variants]);
-  const [opened, setOpened] = useState<Family[]>([]);
+  const sizes = useMemo(() => fileSizes(config.variants), [config.variants]);
+  const quantCount = useBenchmarksStore((s) => quantRows(s).length);
+  const settingCount = useBenchmarksStore((s) => s.sweepRows.length);
+  const combined =
+    kind === "sweep"
+      ? combinedText([
+          { count: quantCount, noun: "quants" },
+          { count: settingCount, noun: "settings" },
+        ])
+      : null;
+  // The groups the user flipped: families start closed, quants open.
+  const [flipped, setFlipped] = useState<string[]>([]);
   const prompts = [
     ...PROMPT_SETS.map((p) => ({ id: p.id, name: p.name, hint: p.hint })),
     {
@@ -371,6 +505,15 @@ export function SetupPanel({
           className="w-full"
         />
       </Tabs>
+
+      {kind === "sweep" && (
+        <Field
+          label="Quants"
+          hint="The downloaded quants to run. Tick a second one to compare them. This measures speed, not the quality of the answers."
+        >
+          <QuantPicker model={model} listing={listing} />
+        </Field>
+      )}
 
       {kind === "sweep" ? (
         <Field
@@ -419,6 +562,11 @@ export function SetupPanel({
           </span>
         }
       >
+        {combined && (
+          <p className="text-ui-11p5 tabular-nums text-muted-foreground">
+            {combined}
+          </p>
+        )}
         <ul className="-mx-2 flex flex-col">
           {groups.map((g) => {
             const rows = g.rows.map((v) => (
@@ -427,10 +575,11 @@ export function SetupPanel({
                 label={
                   g.rows.length === 1 || groups.length === 1
                     ? v.label
-                    : shortLabel(v.label, g.family)
+                    : shortLabel(v.label, g.name)
                 }
                 title={v.label}
-                color={colors[g.family]}
+                note={v.group ? undefined : fmtSize(sizes?.get(v.label))}
+                color={colors[familyOf(v.load)]}
                 active={!disabled.includes(v.label)}
                 isBase={config.baseline === v.label}
                 onToggle={() => toggleVariant(v.label)}
@@ -447,9 +596,10 @@ export function SetupPanel({
               (v) => !disabled.includes(v.label),
             ).length;
             const allHere = activeHere === g.rows.length;
-            const expanded = opened.includes(g.family);
+            const expanded =
+              flipped.includes(g.key) !== Boolean(g.rows[0].group);
             return (
-              <li key={g.family} className="flex flex-col">
+              <li key={g.key} className="flex flex-col">
                 <div className={ROW}>
                   <button
                     type="button"
@@ -473,21 +623,24 @@ export function SetupPanel({
                       color={colors[g.family]}
                       state={allHere ? "on" : activeHere > 0 ? "some" : "off"}
                     />
-                    <span className="min-w-0 truncate">
-                      {FAMILY_LABEL[g.family]}
-                    </span>
+                    <span className="min-w-0 truncate">{g.name}</span>
+                    {g.rows[0].group && sizes?.has(g.rows[0].label) && (
+                      <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+                        {fmtSize(sizes.get(g.rows[0].label))}
+                      </span>
+                    )}
                   </button>
                   <button
                     type="button"
                     onClick={() =>
-                      setOpened((o) =>
-                        o.includes(g.family)
-                          ? o.filter((f) => f !== g.family)
-                          : [...o, g.family],
+                      setFlipped((o) =>
+                        o.includes(g.key)
+                          ? o.filter((k) => k !== g.key)
+                          : [...o, g.key],
                       )
                     }
                     aria-expanded={expanded}
-                    aria-label={`${expanded ? "Collapse" : "Expand"} ${FAMILY_LABEL[g.family]}`}
+                    aria-label={`${expanded ? "Collapse" : "Expand"} ${g.name}`}
                     className="flex shrink-0 items-center gap-1 self-stretch rounded-full pl-2 text-ui-11 tabular-nums text-muted-foreground transition-colors hover:text-foreground"
                   >
                     {activeHere} of {g.rows.length}

@@ -28,7 +28,7 @@ import { type ReactElement, useMemo, useState } from "react";
 import type { BenchRunSummary } from "../api/bench-runs-api";
 import {
   type Family,
-  SWEEP_TITLE,
+  runTitle,
   bestOf,
   familyOf,
   ctxNote,
@@ -198,7 +198,7 @@ export function HistoryGrid({
               <SelectItem value={ALL}>All sweeps</SelectItem>
               {sweeps.map((s) => (
                 <SelectItem key={s} value={s}>
-                  {SWEEP_TITLE[s]}
+                  {runTitle({ sweep: s, variants: [] })}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -238,7 +238,7 @@ export function HistoryGrid({
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="flex min-w-0 items-center gap-2">
                       <span className="truncate text-sm font-medium text-foreground">
-                        {SWEEP_TITLE[run.config.sweep]}
+                        {runTitle(run.config)}
                       </span>
                       {/* Finished is the normal case, so only the others carry a badge. */}
                       {state !== "done" && (

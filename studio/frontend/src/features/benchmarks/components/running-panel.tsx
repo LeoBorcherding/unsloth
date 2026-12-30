@@ -10,6 +10,7 @@ import {
   PROMPT_SETS,
   SWEEP_TITLE,
   familyOf,
+  rowQuants,
   runProgress,
   stepText,
 } from "../lib/bench-math";
@@ -30,6 +31,7 @@ export function RunningPanel({
   const { config } = run;
   const [stopping, setStopping] = useState(false);
   const { current, index, done, total, fraction } = runProgress(run);
+  const quants = rowQuants(config.variants);
   const variant = config.variants.find((v) => v.label === current);
   const prompt =
     config.promptSet === CUSTOM_PROMPT_ID
@@ -52,7 +54,25 @@ export function RunningPanel({
         onStop();
       }}
     >
-      <MetaRow label="Sweep" value={SWEEP_TITLE[config.sweep]} />
+      {config.sweep !== "none" && (
+        <MetaRow label="Sweep" value={SWEEP_TITLE[config.sweep]} />
+      )}
+      {quants.length > 1 && (
+        <MetaRow
+          label="Quants"
+          value={
+            quants.length > 2 ? (
+              <>
+                <span aria-hidden={true}>{quants.length}</span>
+                <span className="sr-only">{quants.join(", ")}</span>
+              </>
+            ) : (
+              quants.join(", ")
+            )
+          }
+          title={quants.join(", ")}
+        />
+      )}
       <MetaRow label="Generations" value={`${done} of ${total}`} />
       {prompt && <MetaRow label="Prompt" value={prompt} />}
       <MetaRow

@@ -21,6 +21,7 @@ import {
   useState,
 } from "react";
 import { adoptLoadedModel, getChatModelStatus } from "./api/chat-base";
+import { listDownloadedQuants } from "./api/quants";
 import { EmptyPanel } from "./components/bench-parts";
 import { BENCH_CARD, BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
@@ -306,6 +307,49 @@ function useModelShape(
   };
 }
 
+/** Keeps the quants on offer to what is on disk, looking again once a run ends. */
+function useQuantList(
+  on: boolean,
+  model: string | null,
+  current: string | null,
+): { pending: boolean; error: string | null; retry: () => void } {
+  const setQuants = useBenchmarksStore((s) => s.setQuants);
+  const [read, setRead] = useState<{ model: string; error: string | null } | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setRead(null);
+    setAttempt((a) => a + 1);
+  }, []);
+  // Switching to another quant of the same model must not read the disk again.
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  useEffect(() => {
+    const s = useBenchmarksStore.getState();
+    if (on && model && s.quantsOf === model) s.setQuants(model, s.quants, current);
+  }, [on, model, current]);
+  useEffect(() => {
+    if (!on || !model) return;
+    const controller = new AbortController();
+    listDownloadedQuants(model, controller.signal)
+      .then((quants) => {
+        if (controller.signal.aborted) return;
+        setQuants(model, quants, currentRef.current);
+        setRead({ model, error: null });
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted)
+          setRead({ model, error: err instanceof Error ? err.message : String(err) });
+      });
+    return () => controller.abort();
+  }, [on, model, attempt, setQuants]);
+  const done = read?.model === model ? read : null;
+  return {
+    pending: on && Boolean(model) && !done,
+    error: on ? (done?.error ?? null) : null,
+    retry,
+  };
+}
+
 export function BenchmarksPage(): ReactElement {
   const live = useBenchmarksStore((s) => s.live);
   const runs = useBenchmarksStore((s) => s.runs);
@@ -351,6 +395,11 @@ export function BenchmarksPage(): ReactElement {
       choosePreset("context", maxContext, shape);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
+  const quantList = useQuantList(
+    config.sweep !== "tune" && !live,
+    config.tuneModel ?? status?.active_model ?? null,
+    (config.tuneModel ? config.tuneVariant : status?.gguf_variant) ?? null,
+  );
   const [tab, setTab] = useState<BenchTab>("benchmark");
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them
@@ -382,6 +431,10 @@ export function BenchmarksPage(): ReactElement {
       (nextModel !== "" && nextModel !== modelShort(shown.model)));
 
   // Offload and context rows follow the picked model's header, so Run waits for it.
+  // Without ticks the rows run the quant in use, list or no list.
+  const quantsTicked =
+    useBenchmarksStore((s) => s.tickedQuants.length > 0) &&
+    config.sweep !== "tune";
   const rowsPending = pickedPending && (offloadSweep || contextSweep);
   // Without its context window the rows would be built on the resident model's (maxContext above).
   const pickedContextMissing =
@@ -399,9 +452,9 @@ export function BenchmarksPage(): ReactElement {
   const footer = (
     <RunFooter
       status={status}
-      metadataPending={rowsPending}
-      metadataError={rowsError}
-      onRetryMetadata={retryShape}
+      metadataPending={rowsPending || (quantsTicked && quantList.pending)}
+      metadataError={rowsError ?? (quantsTicked ? quantList.error : null)}
+      onRetryMetadata={rowsError ? retryShape : quantList.retry}
       onRun={() => void start()}
     />
   );
@@ -459,6 +512,8 @@ export function BenchmarksPage(): ReactElement {
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
+                    model={config.tuneModel ?? status?.active_model ?? null}
+                    listing={quantList}
                     summary={<RunSummary status={status} />}
                     footer={footer}
                   />

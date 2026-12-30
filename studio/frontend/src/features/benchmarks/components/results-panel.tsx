@@ -40,13 +40,14 @@ import {
   type AggRow,
   type BenchRun,
   type VariantState,
-  SWEEP_TITLE,
   aggregate,
   depthSeries,
   familyOf,
   fmtMs,
   acceptText,
+  fileSizes,
   fmtRate,
+  fmtSize,
   ngramIdleNote,
   servedNote,
   sharedContext,
@@ -60,6 +61,7 @@ import {
   rampingRows,
   runDetails,
   runSeries,
+  runTitle,
   toCsv,
   toMarkdown,
   vsBaselineText,
@@ -80,10 +82,12 @@ const CHART_KIND_LABEL: Record<ChartKind, string> = {
 
 function ResultsTable({
   rows,
+  sizes,
   vram,
   served,
 }: {
   rows: AggRow[];
+  sizes: Map<string, number> | null;
   vram: Record<string, number>;
   served: Record<string, string>;
 }): ReactElement {
@@ -98,6 +102,7 @@ function ResultsTable({
         <thead>
           <tr className="text-left text-ui-11 text-muted-foreground [&>th]:whitespace-nowrap [&>th]:px-2 [&>th]:pb-2 [&>th]:font-normal [&>th:first-child]:pl-5 [&>th:last-child]:pr-5">
             <th>Setting</th>
+            {sizes && <th className="text-right">File size</th>}
             {showServed && <th>Ran with{context && ` ${context}`}</th>}
             <th className="text-right">tok/s</th>
             <th className="text-right">Range</th>
@@ -132,6 +137,11 @@ function ResultsTable({
                   )}
                 </span>
               </td>
+              {sizes && (
+                <td className="text-right text-muted-foreground">
+                  {fmtSize(sizes.get(r.label)) || "–"}
+                </td>
+              )}
               {showServed && (
                 <td className="text-muted-foreground">
                   {notes[r.label] || "–"}
@@ -297,7 +307,7 @@ export function RunResults({
   const kinds: ChartKind[] = depth.length
     ? ["bars", "runs", "depth"]
     : ["bars", "runs"];
-  const title = `${SWEEP_TITLE[run.config.sweep]} · ${modelShort(run.model) || "reading the model"}`;
+  const title = `${runTitle(run.config)} · ${modelShort(run.model) || "reading the model"}`;
   const footer = footerLines(run);
   const fileBase =
     `${run.config.sweep}-${modelShort(run.model) || "model"}-${new Date(run.createdAt).toISOString().slice(0, 10)}`.replace(
@@ -399,7 +409,7 @@ export function RunResults({
   );
   const heading = (
     <ResultsHeading
-      title={SWEEP_TITLE[run.config.sweep]}
+      title={runTitle(run.config)}
       meta={
         <>
           <span title={run.model}>
@@ -658,6 +668,7 @@ export function RunResults({
         {isTable ? (
           <ResultsTable
             rows={rows}
+            sizes={fileSizes(run.config.variants)}
             vram={Object.fromEntries(
               run.outcomes.flatMap((o) =>
                 typeof o.served?.vram_used_gb === "number"

@@ -13,7 +13,6 @@ import {
   acceptText,
   type DepthSeries,
   type Family,
-  FAMILY_LABEL,
   type RunSeries,
   fmtMs,
   fmtRate,
@@ -348,7 +347,7 @@ export const BenchChart = memo(function BenchChart({
       ? `${baseline.label} ${fmtRate(baseline.mean)}`
       : "";
     const endW = endColumn(
-      [...depth.map((s) => FAMILY_LABEL[s.family]), baseName],
+      [...depth.map((s) => s.label), baseName],
       width,
     );
     const plotW = width - LEFT_AXIS - endW;
@@ -442,7 +441,7 @@ export const BenchChart = memo(function BenchChart({
           </g>
         )}
         {depth.map((s, si) => (
-          <g key={s.family}>
+          <g key={s.label}>
             {s.points.map(
               (p) =>
                 p.max > p.min && (
@@ -484,7 +483,7 @@ export const BenchChart = memo(function BenchChart({
               y={endYs[si]}
               color={palette[s.family]}
               ink={ink}
-              text={fitText(FAMILY_LABEL[s.family], endW - LEADER_W, END_FS)}
+              text={fitText(s.label, endW - LEADER_W, END_FS)}
             />
           </g>
         ))}

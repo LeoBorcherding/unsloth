@@ -28,6 +28,8 @@ import {
   modelShort,
   SESSION_PROMPT_ID,
   pinnedFields,
+  rowQuants,
+  tooManyRows,
   variedFields,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
@@ -182,6 +184,7 @@ export function SettingsRows({
     ownModel || !config.tuneModel
       ? null
       : { id: config.tuneModel, variant: config.tuneVariant ?? null },
+    rowQuants(active),
   );
   const settings = live?.run.base ?? chatSettings;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
@@ -224,12 +227,14 @@ function useRunModel(status: InferenceStatusResponse | null) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
-  const rows = config.variants.filter((v) => !disabled.includes(v.label)).length;
+  const active = config.variants.filter((v) => !disabled.includes(v.label));
+  const rows = active.length;
   const tuneModel = config.tuneModel ?? null;
   const ownModel =
     !tuneModel ||
     (tuneModel === status?.active_model &&
-      (config.tuneVariant ?? null) === (status?.gguf_variant ?? null));
+      (rowQuants(active).length > 0 ||
+        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
   const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
   const modelPath = tuneModel
     ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
@@ -271,10 +276,18 @@ export function RunFooter({
 }): ReactElement {
   const { config, rows, ownModel, modelPath } = useRunModel(status);
   const hasModel = Boolean(modelPath);
-  const ready = hasModel && rows > 0 && !metadataPending && !metadataError;
+  const tooMany = tooManyRows(rows);
+  const ready =
+    hasModel && rows > 0 && !tooMany && !metadataPending && !metadataError;
 
   return (
     <>
+      {tooMany && (
+        <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
+          {tooMany}
+        </p>
+      )}
+
       {metadataError && (
         <ErrorNote>
           The model's details could not be read, so the rows can't be built:{" "}
