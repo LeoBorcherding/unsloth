@@ -12,38 +12,24 @@ import {
   fallbackSummary,
   lastUserText,
   noteAgentRun,
-  isChat,
-  routeMessages,
   taskAck,
   transcribePrompt,
-  wantsStop,
   stashAgentTurn,
   summarizesReply,
   summaryInput,
   takeAgentRun,
   takeAgentTurn,
   settleAgentTurn,
-  overSpeech,
   plainTranscript,
   withHeardTurns,
   voiceHistory,
   withAgentNote,
   withLastUserText,
+  noteRedirectedTask,
+  takeRedirectedTask,
+  withRedirectedTask,
+  withoutNotes,
 } from "../src/features/chat/voice/voice-agent.ts";
-
-test("only a clear CHAT stays with the speech model", () => {
-  assert.equal(isChat("CHAT"), true);
-  assert.equal(isChat("**Chat.**"), true);
-  for (const reply of ["WORK", "", "PARIS", "I think this is CHAT"]) assert.equal(isChat(reply), false, reply);
-  assert.deepEqual(routeMessages("fix it").at(-1), { role: "user", content: "fix it" });
-});
-
-test("only the user's own stop words stop a run", () => {
-  for (const words of ["Stop! Never mind.", "never mind", "okay, stop", "Can you cancel that?", "Stop, that's the wrong file"])
-    assert.equal(wantsStop(words), true, words);
-  for (const words of ["don't stop, keep going", "How are you doing?", "Now do the same for a list", "add a stop button", "How is it going?"])
-    assert.equal(wantsStop(words), false, words);
-});
 
 test("the transcription prompt names the language only when one is set", () => {
   assert.equal(transcribePrompt("auto"), "Perform ASR.");
@@ -136,11 +122,21 @@ test("every turn still holding the marker gets its own words", () => {
   assert.deepEqual(withHeardTurns(chat, [""]), chat);
 });
 
-test("speech over the voice resumes it, quiets it or gets an answer", () => {
-  for (const w of ["", "Mmm.", "okay", "Go on.", "Sorry, keep going"]) assert.equal(overSpeech(w, "It works."), "resume", w);
-  assert.equal(overSpeech("yes", "Shall I push it?"), "answer");
-  assert.equal(overSpeech("Stop.", "x"), "quiet");
-  for (const w of ["Stop and fix the tests in utils first", "What about Linux?"]) assert.equal(overSpeech(w, "x"), "answer", w);
+test("a correction carries the request it cut when the history lost it", () => {
+  const lost = [{ role: "user", content: "Use Python instead" }];
+  assert.equal(lastUserText(withRedirectedTask(lost, "Write a sort function")), "Write a sort function\n\nUse Python instead");
+  const kept = [{ role: "user", content: "Write a  sort function" }, ...lost];
+  assert.deepEqual(withRedirectedTask(kept, "Write a sort function"), kept);
+  assert.deepEqual(withRedirectedTask(lost, null), lost);
+  noteRedirectedTask("x");
+  assert.equal(takeRedirectedTask(), "x");
+  assert.equal(takeRedirectedTask(), null);
+});
+
+test("notes ahead of the words are not taken for words", () => {
+  assert.equal(withoutNotes('[Aloud, your reply was given as "Done."]\nThanks'), "Thanks");
+  assert.equal(withoutNotes('[Aloud, x.]\n[I cut in before hearing any of your reply.]\nfix it'), "fix it");
+  assert.equal(withoutNotes("[1, 2] sort this"), "[1, 2] sort this");
 });
 
 test("a transcript that reports the words is reduced to them", () => {

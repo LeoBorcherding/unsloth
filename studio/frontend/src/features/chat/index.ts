@@ -95,7 +95,7 @@ export {
 } from "./lib/apply-inference-status-to-store";
 export { isSpeechOnlyStatus } from "./lib/speech-only-status";
 export { heardTail, savedHeardCut } from "./voice/heard-cut";
-export { heardWordsOf, spokenLineOf, subscribeHeardWords } from "./voice/heard-words";
+export { heardWordsOf, spokenLineOf, subscribeHeardWords, voiceAsidesOf } from "./voice/heard-words";
 export { holdsHeardTurn } from "./voice/heard-turn";
 export { setVoiceDecision, useVoiceDecision } from "./voice/voice-decide-model";
 export {

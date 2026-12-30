@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { heardWordsOf, spokenLineOf, subscribeHeardWords, useChatRuntimeStore } from "@/features/chat";
+import { heardWordsOf, spokenLineOf, subscribeHeardWords, useChatRuntimeStore, voiceAsidesOf } from "@/features/chat";
 import { useT } from "@/i18n";
 import { VolumeHighIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -41,19 +41,10 @@ export const HeardTurnText: FC<{ heard: string | null }> = ({ heard }) => {
   );
 };
 
-/** What the voice said for this reply, above the full answer. */
-export const SpokenLine: FC = () => {
+const Aloud: FC<{ children: string }> = ({ children }) => {
   const t = useT();
-  const id = useAuiState(({ message }) => message.id);
-  const metadata = useAuiState(({ message }) => message.metadata);
-  const said = useSyncExternalStore(subscribeHeardWords, () => spokenLineOf(id, metadata));
-  // Said exactly as written: the answer below already shows it.
-  const written = useAuiState(({ message }) =>
-    message.content.map((part) => (part.type === "text" ? part.text : "")).join(" "),
-  );
-  if (!said || said.replace(/\s+/g, " ").trim() === written.replace(/\s+/g, " ").trim()) return null;
   return (
-    <p dir="auto" className="aui-voice-spoken-line mb-3 text-pretty [overflow-wrap:anywhere]">
+    <>
       <HugeiconsIcon
         icon={VolumeHighIcon}
         strokeWidth={1.75}
@@ -61,7 +52,39 @@ export const SpokenLine: FC = () => {
         aria-hidden="true"
       />
       <span className="sr-only">{t("voice.saidAloud")} </span>
-      {said}
-    </p>
+      {children}
+    </>
+  );
+};
+
+/** What was said while this reply was written, then what the voice said for it, above the full answer. */
+export const SpokenLine: FC = () => {
+  const id = useAuiState(({ message }) => message.id);
+  const metadata = useAuiState(({ message }) => message.metadata);
+  const said = useSyncExternalStore(subscribeHeardWords, () => spokenLineOf(id, metadata));
+  const asides = useSyncExternalStore(subscribeHeardWords, () => voiceAsidesOf(id, metadata));
+  // Said exactly as written: the answer below already shows it.
+  const written = useAuiState(({ message }) =>
+    message.content.map((part) => (part.type === "text" ? part.text : "")).join(" "),
+  );
+  const same = said?.replace(/\s+/g, " ").trim() === written.replace(/\s+/g, " ").trim();
+  if (!asides.length && (!said || same)) return null;
+  return (
+    <>
+      {asides.map((aside, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: only ever appended to
+        <div key={i} dir="auto" className="aui-voice-aside mb-3 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+          {aside.heard ? <p>&ldquo;{aside.heard}&rdquo;</p> : null}
+          <p>
+            <Aloud>{aside.said}</Aloud>
+          </p>
+        </div>
+      ))}
+      {said && !same ? (
+        <p dir="auto" className="aui-voice-spoken-line mb-3 text-pretty [overflow-wrap:anywhere]">
+          <Aloud>{said}</Aloud>
+        </p>
+      ) : null}
+    </>
   );
 };

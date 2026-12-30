@@ -137,11 +137,12 @@ import {
   registerAgentAck,
   fallbackSummary,
   noteAgentRun,
-  overSpeech,
+  noteRedirectedTask,
   stashAgentTurn,
   summarizesReply,
   takeAgentRun,
 } from "./voice-agent";
+import { overSpeech } from "./voice-turn-rules";
 import { agentInterject, spokenSummary, voiceAgentOn, warmAgentListening, wordsOf } from "./voice-agent-client";
 import { storeVoiceLoopPorts } from "./voice-loop-store";
 import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
@@ -150,7 +151,7 @@ import { pauseOutputSpectrum } from "@/features/chat/voice/voice-spectrum";
 import { voiceTrace } from "@/features/chat/voice/voice-trace";
 import { ChatMessageProtectedError } from "../api/chat-api";
 import { saveThreadMessageVoiceWords, setThreadMessageVoiceHeard } from "../utils/update-thread-message";
-import { noteSpokenLine, subscribeHeardWords, withVoiceWords } from "./heard-words";
+import { noteSpokenLine, noteVoiceAside, subscribeHeardWords, withVoiceWords } from "./heard-words";
 import { type PlayedChunk, heardCut, joinTextParts, laterCut, playedOffset, savedHeardCut } from "./heard-cut";
 import { splitSpoken } from "./speech-text";
 import { useT } from "@/i18n";
@@ -223,6 +224,8 @@ function usingChatModelVoice(): boolean {
 
 const IGNORE_MAX_WORDS = 3;
 const PLAYBACK_TAIL_MS = 500;
+// An aside is a sentence at most, so later speech is not its echo.
+const ASIDE_ECHO_MS = 6000;
 const VOICE_APPEND_WAIT_MAX_MS = 120_000;
 const VOICE_COALESCE_MS = 250;
 const VOICE_COALESCE_POLL_MS = 250;
@@ -435,6 +438,9 @@ export const VoiceEngine: FC = () => {
   const heardCutRecorderRef = useRef<() => void>(() => {});
   // The last reply was spoken as a voice agent summary, so its played offsets are not offsets into the reply.
   const agentSummaryRef = useRef(false);
+  // What the voice is reading when that is not the reply itself: a summary, or a line of its own.
+  const agentLineRef = useRef<string | null>(null);
+  const lastAsideRef = useRef({ text: "", at: 0 });
   const spokenRunRef = useRef(false);
   const spokenClipsRef = useRef(0);
   const streamBegunRef = useRef(false);
@@ -464,6 +470,7 @@ export const VoiceEngine: FC = () => {
   sayAsideRef.current = (...args: Parameters<typeof sayAside>) => {
     if (usingChatModelVoice()) return;
     lastAsideAtRef.current = Date.now();
+    lastAsideRef.current = { text: args[0], at: Date.now() };
     return sayAside(...args);
   };
   // Whether anything was said aloud for the current turn: the first aside must not be "still on it".
@@ -1102,7 +1109,21 @@ export const VoiceEngine: FC = () => {
 
   function agentSay(text: string) {
     if (auiRef.current.thread().getState().isRunning) sayAsideRef.current(text);
-    else speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
+    else {
+      agentLineRef.current = text;
+      speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
+    }
+  }
+
+  /** What the user has heard of the line being read. */
+  function heardAloud(): string {
+    // Taken as the barge-in paused playback, when there was one.
+    const live = playedLogRef.current();
+    const played = heardSnapshotRef.current ?? (live && { ...live, position: playbackPositionRef.current() });
+    if (!played) return "";
+    const line = agentLineRef.current;
+    const upTo = playedOffset(played.log, played.position, line === null ? played.base : 0);
+    return (line ?? latestAssistantText()).slice(0, upTo);
   }
 
   /** The voice is paused, not cut, until the words are known: a cough or "go on" lets it finish the sentence. */
@@ -1110,9 +1131,10 @@ export const VoiceEngine: FC = () => {
     const fromThread = useChatRuntimeStore.getState().activeThreadId;
     const turn = voiceNotesEpoch();
     const audio = takeVoiceTurnAudio();
+    const aloud = heardAloud();
     auiRef.current.composer().setText("");
     void wordsOf(text, audio).then(
-      (words) => ({ words, action: overSpeech(words, latestAssistantText()) }),
+      (words) => ({ words, action: overSpeech(words, aloud) }),
       () => ({ words: text, action: "answer" as const }),
     ).then(({ words, action }) => {
       voiceTrace("agent.overSpeech", { action, words });
@@ -1144,11 +1166,24 @@ export const VoiceEngine: FC = () => {
     heardSnapshotRef.current = null;
     resumePlayback();
     resumeListen();
-    void agentInterject(run?.task ?? lastUserPrompt(), text, currentReplyText(), undefined, audio).then((decision) => {
+    const aside = lastAsideRef.current;
+    const aloud = Date.now() - aside.at < ASIDE_ECHO_MS ? aside.text : "";
+    const task = run?.task || lastUserPrompt();
+    void agentInterject(task, text, currentReplyText(), aloud, audio).then((decision) => {
       voiceTrace("agent.interject", { kind: decision.kind, text });
       if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
       if (useChatRuntimeStore.getState().activeThreadId !== fromThread) return;
       const running = auiRef.current.thread().getState().isRunning;
+      if (decision.kind === "redirect") {
+        if (running) {
+          noteRedirectedTask(task);
+          // The cut run has nothing to report: its summary would hold up the new one.
+          noteAgentRun(null);
+          stop();
+        }
+        commitUtterance(decision.text, false, audio);
+        return;
+      }
       if (decision.kind === "queue") {
         if (!running && !isSpeakingRef.current && !isPlayingRef.current) {
           commitUtterance(decision.text, false, audio);
@@ -1162,7 +1197,15 @@ export const VoiceEngine: FC = () => {
       dropVoiceUtteranceAudio();
       if (dropVoiceTurn(meta?.turnId)) voiceTrace("turn.end", { turnId: meta?.turnId, reason: "cancelled" });
       if (decision.kind === "ignore") return;
+      if (decision.kind === "listen") {
+        agentSay("I'm listening.");
+        return;
+      }
       if (decision.kind === "say") {
+        const reply = lastOf(auiRef.current.thread().getState().messages);
+        if (reply?.role === "assistant" && decision.heard) {
+          noteVoiceAside(reply.id, reply.metadata, { heard: decision.heard, said: decision.text });
+        }
         agentSay(decision.text);
         return;
       }
@@ -1195,6 +1238,7 @@ export const VoiceEngine: FC = () => {
       noteSpokenLine(replyId, summary);
       // A new run or a barge-in owns the stream now.
       if (gen !== streamGenRef.current || voiceModeRef.current !== "active") return;
+      agentLineRef.current = summary;
       endStreamRef.current(summary);
     });
   };
@@ -1525,6 +1569,7 @@ export const VoiceEngine: FC = () => {
           usingChatModelVoice() && lastUserTurnHasAudio(auiRef.current.thread().getState().messages);
         spokenClipsRef.current = 0;
         agentSummaryRef.current = false;
+        agentLineRef.current = null;
         _voicedThreadId = useChatRuntimeStore.getState().activeThreadId;
         runStartedAtRef.current = Date.now();
         spokenThisTurnRef.current = false;

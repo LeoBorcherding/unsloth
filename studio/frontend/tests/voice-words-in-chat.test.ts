@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { modelVisibleMessage } from "../src/features/chat/api/mcp-image.ts";
+import { modelVisibleMessage, withHeardNotes } from "../src/features/chat/api/mcp-image.ts";
 import { HEARD_TURN_TEXT } from "../src/features/chat/voice/heard-turn.ts";
 import {
   noteHeardWords,
   noteSpokenLine,
+  noteVoiceAside,
   spokenLineOf,
   subscribeHeardWords,
   withVoiceWords,
@@ -70,4 +71,23 @@ test("the thread draws both lines and saves them only between runs", () => {
   assert.match(thread, /marker \? \(\s*<HeardTurnText heard=\{heard\} \/>/);
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   assert.match(engine, /if \(saving \|\| thread\.getState\(\)\.isRunning\) return later\(500\);/);
+});
+
+test("the chat model is told what was said aloud, the same before and after it is saved", () => {
+  const reply = { id: "a9", role: "assistant", content: [{ type: "text", text: "Full answer" }], metadata: { custom: {} } };
+  const next = user("u9", "What did you mean?");
+  assert.deepEqual(withHeardNotes([reply, next]), [reply, next]);
+  noteVoiceAside("a9", reply.metadata, { heard: "How's it going?", said: "Nearly [there]." });
+  noteSpokenLine("a9", "I fixed it.");
+  const [, sent] = withHeardNotes([reply, next]);
+  assert.deepEqual(sent.content, [
+    {
+      type: "text",
+      text: '[Aloud, while you worked I said "How\'s it going?" and you answered "Nearly (there)."; your reply was given as "I fixed it.".]',
+    },
+    { type: "text", text: "What did you mean?" },
+  ]);
+  const saved = withVoiceWords(reply);
+  assert.equal(withVoiceWords(saved), saved);
+  assert.deepEqual(withHeardNotes([{ ...saved, id: "reloaded" }, next])[1].content, sent.content);
 });

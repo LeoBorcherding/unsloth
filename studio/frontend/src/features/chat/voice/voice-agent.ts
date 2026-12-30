@@ -5,12 +5,8 @@
 // Pure: prompts, the marker parsers and the per-turn hand-off state. Requests live in voice-agent-client.ts.
 
 import { holdsHeardTurn, writeHeard } from "./heard-turn.ts";
-import { isAcknowledgement, isBackchannel } from "./turn-complete.ts";
 
 export const VOICE_AGENT_DEFAULT_MODEL = "LiquidAI/LFM3-Omni-2B";
-
-// Small single-purpose requests: asked to transcribe, sort and answer at once, LFM3-Omni sorted small talk as
-// work and said STOP to anything spoken over a run.
 
 /** LFM3's own transcription instruction (its model card); a free-form one gets answered instead of written down. */
 export function transcribePrompt(language: string): string {
@@ -21,35 +17,6 @@ export function transcribePrompt(language: string): string {
     // Not a language tag: let the model tell.
   }
   return name ? `Perform ASR in ${name}.` : "Perform ASR.";
-}
-
-export const ROUTE_PROMPT =
-  "Decide what the user's message is. Reply with one word. " +
-  "WORK: it asks for code, files, a command, the web, or a change to earlier work. " +
-  "CHAT: it is a greeting, thanks, small talk, or a simple question.";
-
-const ROUTE_EXAMPLES: readonly [string, "WORK" | "CHAT"][] = [
-  ["Hi there!", "CHAT"],
-  ["Fix the failing test in utils.py", "WORK"],
-  ["Thank you!", "CHAT"],
-  ["Search the web for flights to Tokyo", "WORK"],
-  ["Make it shorter", "WORK"],
-  ["Who wrote Hamlet?", "CHAT"],
-];
-
-export function routeMessages(words: string): { role: "user" | "assistant"; content: string }[] {
-  return [
-    ...ROUTE_EXAMPLES.flatMap(([user, answer]) => [
-      { role: "user" as const, content: user },
-      { role: "assistant" as const, content: answer },
-    ]),
-    { role: "user", content: words },
-  ];
-}
-
-/** Anything but a clear CHAT is work: a request must never be dropped. */
-export function isChat(reply: string): boolean {
-  return /^\W*CHAT\b/i.test(reply);
 }
 
 // One assistant to the user: the voice speaks as the one doing the work, never about "the agent".
@@ -84,15 +51,10 @@ export function voiceAgentReady(): boolean {
 }
 
 export type FrontEndDecision = { kind: "task" | "say"; text: string };
-export type InterjectDecision = { kind: "stop" | "ignore" } | { kind: "queue" | "say"; text: string };
-
-const STOP_WORDS =
-  /^\W*(?:(?:ok(?:ay)?|no|hey|wait|please|just|can you|could you)\b\W*)*(?:stop|cancel|abort|halt|never ?mind|forget it)\b/i;
-
-/** Read from the words, not asked of the model: a wrong answer would throw the work away. */
-export function wantsStop(words: string): boolean {
-  return STOP_WORDS.test(words);
-}
+export type InterjectDecision =
+  | { kind: "stop" | "ignore" | "listen" }
+  | { kind: "queue" | "redirect"; text: string }
+  | { kind: "say"; text: string; heard: string };
 
 const ACKS = ["Okay, I'm on it.", "Sure, working on that now.", "Got it, give me a moment."] as const;
 
@@ -161,6 +123,31 @@ export function withAgentNote<M extends Text>(messages: readonly M[]): M[] {
   if (at < 0) return [{ role: "system", content: AGENT_NOTE } as M, ...out];
   out[at] = { ...out[at], content: `${messageText(out[at].content)}\n\n${AGENT_NOTE}`.trim() };
   return out;
+}
+
+/** The words alone, without the bracketed notes the chat model gets ahead of them (heardNote, aloudNote). */
+export function withoutNotes(text: string): string {
+  return text.replace(/^(?:\s*\[(?:I cut in|Aloud,)[^\n\]]*\])+\s*/, "");
+}
+
+// The task a correction cut short: a run stopped before it wrote anything leaves the history along with its prompt.
+let cutTask: string | null = null;
+
+export function noteRedirectedTask(task: string | null): void {
+  cutTask = task;
+}
+
+export function takeRedirectedTask(): string | null {
+  const task = cutTask;
+  cutTask = null;
+  return task;
+}
+
+/** The correction carries the request it corrects when the history no longer does. */
+export function withRedirectedTask<M extends Text>(messages: readonly M[], task: string | null): M[] {
+  const wanted = squash(task ?? "");
+  if (!wanted || messages.some((m) => m.role === "user" && squash(messageText(m.content)).includes(wanted))) return [...messages];
+  return withLastUserText(messages, `${wanted}\n\n${lastUserText(messages)}`);
 }
 
 const HISTORY_TURNS = 6;
@@ -232,14 +219,6 @@ const REPORTED = /^the (?:audio|speaker|recording|user|person) (?:says?|said|is 
 export function plainTranscript(reply: string): string {
   const said = reply.trim();
   return (REPORTED.exec(said)?.[1] ?? said).trim();
-}
-
-const GO_ON = /^\W*(?:(?:ok(?:ay)?|yes|yeah|no|sorry|please)\b\W*)*(?:go on|go ahead|continue|keep going|carry on|keep talking)\W*$/i;
-
-/** Speech over the voice itself: a sound or "go on" lets it finish its sentence, a bare "stop" only quiets it. */
-export function overSpeech(words: string, reply: string): "resume" | "quiet" | "answer" {
-  if (!words.trim() || isBackchannel(words) || isAcknowledgement(words, reply) || GO_ON.test(words)) return "resume";
-  return wantsStop(words) && words.trim().split(/\s+/).length <= 4 ? "quiet" : "answer";
 }
 
 export type AgentRun = { kind: "task" | "say"; task: string; ack?: string };

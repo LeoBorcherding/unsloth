@@ -11,15 +11,13 @@ import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/a
 import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
 import {
   BUSY_PROMPT,
-  ROUTE_PROMPT,
   SAY_PROMPT,
   SUMMARY_PROMPT,
   type FrontEndDecision,
   type InterjectDecision,
-  isChat,
   lastUserText,
+  messageText,
   noteAgentRun,
-  routeMessages,
   setVoiceAgentReady,
   speakAgentAck,
   summaryInput,
@@ -30,10 +28,12 @@ import {
   taskAck,
   transcribePrompt,
   voiceHistory,
-  wantsStop,
+  takeRedirectedTask,
   withAgentNote,
+  withoutNotes,
+  withRedirectedTask,
 } from "./voice-agent";
-import { isBackchannel } from "./turn-complete";
+import { asksUser, isSocial, overWork, wantsAck } from "./voice-turn-rules";
 import { voiceIdServes } from "./voice-models";
 import { voiceTrace } from "./voice-trace";
 
@@ -138,12 +138,8 @@ export async function wordsOf(heard: string, audio: string | null | undefined, s
   return audio ? transcribe(audio, signal) : "";
 }
 
-async function isSmallTalk(words: string, signal?: AbortSignal): Promise<boolean> {
-  return isChat(await ask(ROUTE_PROMPT, routeMessages(words), signal, 5, undefined, 0));
-}
-
 /** `said` is what each clip was heard as, oldest first, for the chat; `words` is all of it. */
-export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string; words: string; said: string[] };
+export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: string; words: string; said: string[]; redirected: string | null };
 
 /**
  * Runs before a voice turn goes out: the speech model writes down what it heard, then either answers it
@@ -153,8 +149,9 @@ export async function decideVoiceTurn(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal | undefined,
 ): Promise<VoiceHop | null> {
-  const heard = lastUserText(payload.messages);
+  const heard = withoutNotes(lastUserText(payload.messages));
   const clips = takeAgentTurn(heard);
+  const redirected = takeRedirectedTask();
   const audio = clips.at(-1);
   if (!audio) {
     if (isHeardTurn(heard)) voiceTrace("agent.noClip", {});
@@ -165,7 +162,6 @@ export async function decideVoiceTurn(
   const marked = holdsHeardTurn(heard);
   const said: string[] = [];
   let words = marked ? "" : heard.trim();
-  let smallTalk = false;
   if (await ensureVoiceAgentLoaded()) {
     try {
       if (marked) {
@@ -173,19 +169,20 @@ export async function decideVoiceTurn(
         const all = said.filter(Boolean).join(" ");
         words = all && writeHeard(heard, all);
       }
-      smallTalk = words !== "" && (await isSmallTalk(words, signal));
     } catch (error) {
       if (signal?.aborted) throw error;
       voiceTrace("agent.frontEndFailed", { message: String(error) });
     }
   }
   settleAgentTurn(clips.length);
+  // Thanks after a question may be its answer, so the chat model gets that too.
+  const asked = asksUser(messageText(payload.messages.filter((m) => m.role === "assistant").at(-1)?.content));
   // No words made out: the speech model answers the clip itself. The chat model can't hear it.
-  const decision: FrontEndDecision = { kind: !words || smallTalk ? "say" : "task", text: words };
+  const decision: FrontEndDecision = { kind: !words || (isSocial(words) && !asked) ? "say" : "task", text: words };
   voiceTrace("agent.decision", { kind: decision.kind, text: decision.text });
   noteAgentRun({ kind: decision.kind, task: decision.text });
-  if (decision.kind === "task") speakAgentAck(taskAck());
-  return { decision, audio, heard, words, said };
+  if (decision.kind === "task" && wantsAck(words)) speakAgentAck(taskAck());
+  return { decision, audio, heard, words, said, redirected };
 }
 
 export function applyVoiceHop(
@@ -194,7 +191,7 @@ export function applyVoiceHop(
 ): OpenAIChatCompletionsRequest {
   if (!hop) return payload;
   if (hop.decision.kind === "task") {
-    return { ...payload, messages: withAgentNote(withHeardTurns(payload.messages, hop.said)) };
+    return { ...payload, messages: withAgentNote(withRedirectedTask(withHeardTurns(payload.messages, hop.said), hop.redirected)) };
   }
   // Small talk: the speech model answers in its own words; the agent's tools and context stay out.
   return {
@@ -215,34 +212,34 @@ export function applyVoiceHop(
   };
 }
 
-/** Speech over a run: only a clear stop stops it, small talk is answered, and anything else waits its turn. */
+/** Speech over a run: a bare stop stops it, a correction restarts it, a status question is answered, the rest waits its turn. */
 export async function agentInterject(
   task: string,
   heard: string,
   replySoFar: string,
-  signal?: AbortSignal,
+  aloud: string,
   audio?: string | null,
+  signal?: AbortSignal,
 ): Promise<InterjectDecision> {
-  let words = isHeardTurn(heard) ? "" : heard.trim();
+  let words: string;
   try {
     words = await wordsOf(heard, audio, signal);
-    if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
-    if (isBackchannel(words)) return { kind: "ignore" };
-    if (wantsStop(words)) return { kind: "stop" };
-    if (!(await isSmallTalk(words, signal))) return { kind: "queue", text: words };
-    const progress = replySoFar.trim() ? `\nWhat you have written so far: ${replySoFar.trim().slice(-600)}` : "";
-    const said = await ask(
-      `${BUSY_PROMPT}\n\nTask: ${task || "(unknown)"}${progress}`,
-      [{ role: "user", content: words }],
-      signal,
-      80,
-    );
-    return { kind: "say", text: said.trim() || "I'm still working on it." };
   } catch (error) {
     voiceTrace("agent.interjectFailed", { message: String(error) });
-    if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
-    return wantsStop(words) ? { kind: "stop" } : { kind: "queue", text: words };
+    words = "";
   }
+  if (!words) return { kind: "say", text: "Sorry, I didn't catch that.", heard: "" };
+  const action = overWork(words, aloud);
+  if (action === "queue" || action === "redirect") return { kind: action, text: words };
+  if (action !== "say") return { kind: action };
+  const progress = replySoFar.trim() ? `\nWhat you have written so far: ${replySoFar.trim().slice(-600)}` : "";
+  const said = await ask(
+    `${BUSY_PROMPT}\n\nTask: ${task || "(unknown)"}${progress}`,
+    [{ role: "user", content: words }],
+    signal,
+    80,
+  ).catch(() => "");
+  return { kind: "say", text: said.trim() || "I'm still working on it.", heard: words };
 }
 
 /** What to say for a finished reply, in the chat model's words; the speech model writes it when that one is remote. */

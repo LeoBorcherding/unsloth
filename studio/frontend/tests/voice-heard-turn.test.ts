@@ -73,7 +73,7 @@ test("a heard turn keeps its clip with tools on, and the judges sit it out", () 
   assert.match(engine, /if \(!typed && !heardOnly && thread\.getState\(\)\.isRunning && \(latestAssistantIsReasoning/);
   assert.match(engine, /voiceNeedsTranscriber\(s, voiceAgentPicked\) \? s\.sttSlotDownload : null/);
   // The agent's speech model hears a barge-in too.
-  assert.match(engine, /const audio = takeVoiceTurnAudio\(\);[\s\S]*agentInterject\(run\?\.task \?\? lastUserPrompt\(\), text, currentReplyText\(\), undefined, audio\)/);
+  assert.match(engine, /const audio = takeVoiceTurnAudio\(\);[\s\S]*agentInterject\(task, text, currentReplyText\(\), aloud, audio\)/);
 
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /const toolLoopOn =\s*!spokenToItself &&\s*studioToolsOn\(/);
