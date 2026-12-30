@@ -270,6 +270,39 @@ def _git(cwd, *args):
     )
 
 
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_a_sandboxed_commit_carries_the_users_name_and_nothing_else_of_theirs(
+    monkeypatch, tmp_path
+):
+    home, repo, planted = tmp_path / "home", tmp_path / "repo", tmp_path / "planted"
+    for folder in (home, repo, planted):
+        folder.mkdir()
+    (home / ".gitconfig").write_text(
+        "[user]\n\tname = Ada\n\temail = ada@example.com\n[credential]\n\thelper = secret\n"
+    )
+    (planted / "git").write_text(f"#!/bin/sh\ntouch {tmp_path / 'ran'}\n")
+    (planted / "git").chmod(0o755)
+    _git(repo, "init", "-q", "-b", "main")
+    monkeypatch.setenv("HOME", str(home))
+    for name in ("GIT_CONFIG_GLOBAL", "XDG_CONFIG_HOME"):
+        monkeypatch.delenv(name, raising = False)
+
+    def launch(script, env = {}):
+        stdin = json.dumps({"env": env, "writable": []})
+        return helper(tmp_path, repo, "auto", "build", repo, "/bin/sh", "-c", script, stdin = stdin)
+
+    made = launch(
+        "git commit -q --allow-empty -m x && git log -1 --format='%an <%ae> %cn'; "
+        "git config credential.helper; ls -A"
+    )
+    assert made.stdout == "Ada <ada@example.com> Ada\n.git\n", made.stderr
+    # Mimir starts the launcher with the shell's exports, which the agent chose.
+    path = f"{planted}:{os.environ['PATH']}"
+    monkeypatch.setenv("PATH", path)
+    assert launch("echo ok", {"PATH": path}).stdout == "ok\n"
+    assert not (tmp_path / "ran").exists()
+
+
 def _worktree(tmp_path):
     """A repository with one commit and a linked worktree beside it."""
     repo, task = tmp_path / "repo", tmp_path / "task"
