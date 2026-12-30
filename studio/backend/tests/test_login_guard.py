@@ -160,6 +160,42 @@ def test_strangers_cannot_lock_out_the_host_directly_or_through_a_relay(clock):
     assert attempt("127.0.0.1", PASSWORD, headers = {"host": "127.0.0.1:8888"}) == 200
 
 
+def through_proxy(visitor):
+    return {"host": "studio.example.com", "x-forwarded-for": visitor}
+
+
+def test_behind_an_untrusted_proxy_one_visitor_does_not_make_the_others_wait(clock):
+    for _ in range(120):
+        attempt("127.0.0.1", headers = through_proxy("203.0.113.5"))
+        clock.now += 61
+    assert attempt("127.0.0.1", PASSWORD, headers = through_proxy("203.0.113.5")) == 429
+    assert attempt("127.0.0.1", PASSWORD, headers = through_proxy("198.51.100.9")) == 200
+
+
+def test_made_up_proxy_addresses_still_share_the_account_budget(clock):
+    checked = 0
+    for i in range(55 * 5):
+        checked += attempt("127.0.0.1", headers = through_proxy(f"10.0.{i // 250}.{i % 250}")) == 401
+        clock.now += 12
+    assert checked == login_guard.MAX_PER_ACCOUNT
+
+
+def test_only_a_same_host_proxy_can_name_a_visitor(clock):
+    for i in range(login_guard.FREE_MISSES + 1):
+        attempt("203.0.113.1", headers = through_proxy(f"10.0.0.{i}"))
+        clock.now += 13
+    assert login_guard._misses.keys() == {("203.0.113.1", "unsloth")}
+
+
+def test_a_proxy_that_adds_no_headers_never_makes_the_host_wait_long(clock):
+    waits = []
+    for _ in range(login_guard.FREE_MISSES + 6):
+        while (wait := login_guard.take((login_guard.LOCAL, "unsloth"))) > 0:
+            waits.append(wait)
+            clock.now += wait
+    assert waits == [60, 120, 300, 300, 300, 300]
+
+
 def test_signing_in_often_never_uses_up_the_account_budget(clock):
     for i in range(login_guard.MAX_PER_ACCOUNT * 2):
         assert attempt(f"198.51.100.{i}", PASSWORD) == 200

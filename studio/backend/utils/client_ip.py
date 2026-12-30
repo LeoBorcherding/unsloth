@@ -220,6 +220,19 @@ def names_a_forwarded_client(request) -> bool:
     return not _RELAY_HEADERS.isdisjoint(k.lower() for k in request.headers.keys())
 
 
+def reported_client(request) -> str | None:
+    """The visitor a same-host proxy names without being trusted to. Never an identity: it can be
+    made up, so only use it to tell visitors apart."""
+    peer = request.client.host if request.client else None
+    if _trust_forwarded_for() or not _is_loopback_ip(peer):
+        return None
+    xff = header_fields(request.headers, "x-forwarded-for")
+    for value in (xff.rsplit(",", 1)[-1], request.headers.get("x-real-ip")):
+        if address := _normalize_addr(value):
+            return address
+    return None
+
+
 # The loopback Host check stops DNS rebinding.
 def is_direct_local_request(request) -> bool:
     client = request.client

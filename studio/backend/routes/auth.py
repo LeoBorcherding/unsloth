@@ -44,7 +44,7 @@ from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
-from utils.client_ip import is_direct_local_request
+from utils.client_ip import is_direct_local_request, reported_client
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -287,8 +287,11 @@ _MAX_BUCKET_USERNAME_CHARS = 256
 
 
 def _client_network(request: Request | None) -> str:
+    return _network(_client_ip(request))
+
+
+def _network(client: str) -> str:
     """One IPv6 customer holds a whole /64, so it counts as one address."""
-    client = _client_ip(request)
     try:
         address = ipaddress.IPv6Address(client)
     except ValueError:
@@ -531,6 +534,8 @@ async def login(
         guard_key = login_guard.browser_key(browser, key[1])
     elif is_direct_local_request(request):
         guard_key = (login_guard.LOCAL, key[1])
+    elif relayed := reported_client(request):
+        guard_key = login_guard.relayed_key(_network(relayed), key[1])
     else:
         guard_key = key
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(

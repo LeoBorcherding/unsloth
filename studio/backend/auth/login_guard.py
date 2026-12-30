@@ -27,6 +27,11 @@ ACCOUNT_SLOTS = 8192
 # Not addresses, so neither can collide with a network.
 LOCAL = "local"
 _BROWSER = "browser:"
+_RELAYED = "relayed:"
+
+# A proxy that adds no headers makes every visitor look local, so one of them must not block the
+# rest, or the host itself, for long.
+MAX_LOCAL_WAIT = 300
 
 _lock = threading.Lock()
 # (network, name) -> (misses, when the last one was)
@@ -48,6 +53,11 @@ def browser_key(browser_id: str, name: str) -> tuple[str, str]:
     return (_BROWSER + browser_id, name)
 
 
+def relayed_key(address: str, name: str) -> tuple[str, str]:
+    """For the address an untrusted proxy reports. A made-up one still meets the account limit."""
+    return (_RELAYED + address, name)
+
+
 def _slot(name: str) -> int:
     # str hashes are seeded per process, so nobody can aim two names at one slot.
     return hash(name) % ACCOUNT_SLOTS
@@ -66,7 +76,10 @@ def _own_wait(key: tuple[str, str], now: float) -> float:
     count, last = _own_misses(key, now)
     if count < FREE_MISSES:
         return 0
-    return WAITS_SECONDS[min(count - FREE_MISSES, len(WAITS_SECONDS) - 1)] - (now - last)
+    wait = WAITS_SECONDS[min(count - FREE_MISSES, len(WAITS_SECONDS) - 1)]
+    if key[0] == LOCAL:
+        wait = min(wait, MAX_LOCAL_WAIT)
+    return wait - (now - last)
 
 
 def _account_wait(name: str, now: float) -> float:
@@ -111,7 +124,7 @@ def signed_in(key: tuple[str, str]) -> None:
         # Give back only this sign-in: earlier misses may have been guesses.
         if stamps and last in stamps:
             stamps.remove(last)
-        if key[0] == LOCAL or key[0].startswith(_BROWSER):
+        if key[0] == LOCAL or key[0].startswith((_BROWSER, _RELAYED)):
             return
         _familiar[key] = None
         _familiar.move_to_end(key)
