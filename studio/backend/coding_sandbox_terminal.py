@@ -109,8 +109,9 @@ def launch(
     env: dict[str, str],
     writable: tuple[str, ...],
     command: list[str],
+    outside: dict[str, tuple[str, ...]] = {},
 ) -> int:
-    """Run the shell argv Mimir appended, confined to the checkout."""
+    """Run the shell argv Mimir appended, confined to the checkout and the outside paths approved with it."""
     from core.inference import tools
 
     # The shell's exports reach this process too. Nothing started outside the sandbox may follow them.
@@ -130,6 +131,15 @@ def launch(
             file = sys.stderr,
             flush = True,
         )
+    for path in outside.get("hidden", ()):
+        print(
+            f"Studio terminal: the sandbox does not open {path} to this command.",
+            file = sys.stderr,
+            flush = True,
+        )
+    reads, writes = outside.get("read", ()), outside.get("write", ())
+    if session == "plan":
+        reads, writes = (*reads, *writes), ()
     # A linked worktree's Git lives in its repository, which follows the checkout:
     # writable in Build, read-only in Plan.
     repository = worktree_repository(root)
@@ -163,8 +173,13 @@ def launch(
                 execution_kind = "terminal",
                 share_model_storage = False,
                 toolchain_paths = mounts,
-                approved_write_paths = writable + (git_dirs if session == "build" else ()),
+                approved_write_paths = (
+                    *writable,
+                    *writes,
+                    *(git_dirs if session == "build" else ()),
+                ),
                 approved_read_paths = (
+                    *reads,
                     *(git_dirs if session == "plan" else ()),
                     *map(os.path.realpath, identity.values()),
                 ),
@@ -199,6 +214,18 @@ def launch(
         prepared.cleanup()
 
 
+_OUTSIDE = re.compile(r"--(read|write|hidden)=(/.*)", re.DOTALL)
+
+
+def outside_paths(command: list[str]) -> dict[str, tuple[str, ...]]:
+    """Take Studio's answer about the paths outside the checkout off the front of the shell's argv."""
+    found: dict[str, tuple[str, ...]] = {}
+    while command and (path := _OUTSIDE.fullmatch(command[0])):
+        found[path[1]] = (*found.get(path[1], ()), path[2])
+        del command[0]
+    return found
+
+
 def main() -> int:
     try:
         if sys.platform != "linux":
@@ -209,7 +236,8 @@ def main() -> int:
                 "Expected a permission mode, a session mode, a checkout and a command."
             )
         env, writable = launch_request(sys.stdin.read())
-        return launch(mode, session, root, env, writable, command)
+        outside = outside_paths(command)
+        return launch(mode, session, root, env, writable, command, outside)
     except HTTPException as exc:
         print(f"Studio terminal: {exc.detail}", file = sys.stderr)
         return 125

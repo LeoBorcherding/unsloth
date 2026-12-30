@@ -133,10 +133,35 @@ def _asks_about_folder(command: str, root: str) -> bool:
     return bool(unfinished) and asks("auto", command, root)
 
 
+# The sandbox shows these to every command, and approving a change to them opens nothing.
+_SHOWN = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/sys")
+_MAX_OUTSIDE = 32
+
+
+def _outside(command: str, root: str, approvable: bool) -> list[str]:
+    """What the launcher does with each path outside the project that the command names.
+
+    An approval opens the paths the person read in the command, by Chat's rules for what may be
+    opened. They are settled here, so a link changed after the approval opens nothing else.
+    """
+    from core.inference import os_sandbox, tools
+
+    found = []
+    for path, written in command_policy.outside_paths(command, root):
+        if any(os_sandbox._is_within(path, shown) for shown in _SHOWN):
+            continue
+        opened = tools._vetted_host_grant(path, written) if approvable else None
+        if opened is None:
+            found.append(f"--hidden={path}")
+        else:
+            found.append(f"--{'write' if written else 'read'}={opened}")
+    return list(dict.fromkeys(found))[:_MAX_OUTSIDE]
+
+
 def decide(mode: str, command: str, cwd: str) -> dict:
     from fastapi import HTTPException
 
-    root, sandboxed = os.path.realpath(cwd), SANDBOXED
+    root, sandboxed, outside = os.path.realpath(cwd), SANDBOXED, []
     try:
         _authorize(mode, cwd)
         if sandboxed and not contains(cwd):
@@ -149,8 +174,10 @@ def decide(mode: str, command: str, cwd: str) -> dict:
             sandboxed and mode != "full" and _asks_about_folder(command, root)
         )
         decision, reason = ("ask" if ask else "run"), None
+        if sandboxed:
+            outside = _outside(command, root, approvable = decision == "ask")
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:
         decision, reason = "refuse", str(exc)
-    return {"decision": decision, "reason": reason, "sandbox": sandboxed}
+    return {"decision": decision, "reason": reason, "sandbox": sandboxed, "outside": outside}

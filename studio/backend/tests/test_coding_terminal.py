@@ -63,7 +63,42 @@ def test_absolute_paths_are_judged_against_the_checkout(owner_only, tmp_path):
             "decision": expected,
             "reason": None,
             "sandbox": coding_terminal.SANDBOXED,
+            "outside": [f"--hidden={path}"]
+            if coding_terminal.SANDBOXED and expected == "ask"
+            else [],
         }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
+def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owner_only, tmp_path):
+    from core.inference import tools
+
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda _: False)
+    base = tmp_path.resolve()
+    project, shared, keys = base / "project", base / "shared", base / "keys"
+    for folder in (project, shared, keys / ".ssh"):
+        folder.mkdir(parents = True)
+    (shared / "a.csv").write_text("1")
+    (project / "link").symlink_to(shared)
+
+    def outside(command, mode = "ask"):
+        return run_as(OWNER, coding_terminal.decide, mode, command, str(project))["outside"]
+
+    assert outside("cat a.py") == []
+    assert outside("cat ../shared/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("ls ../shared") == [f"--read={shared}"]
+    assert outside("cat link/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("rm ../shared/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("cat /etc/hosts") == []
+    assert outside("cat ../missing") == [f"--hidden={base / 'missing'}"]
+    assert outside("ls ../keys") == [f"--hidden={keys}"], "a folder that holds credentials"
+    assert outside("ls /") == ["--hidden=/"]
+    # Without a question nobody approved anything.
+    assert outside("cat ../shared/a.csv", "off") == [f"--hidden={shared / 'a.csv'}"]
+    written = outside("cp a.py ../shared/a.py")
+    assert written == [f"--write={tools._vetted_host_grant(str(shared / 'a.py'), True)}"]
 
 
 def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):
