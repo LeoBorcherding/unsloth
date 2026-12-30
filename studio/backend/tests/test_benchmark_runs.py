@@ -1121,6 +1121,34 @@ def test_api_key_callers_get_outcome_reasons_without_host_paths():
     assert benchmarks_routes._redact_run(run, via_api_key = False)["outcomes"] == run["outcomes"]
 
 
+def test_api_key_callers_get_a_run_without_its_adapter_paths():
+    lora = {
+        "path": "/home/someone/exports/tldr.gguf",
+        "name": "tldr",
+        "scale": 0.5,
+        "baseModel": "/home/someone/base",
+    }
+    other = {"path": "/home/someone/exports/alpaca.gguf", "name": "alpaca", "scale": 1}
+    run = _run()
+    run["config"] = {
+        "sweep": "none",
+        "variants": [
+            {"label": "No adapter", "load": {"loras": []}},
+            {"label": "tldr + alpaca", "load": {"loras": [lora, other]}},
+            {"label": "f16", "load": {"cache_type_kv": "f16"}},
+        ],
+    }
+    config = benchmarks_routes._redact_run(run, via_api_key = True)["config"]
+    assert "/home/someone" not in str(config)
+    shown = config["variants"][1]["load"]["loras"]
+    assert [(l["name"], l["scale"]) for l in shown] == [("tldr", 0.5), ("alpaca", 1)]
+    # Still told apart.
+    assert shown[0]["path"] != shown[1]["path"]
+    assert config["variants"][2] == run["config"]["variants"][2]
+    assert run["config"]["variants"][1]["load"]["loras"] == [lora, other]
+    assert benchmarks_routes._redact_run(run, via_api_key = False)["config"] == run["config"]
+
+
 def test_a_concurrent_run_counts_every_streams_tokens_over_wall_time():
     # Four streams of 256 tokens, the slowest done in 2.5 s: 1024 / 2.5 s, not one stream's decode rate.
     streams = [

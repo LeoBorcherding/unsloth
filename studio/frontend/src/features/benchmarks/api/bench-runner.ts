@@ -28,6 +28,7 @@ import {
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
+import { loraSkipReason, refusedLoras } from "../lib/lora-fit";
 import { machineGpus } from "../lib/machine-gpus";
 import {
   type ChatSampling,
@@ -38,10 +39,12 @@ import {
   getChatModelStatus,
   loadedModelKey,
   visionOffFor,
+  withModelArgs,
 } from "./chat-base";
 import { needsDownload, quantSkipReason } from "./quants";
 import {
   type BenchConfig,
+  type BenchLora,
   type BenchRun,
   type RunMeta,
   type RunResult,
@@ -491,6 +494,8 @@ export async function runBenchmark(
   let fastest = 0;
   // Rows that ran out of memory: whatever asks for at least as much will too.
   const failures: MemoryFailure[] = [];
+  // Adapters a load refused: they fit no quant of this model.
+  const wrongLoras: BenchLora[][] = [];
   const relativeFloor = config.sweep !== "offload";
   const contextSweep = config.sweep === "context";
   // Chat adopts every load it sees, and a mid-reload status switches its tool pills off.
@@ -534,14 +539,17 @@ export async function runBenchmark(
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
       const picked = {
-        ...(await chatBaseLoad(
-          {
-            ...status,
-            active_model: config.tuneModel,
-            gguf_variant: swapQuant,
-          },
-          false,
-        )),
+        ...withModelArgs(
+          await chatBaseLoad(
+            {
+              ...status,
+              active_model: config.tuneModel,
+              gguf_variant: swapQuant,
+            },
+            false,
+          ),
+          original,
+        ),
         // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: swapQuant,
       };
@@ -560,12 +568,17 @@ export async function runBenchmark(
       throw new BenchSetupError(
         "Benchmarks run on GGUF models. The loaded model runs on another backend.",
       );
+    // Studio adds that adapter to every load itself, so it would sit under every row, "No adapter" too.
+    if (status.gguf_lora && config.variants.some((v) => v.load.loras))
+      throw new BenchSetupError(
+        "The loaded model is itself a LoRA adapter on its base model. Load the base GGUF, then compare the adapter here.",
+      );
 
     const sameModel =
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
-    const base = await chatBaseLoad(status, sameModel);
+    const base = withModelArgs(await chatBaseLoad(status, sameModel), original);
     const quants = rowQuants(config.variants);
     // Chat resets Vision when it switches quant, unless that quant has its own saved.
     const visionOff = new Map(
@@ -642,6 +655,11 @@ export async function runBenchmark(
     let firstVisionOff: boolean | null | undefined;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
+      const loraReason = loraSkipReason(variant.load.loras, base.model_path, wrongLoras);
+      if (loraReason) {
+        setOutcome({ label: variant.label, state: "skipped", reason: loraReason });
+        continue;
+      }
       const ctx = variant.load.max_seq_length;
       const demand = offloadDemand(variant.load);
       const { gguf_variant: _, ...setting } = variant.load;
@@ -698,6 +716,16 @@ export async function runBenchmark(
       } catch (err) {
         if (signal.aborted) throw abortError();
         const message = err instanceof Error ? err.message : String(err);
+        const refused = refusedLoras(variant.load.loras, message);
+        if (refused) {
+          wrongLoras.push(refused);
+          setOutcome({
+            label: variant.label,
+            state: "skipped",
+            reason: loraSkipReason(refused, base.model_path, wrongLoras) ?? message,
+          });
+          continue;
+        }
         // A load past its time limit says nothing about memory: later rows still get their turn.
         const oom = looksOutOfMemory(message);
         if (oom) failures.push({ ...need, demand: looksOutOfVram(message) ? demand : null });

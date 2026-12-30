@@ -32,6 +32,7 @@ import {
   tooManyRows,
   variedFields,
 } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { ErrorNote, MetaRow } from "./bench-parts";
 import { DETAILS_POPOVER, RUN_BUTTON } from "./bench-ui";
@@ -169,8 +170,11 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 /** The Run Settings every row shares: the live run's own, or what chat has set right now. */
 export function SettingsRows({
   ownModel = true,
+  chatLoras = true,
 }: {
   ownModel?: boolean;
+  /** Whether the rows start from the adapters chat has loaded. */
+  chatLoras?: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
@@ -185,6 +189,7 @@ export function SettingsRows({
       ? null
       : { id: config.tuneModel, variant: config.tuneVariant ?? null },
     rowQuants(active),
+    chatLoras,
   );
   const settings = live?.run.base ?? chatSettings;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
@@ -241,7 +246,9 @@ function useRunModel(status: InferenceStatusResponse | null) {
     : loaded
       ? status?.active_model
       : null;
-  return { config, rows, ownModel, modelPath };
+  const chatModel = status?.active_model ?? null;
+  const chatLoras = runsChatLoras(tuneModel ?? chatModel, chatModel);
+  return { config, rows, ownModel, chatLoras, modelPath };
 }
 
 export function RunSummary({
@@ -249,14 +256,14 @@ export function RunSummary({
 }: {
   status: InferenceStatusResponse | null;
 }): ReactElement {
-  const { config, rows, ownModel } = useRunModel(status);
+  const { config, rows, ownModel, chatLoras } = useRunModel(status);
   return (
     <>
       <MetaRow
         label="Generations"
         value={rows * (config.warmup + config.repetitions)}
       />
-      <SettingsRows ownModel={ownModel} />
+      <SettingsRows ownModel={ownModel} chatLoras={chatLoras} />
     </>
   );
 }

@@ -4,6 +4,22 @@
 // Presets, prompts and the numbers behind the chart. Kept free of React and of `@/`
 // imports so node --test can load it directly.
 
+import {
+  attachedLoraAdapters,
+  loraAdapterLabel,
+  withLoraScale,
+  withoutLoraAdapter,
+} from "../../model-picker/model-config/lora-adapter-args.ts";
+
+/** A LoRA adapter GGUF on the server's disk, and the scale it runs at. */
+export interface BenchLora {
+  path: string;
+  name: string;
+  scale: number;
+  /** The model it was made for, when its file or its training run says. */
+  baseModel?: string | null;
+}
+
 export interface VariantLoad {
   speculative_type?: string | null;
   spec_draft_n_max?: number | null;
@@ -16,6 +32,8 @@ export interface VariantLoad {
   n_cpu_moe?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   llama_extra_args?: string[] | null;
+  /** The adapters this row runs, in place of chat's; variantLoad turns them into --lora args. */
+  loras?: BenchLora[];
   gguf_variant?: string | null;
 }
 
@@ -79,7 +97,7 @@ export const SWEEP_TITLE: Record<SweepKind, string> = {
 };
 
 export const SWEEP_BLURB: Record<SweepKind, string> = {
-  none: "No setting changes: every row runs at chat's current settings. Pick this to compare quants as they are.",
+  none: "No setting changes: every row runs at chat's current settings. Pick this to compare quants or LoRA adapters as they are.",
   spec: "Every speculation mode, from off to MTP + ngram. Modes this model can't run are skipped with the reason.",
   draft:
     "Speculation off against MTP at 1 to 8 draft tokens. Finds the depth where drafting stops paying.",
@@ -341,6 +359,114 @@ export function sweepVariants(
   }
 }
 
+export const NO_ADAPTER_LABEL = "No adapter";
+
+/** Four adapters already make twelve rows, each a model load. */
+export const MAX_LORAS = 4;
+
+/** The chart shows about 40 characters of a label. */
+const LORA_NAME_MAX = 34;
+const LORA_SHORT_NAME_MAX = 18;
+
+const clipName = (name: string, max: number) =>
+  name.length > max ? `${name.slice(0, max - 1)}\u2026` : name;
+
+/** Rows and results are keyed by label, so a repeated name gets a number. */
+function distinct(names: readonly string[]): string[] {
+  const taken = new Set<string>();
+  return names.map((name) => {
+    let next = name;
+    for (let n = 2; taken.has(next); n++) next = `${name} (${n})`;
+    taken.add(next);
+    return next;
+  });
+}
+
+const atScale = (name: string, scale: number) =>
+  scale === 1 ? name : `${name} \u00d7${scale}`;
+
+function loraNames(loras: readonly BenchLora[]): string[] {
+  return distinct(
+    loras.map((l) => clipName(modelShort(l.name) || loraAdapterLabel(l.path), LORA_NAME_MAX)),
+  );
+}
+
+/** "qwen3-0.6b-tldr" and "qwen3-0.6b-alpaca" run as "tldr" and "alpaca": the part they share says nothing. */
+function shortNames(names: readonly string[]): string[] {
+  const parts = names.map((n) => n.split("-"));
+  let shared = 0;
+  while (
+    parts.every((p) => p.length > shared + 1 && p[shared].toLowerCase() === parts[0][shared].toLowerCase())
+  )
+    shared++;
+  return distinct(parts.map((p) => clipName(p.slice(shared).join("-"), LORA_SHORT_NAME_MAX)));
+}
+
+/** No adapter if asked for, each on its own, then the stacks: every pair and all of them together. */
+export function loraVariants(
+  loras: readonly BenchLora[],
+  { none = true, stacks = true }: { none?: boolean; stacks?: boolean } = {},
+): Variant[] {
+  const names = loraNames(loras);
+  const short = loras.length > 1 ? shortNames(names) : names;
+  const rows: Variant[] = [
+    ...(none ? [{ label: NO_ADAPTER_LABEL, load: { loras: [] } }] : []),
+    ...loras.map((l, i) => ({ label: atScale(short[i], l.scale), load: { loras: [l] } })),
+  ];
+  if (stacks)
+    for (let i = 0; i < loras.length; i++)
+      for (let j = i + 1; j < loras.length; j++)
+        rows.push({ label: `${short[i]} + ${short[j]}`, load: { loras: [loras[i], loras[j]] } });
+  if (stacks && loras.length > 2)
+    rows.push({ label: `All ${loras.length} stacked`, load: { loras: [...loras] } });
+  const labels = distinct(rows.map((r) => r.label));
+  return rows.map((r, i) => ({ ...r, label: labels[i] }));
+}
+
+/** The loader reads --lora_scaled too; the shared parser knows only the hyphen. */
+const hyphenated = (args: readonly string[]) =>
+  args.map((a) => a.replace(/^--lora_scaled(?==|$)/, "--lora-scaled"));
+
+/** The adapters in chat's extra arguments, at their scales: what a choice of adapters starts from. */
+export function lorasFromArgs(args: readonly string[] | null | undefined): BenchLora[] {
+  const found = new Map<string, BenchLora>();
+  for (const { path, scale } of attachedLoraAdapters(hyphenated(args ?? [])))
+    found.set(path, { path, name: loraAdapterLabel(path), scale: scale ?? 1 });
+  return [...found.values()];
+}
+
+/** Whether an adapter can be ticked beside CURRENT. A full list grows no further, and never drops one to fit it. */
+export function canPickLora(current: readonly BenchLora[], path: string): boolean {
+  return current.length < MAX_LORAS || current.some((l) => l.path === path);
+}
+
+/** What a row runs, whatever its adapters' scales: what stays the same when a scale moves. */
+export function loraRowKey({ load }: Variant): string {
+  return JSON.stringify({ ...load, loras: load.loras?.map((l) => l.path) });
+}
+
+/** How many choices of adapters the rows compare: 1 when they all run the same ones. */
+export function loraChoices(variants: readonly Variant[]): number {
+  return new Set(variants.map((v) => JSON.stringify(v.load.loras?.map((l) => l.path)))).size;
+}
+
+/** ARGS with LORAS as the only adapters. */
+export function withOnlyLoras(args: readonly string[], loras: readonly BenchLora[]): string[] {
+  let out = hyphenated(args);
+  for (const { path } of attachedLoraAdapters(out)) out = withoutLoraAdapter(out, path) ?? [];
+  for (const { path, scale } of loras) out = withLoraScale(out, path, scale);
+  return out;
+}
+
+/** The adapters the rows use and their scales, by name: stacked rows leave the scales out of their labels. */
+export function scaledLoras(variants: readonly Variant[]): string[] {
+  const all = new Map<string, BenchLora>();
+  for (const v of variants) for (const l of v.load.loras ?? []) all.set(l.path, l);
+  const loras = [...all.values()];
+  const names = loraNames(loras);
+  return loras.map((l, i) => `${names[i]} \u00d7${l.scale}`);
+}
+
 /** Smallest first, so the first out of memory row lets the runner skip the rest. */
 export function quantVariants(quants: readonly DownloadedQuant[]): Variant[] {
   const labels = quants.map((q) => q.label);
@@ -403,11 +529,22 @@ export function rowQuants(variants: readonly Variant[]): string[] {
   return [...new Set(variants.flatMap((v) => v.load.gguf_variant ?? []))];
 }
 
-/** What a run is called: its sweep, plus how many quants it covered. */
+/** What a run is called: its sweep, plus how many quants and choices of adapters it covered. */
 export function runTitle(config: Pick<BenchConfig, "sweep" | "variants">): string {
   const quants = rowQuants(config.variants).length;
-  if (config.sweep === "none") return quants > 1 ? "Quants" : CURRENT_SETTINGS;
-  return quants > 1 ? `${SWEEP_TITLE[config.sweep]} · ${quants} quants` : SWEEP_TITLE[config.sweep];
+  const loras = loraChoices(config.variants);
+  if (config.sweep === "none")
+    return (
+      [quants > 1 ? "Quants" : "", loras > 1 ? "LoRA Adapters" : ""].filter(Boolean).join(" · ") ||
+      CURRENT_SETTINGS
+    );
+  return [
+    SWEEP_TITLE[config.sweep],
+    quants > 1 ? `${quants} quants` : "",
+    loras > 1 ? `${loras} LoRA choices` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 export const sameQuant = (a: string | null | undefined, b: string | null | undefined): boolean =>
@@ -517,7 +654,8 @@ function complexity(v: Variant | undefined): number {
   return (
     rank[family] * 10 +
     (v.load.spec_draft_n_max ?? 0) +
-    (v.load.llama_extra_args?.length ? 1 : 0)
+    (v.load.llama_extra_args?.length ? 1 : 0) +
+    (v.load.loras?.length ?? 0)
   );
 }
 
@@ -729,7 +867,7 @@ export function variantLoad<T extends LoadPayload>(
   variant: Variant,
   specHeld = false,
 ): T {
-  const { llama_extra_args: extra, ...rest } = variant.load;
+  const { llama_extra_args: extra, loras, ...rest } = variant.load;
   const load = variant.load;
   let baseArgs = base.llama_extra_args ?? [];
   if (load.gpu_memory_mode !== undefined)
@@ -749,6 +887,7 @@ export function variantLoad<T extends LoadPayload>(
   if (load.max_seq_length !== undefined) baseArgs = stripFlags(baseArgs, CONTEXT_FLAGS);
   if (load.cache_type_kv !== undefined) baseArgs = stripFlags(baseArgs, KV_CACHE_FLAGS);
   if (load.spec_draft_cache_type !== undefined) baseArgs = stripFlags(baseArgs, DRAFT_CACHE_FLAGS);
+  if (loras) baseArgs = withOnlyLoras(baseArgs, loras);
   return {
     ...base,
     ...rest,
@@ -975,9 +1114,11 @@ export function heldFromChat(
 }
 
 /** What a picked model is first loaded with. Chat's placement was set for chat's own model, so an offload
- *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. */
+ *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. Without
+ *  that row's adapters: refused here they would end the run, refused on their row they only skip it. */
 export function switchVariant(sweep: SweepKind, variants: readonly Variant[]): Variant {
-  return sweep === "offload" ? offloadVariants()[0] : variants[0];
+  const first = sweep === "offload" ? offloadVariants()[0] : variants[0];
+  return first?.load.loras ? { ...first, load: { ...first.load, loras: [] } } : first;
 }
 
 /** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */
@@ -1748,6 +1889,8 @@ export function variedFields(variants: Variant[]): Set<string> {
     for (const k of Object.keys(v.load)) if (!pinned.has(k)) out.add(k);
   // The drafting pair moves together: a mode row resets the depth too.
   if (out.has("speculative_type")) out.add("spec_draft_n_max");
+  // Rows that all run the same adapters still don't run chat's.
+  if (variants.some((v) => v.load.loras)) out.add("llama_extra_args");
   return out;
 }
 
@@ -1809,7 +1952,7 @@ export function ranToEnd(run: Pick<BenchRun, "outcomes">): boolean {
 
 /** A row's name mid-sentence: "1.9× speculation off", but "1.2× Auto fit". */
 export function inSentence(label: string): string {
-  return label.startsWith("Speculation ") ? label.toLowerCase() : label;
+  return label.startsWith("Speculation ") || label === NO_ADAPTER_LABEL ? label.toLowerCase() : label;
 }
 
 /** What ran, where and on which build: the chart's footer and the export's provenance. */
@@ -1837,8 +1980,10 @@ export function footerLines(run: BenchRun): string[] {
     m.studioVersion ? `Unsloth ${m.studioVersion}` : "",
     new Date(run.createdAt).toISOString().slice(0, 10),
   ].filter(Boolean);
+  const loras = scaledLoras(run.config.variants).join(", ");
   return [
     what.join(" · "),
+    loras && `LoRA adapters: ${loras}`,
     baseLine(run.base, run.config.variants),
     machine.join(" · "),
     build.join(" · "),

@@ -14,7 +14,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
-from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
+from hub.utils.host_paths import (
+    cache_reference,
+    host_paths_visible,
+    redact_host_paths,
+    redact_paths_in_text,
+)
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 from utils.lazy_model import BaseModel
 
@@ -44,7 +49,7 @@ LEASE_DRAIN_SECONDS = 3.0
 
 def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
     """Hide the local GGUF path in `model` and `config.tuneModel` from API-key callers, as inference
-    status does, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
+    status does, any LoRA adapter path in `config`, and any path in chat's saved settings (`--model-draft /...` in the extra args) or
     in a row's failure reason.
     The redactor keys on field names it knows, so map them through those and back."""
     if host_paths_visible(via_api_key):
@@ -74,8 +79,39 @@ def _redact_run(run: dict[str, Any], *, via_api_key: bool) -> dict[str, Any]:
             else o
             for o in run["outcomes"]
         ]
-    if isinstance(config, dict) and "tuneModel" in config:
-        out["config"] = {**config, "tuneModel": ids["model_name"]}
+    if isinstance(config, dict):
+        shown = _without_lora_paths(config)
+        if "tuneModel" in config:
+            shown["tuneModel"] = ids["model_name"]
+        out["config"] = shown
+    return out
+
+
+def _without_lora_paths(config: dict[str, Any]) -> dict[str, Any]:
+    """Each row saves the server path of the adapters it runs, and an adapter's base can be a path too.
+    A reference stands in for the path, so two adapters stay two."""
+
+    def named(loras: Any) -> Any:
+        if not isinstance(loras, list):
+            return loras
+        return [
+            {
+                **{k: v for k, v in l.items() if k != "baseModel"},
+                "path": cache_reference(l.get("path")),
+            }
+            if isinstance(l, dict)
+            else l
+            for l in loras
+        ]
+
+    out = dict(config)
+    if isinstance(out.get("variants"), list):
+        out["variants"] = [
+            {**v, "load": {**v["load"], "loras": named(v["load"]["loras"])}}
+            if isinstance(v, dict) and isinstance(v.get("load"), dict) and "loras" in v["load"]
+            else v
+            for v in out["variants"]
+        ]
     return out
 
 

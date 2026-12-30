@@ -324,8 +324,7 @@ function useQuantList(
   const currentRef = useRef(current);
   currentRef.current = current;
   useEffect(() => {
-    const s = useBenchmarksStore.getState();
-    if (on && model && s.quantsOf === model) s.setQuants(model, s.quants, current);
+    if (on && model) useBenchmarksStore.getState().followModel(model, current);
   }, [on, model, current]);
   useEffect(() => {
     if (!on || !model) return;
@@ -513,6 +512,7 @@ export function BenchmarksPage(): ReactElement {
                     maxContext={maxContext}
                     shape={shape}
                     model={config.tuneModel ?? status?.active_model ?? null}
+                    chatModel={status?.active_model ?? null}
                     listing={quantList}
                     summary={<RunSummary status={status} />}
                     footer={footer}

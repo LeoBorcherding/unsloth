@@ -4,12 +4,7 @@
 // The setup column of Config sweeps: what to vary, which rows to run, and the Run button.
 
 import { SegmentedTabsList } from "@/components/segmented-tabs";
-import {
-  DropdownMenu,
-  DropdownMenuCheckboxItem,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenuCheckboxItem } from "@/components/ui/dropdown-menu";
 import {
   Select,
   SelectContent,
@@ -19,6 +14,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useIsAccountOwner } from "@/features/auth";
 import {
   type InferenceStatusResponse,
   useChatRuntimeStore,
@@ -55,9 +51,11 @@ import {
   fmtSize,
   sameQuant,
 } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 import { isSingleFile } from "../api/quants";
 import {
   type BenchKind,
+  loraRows,
   quantRows,
   useBenchmarksStore,
 } from "../stores/benchmarks-store";
@@ -71,6 +69,8 @@ import {
   SwitchLine,
 } from "./bench-parts";
 import { useFamilyColors } from "./family-colors";
+import { LoraField } from "./lora-field";
+import { PickerMenu } from "./picker-menu";
 
 export function StatPill({
   icon,
@@ -373,59 +373,39 @@ function QuantPicker({
           ? "Download another quant of this model to compare it here."
           : null;
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild={true}>
-        <button
-          type="button"
-          title={full}
-          aria-label={`Quants: ${full}`}
-          className="flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
+    <PickerMenu name="Quants" text={text} full={full}>
+      {quants.map((q) => (
+        <DropdownMenuCheckboxItem
+          key={q.quant}
+          checked={ticked.includes(q)}
+          // One always stays on: a run needs something to load.
+          disabled={ticked.length === 1 && ticked[0] === q}
+          onCheckedChange={() => toggle(q.quant)}
+          onSelect={(e) => e.preventDefault()}
         >
-          <span className="min-w-0 truncate">{text}</span>
-          <HugeiconsIcon
-            icon={ChevronDownStandardIcon}
-            strokeWidth={2}
-            className="size-4 shrink-0 text-muted-foreground"
-          />
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="start"
-        className="max-h-[min(50vh,var(--radix-dropdown-menu-content-available-height))] w-[max(var(--radix-dropdown-menu-trigger-width),14rem)] overflow-y-auto"
-      >
-        {quants.map((q) => (
-          <DropdownMenuCheckboxItem
-            key={q.quant}
-            checked={ticked.includes(q)}
-            // One always stays on: a run needs something to load.
-            disabled={ticked.length === 1 && ticked[0] === q}
-            onCheckedChange={() => toggle(q.quant)}
-            onSelect={(e) => e.preventDefault()}
+          <span className="min-w-0 flex-1 truncate">{q.label}</span>
+          <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
+            {fmtSize(q.sizeBytes)}
+          </span>
+        </DropdownMenuCheckboxItem>
+      ))}
+      {listing.error ? (
+        <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-destructive">
+          The downloaded quants could not be read: {listing.error}{" "}
+          <button
+            type="button"
+            onClick={listing.retry}
+            className="font-medium underline underline-offset-2 hover:no-underline"
           >
-            <span className="min-w-0 flex-1 truncate">{q.label}</span>
-            <span className="shrink-0 text-ui-11 tabular-nums text-muted-foreground">
-              {fmtSize(q.sizeBytes)}
-            </span>
-          </DropdownMenuCheckboxItem>
-        ))}
-        {listing.error ? (
-          <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-destructive">
-            The downloaded quants could not be read: {listing.error}{" "}
-            <button
-              type="button"
-              onClick={listing.retry}
-              className="font-medium underline underline-offset-2 hover:no-underline"
-            >
-              Try again
-            </button>
-          </p>
-        ) : (
-          note && (
-            <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-muted-foreground">{note}</p>
-          )
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            Try again
+          </button>
+        </p>
+      ) : (
+        note && (
+          <p className="px-3 py-2 text-ui-11p5 leading-relaxed text-muted-foreground">{note}</p>
+        )
+      )}
+    </PickerMenu>
   );
 }
 
@@ -433,6 +413,7 @@ export function SetupPanel({
   maxContext,
   shape,
   model,
+  chatModel,
   listing,
   summary,
   footer,
@@ -441,6 +422,8 @@ export function SetupPanel({
   shape: ModelShape | null;
   /** The model the rows will run. */
   model: string | null;
+  /** The model chat has loaded. */
+  chatModel: string | null;
   /** The read of its downloaded quants. */
   listing: { pending: boolean; error: string | null; retry: () => void };
   summary: ReactNode;
@@ -452,6 +435,8 @@ export function SetupPanel({
   const chooseKind = useBenchmarksStore((s) => s.chooseKind);
   const choosePreset = useBenchmarksStore((s) => s.choosePreset);
   const toggleVariant = useBenchmarksStore((s) => s.toggleVariant);
+  // The server takes --lora from the account owner only.
+  const isOwner = useIsAccountOwner();
   const colors = useFamilyColors();
   const kind: BenchKind = config.sweep === "tune" ? "tune" : "sweep";
   const on = config.variants.filter((v) => !disabled.includes(v.label)).length;
@@ -472,11 +457,13 @@ export function SetupPanel({
   }, [config.variants]);
   const sizes = useMemo(() => fileSizes(config.variants), [config.variants]);
   const quantCount = useBenchmarksStore((s) => quantRows(s).length);
+  const loraRowCount = useBenchmarksStore((s) => loraRows(s).length);
   const settingCount = useBenchmarksStore((s) => s.sweepRows.length);
   const combined =
     kind === "sweep"
       ? combinedText([
           { count: quantCount, noun: "quants" },
+          { count: loraRowCount, noun: "LoRA choices" },
           { count: settingCount, noun: "settings" },
         ])
       : null;
@@ -513,6 +500,10 @@ export function SetupPanel({
         >
           <QuantPicker model={model} listing={listing} />
         </Field>
+      )}
+
+      {kind === "sweep" && (isOwner || loraRowCount > 0) && (
+        <LoraField model={model} ownModel={runsChatLoras(model, chatModel)} />
       )}
 
       {kind === "sweep" ? (

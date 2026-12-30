@@ -12,7 +12,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { type Variant, sameQuant, variantLoad } from "../lib/bench-math";
-import { adoptLoadedModel, chatBaseLoad, getChatModelStatus, loadedModelKey } from "./chat-base";
+import { adoptLoadedModel, chatBaseLoad, getChatModelStatus, loadedModelKey, withModelArgs } from "./chat-base";
 
 export async function applyVariantToChat(
   variant: Variant,
@@ -37,7 +37,7 @@ export async function applyVariantToChat(
         // chatBaseLoad falls back to chat's quant, which belongs to another model here.
         gguf_variant: quant ?? null,
       };
-  const payload = variantLoad(base, variant);
+  const payload = variantLoad(withModelArgs(base, status), variant);
   // The sheet's own fields move first, so a poll landing mid-load cannot revert them.
   const prev = useChatRuntimeStore.getState();
   const rollback = {

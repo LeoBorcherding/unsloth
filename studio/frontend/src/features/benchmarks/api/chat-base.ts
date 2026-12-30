@@ -23,7 +23,8 @@ import {
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens, sameQuant } from "../lib/bench-math";
+import { type BaseSetting, fmtTokens, sameQuant, withOnlyLoras } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -71,13 +72,15 @@ const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" 
 
 /**
  * `ownModel` false: the rows load another model, so nothing read from chat's own server applies.
- * `sent` is the load a run builds its rows on, which knows a size this tab forgot.
+ * `sent` is the load a run builds its rows on, which knows a size this tab forgot
+ * and leaves chat's adapters out for another model. `chatLoras` false does the same before a run.
  */
 export function chatSettings(
   s: ChatState,
   ownModel = true,
-  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "disable_vision">,
+  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "disable_vision" | "llama_extra_args">,
   visionOff: boolean | null | undefined | boolean[] = sent ? sent.disable_vision : s.disableVision,
+  chatLoras = true,
 ): BaseSetting[] {
   const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
@@ -185,7 +188,8 @@ export function chatSettings(
       value: s.cacheRam == null ? "Auto" : `${s.cacheRam} MiB`,
     },
   );
-  const extra = s.loadedLlamaExtraArgs ?? [];
+  const loaded = s.loadedLlamaExtraArgs ?? [];
+  const extra = (sent ? sent.llama_extra_args : chatLoras ? loaded : withOnlyLoras(loaded, [])) ?? [];
   rows.push({
     field: "llama_extra_args",
     label: "Extra Arguments",
@@ -221,7 +225,11 @@ export function chatSettings(
 }
 
 /** `quants` are the ones the rows load: like chat, each but the loaded one takes its own Vision setting. */
-export function useChatSettings(other: OtherModel | null = null, quants: string[] = []): BaseSetting[] {
+export function useChatSettings(
+  other: OtherModel | null = null,
+  quants: string[] = [],
+  chatLoras = true,
+): BaseSetting[] {
   const own = useChatRuntimeStore((s) => s.params.checkpoint);
   const id = other?.id ?? own;
   const picked = other !== null;
@@ -245,6 +253,7 @@ export function useChatSettings(other: OtherModel | null = null, quants: string[
         saved.length
           ? saved.map((q) => (!other && sameQuant(q.quant, s.activeGgufVariant) ? s.disableVision : q.off))
           : undefined,
+        chatLoras,
       ).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
     ),
   ).map((row) => {
@@ -377,4 +386,11 @@ export async function chatBaseLoad(
     base.n_parallel ??= await forgottenSlots(status);
   }
   return base;
+}
+
+/** Chat's adapters fit only chat's model, so a load of another one goes without them. */
+export function withModelArgs(load: LoadModelRequest, chat: InferenceStatusResponse): LoadModelRequest {
+  return runsChatLoras(load.model_path, chat.active_model ?? null)
+    ? load
+    : { ...load, llama_extra_args: withOnlyLoras(load.llama_extra_args ?? [], []) };
 }

@@ -13,7 +13,11 @@ import * as modelIdentity from "../src/features/hub/lib/model-identity.ts";
 import * as localPath from "../src/lib/local-path.ts";
 import * as ggufFit from "../src/lib/gguf-fit.ts";
 import * as managedEngine from "../src/lib/managed-engine.ts";
+import type * as LoraFit from "../src/features/benchmarks/lib/lora-fit.ts";
+import { registerBundlerResolver } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+
+registerBundlerResolver();
 
 type Body = Record<string, unknown>;
 type Call = { path: string; body: Body; headers: Record<string, string>; keepalive: boolean };
@@ -144,6 +148,11 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
 let flags: Body | null = null;
 /** Settings chat saved for a model, by the name it is loaded under. */
 let saved: Record<string, Body> = {};
+const loraFit = loadWithStubs<typeof LoraFit>(new URL("../src/features/benchmarks/lib/lora-fit.ts", import.meta.url), {
+  "@/features/model-picker": await import("../src/features/model-picker/model-config/lora-base-match.ts"),
+  "./bench-math": math,
+});
+
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
@@ -159,6 +168,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   react: {},
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
+  "../lib/lora-fit": loraFit,
 });
 /** What is downloaded, by quant, and the memory the fit check sees. */
 let disk: Record<string, number> = {};
@@ -211,6 +221,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
     assistantMessage: (id: string) => ({ id }),
   },
   "../lib/chat-hold": hold,
+  "../lib/lora-fit": loraFit,
   "./chat-base": chatBase,
   "./quants": quants,
   "../lib/bench-math": math,
@@ -563,17 +574,20 @@ test("another quant takes the Vision setting chat would switch to, chat's own ke
   assert.deepEqual(await vision(), [sent(false, true), "each quant's own"]);
 });
 
-test("applying a quant's row loads it with that quant's Vision setting", async () => {
-  onLoad = servesQuants;
-  chatState.disableVision = true;
-  const { applyVariantToChat } = loadWithStubs<typeof Apply>(api("apply-to-chat"), {
+const applier = () =>
+  loadWithStubs<typeof Apply>(api("apply-to-chat"), {
     "@/features/chat": {
       ...chat,
       useChatRuntimeStore: Object.assign(() => undefined, chat.useChatRuntimeStore, { setState: () => {} }),
     },
     "../lib/bench-math": math,
     "./chat-base": chatBase,
-  });
+  }).applyVariantToChat;
+
+test("applying a quant's row loads it with that quant's Vision setting", async () => {
+  onLoad = servesQuants;
+  chatState.disableVision = true;
+  const applyVariantToChat = applier();
   // A run of several quants has none of its own.
   for (const row of await quantRows()) await applyVariantToChat(row, MODEL, null);
   saved[`${MODEL}:Q8_0`] = { disableVision: true };
@@ -583,6 +597,20 @@ test("applying a quant's row loads it with that quant's Vision setting", async (
     ["Q4_K_M", true],
     ["Q8_0", false],
     ["Q8_0", true],
+  ]);
+});
+
+test("applying a row to another model leaves chat's adapters behind", async () => {
+  onLoad = servesQuants;
+  chatState.loadedLlamaExtraArgs = ["--no-warmup", "--lora", "/loras/mine.gguf"];
+  const apply = applier();
+  const [row] = await quantRows();
+  await apply(row, "unsloth/other-GGUF", null);
+  status = { ...status, active_model: MODEL, gguf_variant: "Q4_K_M" };
+  await apply(row, MODEL, null);
+  assert.deepEqual(loads().map((c) => c.body.llama_extra_args), [
+    ["--no-warmup"],
+    ["--no-warmup", "--lora", "/loras/mine.gguf"],
   ]);
 });
 
@@ -637,6 +665,59 @@ test("a context row whose KV fell back at start-up is skipped, with chat's KV se
   const { outcomes } = await run({ sweep: "context", variants: rows });
   assert.deepEqual(outcomes.map((o) => o.state), ["done", "skipped"]);
   assert.match(outcomes[1].reason ?? "", /KV q4_0\/f16 instead of the q4_0/);
+});
+
+const TLDR = { path: "/exports/tldr/tldr-lora-f16.gguf", name: "tldr", scale: 1 };
+const ALPACA = { path: "C:\\loras\\alpaca.gguf", name: "alpaca", scale: 0.5 };
+
+test("a LoRA sweep runs only each row's adapters, and chat gets its own back", async () => {
+  const own = ["--threads", "8", "--lora-scaled", "/mine/chat.gguf:0.75", "--lora", TLDR.path];
+  chatState.loadedLlamaExtraArgs = own;
+  const { outcomes } = await run({ sweep: "none", variants: math.loraVariants([TLDR, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), ["done", "done", "done", "done"]);
+  const threads = ["--threads", "8"];
+  const tldr = ["--lora", TLDR.path];
+  const alpaca = ["--lora-scaled", `${ALPACA.path}:0.5`];
+  assert.deepEqual(loads().map((c) => c.body.llama_extra_args), [
+    threads,
+    [...threads, ...tldr],
+    [...threads, ...alpaca],
+    [...threads, ...tldr, ...alpaca],
+    own,
+  ]);
+  // Not a field the load route knows.
+  assert.equal(loads().some((c) => "loras" in c.body), false);
+});
+
+test("a stopped LoRA sweep still puts chat's adapters back", async () => {
+  chatState.loadedLlamaExtraArgs = ["--lora", "/mine/chat.gguf"];
+  const stop = new AbortController();
+  onLoad = async () => {
+    if (loads().length === 1) stop.abort();
+    return loaded();
+  };
+  await run({ sweep: "none", variants: math.loraVariants([TLDR]) }, stop.signal);
+  assert.deepEqual(loads().at(-1)?.body.llama_extra_args, ["--lora", "/mine/chat.gguf"]);
+});
+
+test("with no adapters picked every sweep keeps the adapters chat has loaded on every row", async () => {
+  const own = ["--lora", TLDR.path, "--lora-scaled", `${ALPACA.path}:0.5`];
+  chatState.loadedLlamaExtraArgs = own;
+  for (const sweep of math.SWEEP_KINDS) {
+    calls = [];
+    await run({ sweep, variants: math.sweepVariants(sweep, 8192).slice(0, 2) });
+    assert.ok(loads().length >= (sweep === "none" ? 1 : 2), sweep);
+    for (const { body } of loads())
+      assert.deepEqual((body.llama_extra_args as string[]).slice(0, own.length), own, sweep);
+  }
+});
+
+test("a model that is itself a LoRA is refused, since its adapter would sit under every row", async () => {
+  status = { ...status, gguf_lora: "tldr-lora-f16.gguf" };
+  await assert.rejects(run({ sweep: "none", variants: math.loraVariants([ALPACA]) }), /itself a LoRA adapter/);
+  assert.equal(loads().length, 0);
+  const { outcomes } = await run();
+  assert.equal(outcomes[0].state, "done");
 });
 
 const quantRows = async () => math.quantVariants(await quants.listDownloadedQuants(MODEL));
@@ -851,6 +932,103 @@ test("one quant other than chat's is saved as that quant", async () => {
   assert.deepEqual(done.outcomes.map((o) => [o.label, o.state]), [["f16", "done"]]);
   assert.equal(done.ggufVariant, "Q8_0");
   assert.deepEqual(quantsLoaded(), ["Q8_0", "Q4_K_M"]);
+});
+
+const byQuant = async (loras: math.BenchLora[]) =>
+  math.combineRows([await quantRows(), math.loraVariants(loras), math.sweepVariants("none")]);
+
+test("two quants with two adapters load each quant with each choice, one quant at a time", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = servesQuants;
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([TLDR, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(8).fill("done"));
+  assert.deepEqual(quantsLoaded().slice(0, 8), [...Array(4).fill("Q4_K_M"), ...Array(4).fill("Q8_0")]);
+  const args = loads().map((c) => c.body.llama_extra_args);
+  assert.deepEqual(args.slice(0, 4), args.slice(4, 8));
+  assert.deepEqual(args[3], ["--lora", TLDR.path, "--lora-scaled", `${ALPACA.path}:0.5`]);
+});
+
+test("an adapter known to be for another model is never loaded, on any quant", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = servesQuants;
+  const other = { ...TLDR, baseModel: "Qwen/Qwen3-14B" };
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([other, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped", "done", "skipped"]).flat());
+  for (const o of outcomes.filter((x) => x.state === "skipped"))
+    assert.equal(o.reason, "tldr was made for Qwen3-14B, not this model");
+  assert.equal(loads().some((c) => JSON.stringify(c.body).includes(TLDR.path)), false);
+});
+
+test("an adapter llama.cpp turns down is tried once, then skipped on every quant", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = async (body) => {
+    if ((body.llama_extra_args as string[]).includes(TLDR.path))
+      throw new Error("llama-server failed to start. LoRA tensor 'blk.0' has unexpected shape (hint: maybe wrong base model?)");
+    return servesQuants(body);
+  };
+  const { outcomes } = await run({ sweep: "none", variants: await byQuant([TLDR, ALPACA]) });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped", "done", "skipped"]).flat());
+  assert.equal(outcomes[1].reason, "tldr was made for another model");
+  assert.equal(loads().filter((c) => (c.body.llama_extra_args as string[]).includes(TLDR.path)).length, 1);
+});
+
+test("a refused stack with no adapter named is tried once, and neither adapter is blamed alone", async () => {
+  disk = { Q8_0: 2e9, Q4_K_M: 1e9 };
+  onLoad = async (body) => {
+    if (JSON.stringify(body).includes(TLDR.path)) throw new Error("model arch and LoRA arch mismatch");
+    return servesQuants(body);
+  };
+  const rows = (await byQuant([TLDR, ALPACA])).filter((v) => v.load.loras?.length !== 1);
+  const { outcomes } = await run({ sweep: "none", variants: rows });
+  assert.deepEqual(outcomes.map((o) => o.state), Array(2).fill(["done", "skipped"]).flat());
+  assert.equal(outcomes[3].reason, "tldr or alpaca was made for another model");
+  assert.equal(loads().filter((c) => JSON.stringify(c.body).includes(TLDR.path)).length, 1);
+});
+
+test("a model picked in the header doesn't get the adapters of the one chat has loaded", async () => {
+  chatState.loadedLlamaExtraArgs = ["--threads", "8", "--lora", TLDR.path];
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant ?? null };
+    return { model: String(body.model_path) };
+  };
+  const done = await run({ sweep: "kv", variants: math.sweepVariants("kv"), tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  // The details say what the rows ran, not what chat had.
+  assert.equal(recorded(done).llama_extra_args, "--threads 8");
+  const before = chatBase.chatSettings(chatState as never, false, undefined, undefined, false);
+  assert.equal(before.find((b) => b.field === "llama_extra_args")?.value, "--threads 8");
+  const sent = loads().map((c) => c.body);
+  assert.ok(sent.length > 3);
+  for (const body of sent.slice(0, -1)) assert.deepEqual((body.llama_extra_args as string[]).slice(0, 3), ["--threads", "8"]);
+  assert.deepEqual(sent.at(-1)?.llama_extra_args, ["--threads", "8", "--lora", TLDR.path]);
+});
+
+test("an adapter refused by another model skips its row, not the switch to that model", async () => {
+  onLoad = async (body) => {
+    if ((body.llama_extra_args as string[]).includes(TLDR.path)) throw new Error("maybe wrong base model?");
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant ?? null };
+    return { model: String(body.model_path) };
+  };
+  const variants = math.loraVariants([TLDR, ALPACA], { none: false, stacks: false });
+  const { outcomes } = await run({ sweep: "none", variants, tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  assert.deepEqual(outcomes.map((o) => o.state), ["skipped", "done"]);
+});
+
+test("another quant of chat's model, picked in the header, keeps chat's adapters", async () => {
+  chatState.loadedLlamaExtraArgs = ["--lora", TLDR.path];
+  onLoad = servesQuants;
+  assert.ok(loraFit.runsChatLoras(MODEL, status.active_model as string));
+  await run({ sweep: "none", variants: math.sweepVariants("none"), tuneModel: MODEL, tuneVariant: "Q8_0" });
+  assert.ok(quantsLoaded().includes("Q8_0"));
+  for (const { body } of loads()) assert.deepEqual(body.llama_extra_args, ["--lora", TLDR.path]);
+});
+
+test("a base is compared by name, and a file on disk is left for llama.cpp to judge", () => {
+  const { otherBase } = loraFit;
+  assert.equal(otherBase("Qwen/Qwen3-0.6B", "unsloth/Qwen3-0.6B-GGUF"), null);
+  assert.equal(otherBase("Qwen/Qwen3-4B", "unsloth/Qwen3-0.6B-GGUF"), "Qwen3-4B");
+  assert.equal(otherBase(null, "unsloth/Qwen3-0.6B-GGUF"), null);
+  for (const file of ["/models/mine.gguf", "~/mine.gguf", "C:\\models\\mine.gguf"])
+    assert.equal(otherBase("Qwen/Qwen3-0.6B", file), null, file);
 });
 
 const recorded = (r: math.BenchRun) => Object.fromEntries(r.base!.map((b) => [b.field, b.value]));
