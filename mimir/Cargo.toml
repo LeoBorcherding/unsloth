@@ -158,6 +158,14 @@ debug-assertions = false
 strip = true
 lto = "thin"
 opt-level = "z"
+
+# Users wait on this compiler when plugins first start after an update.
+[profile.release.package.cranelift-codegen]
+opt-level = 3
+
+[profile.release.package.regalloc2]
+opt-level = 3
+
 [profile.guest]
 # Wasm test guests (`cargo guests`): keep function names for readable traps.
 inherits = "release"

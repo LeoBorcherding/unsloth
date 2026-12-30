@@ -273,11 +273,10 @@ interface session-control {
         before-tokens: u64,
         after-tokens: u64,
     }
-    /// `messages` are the exact model messages the checkpoint saved; the entries before it remain readable.
+    /// The entries before it remain readable.
     record compaction {
         trigger: compaction-trigger,
         checkpoint-id: string,
-        messages: list<message>,
         measurement: option<compaction-measurement>,
     }
     enum snapshot-tone { normal, muted, accent, success, warning, error }
