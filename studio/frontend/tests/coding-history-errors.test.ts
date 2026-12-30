@@ -358,4 +358,32 @@ test("main history ignores unrelated run errors and retains paging recovery afte
   await home();
   assert.equal(reads, 6);
   assert.equal(run.getSnapshot().rows[0].text, "History page 5");
+
+  const localModel = (phase: "busy" | "failed") => {
+    const current = run.getSnapshot();
+    const notices = nodes(render()).find(
+      (node) => typeof node.type === "function" && node.type.name === "StatusNotices",
+    )!;
+    const preparation = {
+      request_id: "r1",
+      configuration: native.configuration,
+      phase,
+      error_code: null,
+      message: "Not enough memory.",
+      retryable: true,
+    };
+    return nodes(
+      (notices.type as (props: unknown) => unknown)({
+        ...notices.props,
+        state: { ...current, native: { ...current.native, execution_preparation: preparation } },
+      }),
+    );
+  };
+  const box = (phase: "busy" | "failed") =>
+    localModel(phase).find((node) => node.props["data-testid"] === "coding-local-preparation")!;
+  const says = (phase: "busy" | "failed") => localModel(phase).map((node) => node.props.children);
+  assert.match(String(box("failed").props.className), /text-destructive/, "a failed load is an error");
+  assert.ok(says("failed").includes("The model didn't load"));
+  assert.doesNotMatch(String(box("busy").props.className), /destructive/, "a busy model isn't");
+  assert.ok(!says("busy").includes("The model didn't load"));
 });
