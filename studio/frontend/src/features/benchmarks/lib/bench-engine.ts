@@ -66,7 +66,7 @@ const TAB_NAMES: Record<string, string> = {
 };
 
 /** One tab per engine, with the loaded model's own even when the list doesn't have it (yet).
- *  Until the list answers (null), `picked` keeps its tab, or the page would fall back to llama.cpp. */
+ *  Until both answer (null), `picked` keeps its tab, or the page would fall back to llama.cpp. */
 export function engineTabs(
   available: readonly BenchEngine[] | null,
   status: (EngineStatus & { active_model?: string | null }) | null,
@@ -80,11 +80,24 @@ export function engineTabs(
     if (!rows.some((r) => r.engine === id))
       rows.push({ engine: id, name: engineLabel(status), formats: [] });
   }
-  if (!available && picked && !rows.some((r) => r.engine === picked)) {
+  if (!(available && status) && picked && !rows.some((r) => r.engine === picked)) {
     const name = TAB_NAMES[picked] ?? engineDisplayName(picked);
     rows.push({ engine: picked, name, formats: [] });
   }
   return rows;
+}
+
+/** Whether the list or the loaded model shows this engine is still here. llama.cpp always is. */
+export function engineConfirmed(
+  available: readonly BenchEngine[] | null,
+  resident: string | null,
+  engine: string,
+): boolean {
+  return (
+    engine === LLAMA_CPP ||
+    engine === resident ||
+    Boolean(available?.some((e) => e.engine === engine))
+  );
 }
 
 /** Whether a saved run belongs under this tab. llama.cpp runs carry no engine name. */

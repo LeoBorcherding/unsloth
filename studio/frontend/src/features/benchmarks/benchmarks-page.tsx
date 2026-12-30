@@ -39,6 +39,7 @@ import { useLocale } from "@/i18n";
 import {
   type BenchEngine,
   LLAMA_CPP,
+  engineConfirmed,
   engineIdOf,
   engineTabs,
   ranOn,
@@ -416,14 +417,13 @@ export function BenchmarksPage(): ReactElement {
   const engines = engineTabs(available, status, wanted);
   const engine = engines.find((e) => e.engine === wanted) ?? engines[0];
   // An engine removed since: the runner would still ask for it.
-  const gone =
-    available !== null && status !== null && Boolean(config.engine) && engine.engine !== config.engine;
+  const gone = Boolean(config.engine) && engine.engine !== config.engine;
   useEffect(() => {
     if (gone && !live) chooseEngine(engine.engine, false);
   }, [gone, live, chooseEngine, engine.engine]);
   const onEngine = resident === engine.engine;
-  // It may have been removed since, so Run waits for the list.
-  const unconfirmed = available === null && !onEngine && engine.engine !== LLAMA_CPP;
+  // It may have been removed since, so Run waits until the server shows it.
+  const unconfirmed = !engineConfirmed(available, resident, engine.engine);
   const loadsFirst = Boolean(config.tuneModel) || !onEngine;
   const pickedGguf = takesGguf(engine.engine) ? (config.tuneModel ?? null) : null;
   const usable = resident !== null && sameFiles(resident, engine.engine);

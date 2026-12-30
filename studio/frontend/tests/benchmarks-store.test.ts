@@ -47,6 +47,19 @@ test("the picked engine keeps its tab while the engine list loads, and loses it 
   assert.equal(tab([{ engine: "llama.cpp", name: "llama.cpp", formats: ["gguf"] }], "strata"), undefined);
 });
 
+test("a removed engine never turns into llama.cpp before the loaded model is known, and can't run", () => {
+  const list = [{ engine: "llama.cpp", name: "llama.cpp", formats: ["gguf"] }];
+  const ids = (status: Parameters<typeof engine.engineTabs>[1]) =>
+    engine.engineTabs(list, status, "vllm").map((e) => e.engine);
+  assert.deepEqual(ids(null), ["llama.cpp", "vllm"]);
+  assert.deepEqual(ids({ active_model: null, is_gguf: false, engine: "auto" }), ["llama.cpp"]);
+  assert.equal(engine.engineConfirmed(list, null, "vllm"), false);
+  assert.equal(engine.engineConfirmed(null, null, "vllm"), false);
+  assert.equal(engine.engineConfirmed(null, "vllm", "vllm"), true);
+  assert.equal(engine.engineConfirmed([...list, { engine: "vllm", name: "vLLM", formats: [] }], null, "vllm"), true);
+  assert.equal(engine.engineConfirmed(null, null, "llama.cpp"), true);
+});
+
 test("a tab shows its own engine's runs, and picks move only between engines that load the same files", () => {
   const vllm = { engine: "vllm", name: "vLLM", formats: [] };
   const llama = { engine: "llama.cpp", name: "llama.cpp", formats: [] };
