@@ -1521,6 +1521,7 @@ export const fa = {
       settings: "تنظیمات",
       api: "API",
       apiMonitor: "پایش API",
+      benchmarks: "بنچمارک‌ها",
       lightMode: "حالت روشن",
       darkMode: "حالت تیره",
       guidedTour: "تور راهنما",
