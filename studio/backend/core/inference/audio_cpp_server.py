@@ -26,6 +26,7 @@ from core.inference.audio_errors import sanitize_runtime_tail
 from core.inference.managed_engine_log import ManagedEngineLog
 from loggers import get_logger
 from utils import binary_scan, gpu_stop
+from utils.log_redaction import redact_log_text
 from utils.prebuilt.child_env import isolate_home, scrub_env
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.scan_memo import memoized
@@ -720,7 +721,7 @@ class AudioCppServer:
         reservation.close()
         log = ManagedEngineLog.open("audio.cpp")
         started = f"{model.id} ({model.family}) on {backend}: {' '.join(command)}"
-        if log is not None and not log.write_redacted(started):
+        if log is not None and not log.write_redacted(redact_log_text(started)):
             log = None
         try:
             with (
@@ -739,7 +740,7 @@ class AudioCppServer:
                 )
         except OSError as exc:
             if log is not None:
-                log.write_redacted(f"Could not be started: {exc}")
+                log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
                 log.close()
             shutil.rmtree(config_dir, ignore_errors = True)
             failure = AudioCppUnavailableError(f"The audio runtime could not be started: {exc}")

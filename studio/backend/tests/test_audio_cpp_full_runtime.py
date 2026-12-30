@@ -15,6 +15,8 @@ from core.inference import audio_cpp_server as srv
 from core.inference.audio_cpp_models import AudioCppModel, AudioCppVariant, RepoFile
 from utils import debug_log_sources
 
+from ._engine_log_secrets import PRINT, assert_none_shown
+
 REFUSAL = (
     "This model file has weights in audio.cpp's own format TQ2_1, which Unsloth's shared runtime cannot read. "
     "Please use another version of the model, for example Q8_0"
@@ -411,6 +413,17 @@ def test_each_server_has_its_own_log_that_stays_after_the_stop(slim, studio_home
     assert "wrong shape" in first and "Exited with code 1." in first
     assert "wrong shape" not in second and "Exited with code" in second
     assert all(_model().id in text and "--config" in text for text in (first, second))
+
+
+def test_no_credential_the_server_printed_stays_in_its_log(slim, studio_home, monkeypatch):
+    popen = srv.subprocess.Popen
+    monkeypatch.setattr(
+        srv.subprocess, "Popen", lambda _cmd, **kw: popen([sys.executable, "-c", PRINT], **kw)
+    )
+    monkeypatch.setattr(full_runtime, "is_slim", lambda _binary: False)
+    with pytest.raises(srv.AudioCppUnavailableError):
+        srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    assert_none_shown("audio.cpp")
 
 
 def test_the_error_quotes_the_servers_words_only(slim, studio_home, monkeypatch):
