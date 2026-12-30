@@ -278,38 +278,6 @@ def test_all_retained_attempts_are_resolvable_alongside_existing_sources(engine_
         assert debug_log_sources.resolve_source_id(source.id) == Path(source.realpath)
 
 
-def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monkeypatch):
-    import subprocess
-
-    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
-    monkeypatch.setattr(managed_engine_log, "_OUTPUT_TAIL_BYTES", 30)
-    log = managed_engine_log.ManagedEngineLog.open(engine_name)
-    script = "print('first'); print('x' * 5000); print('last')"
-    child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
-    assert log.output().split()[-1] == b"last" and len(log.output()) == 30
-    log.finish(child.returncode)
-    text = Path(log.path).read_text(encoding = "utf-8")
-    assert text.startswith("Starting managed engine.\nfirst\n") and "was left out" in text
-    assert text.endswith("last\nExited with code 0.\n") and len(text) <= 400
-    log.finish(child.returncode)
-    assert Path(log.path).read_text(encoding = "utf-8") == text
-
-
-def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):
-    import subprocess
-
-    log = managed_engine_log.ManagedEngineLog.open(engine_name)
-
-    def full(_text):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(log._stream, "write", full, raising = False)
-    assert not log.write_redacted("the command")
-    child = subprocess.run([sys.executable, "-c", "print('up')"], stdout = log.hand_over())
-    log.finish(child.returncode)
-    assert child.returncode == 0 and log.output() == b""
-
-
 def test_an_open_log_outlives_the_launches_after_it(engine_name):
     from utils.log_retention import DEFAULT_KEEP, OPEN_LOGS
 
@@ -373,3 +341,35 @@ def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
 
     assert captured["command"][4].endswith("strata.py")
     assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    monkeypatch.setattr(managed_engine_log, "_OUTPUT_TAIL_BYTES", 30)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = "print('first'); print('x' * 5000); print('last')"
+    child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
+    assert log.output().split()[-1] == b"last" and len(log.output()) == 30
+    log.finish(child.returncode)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text.startswith("Starting managed engine.\nfirst\n") and "was left out" in text
+    assert text.endswith("last\nExited with code 0.\n") and len(text) <= 400
+    log.finish(child.returncode)
+    assert Path(log.path).read_text(encoding = "utf-8") == text
+
+
+def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):
+    import subprocess
+
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+
+    def full(_text):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(log._stream, "write", full, raising = False)
+    assert not log.write_redacted("the command")
+    child = subprocess.run([sys.executable, "-c", "print('up')"], stdout = log.hand_over())
+    log.finish(child.returncode)
+    assert child.returncode == 0 and log.output() == b""
