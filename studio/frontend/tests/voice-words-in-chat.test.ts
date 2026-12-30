@@ -55,7 +55,7 @@ test("saving keeps the reply's own text and metadata beside the spoken line", ()
 
 test("the voice speaks as the one doing the work", () => {
   for (const prompt of [BUSY_PROMPT, SAY_PROMPT]) assert.doesNotMatch(prompt, /\bagent\b/i);
-  assert.match(SUMMARY_PROMPT, /what you did/);
+  assert.match(SUMMARY_PROMPT, /Do not recite it/);
   const said: string[] = [];
   registerAgentAck((text) => said.push(text));
   speakAgentAck("Looking at it now.");
@@ -67,7 +67,7 @@ test("the voice speaks as the one doing the work", () => {
 test("the thread draws both lines and saves them only between runs", () => {
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /<SpokenLine \/>\s*<PartsWithRoundTail>/);
-  assert.match(thread, /marker && heard \? \(/);
+  assert.match(thread, /marker \? \(\s*<HeardTurnText heard=\{heard\} \/>/);
   const engine = readSrc("features/chat/voice/voice-engine.tsx");
   assert.match(engine, /if \(saving \|\| thread\.getState\(\)\.isRunning\) return later\(500\);/);
 });

@@ -5,6 +5,7 @@
 // Pure: prompts, the marker parsers and the per-turn hand-off state. Requests live in voice-agent-client.ts.
 
 import { holdsHeardTurn, writeHeard } from "./heard-turn.ts";
+import { isAcknowledgement, isBackchannel } from "./turn-complete.ts";
 
 export const VOICE_AGENT_DEFAULT_MODEL = "LiquidAI/LFM3-Omni-2B";
 
@@ -59,9 +60,12 @@ export const BUSY_PROMPT =
 export const SAY_PROMPT =
   "You are a friendly coding assistant talking with the user. Answer in one or two short spoken sentences.";
 
+// Written by the chat model, spoken by the speech model: LFM3-Omni recited short answers word for word.
 export const SUMMARY_PROMPT =
-  "You are a coding assistant and you just finished the work below. In one to three short spoken sentences, tell the user what you did and what came of it. " +
-  "Speak in the first person, as in 'I fixed it'. Never mention an agent. Never read code, commands or long paths aloud; say the answer is in the chat instead.";
+  "You are the voice of an assistant. The user hears you; the written answer is already on their screen. " +
+  "Say what matters from it the way a person would in conversation: one or two short sentences, first person, plain words. " +
+  "Do not recite it, and add nothing that is not in it. No lists, code, commands, paths, markdown or emoji. " +
+  "If it asks the user something, ask it briefly.";
 
 // Appended to the chat model's instructions on a handed-off turn.
 export const AGENT_NOTE =
@@ -80,7 +84,7 @@ export function voiceAgentReady(): boolean {
 }
 
 export type FrontEndDecision = { kind: "task" | "say"; text: string };
-export type InterjectDecision = { kind: "stop" } | { kind: "queue" | "say"; text: string };
+export type InterjectDecision = { kind: "stop" | "ignore" } | { kind: "queue" | "say"; text: string };
 
 const STOP_WORDS =
   /^\W*(?:(?:ok(?:ay)?|no|hey|wait|please|just|can you|could you)\b\W*)*(?:stop|cancel|abort|halt|never ?mind|forget it)\b/i;
@@ -222,11 +226,20 @@ export function withHeardTurns<M extends Text>(messages: readonly M[], said: rea
   return messages.map((m, i) => (words.has(i) ? withLastUserText([m], words.get(i)!)[0] : m));
 }
 
-/** LFM3 sometimes reports the words instead of writing them down. */
+const REPORTED = /^the (?:audio|speaker|recording|user|person) (?:says?|said|is saying)\s*[:,]?\s*["\u201c]([\s\S]*?)["\u201d]?[.]?$/i;
+
+/** LFM3 sometimes reports the words ('The user said, "Hi."') instead of writing them down. */
 export function plainTranscript(reply: string): string {
   const said = reply.trim();
-  const told = /^the (?:audio|speaker|recording|user) says?:?\s*["\u201c]([\s\S]*?)["\u201d]?$/i.exec(said);
-  return (told ? told[1] : said).trim();
+  return (REPORTED.exec(said)?.[1] ?? said).trim();
+}
+
+const GO_ON = /^\W*(?:(?:ok(?:ay)?|yes|yeah|no|sorry|please)\b\W*)*(?:go on|go ahead|continue|keep going|carry on|keep talking)\W*$/i;
+
+/** Speech over the voice itself: a sound or "go on" lets it finish its sentence, a bare "stop" only quiets it. */
+export function overSpeech(words: string, reply: string): "resume" | "quiet" | "answer" {
+  if (!words.trim() || isBackchannel(words) || isAcknowledgement(words, reply) || GO_ON.test(words)) return "resume";
+  return wantsStop(words) && words.trim().split(/\s+/).length <= 4 ? "quiet" : "answer";
 }
 
 export type AgentRun = { kind: "task" | "say"; task: string; ack?: string };

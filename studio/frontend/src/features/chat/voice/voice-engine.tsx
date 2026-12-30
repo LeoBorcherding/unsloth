@@ -137,11 +137,12 @@ import {
   registerAgentAck,
   fallbackSummary,
   noteAgentRun,
+  overSpeech,
   stashAgentTurn,
   summarizesReply,
   takeAgentRun,
 } from "./voice-agent";
-import { agentInterject, ensureVoiceAgentLoaded, spokenSummary, voiceAgentOn } from "./voice-agent-client";
+import { agentInterject, spokenSummary, voiceAgentOn, warmAgentListening, wordsOf } from "./voice-agent-client";
 import { storeVoiceLoopPorts } from "./voice-loop-store";
 import { useCreateImageStore } from "@/features/chat/stores/create-image-store";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
@@ -547,7 +548,7 @@ export const VoiceEngine: FC = () => {
     [latestAssistantText],
   );
 
-  const commitUtterance = useCallback((said: string, confirmedEarly = false) => {
+  const commitUtterance = useCallback((said: string, confirmedEarly = false, clip?: string | null) => {
     const composer = auiRef.current.composer();
     // A barge-in cuts playback without its end firing, so held utterances go now or surface later as a stale prompt.
     const first = voiceCoalesceTimerRef.current !== null ? firstTurnHeldRef.current : null;
@@ -561,7 +562,7 @@ export const VoiceEngine: FC = () => {
     queuedUtteranceRef.current = [];
     const text = held.length ? [...held, said].join(" ") : said;
     if (held.length) voiceTrace("engine.foldHeld", { held, text });
-    const taken = withHeldTurnAudio(first !== null && first !== said ? firstAudio : undefined, takeVoiceTurnAudio());
+    const taken = withHeldTurnAudio(first !== null && first !== said ? firstAudio : undefined, clip ?? takeVoiceTurnAudio());
     // Non-GGUF backends refuse audio with an image or video: send the transcript.
     const visual = composer
       .getState()
@@ -1029,6 +1030,10 @@ export const VoiceEngine: FC = () => {
       agentInterjectTurn(text, meta);
       return;
     }
+    if (!typed && heardOnly && voiceAgentOn() && (isSpeakingRef.current || isPlayingRef.current)) {
+      agentOverSpeech(text, meta);
+      return;
+    }
     // Speech during thinking is not always a barge-in: the interject model decides. Typed text is never held.
     if (!typed && !heardOnly && thread.getState().isRunning && (latestAssistantIsReasoning() || replyNotStarted())) {
       const elapsedS = (Date.now() - runStartedAtRef.current) / 1000;
@@ -1100,6 +1105,35 @@ export const VoiceEngine: FC = () => {
     else speakRef.current(text, { turnId: liveVoiceTurn() ?? undefined });
   }
 
+  /** The voice is paused, not cut, until the words are known: a cough or "go on" lets it finish the sentence. */
+  function agentOverSpeech(text: string, meta?: VoiceSubmitMeta) {
+    const fromThread = useChatRuntimeStore.getState().activeThreadId;
+    const turn = voiceNotesEpoch();
+    const audio = takeVoiceTurnAudio();
+    auiRef.current.composer().setText("");
+    void wordsOf(text, audio).then(
+      (words) => ({ words, action: overSpeech(words, latestAssistantText()) }),
+      () => ({ words: text, action: "answer" as const }),
+    ).then(({ words, action }) => {
+      voiceTrace("agent.overSpeech", { action, words });
+      if (voiceModeRef.current !== "active" || voiceNotesEpoch() !== turn) return;
+      if (useChatRuntimeStore.getState().activeThreadId !== fromThread) return;
+      if (action === "answer") {
+        commitUtterance(words, false, audio);
+        return;
+      }
+      if (dropVoiceTurn(meta?.turnId)) voiceTrace("turn.end", { turnId: meta?.turnId, reason: "cancelled" });
+      if (action === "quiet") {
+        heardCutRecorderRef.current();
+        stop();
+      } else {
+        heardSnapshotRef.current = null;
+        resumePlayback();
+      }
+      resumeListen();
+    });
+  }
+
   function agentInterjectTurn(text: string, meta?: VoiceSubmitMeta) {
     const fromThread = useChatRuntimeStore.getState().activeThreadId;
     const turn = voiceNotesEpoch();
@@ -1117,7 +1151,7 @@ export const VoiceEngine: FC = () => {
       const running = auiRef.current.thread().getState().isRunning;
       if (decision.kind === "queue") {
         if (!running && !isSpeakingRef.current && !isPlayingRef.current) {
-          commitUtterance(decision.text);
+          commitUtterance(decision.text, false, audio);
           return;
         }
         if (!queuedUtteranceRef.current.includes(decision.text)) queuedUtteranceRef.current.push(decision.text);
@@ -1127,6 +1161,7 @@ export const VoiceEngine: FC = () => {
       }
       dropVoiceUtteranceAudio();
       if (dropVoiceTurn(meta?.turnId)) voiceTrace("turn.end", { turnId: meta?.turnId, reason: "cancelled" });
+      if (decision.kind === "ignore") return;
       if (decision.kind === "say") {
         agentSay(decision.text);
         return;
@@ -1386,7 +1421,7 @@ export const VoiceEngine: FC = () => {
       } catch {
       }
     }
-    if (voiceAgentOn()) void ensureVoiceAgentLoaded();
+    if (voiceAgentOn()) void warmAgentListening();
     if (!hasChatModelRef.current) return;
     const rt = useChatRuntimeStore.getState();
     if (rt.sttSlotDownload !== null && voiceNeedsTranscriber(rt, voiceAgentOn())) return;

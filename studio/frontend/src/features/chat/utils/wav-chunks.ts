@@ -78,3 +78,7 @@ export function joinWavBase64(chunks: readonly string[]): string {
 export function pcmWavBase64(samples: Float32Array, sampleRate: number): string {
   return base64Of(encodeWav(samples, sampleRate));
 }
+
+export function silentWavBase64(seconds = 1, sampleRate = 16_000): string {
+  return base64Of(encodeWav(new Float32Array(seconds * sampleRate), sampleRate));
+}

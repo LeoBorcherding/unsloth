@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { getHfToken, hfApiToken } from "@/features/hub";
+import { isExternalModelId } from "../external-providers";
+import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useVoiceSettingsStore } from "@/features/settings";
+import { silentWavBase64 } from "../utils/wav-chunks";
 import { completeChat, getInferenceStatus, loadModel } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
 import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
@@ -30,6 +33,7 @@ import {
   wantsStop,
   withAgentNote,
 } from "./voice-agent";
+import { isBackchannel } from "./turn-complete";
 import { voiceIdServes } from "./voice-models";
 import { voiceTrace } from "./voice-trace";
 
@@ -48,6 +52,19 @@ export async function voiceAgentServing(signal?: AbortSignal): Promise<boolean> 
 }
 
 let loading: Promise<boolean> | null = null;
+let listeningWarm: Promise<void> | null = null;
+
+/** The first clip after a load took 14 s: spend it on silence as voice mode starts, not on the user's words. */
+export function warmAgentListening(): Promise<void> {
+  listeningWarm ??= (async () => {
+    if (!(await ensureVoiceAgentLoaded())) throw new Error("The voice agent is not loaded.");
+    await transcribe(silentWavBase64());
+  })().catch((error) => {
+    listeningWarm = null;
+    voiceTrace("agent.warmFailed", { message: String(error) });
+  });
+  return listeningWarm;
+}
 
 /** Kept beside the chat model as a voice slot, so it survives multi-model being off. */
 export function ensureVoiceAgentLoaded(): Promise<boolean> {
@@ -57,6 +74,7 @@ export function ensureVoiceAgentLoaded(): Promise<boolean> {
         setVoiceAgentReady(true);
         return true;
       }
+      listeningWarm = null;
       await loadModel(
         {
           model_path: voiceAgentModel(),
@@ -89,10 +107,11 @@ async function ask(
   maxTokens: number,
   audio?: string,
   temperature = 0.3,
+  model = voiceAgentModel(),
 ): Promise<string> {
   return completeChat(
     {
-      model: voiceAgentModel(),
+      model,
       messages: [{ role: "system", content: system }, ...messages],
       max_tokens: maxTokens,
       temperature,
@@ -114,7 +133,7 @@ async function transcribe(audio: string, signal?: AbortSignal): Promise<string> 
 }
 
 /** The user's words: a transcript when one was taken, else the speech model's own. */
-async function wordsOf(heard: string, audio: string | null | undefined, signal?: AbortSignal): Promise<string> {
+export async function wordsOf(heard: string, audio: string | null | undefined, signal?: AbortSignal): Promise<string> {
   if (!isHeardTurn(heard)) return heard.trim();
   return audio ? transcribe(audio, signal) : "";
 }
@@ -208,6 +227,7 @@ export async function agentInterject(
   try {
     words = await wordsOf(heard, audio, signal);
     if (!words) return { kind: "say", text: "Sorry, I didn't catch that." };
+    if (isBackchannel(words)) return { kind: "ignore" };
     if (wantsStop(words)) return { kind: "stop" };
     if (!(await isSmallTalk(words, signal))) return { kind: "queue", text: words };
     const progress = replySoFar.trim() ? `\nWhat you have written so far: ${replySoFar.trim().slice(-600)}` : "";
@@ -225,7 +245,11 @@ export async function agentInterject(
   }
 }
 
+/** What to say for a finished reply, in the chat model's words; the speech model writes it when that one is remote. */
 export async function spokenSummary(task: string, reply: string, signal?: AbortSignal): Promise<string> {
-  const text = await ask(SUMMARY_PROMPT, [{ role: "user", content: summaryInput(task, reply) }], signal, 160);
+  const chatModel = useChatRuntimeStore.getState().params.checkpoint;
+  const local = Boolean(chatModel) && !isExternalModelId(chatModel);
+  const messages: OpenAIChatMessage[] = [{ role: "user", content: summaryInput(task, reply) }];
+  const text = await ask(SUMMARY_PROMPT, messages, signal, 160, undefined, 0.3, local ? chatModel : undefined);
   return text.trim();
 }

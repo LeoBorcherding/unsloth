@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { heardWordsOf, spokenLineOf, subscribeHeardWords } from "@/features/chat";
+import { heardWordsOf, spokenLineOf, subscribeHeardWords, useChatRuntimeStore } from "@/features/chat";
 import { useT } from "@/i18n";
 import { VolumeHighIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
@@ -13,13 +13,45 @@ export function useHeardWords(messageId: string): string | null {
   return useSyncExternalStore(subscribeHeardWords, () => heardWordsOf(messageId));
 }
 
+const WAVE = [0.4, 0.75, 1, 0.55, 0.85, 0.45, 0.95, 0.6, 0.35];
+
+/** A spoken turn with no words yet: a sound wave, moving while they are written down, then the words. */
+export const HeardTurnText: FC<{ heard: string | null }> = ({ heard }) => {
+  const t = useT();
+  const live = useChatRuntimeStore((s) => s.voiceMode !== "off");
+  const newest = useAuiState(
+    ({ thread, message }) => thread.messages.filter((m) => m.role === "user").at(-1)?.id === message.id,
+  );
+  const answering = useAuiState(({ thread }) => thread.isRunning || thread.messages.at(-1)?.role === "user");
+  if (heard) return <p className="fade-in animate-in duration-300 motion-reduce:animate-none">{heard}</p>;
+  const writing = live && newest && answering;
+  return (
+    <p className="flex h-[1.5em] items-center gap-[3px]" data-writing={writing || undefined}>
+      <span className="sr-only">{t(writing ? "voice.writingDown" : "voice.message")}</span>
+      {WAVE.map((height, i) => (
+        <span
+          // biome-ignore lint/suspicious/noArrayIndexKey: a fixed row of bars
+          key={i}
+          aria-hidden="true"
+          className="aui-heard-wave-bar w-[3px] rounded-full bg-current opacity-60"
+          style={{ height: `${height}em`, animationDelay: `${i * -110}ms` }}
+        />
+      ))}
+    </p>
+  );
+};
+
 /** What the voice said for this reply, above the full answer. */
 export const SpokenLine: FC = () => {
   const t = useT();
   const id = useAuiState(({ message }) => message.id);
   const metadata = useAuiState(({ message }) => message.metadata);
   const said = useSyncExternalStore(subscribeHeardWords, () => spokenLineOf(id, metadata));
-  if (!said) return null;
+  // Said exactly as written: the answer below already shows it.
+  const written = useAuiState(({ message }) =>
+    message.content.map((part) => (part.type === "text" ? part.text : "")).join(" "),
+  );
+  if (!said || said.replace(/\s+/g, " ").trim() === written.replace(/\s+/g, " ").trim()) return null;
   return (
     <p dir="auto" className="aui-voice-spoken-line mb-3 text-pretty [overflow-wrap:anywhere]">
       <HugeiconsIcon

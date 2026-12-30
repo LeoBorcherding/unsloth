@@ -80,7 +80,7 @@ import {
 } from "@/components/assistant-ui/message-response-details-sheet";
 import { ComposerDraftPreview } from "@/components/assistant-ui/composer-draft-preview";
 import { SentMessageText } from "@/components/assistant-ui/sent-message-text";
-import { SpokenLine, useHeardWords } from "@/components/assistant-ui/voice-words";
+import { HeardTurnText, SpokenLine, useHeardWords } from "@/components/assistant-ui/voice-words";
 import { PromptQueueList } from "@/components/assistant-ui/lazy-prompt-queue-list";
 import { TaskListToolUI } from "@/features/chat/components/task-list";
 import { ComposerWorkspaceRow } from "@/features/chat/components/composer-workspace-row";
@@ -10333,8 +10333,8 @@ const UserMessage: FC = () => {
               <div
                 dir="auto"
                 className="aui-user-message-content wrap-break-word [&>p]:whitespace-pre-wrap! w-fit max-w-[80%] rounded-xl bg-[#f5f5f5] px-4 py-2.5 text-[#0f1114] dark:text-foreground dark:bg-card">
-                {marker && heard ? (
-                  <p>{heard}</p>
+                {marker ? (
+                  <HeardTurnText heard={heard} />
                 ) : (
                   <MessagePrimitive.Parts components={plain ? undefined : FORMATTED_USER_PARTS} />
                 )}

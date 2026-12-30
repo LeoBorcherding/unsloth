@@ -656,7 +656,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       return parked && transcript ? `${parked} ${transcript}` : parked || transcript;
     };
     const emitSpeech = (transcript: string, isFinal: boolean) => {
-      voiceBoxText = shown(transcript);
+      // A clip with no words yet shows as a wave in the chat, never as its marker in the box.
+      voiceBoxText = shown(isHeardTurn(transcript) ? "" : transcript);
       for (const cb of speechCallbacks) cb({ transcript: voiceBoxText, isFinal });
     };
 

@@ -1095,6 +1095,8 @@ export const en = {
   },
   voice: {
     saidAloud: "Said aloud:",
+    message: "Voice message",
+    writingDown: "Writing down what you said…",
     interrupted: {
       spokenUpTo: "Interrupted after “…{words}”",
       none: "Interrupted before any of it was spoken",

@@ -23,6 +23,7 @@ import {
   takeAgentRun,
   takeAgentTurn,
   settleAgentTurn,
+  overSpeech,
   plainTranscript,
   withHeardTurns,
   voiceHistory,
@@ -135,8 +136,16 @@ test("every turn still holding the marker gets its own words", () => {
   assert.deepEqual(withHeardTurns(chat, [""]), chat);
 });
 
+test("speech over the voice resumes it, quiets it or gets an answer", () => {
+  for (const w of ["", "Mmm.", "okay", "Go on.", "Sorry, keep going"]) assert.equal(overSpeech(w, "It works."), "resume", w);
+  assert.equal(overSpeech("yes", "Shall I push it?"), "answer");
+  assert.equal(overSpeech("Stop.", "x"), "quiet");
+  for (const w of ["Stop and fix the tests in utils first", "What about Linux?"]) assert.equal(overSpeech(w, "x"), "answer", w);
+});
+
 test("a transcript that reports the words is reduced to them", () => {
   assert.equal(plainTranscript('The audio says: "Fix the build."'), "Fix the build.");
+  assert.equal(plainTranscript('The user said, "Mmm."'), "Mmm.");
   assert.equal(plainTranscript(" The user says hi "), " The user says hi ".trim());
 });
 
