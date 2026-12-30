@@ -226,7 +226,12 @@ def run(page: Page, context) -> None:
         page.evaluate("() => localStorage.setItem('unsloth_e2e_private', 'managed-private')")
         log_out(page)
         # Adding the account replaced unsloth as the owner's sign-in name.
-        assert api("POST", "/api/auth/login", body = {"username": "unsloth", "password": OWNER_PASSWORD})[0] == 401
+        assert (
+            api(
+                "POST", "/api/auth/login", body = {"username": "unsloth", "password": OWNER_PASSWORD}
+            )[0]
+            == 401
+        )
         login(page, created["new_owner_name"], OWNER_PASSWORD)
         expect(page).to_have_url(re.compile(r"/chat"), timeout = STEP_TIMEOUT_MS)
         assert local(page, "unsloth_e2e_private") is None

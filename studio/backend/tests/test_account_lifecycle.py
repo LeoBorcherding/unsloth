@@ -1207,9 +1207,7 @@ def test_only_a_browser_on_the_host_is_told_the_owners_name(auth_env):
 def test_another_site_open_on_the_host_cannot_read_the_owners_name(auth_env):
     client, _, _ = auth_env
     create(client, "alice")
-    with TestClient(
-        client.app, client = ("127.0.0.1", 5000), base_url = "http://127.0.0.1:8888"
-    ) as c:
+    with TestClient(client.app, client = ("127.0.0.1", 5000), base_url = "http://127.0.0.1:8888") as c:
 
         def told(origin):
             sent = c.get("/api/auth/status", headers = {"origin": origin})
