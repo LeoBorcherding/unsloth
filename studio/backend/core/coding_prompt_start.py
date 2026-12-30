@@ -39,6 +39,7 @@ class _Reading:
 
 
 _reading: _Reading | None = None
+# Per model, not per account: only the owner can use Code.
 _saved: dict[str, dict] = {}
 
 
