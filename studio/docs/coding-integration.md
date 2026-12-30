@@ -227,13 +227,15 @@ Studio checks the installation's account policy before approval, and the launche
 
 ### Check a command
 
-`POST /terminal/check` takes `{"mode", "command", "cwd"}` and replies with `{"decision", "reason", "sandbox"}`.
+`POST /terminal/check` takes `{"mode", "command", "cwd"}` and replies with `{"decision", "reason", "sandbox", "outside"}`.
 
 - `run` allows the command. Mimir can still require approval, for example in Plan.
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
 `sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a risky command asks first, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+
+`outside` lists each path outside the project that a sandboxed command names, as an argument for the launcher. `--read=` and `--write=` open it to the command once the person approves. `--hidden=` keeps it closed and the launcher tells the agent so. Nothing opens for a command that runs without a question.
 
 ### Ask, Auto, Off and Full
 
@@ -244,11 +246,11 @@ Studio checks the installation's account policy before approval, and the launche
 | `off` | Run automatically | Skip command classification and use the sandbox. Without a sandbox it decides like Auto, and Code does not offer it. |
 | `full` | Full access | Skip command classification. In Build the command runs directly. On Linux, Plan keeps it in the sandbox. |
 
-`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. On Windows it also recognizes risky PowerShell. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
+`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. On Windows it also recognizes risky PowerShell. An approved command stays in the sandbox, which then also opens the paths the command names, and the folder of a file it writes, by Chat's rules: never the home folder itself, a folder with credentials in it or Studio's own data, and nothing extra for a command that deletes. Its `/tmp` is private, and other writes outside the project fail.
 
 ### Launch a command in the sandbox
 
-The plugin returns the launcher `python -I <runner> <mode> <build|plan> <checkout>`. `<checkout>` is the session's project folder, and `build` or `plan` is the call's session mode. Mimir appends the shell argv, `<shell> -c <script>`, and starts the launcher in the shell's working directory. Stdin is one JSON object, then EOF:
+The plugin returns the launcher `python -I <runner> <mode> <build|plan> <checkout> <outside>...`. `<outside>` is the check's list. `<checkout>` is the session's project folder, and `build` or `plan` is the call's session mode. Mimir appends the shell argv, `<shell> -c <script>`, and starts the launcher in the shell's working directory. Stdin is one JSON object, then EOF:
 
 ```json
 {"env": {"CI": "1", "MY_EXPORT": "value"}, "writable": ["/tmp/mimir-shell-1234.state"]}

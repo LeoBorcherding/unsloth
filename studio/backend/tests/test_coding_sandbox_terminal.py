@@ -252,6 +252,37 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+def test_studios_outside_paths_come_off_the_front_of_the_shell_command():
+    from coding_sandbox_terminal import outside_paths
+
+    command = ["--read=/a", "--write=/b c", "--read=/d", "--hidden=/e", "/bin/sh", "--read=/f"]
+    assert outside_paths(command) == {"read": ("/a", "/d"), "write": ("/b c",), "hidden": ("/e",)}
+    assert command == ["/bin/sh", "--read=/f"]
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_only_the_approved_outside_paths_open(tmp_path):
+    root, shared, private = (tmp_path / name for name in ("checkout", "shared", "private"))
+    for folder in (root, shared, private):
+        folder.mkdir()
+        (folder / "note").write_text(folder.name)
+    script = "cat ../shared/note ../private/note; touch ../shared/made; echo; ls ../shared"
+
+    def launch(*outside, session = "build"):
+        shell = ("/bin/sh", "-c", script)
+        stdin = json.dumps({"env": {}, "writable": []})
+        return helper(tmp_path, root, "ask", session, root, *outside, *shell, stdin = stdin)
+
+    closed = launch(f"--hidden={shared / 'note'}")
+    assert closed.stdout == "\n" and f"does not open {shared / 'note'}" in closed.stderr
+    assert launch(f"--read={shared}").stdout == "shared\nnote\n"
+    planned = launch(f"--write={shared}", session = "plan")
+    assert planned.stdout == "shared\nnote\n", "Plan opens it for reading only"
+    opened = launch(f"--write={shared}")
+    assert opened.stdout == "shared\nmade\nnote\n", opened.stderr
+    assert "private/note" in opened.stderr
+
+
 def _git(cwd, *args):
     subprocess.run(
         [

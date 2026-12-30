@@ -108,22 +108,31 @@ impl Sandbox {
         })
     }
 
-    /// Wraps a launch in `python -I SCRIPT MODE SESSION ROOT`, followed by the
+    /// Wraps a launch in `python -I SCRIPT MODE SESSION ROOT OUTSIDE...`, followed by the
     /// shell's own argv.
-    fn launcher(&self, mode: Mode, session: ai::Mode, root: String) -> ai::ShellLauncher {
+    fn launcher(
+        &self,
+        mode: Mode,
+        session: ai::Mode,
+        root: String,
+        outside: Vec<String>,
+    ) -> ai::ShellLauncher {
         let session = match session {
             ai::Mode::Build => "build",
             ai::Mode::Plan => "plan",
         };
         ai::ShellLauncher {
             program: self.python.clone(),
-            arguments: vec![
+            arguments: [
                 "-I".into(),
                 self.script.clone(),
                 mode.argument(),
                 session.into(),
                 root,
-            ],
+            ]
+            .into_iter()
+            .chain(outside)
+            .collect(),
         }
     }
 }
@@ -157,6 +166,7 @@ struct Admission {
     command: String,
     mode: Mode,
     sandbox: bool,
+    outside: Vec<String>,
 }
 
 #[derive(Default)]
@@ -220,7 +230,14 @@ impl Permissions {
         }
     }
 
-    fn admit(&self, call: String, command: String, sandbox: bool, revision: u64) -> bool {
+    fn admit(
+        &self,
+        call: String,
+        command: String,
+        sandbox: bool,
+        outside: Vec<String>,
+        revision: u64,
+    ) -> bool {
         if self.terminal_revision.get() != revision {
             return false;
         }
@@ -235,6 +252,7 @@ impl Permissions {
             command,
             mode,
             sandbox,
+            outside,
         });
         true
     }
@@ -477,6 +495,7 @@ impl Terminal {
             input.tool_call_id.clone(),
             command,
             answer.sandbox,
+            answer.outside,
             revision,
         ) {
             return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
@@ -542,6 +561,7 @@ impl ShellLaunch for Terminal {
             admitted.mode,
             launch.mode,
             project()?,
+            admitted.outside,
         )))
     }
 }
@@ -572,7 +592,7 @@ mod tests {
     fn mode_changes_and_admissions_are_scoped_to_one_activation() {
         let first = Permissions::default();
         let second = Permissions::default();
-        assert!(first.admit("1".into(), "ls".into(), true, first.terminal_revision.get()));
+        assert!(first.admit("1".into(), "ls".into(), true, Vec::new(), first.terminal_revision.get()));
         first.change(change(serde_json::json!({"terminal":"full"})), None);
         assert_eq!(first.take("1", "ls"), None);
         assert_eq!(second.mode(), Mode::Auto);
@@ -580,6 +600,7 @@ mod tests {
             "2".into(),
             "pwd".into(),
             true,
+            Vec::new(),
             first.terminal_revision.get()
         ));
         assert_eq!(second.take("2", "pwd"), None);
@@ -593,12 +614,12 @@ mod tests {
         let pending = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);
         permissions.change(change(serde_json::json!({"terminal":"auto"})), None);
-        assert!(!permissions.admit("1".into(), "ls".into(), true, pending));
+        assert!(!permissions.admit("1".into(), "ls".into(), true, Vec::new(), pending));
         assert_eq!(permissions.take("1", "ls"), None);
 
         let next = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"edits":"ask"})), None);
-        assert!(permissions.admit("2".into(), "pwd".into(), true, next));
+        assert!(permissions.admit("2".into(), "pwd".into(), true, Vec::new(), next));
         assert_eq!(permissions.take("2", "pwd").unwrap().mode, Mode::Auto);
     }
 
@@ -710,6 +731,7 @@ mod tests {
             "1".into(),
             "ls".into(),
             true,
+            Vec::new(),
             permissions.terminal_revision.get()
         ));
         assert_eq!(permissions.take("1", "pwd"), None);
@@ -726,7 +748,8 @@ mod tests {
             (Mode::Auto, ai::Mode::Build, ["auto", "build"]),
             (Mode::Full, ai::Mode::Plan, ["full", "plan"]),
         ] {
-            let launcher = sandbox.launcher(mode, session, "/work/project".into());
+            let outside = vec!["--read=/data/shared".into()];
+            let launcher = sandbox.launcher(mode, session, "/work/project".into(), outside);
             assert_eq!(launcher.program, "/studio/python");
             assert_eq!(
                 launcher.arguments,
@@ -735,7 +758,8 @@ mod tests {
                     "/studio/runner.py",
                     expected[0],
                     expected[1],
-                    "/work/project"
+                    "/work/project",
+                    "--read=/data/shared"
                 ]
             );
         }
@@ -783,6 +807,7 @@ mod tests {
             "1".into(),
             "ls".into(),
             true,
+            Vec::new(),
             permissions.terminal_revision.get()
         ));
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);

@@ -7,7 +7,13 @@ from pathlib import Path
 import httpx
 import pytest
 
-from core.coding_command_policy import allows, classify, powershell_is_risky, set_allowed
+from core.coding_command_policy import (
+    allows,
+    classify,
+    outside_paths,
+    powershell_is_risky,
+    set_allowed,
+)
 from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
 
 PROJECT = "/work/project"
@@ -123,6 +129,30 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
         "outside_project": outside,
         "always_allow": always_allow,
     }
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cat src/a.py && ls", []),
+        ("cat ../data/a.csv | head", [("/work/data/a.csv", False)]),
+        ("diff notes.txt /data/notes.txt", [("/data/notes.txt", False)]),
+        ("cp ../a.txt b.txt", [("/work/a.txt", False)]),
+        ("cp a.txt ../b.txt", [("/work/b.txt", True)]),
+        ("echo hi > ../b.txt", [("/work/b.txt", True)]),
+        ("mkdir -p ../out", [("/work/out", True)]),
+        ("rm -rf ../out", [("/work/out", False)]),
+        ("python3 run.py --data=/data/x", [("/data/x", False)]),
+        (
+            "cd ../other && touch made && ls -la",
+            [("/work/other", False), ("/work/other/made", True)],
+        ),
+        ("cat $FILE", []),
+        ("echo 'unterminated", []),
+    ],
+)
+def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expected):
+    assert outside_paths(command, PROJECT) == expected
 
 
 @pytest.mark.parametrize(

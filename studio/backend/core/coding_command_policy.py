@@ -417,6 +417,37 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
     return None if unknown else False
 
 
+def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
+    """The paths outside the project that a command names, each with whether the command writes there."""
+    found: dict[str, bool] = {}
+    folder = cwd
+    for part in _parse(command) or ():
+        program, operands = _name((part.words or [None])[0]), part.words[1:]
+        for i, word in enumerate(operands + part.paths):
+            redirected = i >= len(operands)
+            if word and word[:1] == "-" and not redirected:
+                word = word.partition("=")[2] or (word[2:] if "/" in word else "")
+            if not word:
+                continue
+            path = os.path.normpath(os.path.join(folder, os.path.expanduser(word)))
+            if not (_escapes(path, cwd) or _escapes(os.path.realpath(path), os.path.realpath(cwd))):
+                continue
+            written = (
+                part.writes
+                if redirected
+                else program in _MAKES or program in _COPIES and i == len(operands) - 1
+            )
+            found[path] = found.get(path, False) or written
+        if program == "cd" and operands and operands[-1]:
+            folder = os.path.join(folder, os.path.expanduser(operands[-1]))
+    return list(found.items())
+
+
+# These write every path they name, and the others only the last.
+_MAKES = {"mv", "mkdir", "touch", "tee"}
+_COPIES = {"cp", "ln"}
+
+
 def classify(command: str, cwd: str) -> CommandPolicy:
     """Judge a shell command run from the project folder cwd. None means it cannot tell."""
     unknown: CommandPolicy = {"effect": None, "outside_project": None, "always_allow": None}
