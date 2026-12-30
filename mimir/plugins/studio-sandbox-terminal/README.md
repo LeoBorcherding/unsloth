@@ -1,6 +1,6 @@
 # Studio sandbox terminal
 
-Studio Code requires this headless Mimir plugin. It applies Studio's permissions to a Coding conversation. It keeps Mimir's native `shell` tool, so commands keep native sessions, `inspect`, `terminate`, `timeout_seconds` and cleanup. On Linux it starts each run through Studio's sandbox launcher. Windows and macOS have no such sandbox, so an admitted command runs like one the user types. It can also ask before native file edits.
+Studio Code requires this headless Mimir plugin. It applies Studio's permissions to a Coding conversation. It keeps Mimir's native `shell` tool, so commands keep native sessions, `inspect`, `terminate`, `timeout_seconds` and cleanup. On Linux it starts each run through Studio's sandbox launcher. Windows and macOS have no such sandbox, so an admitted command runs like one the user types. The shell remembers its last `cd`, so once an approved command has left the project, every command asks until the shell is back in it. It can also ask before native file edits.
 
 | Studio permission | On Linux | On Windows and macOS |
 | --- | --- | --- |
