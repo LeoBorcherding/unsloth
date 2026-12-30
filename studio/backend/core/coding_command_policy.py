@@ -394,7 +394,12 @@ def _reads_credentials(part: _Part) -> bool:
 _MAX_MATCHES = 2000
 
 
-def _escapes(path: str, cwd: str, root: str) -> bool:
+def _escapes(
+    path: str,
+    cwd: str,
+    root: str | None = None,
+) -> bool:
+    root = root or cwd
     if path.startswith("~"):
         return True
     if path == "/dev/null":
