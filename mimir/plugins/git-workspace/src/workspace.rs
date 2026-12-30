@@ -26,8 +26,8 @@ pub async fn dispatch(
     request: Request,
 ) -> Result<serde_json::Value, String> {
     let workspace = match request {
-        Request::Inspect {} => inspect(git, cwd).await?,
-        Request::Create { id } => create(git, cwd, &id).await?,
+        Request::Inspect {} => find(git, cwd).await?,
+        Request::Create { id } => Some(create(git, cwd, &id).await?),
     };
     serde_json::to_value(workspace).map_err(|e| e.to_string())
 }
@@ -136,11 +136,27 @@ pub(crate) async fn checkouts(git: Git<'_>, cwd: &str) -> Result<Vec<Checkout>, 
 }
 
 pub async fn inspect(git: Git<'_>, cwd: &str) -> Result<Workspace, String> {
+    find(git, cwd)
+        .await?
+        .ok_or_else(|| "Open a project inside a Git checkout".into())
+}
+
+/// None in a folder that is not a Git checkout.
+async fn find(git: Git<'_>, cwd: &str) -> Result<Option<Workspace>, String> {
     let out = git
         .run(cwd, &["rev-parse", "--show-toplevel"], 16384)
         .await?;
-    if out.code != 0 || out.truncated {
-        return Err("Open a project inside a Git checkout".into());
+    if out.code != 0 {
+        let reason = String::from_utf8_lossy(&out.stderr);
+        // Git also fails on a checkout it can't read or doesn't trust.
+        return if reason.contains("not a git repository (or any") {
+            Ok(None)
+        } else {
+            Err(format!("Git could not open this folder: {}", reason.trim()))
+        };
+    }
+    if out.truncated {
+        return Err("Git checkout path is too long".into());
     }
     let root = line(&out.stdout)?;
     let entries = checkouts(git, cwd).await?;
@@ -172,7 +188,7 @@ pub async fn inspect(git: Git<'_>, cwd: &str) -> Result<Workspace, String> {
         }
         None => None,
     };
-    Ok(Workspace {
+    Ok(Some(Workspace {
         checkout: row.path,
         branch: row.branch,
         head: row.head,
@@ -180,7 +196,7 @@ pub async fn inspect(git: Git<'_>, cwd: &str) -> Result<Workspace, String> {
         base_branch,
         id,
         linked_worktree,
-    })
+    }))
 }
 
 async fn create(git: Git<'_>, cwd: &str, id: &str) -> Result<Workspace, String> {

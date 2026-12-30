@@ -133,6 +133,20 @@ test("an unrelated worktree result cannot navigate the active conversation", asy
   );
 });
 
+test("a folder that is not a Git checkout has no workspace", async () => {
+  const client = createGitWorkspaceClient("source", {
+    async command(id, _name, _tail, operation_id) {
+      return {
+        conversation_id: id,
+        operation_id,
+        outcome: "display",
+        text: "null",
+      };
+    },
+  });
+  assert.equal(await client.inspect(), null);
+});
+
 test("git is available under the short or the qualified command name", async () => {
   for (const name of ["git-workspace", "dev.mimir.git-workspace:git-workspace"]) {
     const client = createGitWorkspaceClient("source", {
