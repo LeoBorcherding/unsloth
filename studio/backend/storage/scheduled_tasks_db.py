@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from typing import Callable, Iterator, Optional
 
 from storage.studio_db import delete_chat_threads_in, get_connection
+from utils.account_context import current_account
 
 # Per account; every run opens a chat, so this also bounds how many chats schedules make.
 MAX_TASKS = 100
@@ -90,7 +91,8 @@ def discard_run(run_id: str) -> None:
 def _task_from_row(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
-        "ownerSubject": row["owner_subject"],
+        # Not the stored name: that is the one from before a rename.
+        "ownerSubject": current_account().username,
         "title": row["title"],
         "prompt": row["prompt"],
         "schedule": json.loads(row["schedule_json"]),

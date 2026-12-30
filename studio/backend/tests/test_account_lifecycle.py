@@ -1277,6 +1277,29 @@ def test_rename_keeps_the_accounts_api_usage(matrix):
     assert run_as(account, subjects) == ["alicia"]
 
 
+def test_scheduled_tasks_run_under_the_new_name_after_a_rename(matrix):
+    from storage import scheduled_tasks_db
+    from studio.backend.tests.test_scheduled_tasks import make_task
+
+    client, _, _ = matrix
+    task_id = run_as(storage.get_account("alice"), make_task)["id"]
+    assert rename(client, "alice", "alicia").status_code == 200
+    renamed = storage.get_account("alicia")
+    assert run_as(renamed, scheduled_tasks_db.get_task, task_id)["ownerSubject"] == "alicia"
+
+
+def test_lookups_by_account_id_use_an_index(auth_env):
+    conn = storage.get_connection()
+    try:
+        for table in ("auth_user", "api_keys", "account_api_keys"):
+            plan = conn.execute(
+                f"EXPLAIN QUERY PLAN SELECT * FROM {table} WHERE account_id = ?", ("x",)
+            ).fetchall()
+            assert "USING INDEX" in plan[0]["detail"], table
+    finally:
+        conn.close()
+
+
 def test_rename_refuses_taken_or_invalid_names_without_changes(matrix):
     client, _, _ = matrix
     assert set_alias(client, "riley").status_code == 200

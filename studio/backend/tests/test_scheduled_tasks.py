@@ -5011,6 +5011,7 @@ def test_a_run_fills_an_assistants_placeholders_as_chat_does(monkeypatch, profil
     from utils.personalization_settings import set_personalization
 
     set_personalization({"profile": profile})
+    monkeypatch.setattr(db, "current_account", lambda: AccountContext("id", subject))
     monkeypatch.setattr(scheduler_module, "_model_is_loaded", lambda _: True)
     monkeypatch.setattr(db, "now_ms", lambda: ms("2026-10-14T20:05:00+00:00"))
     helper = _add_character(
@@ -5023,7 +5024,6 @@ def test_a_run_fills_an_assistants_placeholders_as_chat_does(monkeypatch, profil
     payload = _sent_by_a_run(
         monkeypatch,
         _character_chat(helper),
-        ownerSubject = subject,
         model = "unsloth/Qwen3.5-0.8B-GGUF:Q4_K_M",
         language = "de-AT",
         timezone = "Asia/Tokyo",
