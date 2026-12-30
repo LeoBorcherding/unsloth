@@ -45,7 +45,6 @@ from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
 from utils.client_ip import is_direct_local_request
-from utils.origin_policy import TAURI_ORIGINS, canonical_origin, origin_of
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -485,6 +484,8 @@ def auth_status(request: Request = None, response: Response = None) -> AuthStatu
 
 def _asked_by_our_own_page(request: Request) -> bool:
     """CORS lets any site the host's browser has open read this. Only valid with a loopback Host."""
+    from utils.origin_policy import TAURI_ORIGINS, canonical_origin, origin_of
+
     origin = request.headers.get("origin")
     if origin is None:
         return True
