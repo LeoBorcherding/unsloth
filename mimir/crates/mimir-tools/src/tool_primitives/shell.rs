@@ -225,7 +225,8 @@ pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
 #[must_use]
 pub fn wrap_launched_state_command(shell: ShellKind, command: &str, removed: &[String]) -> String {
     let wrapped = wrap_state_command(shell, command);
-    // Without PATH the wrapper's own `env` is not found. A shell can exit on a name it can't unset.
+    // Studio's sandbox always sets its own PATH, and without one the wrapper can't find `env`.
+    // A shell can exit on a name it can't unset.
     let unset = removed
         .iter()
         .filter(|name| {
