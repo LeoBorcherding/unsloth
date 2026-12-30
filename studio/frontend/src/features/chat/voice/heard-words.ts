@@ -6,6 +6,8 @@ import { heardByTurn } from "./voice-agent.ts";
 
 // By message, until the engine saves them: the words a spoken turn was heard as, and the line spoken for a reply.
 const words = new Map<string, string>();
+// Still being written down: shown as they come, never saved or sent.
+const writing = new Map<string, string>();
 const spoken = new Map<string, string>();
 /** Said back and forth while a reply was being written: never messages of their own. */
 export type VoiceAside = { heard: string; said: string };
@@ -23,6 +25,7 @@ function note(store: Map<string, string>, messageId: string | undefined, text: s
 }
 
 export function noteHeardWords(messageId: string | undefined, text: string): void {
+  if (messageId) writing.delete(messageId);
   note(words, messageId, text);
 }
 
@@ -32,6 +35,11 @@ export function noteSpokenLine(messageId: string | undefined, text: string): voi
 
 export function heardWordsOf(messageId: string | undefined): string | null {
   return messageId ? (words.get(messageId) ?? null) : null;
+}
+
+/** What the chat shows for a spoken turn: its words, or as many as are written down yet. */
+export function shownWordsOf(messageId: string | undefined): string | null {
+  return heardWordsOf(messageId) ?? ((messageId && writing.get(messageId)) || null);
 }
 
 function savedSpokenLine(metadata: unknown): string | null {
@@ -89,12 +97,31 @@ type MessageLike = { id?: string; content: readonly Part[] };
 const isMarker = (part: Part) =>
   part.type === "text" && holdsHeardTurn((part as { text?: string }).text);
 
-/** Each clip's words go to the message it was sent as. */
-export function noteHeardClips(messages: readonly (MessageLike & { role: string })[], said: readonly string[]): void {
+type Turn = MessageLike & { role: string };
+
+function clipTurns(messages: readonly Turn[], said: readonly string[]): Map<number, string> {
   const texts = messages.map((m) =>
     m.role === "user" && !heardWordsOf(m.id) ? ((m.content.find(isMarker) as { text?: string } | undefined)?.text ?? "") : "",
   );
-  for (const [i, text] of heardByTurn(texts, said)) noteHeardWords(messages[i].id, text);
+  return heardByTurn(texts, said);
+}
+
+/** Each clip's words go to the message it was sent as. */
+export function noteHeardClips(messages: readonly Turn[], said: readonly string[]): void {
+  for (const [i, text] of clipTurns(messages, said)) noteHeardWords(messages[i].id, text);
+}
+
+/** The same for words still being written down; null when that ended without any. */
+export function noteWritingClips(messages: readonly Turn[], said: readonly string[] | null): void {
+  if (said) {
+    for (const [i, text] of clipTurns(messages, said)) {
+      const id = messages[i].id;
+      if (id) writing.set(id, text);
+    }
+  } else {
+    for (const message of messages) if (message.id) writing.delete(message.id);
+  }
+  for (const listener of listeners) listener();
 }
 
 /** The message with its marker replaced by the words heard; the same object when there is nothing to replace. */

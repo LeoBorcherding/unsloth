@@ -23,7 +23,7 @@ import { readGenerationProgress } from "../lib/generation-progress";
 import { connectionModelLabel } from "../claude-agent";
 import { joinWavBase64 } from "../utils/wav-chunks";
 import { getVoiceMode, publishVoiceSpokenAudio } from "../voice/voice-loop-bridge";
-import { noteHeardClips } from "../voice/heard-words";
+import { noteHeardClips, noteWritingClips } from "../voice/heard-words";
 import { chatModelHearsItself, reasoningForTurn, wantsSpokenReply } from "../voice/voice-models";
 import { useVoiceSettingsStore } from "../../settings/stores/voice-settings-store";
 import { isVoiceClip } from "@/features/chat/voice/voice-clip";
@@ -8226,8 +8226,12 @@ export function createOpenAIStreamAdapter(
             if (voiceShapesRun(sideChat) && useVoiceSettingsStore.getState().voiceAgent) {
               const { applyVoiceHop, decideVoiceTurn } = await import("../voice/voice-agent-client");
               if (voiceHop === undefined) {
-                voiceHop = await decideVoiceTurn(requestPayload, runSignal);
-                if (voiceHop) noteHeardClips(rawMessages, voiceHop.said);
+                try {
+                  voiceHop = await decideVoiceTurn(requestPayload, runSignal, (said) => noteWritingClips(rawMessages, said));
+                  if (voiceHop) noteHeardClips(rawMessages, voiceHop.said);
+                } finally {
+                  noteWritingClips(rawMessages, null);
+                }
               }
               requestPayload = applyVoiceHop(requestPayload, voiceHop);
             }

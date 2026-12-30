@@ -86,6 +86,7 @@ function world() {
       "@/features/chat/voice/hearing-hint": hearingHint,
       "@/features/chat/voice/held-edit": heldEdit,
       "@/features/chat/voice/turn-audio": turnAudio,
+      "@/features/chat/voice/voice-agent-client": { hearAhead: () => null },
       "@/features/chat/voice/turn-fuser": turnFuser,
       "@/features/chat/voice/voice-mode-options": voiceModeOptions,
       "@/features/chat/voice/turn-end": loadWithStubs(new URL("../src/features/chat/voice/turn-end.ts", import.meta.url), {

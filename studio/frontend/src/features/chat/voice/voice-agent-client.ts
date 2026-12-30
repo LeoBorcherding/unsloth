@@ -6,8 +6,9 @@ import { isExternalModelId } from "../external-providers";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { useVoiceSettingsStore } from "@/features/settings";
 import { silentWavBase64 } from "../utils/wav-chunks";
-import { completeChat, getInferenceStatus, loadModel } from "../api/chat-api";
+import { completeChat, getInferenceStatus, loadModel, streamChatCompletions } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
+import { createEarlyWords } from "./early-words";
 import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
 import {
   BUSY_PROMPT,
@@ -22,11 +23,13 @@ import {
   speakAgentAck,
   summaryInput,
   takeAgentTurn,
+  partialTranscript,
   plainTranscript,
   settleAgentTurn,
   withHeardTurns,
   taskAck,
   transcribePrompt,
+  voiceAgentReady,
   voiceHistory,
   takeRedirectedTask,
   withAgentNote,
@@ -127,9 +130,59 @@ async function ask(
 
 const SAY_MAX_TOKENS = 200;
 
-async function transcribe(audio: string, signal?: AbortSignal): Promise<string> {
-  const prompt = transcribePrompt(useVoiceSettingsStore.getState().dictationLanguage);
-  return plainTranscript(await ask(prompt, [{ role: "user", content: "" }], signal, 400, audio, 0));
+const WAV_HEADER_BYTES = 44;
+// 16 kHz mono 16-bit, as turn-audio writes it.
+const clipMs = (audio: string) => Math.round(((audio.length * 3) / 4 - WAV_HEADER_BYTES) / 32);
+
+async function writeDown(audio: string, signal: AbortSignal, onText: (text: string) => void): Promise<string> {
+  const at = performance.now();
+  let text = "";
+  let firstMs: number | null = null;
+  // Asking for a model that was unloaded meanwhile could swap the chat model out.
+  if (!(await voiceAgentServing(signal))) throw new Error("The voice agent is not loaded.");
+  const stream = streamChatCompletions(
+    {
+      model: voiceAgentModel(),
+      messages: [
+        { role: "system", content: transcribePrompt(useVoiceSettingsStore.getState().dictationLanguage) },
+        { role: "user", content: "" },
+      ],
+      stream: true,
+      max_tokens: 400,
+      temperature: 0,
+      enable_thinking: false,
+      enable_tools: false,
+      tool_choice: "none",
+      enabled_tools: [],
+      audio_base64: audio,
+    },
+    signal,
+  );
+  for await (const chunk of stream) {
+    const more = chunk.choices?.[0]?.delta?.content;
+    if (typeof more !== "string" || !more) continue;
+    firstMs ??= Math.round(performance.now() - at);
+    text += more;
+    const shown = partialTranscript(text);
+    if (shown) onText(shown);
+  }
+  voiceTrace("agent.wroteDown", { clipMs: clipMs(audio), firstMs, ms: Math.round(performance.now() - at) });
+  return plainTranscript(text);
+}
+
+const early = createEarlyWords(writeDown);
+
+/** Called at a pause, before the turn is known to be over; the returned call drops the work. */
+export function hearAhead(audio: string): (() => void) | null {
+  return voiceAgentReady() ? early.start(audio) : null;
+}
+
+async function transcribe(audio: string, signal?: AbortSignal, onText?: (text: string) => void): Promise<string> {
+  const ahead = early.has(audio);
+  const at = performance.now();
+  const words = await early.words(audio, signal, onText);
+  voiceTrace("agent.heard", { ahead, waitedMs: Math.round(performance.now() - at), clipMs: clipMs(audio) });
+  return words;
 }
 
 /** The user's words: a transcript when one was taken, else the speech model's own. */
@@ -148,6 +201,7 @@ export type VoiceHop = { decision: FrontEndDecision; audio: string; heard: strin
 export async function decideVoiceTurn(
   payload: OpenAIChatCompletionsRequest,
   signal: AbortSignal | undefined,
+  onWords?: (said: string[]) => void,
 ): Promise<VoiceHop | null> {
   const heard = withoutNotes(lastUserText(payload.messages));
   const clips = takeAgentTurn(heard);
@@ -165,7 +219,10 @@ export async function decideVoiceTurn(
   if (await ensureVoiceAgentLoaded()) {
     try {
       if (marked) {
-        for (const clip of clips) said.push(await transcribe(clip, signal));
+        for (const [i, clip] of clips.entries()) {
+          const sofar = (text: string) => onWords?.(clips.map((_, n) => said[n] ?? (n === i ? text : "")));
+          said.push(await transcribe(clip, signal, sofar));
+        }
         const all = said.filter(Boolean).join(" ");
         words = all && writeHeard(heard, all);
       }

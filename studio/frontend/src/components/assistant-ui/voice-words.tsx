@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { heardWordsOf, spokenLineOf, subscribeHeardWords, useChatRuntimeStore, voiceAsidesOf } from "@/features/chat";
+import { shownWordsOf, spokenLineOf, subscribeHeardWords, useChatRuntimeStore, voiceAsidesOf } from "@/features/chat";
 import { useT } from "@/i18n";
 import { VolumeHighIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useSyncExternalStore } from "react";
 
-/** The words a spoken turn was heard as, until they are saved into the message. */
+/** The words a spoken turn was heard as, as they come, until they are saved into the message. */
 export function useHeardWords(messageId: string): string | null {
-  return useSyncExternalStore(subscribeHeardWords, () => heardWordsOf(messageId));
+  return useSyncExternalStore(subscribeHeardWords, () => shownWordsOf(messageId));
 }
 
 const WAVE = [0.4, 0.75, 1, 0.55, 0.85, 0.45, 0.95, 0.6, 0.35];

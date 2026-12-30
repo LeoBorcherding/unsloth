@@ -158,7 +158,7 @@ test("only a handed-off turn is summarized, and its note is taken once", () => {
 test("the mode is wired through the chat request, the loop, the player and the panel", () => {
   const adapter = readSrc("features/chat/api/chat-adapter.ts");
   // Once per run: a retried request must not ask the speech model again, its audio is already taken.
-  assert.match(adapter, /if \(voiceHop === undefined\) \{\s*voiceHop = await decideVoiceTurn\(requestPayload, runSignal\);\s*if \(voiceHop\) noteHeardClips\(/);
+  assert.match(adapter, /if \(voiceHop === undefined\) \{\s*try \{\s*voiceHop = await decideVoiceTurn\(requestPayload, runSignal, \(said\) => noteWritingClips\(rawMessages, said\)\);\s*if \(voiceHop\) noteHeardClips\(/);
   assert.match(adapter, /if \(voiceShapesRun\(sideChat\) && useVoiceSettingsStore\.getState\(\)\.voiceAgent\)/);
   // The chat model is not told to talk like a voice assistant in this mode.
   assert.match(adapter, /return voiceShapesRun\(sideChat\) && !useVoiceSettingsStore\.getState\(\)\.voiceAgent;/);

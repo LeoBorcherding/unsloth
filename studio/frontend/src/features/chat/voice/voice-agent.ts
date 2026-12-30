@@ -221,6 +221,14 @@ export function plainTranscript(reply: string): string {
   return (REPORTED.exec(said)?.[1] ?? said).trim();
 }
 
+/** The words so far, held back while they could still turn out to be such a report. */
+export function partialTranscript(text: string): string {
+  const said = text.trimStart();
+  return /^the(?:\s+\w*)?$/i.test(said.trimEnd()) || /^the\s+(?:audio|speaker|recording|user|person)\s/i.test(said)
+    ? ""
+    : said.trimEnd();
+}
+
 export type AgentRun = { kind: "task" | "say"; task: string; ack?: string };
 // Voice mode follows one chat at a time, so the latest voice run is the one to answer for.
 let latestRun: AgentRun | null = null;

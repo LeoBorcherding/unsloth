@@ -68,6 +68,7 @@ import {
   reportLayaOutcome,
 } from "@/features/chat/voice/voice-models-client";
 import { createTurnAudio } from "@/features/chat/voice/turn-audio";
+import { hearAhead } from "@/features/chat/voice/voice-agent-client";
 import { fuseTurn } from "@/features/chat/voice/turn-fuser";
 import {
   TURN_ASK_AFTER_MS,
@@ -854,6 +855,8 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       samples: Float32Array;
       vad: Promise<{ kept: boolean; speech_ms: number } | null>;
       text: Promise<string>;
+      /** The turn holds this clip now: a cancel leaves its words alone. */
+      kept: boolean;
       cancel(): void;
     };
     const padFrames = () => {
@@ -939,6 +942,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const wav = wavBlob(merged, sampleRate);
       const { modelId, ggufVariant, pick } = pickedStt();
       let dropped = false;
+      let dropAhead: (() => void) | null = null;
       const abort = new AbortController();
       const vad = detectClip(wav, bargedIn);
       let heard: Promise<string> | null = null;
@@ -958,7 +962,10 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
       const hears = modelHears();
       const text = vad.then(async (v) => {
         if (v?.kept === false || dropped) return "";
-        if (hears) return HEARD_TURN_TEXT;
+        if (hears) {
+          if (ports.settings().voiceAgent === true) dropAhead = hearAhead(turnAudio.preview(merged, sampleRate));
+          return HEARD_TURN_TEXT;
+        }
         if (heard) {
           try {
             return await heard;
@@ -970,17 +977,20 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
         return (await transcribeAudioBlob(wav, { model: modelId, ggufVariant, signal: abort.signal })).trim();
       });
       text.catch(() => {});
-      return {
+      const analysis: ClipAnalysis = {
         modelId,
         ggufVariant,
         samples: merged,
         vad,
         text,
+        kept: false,
         cancel: () => {
           dropped = true;
           abort.abort();
+          if (!analysis.kept) dropAhead?.();
         },
       };
+      return analysis;
     };
     const early = createClipSpeculation<ClipAnalysis>();
     let activeAnalysis: ClipAnalysis | null = null;
@@ -1142,6 +1152,7 @@ export class StudioVoiceLoopAdapter implements DictationAdapter {
           (voiceHearsAudio(rt, ports.settings().micTarget) || ports.settings().voiceAgent === true)
         ) {
           turnAudio.add(analysis.samples, sampleRate);
+          analysis.kept = true;
         }
         if (transcript && heldTurn) {
           transcript = heardOnly && isHeardTurn(heldTurn.text) ? HEARD_TURN_TEXT : joinTurn(heldTurn.text, transcript);

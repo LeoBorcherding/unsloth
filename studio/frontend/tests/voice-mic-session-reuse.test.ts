@@ -83,6 +83,7 @@ function world(
   } = {},
 ) {
   const mic: { exact: string | null }[] = [];
+  const ahead = { heard: [] as string[], dropped: [] as string[] };
   const streams: FakeStream[] = [];
   const loads = { stt: 0, vad: 0, turn: 0 };
   const traces: { event: string; data: Record<string, unknown> }[] = [];
@@ -151,6 +152,12 @@ function world(
       "@/features/chat/voice/hearing-hint": hearingHint,
       "@/features/chat/voice/held-edit": heldEdit,
       "@/features/chat/voice/turn-audio": turnAudio,
+      "@/features/chat/voice/voice-agent-client": {
+        hearAhead: (audio: string) => {
+          ahead.heard.push(audio);
+          return () => ahead.dropped.push(audio);
+        },
+      },
       "@/features/chat/voice/turn-fuser": turnFuser,
       "@/features/chat/voice/voice-mode-options": voiceModeOptions,
       "@/features/chat/voice/turn-end": loadWithStubs(new URL("../src/features/chat/voice/turn-end.ts", import.meta.url), {
@@ -236,7 +243,7 @@ function world(
     setVoiceInputsLoading: (loading) => runtime.setVoiceInputsLoading(loading),
     useVadFallback: () => {},
   });
-  return { adapter, bridge, mic, streams, loads, settings, runtime, traces };
+  return { adapter, bridge, ahead, mic, streams, loads, settings, runtime, traces };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -557,4 +564,32 @@ test("a model that hears the turn itself loads no transcriber and sends the clip
     assert.ok(w.adapter.takeVoiceTurnAudio(), `${mode}: the clip goes with the turn`);
     w.bridge.setLoopMode("off");
   }
+});
+
+test("a pause starts writing the clip down, and the sent turn carries that very clip", async () => {
+  const w = world({ agent: true });
+  w.bridge.setLoopMode("active");
+  const session = new w.adapter.StudioVoiceLoopAdapter().listen();
+  await settle();
+  await settle();
+  hear(0.005, 10);
+  hear(0.2, 6);
+  assert.equal(w.ahead.heard.length, 0);
+  await new Promise((r) => setTimeout(r, 450));
+  hear(0.001, 1);
+  await settle();
+  assert.equal(w.ahead.heard.length, 1, "started before the turn ended");
+  // Talking on: what was started is dropped at the next pause for the longer clip.
+  hear(0.2, 6);
+  await new Promise((r) => setTimeout(r, 450));
+  hear(0.001, 1);
+  await settle();
+  assert.equal(w.ahead.heard.length, 2);
+  assert.deepEqual(w.ahead.dropped, [w.ahead.heard[0]]);
+  await session.stop();
+  await settle();
+  session.cancel();
+  assert.deepEqual(w.ahead.dropped, [w.ahead.heard[0]], "a sent clip is never dropped");
+  assert.equal(w.adapter.takeVoiceTurnAudio(), w.ahead.heard.at(-1));
+  w.bridge.setLoopMode("off");
 });

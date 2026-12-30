@@ -80,7 +80,7 @@ test("a heard turn keeps its clip with tools on, and the judges sit it out", () 
   assert.match(adapter, /requestPayload = await heardTurnAsText\(requestPayload, runSignal\);/);
 
   const loop = readSrc("features/chat/adapters/studio-voice-loop-adapter.ts");
-  assert.match(loop, /if \(hears\) return HEARD_TURN_TEXT;/);
+  assert.match(loop, /if \(hears\) \{[^}]*return HEARD_TURN_TEXT;\s*\}/);
   assert.match(loop, /if \(!heardOnly\) requestVoiceEarlyInterject\(transcript\);/);
   assert.match(loop, /!sttSkipped && ports\.runtime\(\)\.sttSlotDownload === null\s*\? loadOncePerSession/);
 });

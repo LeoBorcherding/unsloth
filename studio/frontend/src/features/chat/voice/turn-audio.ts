@@ -26,17 +26,20 @@ export function createTurnAudio() {
   let chunks: Float32Array[] = [];
   let rate = 0;
   let parked: string[] = [];
-  const current = (): string | null => {
-    if (!chunks.length || !rate) return null;
-    const total = chunks.reduce((n, c) => n + c.length, 0);
-    const merged = new Float32Array(total);
+  const wavOf = (parts: readonly Float32Array[], sampleRate: number): string => {
+    const merged = new Float32Array(parts.reduce((n, c) => n + c.length, 0));
     let at = 0;
-    for (const c of chunks) {
+    for (const c of parts) {
       merged.set(c, at);
       at += c.length;
     }
+    return pcmWavBase64(merged, sampleRate);
+  };
+  const current = (): string | null => {
+    if (!chunks.length || !rate) return null;
+    const wav = wavOf(chunks, rate);
     chunks = [];
-    return pcmWavBase64(merged, rate);
+    return wav;
   };
   return {
     add(samples: Float32Array, sampleRate: number): void {
@@ -44,6 +47,12 @@ export function createTurnAudio() {
       if (rate && next !== rate) chunks = [];
       rate = next;
       chunks.push(downsample(samples, sampleRate));
+    },
+    /** What take() would return with these samples added. */
+    preview(samples: Float32Array, sampleRate: number): string {
+      const next = Math.min(sampleRate, TURN_AUDIO_RATE);
+      const before = rate && next !== rate ? [] : chunks;
+      return joinWavBase64([...parked, wavOf([...before, downsample(samples, sampleRate)], next)]);
     },
     take(): string | null {
       const all = [...parked, current()].filter((w): w is string => Boolean(w));
