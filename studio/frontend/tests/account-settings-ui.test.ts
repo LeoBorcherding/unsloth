@@ -209,7 +209,7 @@ function tab(
       },
       setOwnerLoginAlias: async (alias: string | null) => {
         calls.push(`alias:${alias}`);
-        const stored = alias?.trim().toLowerCase() || null;
+        const stored = alias?.trim().toLowerCase() || "brave-otter-4821";
         accounts[0].login_alias = stored;
         return stored;
       },
@@ -779,7 +779,7 @@ test("rows show each profile name and avatar with the name to sign in with", asy
   assert.equal(input?.props.value, "riley");
 });
 
-test("the owner sets a sign-in name and an empty one falls back to unsloth", async () => {
+test("the owner sets a sign-in name and an empty one becomes a random name", async () => {
   const ui = tab();
   let tree = await ui.initialize();
   assert.match(content(tree), /Signs in as unsloth/);
@@ -799,8 +799,8 @@ test("the owner sets a sign-in name and an empty one falls back to unsloth", asy
   type("");
   await submit();
   assert.ok(ui.calls.includes("alias:"));
-  assert.match(content(tree), /Signs in as unsloth/);
-  assert.doesNotMatch(content(tree), /Signs in as riley/);
+  assert.match(content(tree), /Signs in as brave-otter-4821/);
+  assert.doesNotMatch(content(tree), /Signs in as (riley|unsloth)/);
 });
 
 test("the owner row matches the sidebar's local profile before the server copy and offers a password change", async () => {
