@@ -441,6 +441,7 @@ def _matches(path: str, cwd: str) -> list[str] | None:
                 left -= 1 + len(entries)
                 if left < 0:
                     return None
+                # On Windows this ignores case, as PowerShell does.
                 matching = fnmatch.filter(entries, name.replace("[^", "[!"))
                 found += [os.path.join(place, entry) for entry in matching]
         places = found
@@ -575,6 +576,9 @@ _PROJECT_RUNS = {
         "git branch,git switch,git checkout,git stash,git init,git describe,git remote -v,node --test"
     ).split(",")
 }
+_SHOWS_VERSION = {prefix[0] for prefix in _PROJECT_RUNS} | set(
+    "bash clang cmake deno docker dotnet g++ gcc gh java javac jest php pip pip3 pytest ruby rustc uv zsh".split()
+)
 _PROJECT_ARGUMENT = re.compile(r"[\w@%+=:,./-]+")
 _RUN_PREFIXES = {("uv", "run"), ("poetry", "run"), ("pipenv", "run")}
 _PROJECT_PROGRAM = re.compile(r"(?:\./)?(?:\.?venv/(?:bin|scripts)|node_modules/\.bin)/([\w.-]+)")
@@ -598,7 +602,7 @@ def _is_known(part: _Part) -> bool:
     if program == "sed":
         options = [word for word in rest if word[:1] == "-"]
         return options == ["-n"] == rest[:1] and bool(_SED_PRINT.fullmatch("".join(rest[1:2])))
-    if program in _HARMLESS or (rest == ["--version"] and re.fullmatch(r"[\w+-]+", program)):
+    if program in _HARMLESS or (rest == ["--version"] and program in _SHOWS_VERSION):
         return True
     return any(tuple(part.words[:n]) in _PROJECT_RUNS for n in (1, 2, 3)) and all(
         map(_PROJECT_ARGUMENT.fullmatch, part.words)
@@ -655,6 +659,8 @@ _PS_PROGRAM_ELSEWHERE = re.compile(r"[a-z]:|[/~]", re.IGNORECASE)
 _PS_SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
 # cmd.exe reads these again in the arguments of an npm.cmd.
 _BATCH_SYNTAX = re.compile('[&|<>^%"]')
+# Windows installs these as .cmd files. Any other .cmd is a script this knows nothing about.
+_CMD_PROGRAMS = {"npm", "pnpm", "yarn", "tsc", "eslint", "prettier"}
 _NOT_BATCH = {"git", "python", "py", "cargo", "go", "rg", "grep"}
 
 
@@ -739,9 +745,9 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
             # A value on its own is printed.
             value = kind == "quoted" or _PS_VARIABLE.fullmatch(text)
             cmdlet = bool(value) or name in _PS_COMMANDS
-            # A git.cmd is a script, not the git known here.
-            batch = name.removesuffix(".cmd") not in _NOT_BATCH
-            plain = re.sub(r"\.(exe|cmd)$" if batch else r"\.exe$", "", name)
+            plain = name.removesuffix(".exe")
+            if name.removesuffix(".cmd") in _CMD_PROGRAMS:
+                plain = name.removesuffix(".cmd")
             known = "echo" if value else _PS_COMMANDS.get(name, plain)
             # What is piped to these names the paths they open, and a listed one can be a link that leads elsewhere.
             if cmdlet and (

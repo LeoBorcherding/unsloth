@@ -505,6 +505,7 @@ def unsandboxed(tmp_path):
         "sort.exe /o C:\\x calc.py",
         "npm run x 'a&del calc.py'",
         "python.cmd --version",
+        "custom-tool --version",
         "git.cmd log 'a&del calc.py'",
         ".\\setup.exe",
         "git push",
@@ -520,6 +521,11 @@ def unsandboxed(tmp_path):
 )
 def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, command):
     assert unsandboxed(command, True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "Only Windows patterns ignore case")
+def test_a_powershell_pattern_ignores_case(unsandboxed):
+    assert unsandboxed("Get-Content L*\\diary.txt", True)
 
 
 @pytest.mark.parametrize(
