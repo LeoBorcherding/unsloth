@@ -1972,11 +1972,12 @@ export const es419 = {
     accounts: {
       ownerPasswordDescription: "Elige la contraseña del propietario de la instalación antes de agregar otra cuenta. La usarás para iniciar sesión cuando esta instalación tenga varias cuentas.",
       signsInAs: "Inicia sesión como {username}",
-      signsInAsOwner: "Inicia sesión como {alias} o {username}",
       signInName: "Tu nombre de inicio de sesión",
       signInNameDescription:
-        "El nombre que escribes para iniciar sesión cuando esta instalación tiene más de una cuenta. unsloth también funciona siempre. Déjalo vacío para usar solo unsloth.",
+        "El nombre que escribes para iniciar sesión cuando esta instalación tiene más de una cuenta. Reemplaza a unsloth. Déjalo vacío para obtener un nombre aleatorio.",
       signInNameSave: "Guardar nombre",
+      signInNameNew: "A partir de ahora, inicia sesión con este nombre en lugar de unsloth. Puedes cambiarlo.",
+      randomName: "Déjalo vacío para un nombre aleatorio",
       title: "Cuentas",
       description:
         "Crea cuentas privadas de Unsloth. Los nuevos usuarios inician sesión con un código de configuración de un solo uso y eligen una contraseña.",

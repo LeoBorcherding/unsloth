@@ -124,6 +124,7 @@ import { loadAudioPage, loadImagesPage, loadVideoPage } from "../media-page-load
 import { AppProvider } from "../provider";
 import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready";
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
+import { OwnerNamePrompt } from "@/features/settings/components/owner-name-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
 import { hasAppMenus, useAppMenuActions } from "../use-app-menu-actions";
@@ -973,6 +974,7 @@ function RootLayout() {
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
       {!isAuthFlowRoute && <NowPlayingMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
+      {!isAuthFlowRoute && <OwnerNamePrompt />}
       {!isAuthFlowRoute && (
         <LazyImportBoundary fallback={null}>
           <Suspense fallback={null}>

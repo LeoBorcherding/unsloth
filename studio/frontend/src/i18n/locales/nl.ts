@@ -1978,11 +1978,12 @@ export const nl = {
     accounts: {
       ownerPasswordDescription: "Stel het wachtwoord van de installatie-eigenaar in voordat je een ander account toevoegt. Je gebruikt het om in te loggen zodra deze installatie meerdere accounts heeft.",
       signsInAs: "Logt in als {username}",
-      signsInAsOwner: "Logt in als {alias} of {username}",
       signInName: "Je inlognaam",
       signInNameDescription:
-        "De naam die je typt om in te loggen als deze installatie meer dan één account heeft. unsloth werkt ook altijd. Laat leeg om alleen unsloth te gebruiken.",
+        "De naam die je typt om in te loggen als deze installatie meer dan één account heeft. Deze naam vervangt unsloth. Laat leeg voor een willekeurige naam.",
       signInNameSave: "Naam opslaan",
+      signInNameNew: "Log voortaan in met deze naam in plaats van unsloth. Je kunt hem wijzigen.",
+      randomName: "Laat leeg voor een willekeurige naam",
       title: "Accounts",
       description:
         "Maak privé-Unsloth-accounts aan. Nieuwe gebruikers loggen in met een eenmalige installatiecode en kiezen een wachtwoord.",

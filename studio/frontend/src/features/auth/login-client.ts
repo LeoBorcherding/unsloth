@@ -12,6 +12,7 @@ export type LoginMode = "single" | "multi";
 export type AuthStatusResponse = {
   initialized: boolean;
   proxy_username?: string;
+  owner_username?: string | null;
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;

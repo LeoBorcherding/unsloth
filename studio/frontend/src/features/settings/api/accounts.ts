@@ -129,6 +129,11 @@ export async function setAccountPermissions(
     body: JSON.stringify({ permissions }),
   });
 }
+/** Null unless the owner shares this installation and still signs in as unsloth. */
+export async function fetchSuggestedOwnerName(): Promise<string | null> {
+  const response = await accountsRequest("/owner/suggested-name");
+  return ((await response.json()) as { suggested: string | null }).suggested;
+}
 export async function setOwnerLoginAlias(
   alias: string | null,
 ): Promise<string | null> {
