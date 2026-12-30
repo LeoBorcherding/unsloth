@@ -1235,6 +1235,31 @@ def test_a_results_table_from_before_the_stream_columns_gets_them_added():
     assert {"streams", "stream", "turn", "tools", "cached_tokens"} <= have
 
 
+def test_the_list_says_who_timed_each_row():
+    timed = {**_result("vLLM", 1, None), "clientTps": 62.0}
+    blend = [_result("both", 1, 50.0), {**_result("both", 2, None), "clientTps": 60.0}]
+    warm = {**_result("own", 0, None, warmup = True), "clientTps": 9.0}
+    db.upsert_run(_run("run-timed", [timed, *blend, warm, _result("own", 1, 50.0)]))
+    summary = next(r for r in db.list_runs() if r["id"] == "run-timed")
+    assert summary["rowTimedBy"] == {"vLLM": "client", "both": "mixed", "own": "engine"}
+
+
+def test_a_sweep_refuses_an_npu_runtime_repair(monkeypatch):
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    app = FastAPI()
+    app.dependency_overrides[get_current_subject] = lambda: "unsloth"
+    app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
+    app.post("/api/npu/enable")(lambda: {"ok": True})
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    client = TestClient(app, headers = {"Authorization": "Bearer t"})
+    mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
+    assert client.post("/api/npu/enable").status_code == 200
+    client.post("/api/benchmarks/lease", json = mine)
+    assert client.post("/api/npu/enable").status_code == 409
+    client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
+    assert client.post("/api/npu/enable").status_code == 200
+
+
 def test_an_account_cannot_reach_another_accounts_runs():
     accounts = {a.username: a for a in (OWNER, AccountContext("a" * 32, "alice"))}
     app = FastAPI()

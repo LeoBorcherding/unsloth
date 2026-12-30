@@ -4,13 +4,15 @@
 // Runs live in studio.db beside chats and training runs, through /api/benchmarks.
 
 import { authFetch } from "@/features/auth";
-import type { BenchRun } from "../lib/bench-math";
+import type { BenchRun, TimedBy } from "../lib/bench-math";
 
 export type BenchRunSummary = Omit<BenchRun, "results"> & {
   resultCount: number;
   rowMeans?: Record<string, number>;
   /** Each row's slowest and fastest measured rep, so a tie reads as one. */
   rowRanges?: Record<string, [number, number]>;
+  /** Whether the engine reported each row's speed or Unsloth timed it; absent from older servers. */
+  rowTimedBy?: Record<string, TimedBy>;
 };
 
 async function parse<T>(res: Response, what: string): Promise<T> {

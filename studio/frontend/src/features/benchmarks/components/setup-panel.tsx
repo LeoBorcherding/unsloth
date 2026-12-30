@@ -39,11 +39,11 @@ import {
   type ModelShape,
   PROMPT_SETS,
   SWEEP_BLURB,
-  SWEEP_KINDS,
   SWEEP_TITLE,
   type SweepKind,
   type Variant,
   familyOf,
+  sweepsFor,
 } from "../lib/bench-math";
 import { type BenchKind, useBenchmarksStore } from "../stores/benchmarks-store";
 import { BenchModelPicker } from "./bench-model-picker";
@@ -275,7 +275,7 @@ export function SweepsModelPicker({
   const config = useBenchmarksStore((s) => s.config);
   const setConfig = useBenchmarksStore((s) => s.setConfig);
   const models = useChatRuntimeStore((s) => s.models);
-  // Benchmarks load through llama-server, so only GGUFs are offered.
+  // A model picked here loads through llama-server, so only GGUFs are offered.
   const pickable = useMemo(
     () =>
       models
@@ -319,11 +319,14 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
+  otherEngine,
   summary,
   footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
+  /** The engine the loaded model runs on when it isn't llama.cpp, whose settings the sweeps change. */
+  otherEngine: string | null;
   summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
@@ -359,18 +362,20 @@ export function SetupPanel({
 
   return (
     <SetupCard summary={summary} footer={footer}>
-      <Tabs
-        value={kind}
-        onValueChange={(v) => chooseKind(v as BenchKind)}
-        className="contents"
-      >
-        <SegmentedTabsList
+      {!otherEngine && (
+        <Tabs
           value={kind}
-          options={KIND_OPTIONS}
-          ariaLabel="Benchmark type"
-          className="w-full"
-        />
-      </Tabs>
+          onValueChange={(v) => chooseKind(v as BenchKind)}
+          className="contents"
+        >
+          <SegmentedTabsList
+            value={kind}
+            options={KIND_OPTIONS}
+            ariaLabel="Benchmark type"
+            className="w-full"
+          />
+        </Tabs>
+      )}
 
       {kind === "sweep" ? (
         <Field
@@ -385,13 +390,20 @@ export function SetupPanel({
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              {SWEEP_KINDS.map((k) => (
+              {sweepsFor(!otherEngine).map((k) => (
                 <SelectItem key={k} value={k}>
                   {SWEEP_TITLE[k]}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
+          {config.sweep === "loaded" && (
+            <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
+              {otherEngine
+                ? `Measures the model as ${otherEngine} runs it now. The other sweeps change llama.cpp settings.`
+                : "Measures the loaded model as it is, with no reload."}
+            </p>
+          )}
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
@@ -399,7 +411,7 @@ export function SetupPanel({
         </p>
       )}
 
-      <Field
+      {config.sweep !== "loaded" && <Field
         label="Compare"
         hint="Each row is one model load. The others are measured against the baseline."
         aside={
@@ -505,7 +517,7 @@ export function SetupPanel({
             );
           })}
         </ul>
-      </Field>
+      </Field>}
 
       <Field
         label="Prompt"
@@ -555,11 +567,13 @@ export function SetupPanel({
           checked={config.rotatePrompts}
           onChange={(rotatePrompts) => setConfig({ rotatePrompts })}
         />
-        <SwitchLine
-          label="Restore chat's settings after"
-          checked={config.restoreAfter}
-          onChange={(restoreAfter) => setConfig({ restoreAfter })}
-        />
+        {(config.sweep !== "loaded" || config.tuneModel) && (
+          <SwitchLine
+            label="Restore chat's settings after"
+            checked={config.restoreAfter}
+            onChange={(restoreAfter) => setConfig({ restoreAfter })}
+          />
+        )}
       </MoreSettings>
     </SetupCard>
   );

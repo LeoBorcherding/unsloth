@@ -17,8 +17,9 @@ import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
-import { useChatSettings } from "../api/chat-base";
+import { loadedSettings, useChatSettings } from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
+import { onLlamaCpp } from "../lib/bench-engine";
 import {
   type BaseSetting,
   type ChatFeatures,
@@ -28,6 +29,7 @@ import {
   modelShort,
   SESSION_PROMPT_ID,
   pinnedFields,
+  settingsTitle,
   variedFields,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
@@ -155,7 +157,7 @@ function SettingsPopover({
         </button>
       </PopoverTrigger>
       <PopoverContent align="end" className={cn(DETAILS_POPOVER, "w-80")}>
-        <p className="mb-2 text-xs font-semibold">From chat's settings</p>
+        <p className="mb-2 text-xs font-semibold">{settingsTitle(variedFields(variants).size > 0)}</p>
         <SettingsList settings={settings} variants={variants} />
       </PopoverContent>
     </Popover>
@@ -167,8 +169,11 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 /** The Run Settings every row shares: the live run's own, or what chat has set right now. */
 export function SettingsRows({
   ownModel = true,
+  loaded = null,
 }: {
   ownModel?: boolean;
+  /** Set when the run measures the resident model as it stands, so its own settings are listed. */
+  loaded?: InferenceStatusResponse | null;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
@@ -183,7 +188,9 @@ export function SettingsRows({
       ? null
       : { id: config.tuneModel, variant: config.tuneVariant ?? null },
   );
-  const settings = live?.run.base ?? chatSettings;
+  const settings =
+    live?.run.base ??
+    (loaded ? loadedSettings(loaded, chatSettings) : chatSettings);
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
     (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
@@ -230,13 +237,15 @@ function useRunModel(status: InferenceStatusResponse | null) {
     !tuneModel ||
     (tuneModel === status?.active_model &&
       (config.tuneVariant ?? null) === (status?.gguf_variant ?? null));
-  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
+  const asLoaded = config.sweep === "loaded";
+  const loaded =
+    status?.active_model && (asLoaded || onLlamaCpp(status)) ? status : null;
   const modelPath = tuneModel
     ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
     : loaded
       ? status?.active_model
       : null;
-  return { config, rows, ownModel, modelPath };
+  return { config, rows, ownModel, modelPath, loaded: asLoaded && !tuneModel ? loaded : null };
 }
 
 export function RunSummary({
@@ -244,14 +253,14 @@ export function RunSummary({
 }: {
   status: InferenceStatusResponse | null;
 }): ReactElement {
-  const { config, rows, ownModel } = useRunModel(status);
+  const { config, rows, ownModel, loaded } = useRunModel(status);
   return (
     <>
       <MetaRow
         label="Generations"
         value={rows * (config.warmup + config.repetitions)}
       />
-      <SettingsRows ownModel={ownModel} />
+      <SettingsRows ownModel={ownModel} loaded={loaded} />
     </>
   );
 }
@@ -304,7 +313,7 @@ export function RunFooter({
             className="size-4"
           />
           {!hasModel
-            ? "Pick a GGUF first"
+            ? "Load a model first"
             : rows === 0
               ? "Pick a row to compare"
               : config.sweep === "tune"

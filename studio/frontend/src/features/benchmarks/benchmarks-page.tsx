@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Benchmarks: sweep load settings on the loaded GGUF; saved runs on History.
+// Benchmarks: measure the loaded model on any engine, or sweep llama.cpp settings; saved runs on History.
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
@@ -34,11 +34,13 @@ import {
 } from "./components/setup-panel";
 import { TuneVerdictCard } from "./components/tune-section";
 import { useLocale } from "@/i18n";
+import { engineLabel, onLlamaCpp } from "./lib/bench-engine";
 import { ago } from "./lib/ago";
 import {
   type ModelShape,
   modelShort,
   residentContextTop,
+  sweepsFor,
 } from "./lib/bench-math";
 import { machineGpus } from "./lib/machine-gpus";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
@@ -351,6 +353,16 @@ export function BenchmarksPage(): ReactElement {
       choosePreset("context", maxContext, shape);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
+  // A picked GGUF loads on llama.cpp whatever chat runs, so every sweep stays open for it.
+  const otherEngine =
+    !config.tuneModel && status?.active_model && !onLlamaCpp(status)
+      ? engineLabel(status)
+      : null;
+  const sweepOffered =
+    !otherEngine || sweepsFor(false).includes(config.sweep);
+  useEffect(() => {
+    if (!sweepOffered && !live) choosePreset("loaded");
+  }, [sweepOffered, live, choosePreset]);
   const [tab, setTab] = useState<BenchTab>("benchmark");
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them
@@ -459,6 +471,7 @@ export function BenchmarksPage(): ReactElement {
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
+                    otherEngine={otherEngine}
                     summary={<RunSummary status={status} />}
                     footer={footer}
                   />

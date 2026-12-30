@@ -48,6 +48,9 @@ import {
   acceptText,
   fmtRate,
   ngramIdleNote,
+  promptSpeedText,
+  clientTimedNote,
+  timedByTag,
   servedNote,
   sharedContext,
   footerLines,
@@ -60,6 +63,7 @@ import {
   rampingRows,
   runDetails,
   runSeries,
+  settingsTitle,
   toCsv,
   toMarkdown,
   vsBaselineText,
@@ -92,6 +96,8 @@ function ResultsTable({
   const { context, notes } = sharedContext(served);
   const showServed = rows.some((r) => notes[r.label]);
   const showAccepted = rows.some((r) => r.acceptRate !== null);
+  // When Unsloth timed every row, the chip above the table already says so.
+  const tagTiming = rows.some((r) => r.timedBy !== "client");
   return (
     <ScrollX>
       <table className="w-full border-collapse text-ui-12">
@@ -125,9 +131,9 @@ function ResultsTable({
                     aria-hidden={true}
                   />
                   {r.label}
-                  {r.clientOnly && (
+                  {tagTiming && timedByTag(r) && (
                     <span className="text-ui-11 text-muted-foreground">
-                      client-timed
+                      {timedByTag(r)}
                     </span>
                   )}
                 </span>
@@ -193,10 +199,13 @@ function visibleRows(rows: AggRow[], expanded: boolean): AggRow[] {
 
 /** A caveat on the numbers, short on the chart card and explained on click. */
 function NoteChip({
+  tone = "warn",
   label,
   title,
   children,
 }: {
+  /** "info" for a note on how a number was taken, not a reason to doubt it. */
+  tone?: "warn" | "info";
   label: string;
   title: string;
   children: ReactNode;
@@ -206,10 +215,18 @@ function NoteChip({
       <PopoverTrigger asChild={true}>
         <button
           type="button"
-          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 text-ui-11p5 font-medium text-amber-800 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+          className={cn(
+            "inline-flex h-7 items-center gap-1.5 rounded-full px-2.5 text-ui-11p5 font-medium transition-colors",
+            tone === "warn"
+              ? "bg-amber-500/12 text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+              : "bg-muted text-muted-foreground hover:text-foreground",
+          )}
         >
           <span
-            className="size-1.5 rounded-full bg-amber-500"
+            className={cn(
+              "size-1.5 rounded-full",
+              tone === "warn" ? "bg-amber-500" : "bg-muted-foreground/60",
+            )}
             aria-hidden={true}
           />
           {label}
@@ -291,6 +308,8 @@ export function RunResults({
   const hl = highlights(ranked, run.config);
   const idleNote = ngramIdleNote(run, rows);
   const ramping = rampingRows(rows);
+  const timedNote = clientTimedNote(run);
+  const asLoaded = run.config.sweep === "loaded";
   const skipped = run.outcomes.filter(
     (o) => (o.state === "skipped" || o.state === "error") && o.reason,
   );
@@ -406,6 +425,7 @@ export function RunResults({
             {[
               modelShort(run.model) || "Reading the model",
               run.ggufVariant,
+              run.meta.engine,
               run.meta.gpu,
             ]
               .filter(Boolean)
@@ -456,15 +476,18 @@ export function RunResults({
                 <DetailRow key={d.label} {...d} />
               ))}
             </div>
-            {outsideNote(run) && (
-              <p className="text-xs leading-relaxed text-muted-foreground">
-                {outsideNote(run)}.
+            {[timedNote, outsideNote(run)].filter(Boolean).map((note) => (
+              <p
+                key={note}
+                className="text-xs leading-relaxed text-muted-foreground"
+              >
+                {note}.
               </p>
-            )}
+            ))}
             {run.base && run.base.length > 0 && (
               <div className={cn("border-t pt-3", HAIRLINE)}>
                 <p className="mb-2 text-xs font-semibold">
-                  From chat's settings
+                  {settingsTitle(!asLoaded)}
                 </p>
                 <SettingsList
                   settings={run.base}
@@ -538,14 +561,19 @@ export function RunResults({
       <StatStrip>
         <StatTile
           label={
-            tune ? "Speed" : live ? "Best so far" : "Best"
+            asLoaded
+              ? "Generation"
+              : tune ? "Speed" : live ? "Best so far" : "Best"
           }
           value={hl.best ? rateNumber(hl.best.mean) : "–"}
           unit={hl.best ? "tok/s" : undefined}
           detail={
             !hl.best
               ? "Waiting on the first row"
-              : tune
+              : asLoaded
+                ? timedByTag(hl.best) ||
+                  `reported by ${run.meta.engine ?? "llama.cpp"}`
+                : tune
                 ? hl.best.n > 1
                   ? `${rateNumber(hl.best.min)}–${rateNumber(hl.best.max)} from run to run`
                   : "One measured run"
@@ -559,32 +587,40 @@ export function RunResults({
               : hl.best?.label
           }
         />
-        <StatTile
-          label={live ? "Speedup so far" : "Speedup"}
-          value={
-            hl.speedup === null
-              ? "–"
-              : tie
-                ? "Even"
-                : hl.speedup < 1
-                  ? "None"
-                  : `${hl.speedup.toFixed(hl.speedup >= 10 ? 0 : 2)}×`
-          }
-          detail={
-            !hl.baseline
-              ? "Set a baseline to compare against"
-              : hl.best?.isBaseline || (hl.speedup !== null && hl.speedup < 1 && !tie)
-                ? `Nothing beat ${inSentence(hl.baseline.label)}`
+        {asLoaded ? (
+          <StatTile
+            label="First token"
+            value={fmtMs(rows[0]?.ttftMs ?? null) || "–"}
+            detail={promptSpeedText(run)}
+          />
+        ) : (
+          <StatTile
+            label={live ? "Speedup so far" : "Speedup"}
+            value={
+              hl.speedup === null
+                ? "–"
                 : tie
-                  ? `Within the noise of ${inSentence(hl.baseline.label)}`
-                  : `Over ${inSentence(hl.baseline.label)} at ${fmtRate(hl.baseline.mean)}`
-          }
-          detailTitle={
-            hl.baseline
-              ? `${hl.baseline.label}: ${fmtRate(hl.baseline.mean)}`
-              : undefined
-          }
-        />
+                  ? "Even"
+                  : hl.speedup < 1
+                    ? "None"
+                    : `${hl.speedup.toFixed(hl.speedup >= 10 ? 0 : 2)}×`
+            }
+            detail={
+              !hl.baseline
+                ? "Set a baseline to compare against"
+                : hl.best?.isBaseline || (hl.speedup !== null && hl.speedup < 1 && !tie)
+                  ? `Nothing beat ${inSentence(hl.baseline.label)}`
+                  : tie
+                    ? `Within the noise of ${inSentence(hl.baseline.label)}`
+                    : `Over ${inSentence(hl.baseline.label)} at ${fmtRate(hl.baseline.mean)}`
+            }
+            detailTitle={
+              hl.baseline
+                ? `${hl.baseline.label}: ${fmtRate(hl.baseline.mean)}`
+                : undefined
+            }
+          />
+        )}
         <StatTile
           label="Rows measured"
           value={measuredCount}
@@ -632,6 +668,12 @@ export function RunResults({
             />
           </Tabs>
           <div className="flex items-center gap-2 empty:hidden">
+            {timedNote && (
+              <NoteChip tone="info" label="Client-timed" title="Timed by Unsloth">
+                {timedNote}. It includes the time the reply spends in the
+                server.
+              </NoteChip>
+            )}
             {ramping.length > 0 && (
               <NoteChip
                 label={`${ramping.length} still speeding up`}
