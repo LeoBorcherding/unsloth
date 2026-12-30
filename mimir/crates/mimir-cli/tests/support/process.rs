@@ -37,7 +37,7 @@ pub struct ProcessSandbox {
 impl ProcessSandbox {
     pub fn empty() -> Self {
         let root = tempfile::tempdir().expect("create process sandbox");
-        let root_path = root.path().canonicalize().expect("canonicalize sandbox");
+        let root_path = mimir_memory::session_cwd(root.path());
         let project = root_path.join("project");
         let agent = root_path.join("agent");
         fs::create_dir_all(&project).expect("create sandbox project");
@@ -143,18 +143,30 @@ impl ProcessSandbox {
             .env("NO_COLOR", "1")
             .env("TERM", "xterm-256color");
         #[cfg(windows)]
-        {
-            command
-                .env("USERPROFILE", &self.home)
-                .env("APPDATA", self.home.join("AppData/Roaming"))
-                .env("LOCALAPPDATA", self.home.join("AppData/Local"));
-            for name in ["SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
-                if let Some(value) = std::env::var_os(name) {
-                    command.env(name, value);
-                }
-            }
-        }
+        command.envs(self.windows_environment());
         copy_inherited_tool_environment(command);
+    }
+
+    /// Without `SystemRoot` no program can open a connection.
+    #[cfg(windows)]
+    fn windows_environment(&self) -> Vec<(&'static str, std::ffi::OsString)> {
+        let mut environment = vec![
+            ("USERPROFILE", self.home.clone().into_os_string()),
+            (
+                "APPDATA",
+                self.home.join("AppData/Roaming").into_os_string(),
+            ),
+            (
+                "LOCALAPPDATA",
+                self.home.join("AppData/Local").into_os_string(),
+            ),
+        ];
+        // Windows does not name a folder that does not exist, and settings are saved under this one.
+        fs::create_dir_all(self.home.join("AppData/Local")).expect("create isolated cache folder");
+        for name in ["SystemRoot", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+            environment.extend(std::env::var_os(name).map(|value| (name, value)));
+        }
+        environment
     }
 
     fn pty_command(&self, args: &[&str]) -> CommandBuilder {
@@ -174,6 +186,10 @@ impl ProcessSandbox {
         command.env("MIMIR_MOUSE_CAPTURE", "0");
         command.env("NO_COLOR", "1");
         command.env("TERM", "xterm-256color");
+        #[cfg(windows)]
+        for (name, value) in self.windows_environment() {
+            command.env(name, value);
+        }
         for (name, value) in tool_environment() {
             command.env(name, value);
         }
@@ -368,8 +384,9 @@ struct PtyOutput {
 
 pub struct PtyProcess {
     child: Box<dyn PtyChild + Send + Sync>,
-    master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    /// `None` once the child has ended: Windows closes the output only together with the terminal.
+    master: Option<Box<dyn MasterPty + Send>>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     output: Arc<(Mutex<PtyOutput>, Condvar)>,
     output_task: Option<thread::JoinHandle<()>>,
 }
@@ -390,7 +407,9 @@ impl PtyProcess {
             .expect("launch Mimir in pseudo-terminal");
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("clone PTY reader");
-        let writer = pair.master.take_writer().expect("open PTY writer");
+        let writer = Arc::new(Mutex::new(
+            pair.master.take_writer().expect("open PTY writer"),
+        ));
         let output = Arc::new((
             Mutex::new(PtyOutput {
                 parser: vt100::Parser::new(rows, cols, 0),
@@ -400,12 +419,19 @@ impl PtyProcess {
             Condvar::new(),
         ));
         let task_output = Arc::clone(&output);
+        let task_writer = Arc::clone(&writer);
         let output_task = thread::spawn(move || {
             let mut buffer = [0_u8; 8192];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => {
+                        // A Windows terminal shows nothing until its question for the cursor is answered.
+                        if cfg!(windows) && buffer[..read].windows(4).any(|part| part == b"\x1b[6n")
+                        {
+                            let mut writer = task_writer.lock().expect("lock PTY input");
+                            let _ = writer.write_all(b"\x1b[1;1R").and_then(|()| writer.flush());
+                        }
                         let (lock, changed) = &*task_output;
                         let mut output = lock.lock().expect("lock PTY output");
                         output.parser.process(&buffer[..read]);
@@ -420,7 +446,7 @@ impl PtyProcess {
         });
         Self {
             child,
-            master: pair.master,
+            master: Some(pair.master),
             writer,
             output,
             output_task: Some(output_task),
@@ -492,8 +518,9 @@ impl PtyProcess {
     }
 
     pub fn send(&mut self, bytes: &[u8]) {
-        self.writer.write_all(bytes).expect("write PTY input");
-        self.writer.flush().expect("flush PTY input");
+        let mut writer = self.writer.lock().expect("lock PTY input");
+        writer.write_all(bytes).expect("write PTY input");
+        writer.flush().expect("flush PTY input");
     }
 
     pub fn type_text(&mut self, text: &str) {
@@ -503,6 +530,8 @@ impl PtyProcess {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         let mut output = self.output.0.lock().expect("lock PTY output");
         self.master
+            .as_ref()
+            .expect("the child is running")
             .resize(PtySize {
                 rows,
                 cols,
@@ -527,6 +556,12 @@ impl PtyProcess {
         }
     }
 
+    fn close_terminal(&mut self) {
+        if cfg!(windows) {
+            drop(self.master.take());
+        }
+    }
+
     pub fn finish(mut self) -> String {
         let deadline = Instant::now() + PROCESS_DEADLINE;
         let status = loop {
@@ -540,6 +575,7 @@ impl PtyProcess {
             }
             thread::sleep(Duration::from_millis(10));
         };
+        self.close_terminal();
         self.output_task
             .take()
             .expect("PTY reader task")
@@ -560,8 +596,9 @@ impl Drop for PtyProcess {
             // Killing only the TUI would orphan gated shell fixtures, so let the host settle them first.
             let deadline = Instant::now() + Duration::from_secs(5);
             while self.child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
-                let _ = self.writer.write_all(CTRL_C);
-                let _ = self.writer.flush();
+                if let Ok(mut writer) = self.writer.lock() {
+                    let _ = writer.write_all(CTRL_C).and_then(|()| writer.flush());
+                }
                 thread::sleep(Duration::from_millis(50));
             }
             if self.child.try_wait().ok().flatten().is_none() {
@@ -569,6 +606,7 @@ impl Drop for PtyProcess {
             }
             let _ = self.child.wait();
         }
+        self.close_terminal();
         if let Some(task) = self.output_task.take() {
             let _ = task.join();
         }

@@ -74,6 +74,8 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    # HOME is the checkout here, so Git would not find who is committing.
+    safe_env |= tools._git_identity_env(command[-1], root)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(

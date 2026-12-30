@@ -46,6 +46,11 @@ pub enum RequestGuidance {
     TextToolCall,
     BareThought,
     StatusReminder,
+    RunningCommand {
+        session_id: u32,
+        command: String,
+        waited_in_vain: bool,
+    },
 
     AcceptancePacks {
         identifiers: Vec<String>,
@@ -68,6 +73,7 @@ impl RequestGuidance {
             Self::TextToolCall => "text_tool_call",
             Self::BareThought => "bare_thought",
             Self::StatusReminder => "status_reminder",
+            Self::RunningCommand { .. } => "running_command",
 
             Self::AcceptancePacks { .. } => "acceptance_packs",
 
@@ -89,6 +95,7 @@ impl RequestGuidance {
             | Self::TextToolCall
             | Self::BareThought
             | Self::StatusReminder
+            | Self::RunningCommand { .. }
             | Self::PlanIntent(_)
             | Self::Custom(_) => REQUEST_LOCAL_GUIDANCE,
         }
@@ -107,6 +114,21 @@ impl RequestGuidance {
             Self::TextToolCall => "Your last message wrote a tool call as text, so nothing ran. Call tools through the tool-calling interface; text is shown to the user as your answer.".to_string(),
             Self::BareThought => "Your last reply held only reasoning: nothing ran and the user saw nothing. Continue the task and reason further if needed.".to_string(),
             Self::StatusReminder => "If additional work already remains and this non-trivial task has no stable work-status snapshot, or its active milestone has actually changed, refresh the complete snapshot with `update_status` before continuing. If the work is otherwise complete or the current snapshot remains accurate, finish or continue normally without calling it. Never replace an otherwise-ready final response with a status-only tool call.".to_string(),
+
+            Self::RunningCommand {
+                session_id,
+                command,
+                waited_in_vain: true,
+            } => format!(
+                "The command in session {session_id}, `{command}`, is still running and wrote nothing while you waited, so it gave no result. If it should have ended by now, it hangs: terminate it, find the reason in the code, correct it and run it again. If it only needs more time, inspect it again with yield_time_ms 300000."
+            ),
+            Self::RunningCommand {
+                session_id,
+                command,
+                waited_in_vain: false,
+            } => format!(
+                "You ended your reply while a command you started is still running, so its result is not known yet: session {session_id}, `{command}`. If your answer needs the result, inspect that session now with yield_time_ms 300000, which returns as soon as the command ends, and then answer. If it is meant to keep running, as a server is, give your whole answer again: only your last reply is read."
+            ),
 
             Self::AcceptancePacks { text, .. } | Self::PlanIntent(text) | Self::Custom(text) => text.clone(),
 
