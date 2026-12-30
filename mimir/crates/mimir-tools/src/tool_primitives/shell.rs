@@ -221,12 +221,23 @@ pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
 }
 
 /// POSIX shells also record the starting environment in `.start`, since a launcher may have its own.
+/// They first drop the `removed` variables, which the launcher still has.
 #[must_use]
-pub fn wrap_launched_state_command(shell: ShellKind, command: &str) -> String {
+pub fn wrap_launched_state_command(shell: ShellKind, command: &str, removed: &[String]) -> String {
     let wrapped = wrap_state_command(shell, command);
+    // Without PATH the wrapper's own `env` is not found. A shell can exit on a name it can't unset.
+    let unset = removed
+        .iter()
+        .filter(|name| {
+            *name != "PATH"
+                && !name.starts_with(|first: char| first.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|name| format!("unset {name}\n"))
+        .collect::<String>();
     match shell {
         ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!(
-            r#"{{
+            r#"{unset}{{
 printf 'cwd='
 pwd
 printf 'exitCode=0\n'
