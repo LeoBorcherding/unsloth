@@ -15,10 +15,12 @@ from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
+from routes.llama_bench import router as llama_bench_router
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
 from utils.lazy_model import BaseModel
 
 router = APIRouter()
+router.include_router(llama_bench_router, prefix = "/llama-bench")
 
 MAX_RESULTS = 20_000
 MAX_RUNS_LISTED = 200
@@ -125,12 +127,14 @@ class BenchmarkRun(BaseModel):
 
 @router.get("/runs")
 def get_runs(
+    kind: Literal["sweep", "llama-bench"] = "sweep",
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ):
     return {
         "runs": [
-            _redact_run(run, via_api_key = via_api_key) for run in list_runs(limit = MAX_RUNS_LISTED)
+            _redact_run(run, via_api_key = via_api_key)
+            for run in list_runs(limit = MAX_RUNS_LISTED, kind = kind)
         ]
     }
 
@@ -173,10 +177,15 @@ class BenchmarkLease(BaseModel):
 
 @router.post("/lease")
 async def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
+    return {"ttl": LEASE_TTL_SECONDS, "outside": await claim_lease(lease)}
+
+
+async def claim_lease(lease: BenchmarkLease, ttl: float = LEASE_TTL_SECONDS) -> int:
     """One benchmark at a time across tabs and devices: each reloads the one llama-server, so a
-    second runner would swap settings under the first and credit its rows to the wrong row."""
+    second runner would swap settings under the first and credit its rows to the wrong row.
+    Returns the outside generations counted so far."""
     deadline = time.monotonic() + LEASE_DRAIN_SECONDS
-    while (outside := _claim_lease(lease)) is None:
+    while (outside := _claim_lease(lease, ttl)) is None:
         if time.monotonic() >= deadline:
             raise HTTPException(
                 status_code = 409,
@@ -186,7 +195,7 @@ async def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_c
                 },
             )
         await asyncio.sleep(0.05)
-    return {"ttl": LEASE_TTL_SECONDS, "outside": outside}
+    return outside
 
 
 def _generations_running() -> int:
@@ -202,7 +211,7 @@ def _generations_running() -> int:
     return max(counted, local) + sum(_chat_runs_starting.values())
 
 
-def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
+def _claim_lease(lease: BenchmarkLease, ttl: float) -> Optional[int]:
     """The outside generations counted so far, or None while a reply that began before the run is
     still going: it would share the server with the first rows, uncounted."""
     global _lease
@@ -244,10 +253,21 @@ def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
         _lease = {
             "holder": lease.holder,
             "kind": lease.kind,
-            "expires": now + LEASE_TTL_SECONDS,
+            "expires": now + ttl,
             "outside": outside,
         }
     return outside
+
+
+def hand_back(holder: str) -> Callable[[], None]:
+    """Trade llama-bench's lease for a load in flight, so no other run starts before chat's model
+    is back and the returned release runs."""
+    global _lease
+    with _lease_lock:
+        if _lease and _lease["holder"] == holder:
+            _lease = None
+        _loads_in_flight[None] = _loads_in_flight.get(None, 0) + 1
+    return lambda: _load_done(None)
 
 
 @router.delete("/lease", status_code = 204)
@@ -352,7 +372,7 @@ CHAT_RUN_PATH = "/api/inference/chat-runs"
 def _sweep_holds_against(holder: Optional[str]) -> bool:
     return bool(
         _lease
-        and _lease["kind"] == "sweep"
+        and _lease["kind"] in ("sweep", "llama-bench")
         and _lease["expires"] > time.monotonic()
         and holder != _lease["holder"]
     )
@@ -451,8 +471,7 @@ def _load_done(holder: Optional[str]) -> None:
 
 
 SWEEP_BUSY_DETAIL = (
-    "A benchmark is running on this model. Stop it on the Benchmarks page or let it finish, "
-    "then try again."
+    "A benchmark is running. Stop it on the Benchmarks page or let it finish, then try again."
 )
 
 
