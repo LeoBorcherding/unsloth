@@ -592,7 +592,13 @@ mod tests {
     fn mode_changes_and_admissions_are_scoped_to_one_activation() {
         let first = Permissions::default();
         let second = Permissions::default();
-        assert!(first.admit("1".into(), "ls".into(), true, Vec::new(), first.terminal_revision.get()));
+        assert!(first.admit(
+            "1".into(),
+            "ls".into(),
+            true,
+            Vec::new(),
+            first.terminal_revision.get()
+        ));
         first.change(change(serde_json::json!({"terminal":"full"})), None);
         assert_eq!(first.take("1", "ls"), None);
         assert_eq!(second.mode(), Mode::Auto);
