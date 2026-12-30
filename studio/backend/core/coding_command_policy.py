@@ -462,8 +462,25 @@ def _with_folders(parts: list[_Part], cwd: str) -> Iterator[tuple[_Part, list[st
             folders = folders + [os.path.join(old, new) for old in folders for new in targets]
 
 
+# These open files the command doesn't name: links found in a folder can lead anywhere, and so can a list of files.
+_OPENS_UNNAMED = {
+    "cp": re.compile(r"-\w*[RrLH]|--([rR]|der)"),
+    "diff": re.compile(r"-\w*r|--rec"),
+    "grep": re.compile(r"-\w*[RS]|--der"),
+    "rg": re.compile(r"-\w*L|--follow"),
+    "sort": re.compile("--fil"),
+    "wc": re.compile("--f"),
+}
+
+
+def _opens_unnamed(words: list[str | None]) -> bool:
+    words = words[2:] if tuple(words[:2]) in _RUN_PREFIXES else words
+    opens = _OPENS_UNNAMED.get(_name(words[0])) if words else None
+    return bool(opens) and any(map(opens.match, filter(None, words[1:])))
+
+
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
-    unknown = False
+    unknown = any(_opens_unnamed(part.words) for part in parts)
     for part, folders in _with_folders(parts, cwd):
         if part.words[:1] == ["cd"] and (len(part.words) == 1 or "-" in part.words):
             return True
@@ -691,12 +708,14 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
     except _Unreadable:
         return None
     parts: list[_Part] = []
-    part, cmdlet, piped = _Part([], [], False, False), False, False
+    part, cmdlet, piped, listed = _Part([], [], False, False), False, False, False
     for kind, text in stream:
         if kind == "op" and ">" not in text:
             if part.words or part.paths:
                 parts.append(part)
-            part, piped = _Part([], [], False, False), text == "|"
+            piped = text == "|"
+            listed = piped and (listed or part.words[:1] == ["ls"])
+            part = _Part([], [], False, False)
         elif kind == "op" and "&" in text:
             continue
         elif kind == "op":
@@ -713,10 +732,11 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
             value = kind == "quoted" or _PS_VARIABLE.fullmatch(text)
             cmdlet = bool(value) or name in _PS_COMMANDS
             known = "echo" if value else _PS_COMMANDS.get(name, re.sub(r"\.(exe|cmd)$", "", name))
-            # What is piped to these names the paths they open.
-            if piped and cmdlet and known in ("ls", "cat", "cd", "cp", "mv"):
-                if not parts or parts[-1].words[:1] != ["ls"]:
-                    return None
+            # What is piped to these names the paths they open, and a listed one can be a link that leads elsewhere.
+            if cmdlet and (
+                piped and known in ("ls", "cat", "cd", "cp", "mv") or listed and known == "grep"
+            ):
+                return None
             part.words.append(known)
         elif part.words != ["echo"] or not cmdlet:
             for word in [text] if kind == "quoted" else text.split(","):
@@ -729,7 +749,8 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
                     return None
                 if not cmdlet and part.words[0] not in _NOT_BATCH and _BATCH_SYNTAX.search(path):
                     return None
-                part.words.append(path)
+                # A cmdlet's options are whole words, unlike the letters of `-rf`.
+                part.words.append("-" + path if cmdlet and path[:1] == "-" else path)
                 if value != path:
                     part.paths.append(value)
     if part.words or part.paths:
