@@ -1117,9 +1117,11 @@ export function heldFromChat(
 }
 
 /** What a picked model is first loaded with. Chat's placement was set for chat's own model, so an offload
- *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. */
+ *  sweep switches on Auto fit and the others on their first row, not on settings no row would run. Without
+ *  that row's adapters: refused here they would end the run, refused on their row they only skip it. */
 export function switchVariant(sweep: SweepKind, variants: readonly Variant[]): Variant {
-  return sweep === "offload" ? offloadVariants()[0] : variants[0];
+  const first = sweep === "offload" ? offloadVariants()[0] : variants[0];
+  return first?.load.loras ? { ...first, load: { ...first.load, loras: [] } } : first;
 }
 
 /** A load or generation that failed for memory, so the runner can skip the hungrier rows after it. */

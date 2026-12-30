@@ -901,6 +901,17 @@ test("a model picked in the header doesn't get the adapters of the one chat has 
   assert.deepEqual(sent.at(-1)?.llama_extra_args, ["--threads", "8", "--lora", TLDR.path]);
 });
 
+test("an adapter refused by another model skips its row, not the switch to that model", async () => {
+  onLoad = async (body) => {
+    if ((body.llama_extra_args as string[]).includes(TLDR.path)) throw new Error("maybe wrong base model?");
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant ?? null };
+    return { model: String(body.model_path) };
+  };
+  const variants = math.loraVariants([TLDR, ALPACA], { none: false, stacks: false });
+  const { outcomes } = await run({ sweep: "none", variants, tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  assert.deepEqual(outcomes.map((o) => o.state), ["skipped", "done"]);
+});
+
 test("another quant of chat's model, picked in the header, keeps chat's adapters", async () => {
   chatState.loadedLlamaExtraArgs = ["--lora", TLDR.path];
   onLoad = servesQuants;
