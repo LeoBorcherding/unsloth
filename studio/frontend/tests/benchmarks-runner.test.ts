@@ -579,6 +579,17 @@ test("a row that loads without vision is skipped in the image session", async ()
   assert.match(finished.outcomes[0].reason ?? "", /can't read images/);
 });
 
+test("the image session runs on a vision model picked while chat's own model has Vision off", async () => {
+  chatState.disableVision = true;
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, is_vision: !body.disable_vision };
+    return loaded();
+  };
+  const picked = { tuneModel: "unsloth/Picked-GGUF", tuneVariant: "Q4_K_M" };
+  const finished = await run({ promptSet: "session-images", ...picked });
+  assert.equal(finished.outcomes[0].state, "done");
+});
+
 test("a session on a picked model is built from that model's state, not chat's", async () => {
   const picked = "unsloth/Picked-GGUF";
   onLoad = async (body) => {
