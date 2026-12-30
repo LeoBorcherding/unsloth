@@ -365,7 +365,7 @@ def _intercept_server_popen(
     def popen(cmd, *args, **kwargs):
         if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == _FAKE_BINARY:
             if captured is not None:
-                captured["cmd"] = list(cmd)
+                captured.update(cmd = list(cmd), env = kwargs.get("env"))
             return proc
         return _REAL_POPEN(cmd, *args, **kwargs)
 
@@ -468,6 +468,41 @@ def test_spawn_fails_loud_on_early_exit(monkeypatch):
     _patch_spawn_deps(monkeypatch, _FakeProc(alive = False, returncode = 1))
     with pytest.raises(RuntimeError, match = "failed to become healthy"):
         b._spawn()
+
+
+def test_a_server_that_fails_to_load_leaves_its_output_in_a_listed_log(monkeypatch):
+    from core.inference import llama_cpp
+    from utils import debug_log_sources
+
+    monkeypatch.setattr(config, "EMBED_PORT", 8124)
+    # Raised, llama-server prints the document.
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "5")
+    child = _REAL_POPEN(
+        [sys.executable, "-c", "print('error loading model: bad magic'); raise SystemExit(3)"],
+        stdout = subprocess.PIPE,
+        text = True,
+    )
+    b = LlamaServerBackend()
+    _patch_spawn_deps(monkeypatch, child)
+    captured = {}
+    _intercept_server_popen(monkeypatch, child, captured)
+    monkeypatch.setattr(llama_cpp, "_llama_server_api_key_enabled", lambda: True)
+    monkeypatch.setattr(
+        llama_cpp, "_llama_server_key_launch", lambda _key: (["--api-key", "the-key"], {}, None)
+    )
+    with pytest.raises(RuntimeError, match = "failed to become healthy"):
+        b._spawn_once(False)
+    for thread in threading.enumerate():
+        if thread.name == "llama-embed-stdout":
+            thread.join(10)
+    child.stdout.close()
+    assert "LLAMA_ARG_LOG_VERBOSITY" not in captured["env"]
+
+    (source,) = [s for s in debug_log_sources.list_sources() if s.family == "llama-embedding"]
+    text = Path(source.realpath).read_text(encoding = "utf-8")
+    assert "-m /m/bge.gguf" in text and "the-key" not in text
+    assert "error loading model: bad magic" in text
+    assert text.rstrip().endswith("Exited with code 3.")
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "PR_SET_PDEATHSIG is Linux-only")

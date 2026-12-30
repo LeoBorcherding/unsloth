@@ -27,6 +27,7 @@ import numpy as np
 
 from utils import gpu_stop
 from utils.hidden_cuda import hidden_cuda
+from utils.log_redaction import redact_log_text
 from utils.native_path_leases import child_env_without_native_path_secret
 from utils.subprocess_compat import windows_hidden_subprocess_kwargs
 from utils.windows_power import full_speed_without_window
@@ -765,7 +766,11 @@ class LlamaServerBackend:
         joined = ":".join(lib_dirs)
         env["LD_LIBRARY_PATH"] = f"{joined}:{existing}" if existing else joined
 
-    def _drain_stdout(self, proc: subprocess.Popen) -> None:
+    def _drain_stdout(
+        self,
+        proc: subprocess.Popen,
+        log = None,
+    ) -> None:
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
                 line = line.rstrip()
@@ -774,8 +779,15 @@ class LlamaServerBackend:
                     if len(self._stdout_lines) > 200:
                         del self._stdout_lines[:-200]
                     logger.debug("[llama-embed] %s", line)
+                    if log is not None:
+                        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+                        log.write_redacted(f"{stamp} {redact_log_text(line)}")
         except Exception:  # noqa: BLE001 - drain thread must never raise
             pass
+        if log is not None:
+            with suppress(Exception):
+                log.write_redacted(f"Exited with code {proc.wait(timeout = 5)}.")
+            log.close()
 
     @_invalidates_gpu_memory("embedding server start")
     def _spawn(self, model_name: str | None = None) -> None:
@@ -814,6 +826,8 @@ class LlamaServerBackend:
         )
         port = self._pick_port()
         env = self._build_env(binary, use_gpu = use_gpu)
+        # Raised, llama-server prints the prompt, which must not reach the log.
+        env.pop("LLAMA_ARG_LOG_VERBOSITY", None)
         cmd = self._build_cmd(
             binary, model_path, port, use_gpu = use_gpu, pooling = pooling, mmproj = self._mmproj_path
         )
@@ -827,7 +841,9 @@ class LlamaServerBackend:
             _llama_server_api_key_enabled,
             _llama_server_key_launch,
         )
+        from core.inference.managed_engine_log import ManagedEngineLog
 
+        shown = " ".join(cmd)
         self._api_key = key_file = None
         if _llama_server_api_key_enabled() and LlamaCppBackend.probe_server_capabilities(
             binary
@@ -867,9 +883,13 @@ class LlamaServerBackend:
             self._kill_process()
             raise RuntimeError("Unsloth is shutting down; not starting the embed server")
         self._port = port
+        # The server stays up for days of indexing, so its log goes on in a new file when one is full.
+        log = ManagedEngineLog.open("llama-embedding", rolls = True)
+        if log is not None:
+            log.write_redacted(shown)
         self._stdout_thread = account_thread(
             target = self._drain_stdout,
-            args = (proc,),
+            args = (proc, log),
             daemon = True,
             name = "llama-embed-stdout",
         )
