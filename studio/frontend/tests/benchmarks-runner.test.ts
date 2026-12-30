@@ -892,7 +892,9 @@ test("a model picked in the header doesn't get the adapters of the one chat has 
     status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant ?? null };
     return { model: String(body.model_path) };
   };
-  await run({ sweep: "kv", variants: math.sweepVariants("kv"), tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  const done = await run({ sweep: "kv", variants: math.sweepVariants("kv"), tuneModel: "org/other-GGUF", tuneVariant: "Q4_K_M" });
+  // The details say what the rows ran, not what chat had.
+  assert.equal(recorded(done).llama_extra_args, "--threads 8");
   const sent = loads().map((c) => c.body);
   assert.ok(sent.length > 3);
   for (const body of sent.slice(0, -1)) assert.deepEqual((body.llama_extra_args as string[]).slice(0, 3), ["--threads", "8"]);

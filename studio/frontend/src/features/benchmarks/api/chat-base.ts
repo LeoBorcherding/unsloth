@@ -42,12 +42,13 @@ const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" 
 
 /**
  * `ownModel` false: the rows load another model, so nothing read from chat's own server applies.
- * `sent` is the load a run builds its rows on, which knows a size this tab forgot.
+ * `sent` is the load a run builds its rows on, which knows a size this tab forgot
+ * and leaves chat's adapters out for another model.
  */
 export function chatSettings(
   s: ChatState,
   ownModel = true,
-  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel">,
+  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "llama_extra_args">,
 ): BaseSetting[] {
   const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
@@ -155,7 +156,7 @@ export function chatSettings(
       value: s.cacheRam == null ? "Auto" : `${s.cacheRam} MiB`,
     },
   );
-  const extra = s.loadedLlamaExtraArgs ?? [];
+  const extra = (sent ? sent.llama_extra_args : s.loadedLlamaExtraArgs) ?? [];
   rows.push({
     field: "llama_extra_args",
     label: "Extra Arguments",
