@@ -597,6 +597,7 @@ from hub.utils.download_registry import (
 from routes.network_settings import router as network_settings_router
 from routes.usage_cap import router as usage_cap_router
 from routes.settings import router as settings_router
+from routes.tool_hooks_card import router as tool_hooks_card_router
 from routes.web_search_settings import router as web_search_settings_router
 from routes.claude_desktop import router as claude_desktop_router
 from routes.backup import router as backup_router
@@ -2415,6 +2416,7 @@ app.include_router(providers_router, prefix = "/api/providers", tags = ["provide
 app.include_router(openai_codex_auth_router, prefix = "/api/providers", tags = ["providers"])
 
 app.include_router(settings_router, prefix = "/api/settings", tags = ["settings"])
+app.include_router(tool_hooks_card_router, prefix = "/api/settings", tags = ["settings"])
 app.include_router(network_settings_router, prefix = "/api/settings/network", tags = ["settings"])
 app.include_router(usage_cap_router, prefix = "/api/settings/token-limit", tags = ["settings"])
 app.include_router(web_search_settings_router, prefix = "/api/settings/web-search", tags = ["settings"])

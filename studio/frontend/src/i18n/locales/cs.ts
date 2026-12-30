@@ -876,6 +876,8 @@ export const cs = {
     readOnly: "{path} (jen čtení)",
     writable: "{path} (zápis)",
     askedByRule: "Vaše pravidlo nástrojů „{name}“ se před tímto voláním ptá, i s Úplným přístupem.",
+    alwaysAllowCommand: "Vždy povolit {command}",
+    alwaysAllowCommandError: "Nepodařilo se ho přidat do vždy povolených příkazů. Zkuste to znovu.",
     quoted: "Toto volání stojí doslova v souboru, na stránce nebo ve zprávě tohoto chatu.",
   },
   askUser: {
@@ -2794,11 +2796,12 @@ export const cs = {
       trustedFoldersInvalidPathError: "Složky, jejichž cesta obsahuje zalomení řádku nebo úvodní či koncové mezery, nelze přidat.",
       toolRules: {
         title: "Pravidla nástrojů",
-        description: "Kontrolují se před každým voláním nástroje. Zeptat se a Blokovat platí i s Úplným přístupem a Blokovat má přednost před Zeptat se.",
+        description: "Kontrolují se před každým voláním nástroje. Zeptat se a Blokovat platí i s Úplným přístupem; Povolit přeskočí žádost o schválení, ale sandbox zůstává. Blokovat má přednost před Zeptat se a Zeptat se před Povolit.",
         actionLabel: "Co pravidlo dělá",
         actions: {
           ask: "Zeptat se",
           deny: "Blokovat",
+          allow: "Povolit",
         },
         toolLabel: "Nástroj",
         toolPlaceholder: "terminal",

@@ -876,6 +876,8 @@ export const id = {
     readOnly: "{path} (hanya baca)",
     writable: "{path} (dapat ditulis)",
     askedByRule: "Aturan alat “{name}” Anda meminta persetujuan sebelum panggilan ini, bahkan dengan Akses penuh.",
+    alwaysAllowCommand: "Selalu izinkan {command}",
+    alwaysAllowCommandError: "Tidak dapat menambahkannya ke perintah yang selalu diizinkan. Coba lagi.",
     quoted: "Panggilan ini tertulis kata demi kata di berkas, halaman, atau pesan dalam obrolan ini.",
   },
   askUser: {
@@ -2790,11 +2792,12 @@ export const id = {
       trustedFoldersInvalidPathError: "Folder yang jalurnya berisi jeda baris atau spasi di awal maupun akhir tidak dapat ditambahkan.",
       toolRules: {
         title: "Aturan alat",
-        description: "Diperiksa sebelum setiap panggilan alat. Tanya dan Blokir tetap berlaku meski dengan Akses penuh, dan Blokir mengalahkan Tanya.",
+        description: "Diperiksa sebelum setiap panggilan alat. Tanya dan Blokir tetap berlaku meski dengan Akses penuh; Izinkan melewati permintaan persetujuan tetapi tetap memakai sandbox. Blokir mengalahkan Tanya, dan Tanya mengalahkan Izinkan.",
         actionLabel: "Yang dilakukan aturan",
         actions: {
           ask: "Tanya",
           deny: "Blokir",
+          allow: "Izinkan",
         },
         toolLabel: "Alat",
         toolPlaceholder: "terminal",

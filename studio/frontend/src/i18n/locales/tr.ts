@@ -876,6 +876,8 @@ export const tr = {
     readOnly: "{path} (salt okunur)",
     writable: "{path} (yazılabilir)",
     askedByRule: "“{name}” araç kuralınız bu çağrıdan önce, Tam erişim açıkken bile onay ister.",
+    alwaysAllowCommand: "{command} komutuna her zaman izin ver",
+    alwaysAllowCommandError: "Her zaman izin verilen komutlara eklenemedi. Tekrar deneyin.",
     quoted: "Bu çağrı, bu sohbetteki bir dosyada, sayfada veya mesajda kelimesi kelimesine geçiyor.",
   },
   askUser: {
@@ -2786,11 +2788,12 @@ export const tr = {
       trustedFoldersInvalidPathError: "Yolunda satır sonu veya başında ya da sonunda boşluk bulunan klasörler eklenemez.",
       toolRules: {
         title: "Araç kuralları",
-        description: "Her araç çağrısından önce kontrol edilir. Sor ve Engelle, Tam erişim açıkken bile geçerlidir ve Engelle, Sor'un önüne geçer.",
+        description: "Her araç çağrısından önce kontrol edilir. Sor ve Engelle, Tam erişim açıkken bile geçerlidir; İzin ver onay istemini atlar ama korumalı alanı korur. Engelle Sor'un, Sor da İzin ver'in önüne geçer.",
         actionLabel: "Kuralın yaptığı",
         actions: {
           ask: "Sor",
           deny: "Engelle",
+          allow: "İzin ver",
         },
         toolLabel: "Araç",
         toolPlaceholder: "terminal",
