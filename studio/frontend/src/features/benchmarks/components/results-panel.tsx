@@ -63,6 +63,7 @@ import {
   rampingRows,
   runDetails,
   runSeries,
+  settingsTitle,
   toCsv,
   toMarkdown,
   vsBaselineText,
@@ -72,7 +73,7 @@ import { EmptyPanel, ResultsHeading, ScrollX } from "./bench-parts";
 import { BENCH_CARD, DETAILS_POPOVER, HAIRLINE } from "./bench-ui";
 import { svgToPng, svgToString } from "./chart-export";
 import { useFamilyColors } from "./family-colors";
-import { DetailRow, SettingsList, settingsTitle } from "./run-preview";
+import { DetailRow, SettingsList } from "./run-preview";
 import { StatStrip, StatTile } from "./stat-tile";
 
 const CHART_KIND_LABEL: Record<ChartKind, string> = {

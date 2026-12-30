@@ -29,6 +29,7 @@ import {
   modelShort,
   SESSION_PROMPT_ID,
   pinnedFields,
+  settingsTitle,
   variedFields,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
@@ -90,9 +91,6 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
 
 const pinnedLabel = (v: string) =>
   /^\d+$/.test(v) ? Number(v).toLocaleString() : v;
-
-export const settingsTitle = (fromChat: boolean) =>
-  fromChat ? "From chat's settings" : "What the model runs with";
 
 /** Chat's Run Settings, with what these rows change or hold instead. */
 export function SettingsList({
