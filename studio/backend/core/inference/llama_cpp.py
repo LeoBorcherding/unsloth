@@ -50945,6 +50945,17 @@ class LlamaCppBackend:
                 )
                 raise RuntimeError(self._sched_reserve_abort_message())
 
+            # The running model stays up while a large file is read; the check before launch covers the rest.
+            _check_cached_files(
+                (model_path, engram_path),
+                _engram_skip_shard,
+                hf_variant or _snapshot_variant(model_path),
+                _load_cancelled,
+            )
+            if _load_cancelled():
+                logger.info("Load cancelled while its files were checked")
+                return False
+
             # ── Phase 1: kill old process (under lock, fast) ──────────
             # Clear the advisory at the point of no return; earlier stand-downs keep it.
             _replaying_cpu_fallback = intent.cpu_fallback
