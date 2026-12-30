@@ -93,18 +93,21 @@ export function LoraField({
   };
 
   const chatText = chat.length ? chat.map((l) => modelShort(l.name)).join(" + ") : "no adapter";
-  const text = asChat
+  const full = asChat
     ? ownModel
       ? `Same as chat (${chatText})`
       : NO_ADAPTER_LABEL
     : [...(noAdapter ? [NO_ADAPTER_LABEL] : []), ...loras.map((l) => modelShort(l.name))].join(", ");
+  const count = asChat ? chat.length : loras.length;
+  const text =
+    count > 2 ? (asChat ? `Same as chat (${count} adapters)` : `${count} adapters`) : full;
 
   return (
     <Field
       label="LoRA Adapters"
       hint={`Up to ${MAX_LORAS} LoRA adapters to compare, each at the scale set here, where 1 applies it as trained. This measures speed, not the quality of the answers. Chat gets its own adapters back after the run.`}
     >
-      <PickerMenu name="LoRA Adapters" text={text}>
+      <PickerMenu name="LoRA Adapters" text={text} full={full}>
         <DropdownMenuCheckboxItem
           checked={asChat}
           disabled={asChat}

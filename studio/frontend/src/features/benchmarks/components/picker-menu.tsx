@@ -15,11 +15,14 @@ import type { ReactElement, ReactNode } from "react";
 export function PickerMenu({
   name,
   text,
+  full = text,
   children,
 }: {
   name: string;
   /** What is picked, shown while the menu is closed. */
   text: string;
+  /** All of it, for the tooltip and screen readers, when TEXT only counts. */
+  full?: string;
   children: ReactNode;
 }): ReactElement {
   return (
@@ -27,8 +30,8 @@ export function PickerMenu({
       <DropdownMenuTrigger asChild={true}>
         <button
           type="button"
-          title={text}
-          aria-label={`${name}: ${text}`}
+          title={full}
+          aria-label={`${name}: ${full}`}
           className="flex h-9 w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-full border border-border bg-background px-3.5 text-left text-sm outline-none transition-colors hover:bg-accent/50 focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-50 dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] dark:hover:bg-[rgb(255_255_255_/_calc(0.1*var(--contrast-wash-gain,1)))]"
         >
           <span className="min-w-0 truncate">{text}</span>

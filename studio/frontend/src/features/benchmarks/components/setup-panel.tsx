@@ -357,11 +357,13 @@ function QuantPicker({
   const ticked = quants.filter((q) =>
     picked.length ? picked.some((p) => sameQuant(p, q.quant)) : sameQuant(q.quant, current),
   );
-  const text = !model
+  const full = !model
     ? "No model loaded"
     : ticked.length > 0
       ? ticked.map((q) => q.label).join(", ")
       : (current ?? "The loaded file");
+  // Two names fit the closed box, three don't.
+  const text = ticked.length > 2 ? `${ticked.length} quants` : full;
   const note = !model
     ? "Load a GGUF model to see its downloaded quants."
     : listing.pending
@@ -372,7 +374,7 @@ function QuantPicker({
           ? "Download another quant of this model to compare it here."
           : null;
   return (
-    <PickerMenu name="Quants" text={text}>
+    <PickerMenu name="Quants" text={text} full={full}>
       {quants.map((q) => (
         <DropdownMenuCheckboxItem
           key={q.quant}
@@ -414,6 +416,7 @@ export function SetupPanel({
   model,
   chatModel,
   listing,
+  summary,
   footer,
 }: {
   maxContext: number | null;
@@ -424,6 +427,7 @@ export function SetupPanel({
   chatModel: string | null;
   /** The read of its downloaded quants. */
   listing: { pending: boolean; error: string | null; retry: () => void };
+  summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -476,7 +480,7 @@ export function SetupPanel({
   ];
 
   return (
-    <SetupCard footer={footer}>
+    <SetupCard summary={summary} footer={footer}>
       <Tabs
         value={kind}
         onValueChange={(v) => chooseKind(v as BenchKind)}
@@ -526,7 +530,7 @@ export function SetupPanel({
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
-          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+          {SWEEP_BLURB.tune} A simpler setting that ties the fastest wins.
         </p>
       )}
 

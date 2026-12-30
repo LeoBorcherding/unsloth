@@ -18,7 +18,7 @@ import { servedCheckpoint } from "@/features/hub";
 import { currentRuntimePerModelConfig } from "@/features/model-picker";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens } from "../lib/bench-math";
+import { type BaseSetting, fmtTokens, withOnlyLoras } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -43,12 +43,13 @@ const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" 
 /**
  * `ownModel` false: the rows load another model, so nothing read from chat's own server applies.
  * `sent` is the load a run builds its rows on, which knows a size this tab forgot
- * and leaves chat's adapters out for another model.
+ * and leaves chat's adapters out for another model. `chatLoras` false does the same before a run.
  */
 export function chatSettings(
   s: ChatState,
   ownModel = true,
   sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "llama_extra_args">,
+  chatLoras = true,
 ): BaseSetting[] {
   const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
@@ -156,7 +157,8 @@ export function chatSettings(
       value: s.cacheRam == null ? "Auto" : `${s.cacheRam} MiB`,
     },
   );
-  const extra = (sent ? sent.llama_extra_args : s.loadedLlamaExtraArgs) ?? [];
+  const loaded = s.loadedLlamaExtraArgs ?? [];
+  const extra = (sent ? sent.llama_extra_args : chatLoras ? loaded : withOnlyLoras(loaded, [])) ?? [];
   rows.push({
     field: "llama_extra_args",
     label: "Extra Arguments",
@@ -191,10 +193,10 @@ export function chatSettings(
   return rows;
 }
 
-export function useChatSettings(ownModel = true): BaseSetting[] {
+export function useChatSettings(ownModel = true, chatLoras = true): BaseSetting[] {
   return useChatRuntimeStore(
     useShallow((s) =>
-      chatSettings(s, ownModel).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
+      chatSettings(s, ownModel, undefined, chatLoras).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
     ),
   ).map((row) => {
     const [field, label, value] = row.split("\u0000");

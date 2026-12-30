@@ -30,6 +30,7 @@ import {
   tooManyRows,
   variedFields,
 } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { ErrorNote, MetaRow } from "./bench-parts";
 import { RUN_BUTTON } from "./bench-ui";
@@ -140,8 +141,11 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 /** The Run Settings every row shares: the live run's own, or what chat has set right now. */
 export function SettingsRows({
   ownModel = true,
+  chatLoras = true,
 }: {
   ownModel?: boolean;
+  /** Whether the rows start from the adapters chat has loaded. */
+  chatLoras?: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
@@ -151,7 +155,7 @@ export function SettingsRows({
     config.variants.filter((v) => !disabled.includes(v.label));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
-  const chatSettings = useChatSettings(ownModel);
+  const chatSettings = useChatSettings(ownModel, chatLoras);
   const settings = live?.run.base ?? chatSettings;
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
@@ -188,6 +192,47 @@ export function SettingsRows({
   );
 }
 
+/** The model the next run measures, and whether it is the one chat has loaded. */
+function useRunModel(status: InferenceStatusResponse | null) {
+  const config = useBenchmarksStore((s) => s.config);
+  const disabled = useBenchmarksStore((s) => s.disabled);
+  const models = useChatRuntimeStore((s) => s.models);
+  const active = config.variants.filter((v) => !disabled.includes(v.label));
+  const rows = active.length;
+  const tuneModel = config.tuneModel ?? null;
+  const ownModel =
+    !tuneModel ||
+    (tuneModel === status?.active_model &&
+      (rowQuants(active).length > 0 ||
+        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
+  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
+  const modelPath = tuneModel
+    ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
+    : loaded
+      ? status?.active_model
+      : null;
+  const chatModel = status?.active_model ?? null;
+  const chatLoras = runsChatLoras(tuneModel ?? chatModel, chatModel);
+  return { config, rows, ownModel, chatLoras, modelPath };
+}
+
+export function RunSummary({
+  status,
+}: {
+  status: InferenceStatusResponse | null;
+}): ReactElement {
+  const { config, rows, ownModel, chatLoras } = useRunModel(status);
+  return (
+    <>
+      <MetaRow
+        label="Generations"
+        value={rows * (config.warmup + config.repetitions)}
+      />
+      <SettingsRows ownModel={ownModel} chatLoras={chatLoras} />
+    </>
+  );
+}
+
 export function RunFooter({
   status,
   metadataPending = false,
@@ -201,38 +246,14 @@ export function RunFooter({
   onRetryMetadata?: () => void;
   onRun: () => void;
 }): ReactElement {
-  const config = useBenchmarksStore((s) => s.config);
-  const disabled = useBenchmarksStore((s) => s.disabled);
-  const models = useChatRuntimeStore((s) => s.models);
-  const active = config.variants.filter((v) => !disabled.includes(v.label));
-  const rows = active.length;
-  const tooMany = tooManyRows(rows);
-  const tuneModel = config.tuneModel ?? null;
-  const ownModel =
-    !tuneModel ||
-    (tuneModel === status?.active_model &&
-      (rowQuants(active).length > 0 ||
-        (config.tuneVariant ?? null) === (status?.gguf_variant ?? null)));
-  const loaded = Boolean(status?.active_model) && status?.is_gguf !== false;
-  const modelPath = tuneModel
-    ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
-    : loaded
-      ? status?.active_model
-      : null;
+  const { config, rows, ownModel, modelPath } = useRunModel(status);
   const hasModel = Boolean(modelPath);
+  const tooMany = tooManyRows(rows);
   const ready =
     hasModel && rows > 0 && !tooMany && !metadataPending && !metadataError;
 
   return (
     <>
-      <div className="flex flex-col gap-2">
-        <MetaRow
-          label="Generations"
-          value={rows * (config.warmup + config.repetitions)}
-        />
-        <SettingsRows ownModel={ownModel} />
-      </div>
-
       {tooMany && (
         <p className="text-ui-11p5 leading-relaxed text-muted-foreground">
           {tooMany}

@@ -10,14 +10,35 @@ import {
   PROMPT_SETS,
   SWEEP_TITLE,
   familyOf,
-  lorasText,
   rowQuants,
   runProgress,
+  scaledLoras,
   stepText,
 } from "../lib/bench-math";
 import { MetaRow, RunClock, RunningCard } from "./bench-parts";
 import { useFamilyColors } from "./family-colors";
 import { SettingsRows } from "./run-preview";
+
+/** Names one or two; more show as a count, with the names for the tooltip and screen readers. */
+function ListRow({ label, items }: { label: string; items: string[] }): ReactElement {
+  const all = items.join(", ");
+  return (
+    <MetaRow
+      label={label}
+      value={
+        items.length > 2 ? (
+          <>
+            <span aria-hidden={true}>{items.length}</span>
+            <span className="sr-only">{all}</span>
+          </>
+        ) : (
+          all
+        )
+      }
+      title={all}
+    />
+  );
+}
 
 export function RunningPanel({
   run,
@@ -33,7 +54,7 @@ export function RunningPanel({
   const [stopping, setStopping] = useState(false);
   const { current, index, done, total, fraction } = runProgress(run);
   const quants = rowQuants(config.variants);
-  const loras = lorasText(config.variants);
+  const loras = scaledLoras(config.variants);
   const variant = config.variants.find((v) => v.label === current);
   const prompt =
     config.promptSet === CUSTOM_PROMPT_ID
@@ -59,14 +80,8 @@ export function RunningPanel({
       {config.sweep !== "none" && (
         <MetaRow label="Sweep" value={SWEEP_TITLE[config.sweep]} />
       )}
-      {quants.length > 1 && (
-        <MetaRow
-          label="Quants"
-          value={quants.join(", ")}
-          title={quants.join(", ")}
-        />
-      )}
-      {loras && <MetaRow label="LoRA Adapters" value={loras} title={loras} />}
+      {quants.length > 1 && <ListRow label="Quants" items={quants} />}
+      {loras.length > 0 && <ListRow label="LoRA Adapters" items={loras} />}
       <MetaRow label="Generations" value={`${done} of ${total}`} />
       {prompt && <MetaRow label="Prompt" value={prompt} />}
       <MetaRow
