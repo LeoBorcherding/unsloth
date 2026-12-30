@@ -23,7 +23,7 @@ import {
 import { Cancel01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useMemo } from "react";
-import { type BenchLora, MAX_LORAS, NO_ADAPTER_LABEL, lorasFromArgs, modelShort } from "../lib/bench-math";
+import { type BenchLora, MAX_LORAS, NO_ADAPTER_LABEL, canPickLora, lorasFromArgs, modelShort } from "../lib/bench-math";
 import { otherBase } from "../lib/lora-fit";
 import { CHAT_LORAS, useBenchmarksStore } from "../stores/benchmarks-store";
 import { Field } from "./bench-parts";
@@ -88,7 +88,7 @@ export function LoraField({
       baseModel,
     };
     // The first change starts from what chat runs, against no adapter.
-    if (asChat) pick({ loras: inChat ? chat : [...chat, added].slice(-MAX_LORAS), noAdapter: true });
+    if (asChat) pick({ loras: inChat ? chat : [...chat, added], noAdapter: true });
     else pick({ loras: [...loras, added] });
   };
 
@@ -134,7 +134,7 @@ export function LoraField({
                   key={c.path}
                   title={c.path}
                   checked={checked}
-                  disabled={!checked && (base !== null || loras.length >= MAX_LORAS)}
+                  disabled={!checked && (base !== null || !canPickLora(asChat ? chat : loras, c.path))}
                   onCheckedChange={() => toggle(c.path, c.baseModel)}
                   onSelect={keepOpen}
                 >

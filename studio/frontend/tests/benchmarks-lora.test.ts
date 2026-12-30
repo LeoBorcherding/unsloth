@@ -67,7 +67,14 @@ test("the sweep starts from the adapters chat has loaded, at their scales", () =
     { path: "/x/a.gguf", name: "a", scale: 1 },
     { path: "C:\\l\\b.gguf", name: "b", scale: 0.5 },
   ]);
-  assert.equal(math.lorasFromArgs(["--lora", "/1,/2,/3,/4,/5"]).length, math.MAX_LORAS);
+});
+
+test("chat's own adapters are never dropped to make room for another", () => {
+  assert.equal(math.lorasFromArgs(["--lora", "/1,/2,/3,/4,/5"]).length, 5);
+  const full = math.lorasFromArgs(["--lora", "/1,/2,/3,/4"]);
+  assert.equal(math.canPickLora(full, "/5"), false);
+  assert.equal(math.canPickLora(full, "/1"), true);
+  assert.equal(math.canPickLora(full.slice(1), "/5"), true);
 });
 
 test("the chart's fine print gives every adapter's scale, by name and not by path", () => {

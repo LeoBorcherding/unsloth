@@ -428,7 +428,12 @@ export function lorasFromArgs(args: readonly string[] | null | undefined): Bench
   const found = new Map<string, BenchLora>();
   for (const { path, scale } of attachedLoraAdapters(args))
     found.set(path, { path, name: loraAdapterLabel(path), scale: scale ?? 1 });
-  return [...found.values()].slice(0, MAX_LORAS);
+  return [...found.values()];
+}
+
+/** Whether an adapter can be ticked beside CURRENT. A full list grows no further, and never drops one to fit it. */
+export function canPickLora(current: readonly BenchLora[], path: string): boolean {
+  return current.length < MAX_LORAS || current.some((l) => l.path === path);
 }
 
 /** What a row runs, whatever its adapters' scales: what stays the same when a scale moves. */
