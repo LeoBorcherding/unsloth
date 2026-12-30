@@ -139,10 +139,23 @@ async fn a_launched_server_yields_streams_and_dies_on_terminate() {
 async fn launched_commands_keep_cd_and_exports_across_commands() {
     let workspace = tempfile::tempdir().unwrap();
     std::fs::create_dir(workspace.path().join("sub")).unwrap();
-    let (ctx, policy) = launched_ctx(
-        workspace.path(),
-        Ok(Some(sh_launcher(r#"cat >/dev/null; exec "$@""#, &[]))),
-    );
+    let seen = workspace.path().join("seen");
+    let launcher = ShellLauncher {
+        program: "python3".into(),
+        arguments: vec![
+            "-c".into(),
+            r#"
+import json, os, sys
+with open(sys.argv[1], "w") as seen:
+    seen.write(os.environ.get("LAUNCH_EXPORT", "not exported to the launcher"))
+os.environ.update(json.load(sys.stdin)["env"])
+os.execvp(sys.argv[2], sys.argv[2:])
+"#
+            .into(),
+            seen.to_str().unwrap().into(),
+        ],
+    };
+    let (ctx, policy) = launched_ctx(workspace.path(), Ok(Some(launcher)));
 
     let (first, _) = run(
         &ctx,
@@ -157,6 +170,10 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
     .await;
     assert!(second.content.contains("/sub\n"), "{}", second.content);
     assert!(second.content.contains("export=kept"), "{}", second.content);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "not exported to the launcher"
+    );
 
     let offered = policy.offered.lock().unwrap().clone();
     assert_eq!(
