@@ -201,6 +201,8 @@ class ToolLaunchPlan:
     # Network only via a per-call proxy refusing metadata and local addresses; unhonoured if unsupported.
     egress_proxy: bool = False
     egress_gate: Any = None
+    # The caller ran scan_workdir_for_host_channels and got the user's answer to what it found.
+    workdir_scanned: bool = False
     # Coding commands need the checkout, whereas inference tools also use model storage.
     share_model_storage: bool = True
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.

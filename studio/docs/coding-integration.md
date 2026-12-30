@@ -233,7 +233,7 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project, in every mode but Full access. In a project where a command could still reach outside the sandbox, through a file hard-linked from elsewhere, a named pipe, a socket or a folder Studio can't read, every command asks first unless it only reads the project. In one too large to check, Run automatically asks about risky commands. Full access skips this check. An approved command still runs in the sandbox, which does not repeat the check. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
 ### Ask, Auto, Off and Full
 

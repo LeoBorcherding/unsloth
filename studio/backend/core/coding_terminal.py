@@ -92,6 +92,20 @@ def asks(
     )
 
 
+def _asks_about_folder(command: str, root: str) -> bool:
+    """Whether the user confirms because of the project: the sandbox may not hold the command in."""
+    from core.inference import os_sandbox
+
+    if command_policy.reads_only_inside(command, root):
+        return False
+    try:
+        unfinished = os_sandbox.scan_workdir_for_host_channels(root)
+    except os_sandbox.WorkdirUnsafeError:
+        return True
+    # In a project too large to check, Run automatically asks about risky commands, as in Chat.
+    return bool(unfinished) and asks("auto", command, root)
+
+
 def decide(mode: str, command: str, cwd: str) -> dict:
     from fastapi import HTTPException
 
@@ -104,10 +118,10 @@ def decide(mode: str, command: str, cwd: str) -> dict:
             except ValueError:
                 # As on macOS and Windows, a risky command then asks first.
                 sandboxed = False
-        decision, reason = (
-            ("ask" if asks(mode, command, root, sandboxed = sandboxed) else "run"),
-            None,
+        ask = asks(mode, command, root, sandboxed = sandboxed) or (
+            sandboxed and mode != "full" and _asks_about_folder(command, root)
         )
+        decision, reason = ("ask" if ask else "run"), None
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:

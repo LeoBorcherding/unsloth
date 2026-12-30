@@ -632,7 +632,7 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
     return tuple(inside)
 
 
-def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
+def _validate_workdir(workdir: str, scanned: bool = False) -> tuple[str, tuple[str, ...]]:
     """os.path.ismount misses a same-filesystem bind mount, so read the mount table."""
     resolved = os.path.realpath(workdir)
     if not os.path.isdir(resolved) or os.path.dirname(resolved) == resolved:
@@ -640,7 +640,7 @@ def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
     for mount in _host_mount_points():
         if mount != resolved and _within(mount, resolved):
             raise WorkdirUnsafeError(f"the session workdir contains a nested host mount: {mount}")
-    return resolved, scan_workdir_for_host_channels(resolved)
+    return resolved, () if scanned else scan_workdir_for_host_channels(resolved)
 
 
 def _runtime_read_paths(
@@ -960,7 +960,7 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     bwrap = _trusted_bwrap_path()
     if not plan.argv:
         raise SandboxUnavailableError("a sandboxed launch needs a command to run")
-    workdir, workdir_limitations = _validate_workdir(plan.workdir)
+    workdir, workdir_limitations = _validate_workdir(plan.workdir, plan.workdir_scanned)
     # Keep the caller's workdir spelling: tools.py built the script path from it.
     inner = os.path.abspath(plan.workdir)
     system_roots = _without_studio_state(
