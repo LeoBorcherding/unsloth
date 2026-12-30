@@ -45,6 +45,17 @@ def _containable(path: str) -> str:
     return root
 
 
+def contains(path: str) -> bool:
+    """Whether Studio's sandbox holds the commands of this folder."""
+    if not SANDBOXED:
+        return False
+    try:
+        _containable(path)
+    except ValueError:
+        return False
+    return True
+
+
 def checkout(mode: str, path: str) -> str:
     """The project folder of a command that Studio's sandbox starts."""
     _authorize(mode, path)
@@ -128,14 +139,12 @@ def decide(mode: str, command: str, cwd: str) -> dict:
     root, sandboxed = os.path.realpath(cwd), SANDBOXED
     try:
         _authorize(mode, cwd)
-        if sandboxed:
-            try:
-                _containable(cwd)
-            except ValueError:
-                # As on macOS and Windows, a risky command then asks first.
-                sandboxed = False
-            if sandboxed and mode != "full":
-                require_sandbox()
+        if sandboxed and not contains(cwd):
+            sandboxed = False
+            # The sandbox was promised here, so nothing runs outside it unasked.
+            mode = "full" if mode == "full" else "ask"
+        if sandboxed and mode != "full":
+            require_sandbox()
         ask = asks(mode, command, root, sandboxed = sandboxed) or (
             sandboxed and mode != "full" and _asks_about_folder(command, root)
         )

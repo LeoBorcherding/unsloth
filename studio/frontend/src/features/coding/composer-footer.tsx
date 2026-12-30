@@ -80,6 +80,7 @@ export function ComposerFooter({
             conversationId={conversationId}
             commandsAvailable={Boolean(commandsAvailable)}
             sandboxed={sandboxed}
+            folder={cwd}
           />
         ))}
       {compression?.status === "running" && (
