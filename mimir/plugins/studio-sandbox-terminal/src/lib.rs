@@ -25,6 +25,8 @@ const EDIT_REASON: &str = "Ask before edits is on.";
 const DENY_REASON: &str = "Studio did not allow this command to run.";
 const SANDBOX_REASON: &str = "It runs in Studio's sandbox.";
 const DIRECT_REASON: &str = "It runs directly on this computer.";
+const LEFT_REASON: &str =
+    "It runs directly on this computer, and the terminal is in a folder outside the project.";
 const UNREADABLE: &str =
     "This conversation's saved permissions could not be read, so the defaults are in use.";
 const UNSAVED: &str =
@@ -143,6 +145,26 @@ fn project() -> Result<String, String> {
     host_paths::to_host(root.to_str().ok_or("Project path must be UTF-8")?)
 }
 
+/// Whether the shell, which remembers its last `cd`, is still in the project.
+fn is_inside(folder: &str, project: &str) -> bool {
+    let names = |path: &str| {
+        // Only Windows paths have a drive or a backslash, and its names ignore case.
+        let windows = path.contains('\\') || path.as_bytes().get(1) == Some(&b':');
+        let path = path.strip_prefix(r"\\?\").unwrap_or(path);
+        path.split(['/', '\\'])
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                if windows {
+                    name.to_lowercase()
+                } else {
+                    name.into()
+                }
+            })
+            .collect::<Vec<_>>()
+    };
+    names(folder).starts_with(&names(project))
+}
+
 /// What the user chose for this session. Stored under the session's ID in the
 /// plugin's global state, so it survives a Mimir restart.
 #[derive(Clone, Default, PartialEq, Eq, Debug, Deserialize, Serialize)]
@@ -167,6 +189,8 @@ struct Admission {
     mode: Mode,
     sandbox: bool,
     outside: Vec<String>,
+    /// The person was asked, so the launch means they agreed.
+    asked: bool,
 }
 
 #[derive(Default)]
@@ -176,6 +200,8 @@ struct Permissions {
     terminal_revision: Cell<u64>,
     // Declined and cancelled calls never launch. Bound these one-use admissions.
     admissions: RefCell<VecDeque<Admission>>,
+    /// The last command without a sandbox started outside the project.
+    left_project: Cell<bool>,
     saved: Option<Saved>,
     /// A sentence for the person, shown once with the next permissions reply.
     notice: Cell<Option<&'static str>>,
@@ -201,6 +227,7 @@ impl Permissions {
             settings: RefCell::new(settings),
             terminal_revision: Cell::default(),
             admissions: RefCell::default(),
+            left_project: Cell::default(),
             saved,
             notice: Cell::new(notice),
         }
@@ -236,6 +263,7 @@ impl Permissions {
         command: String,
         sandbox: bool,
         outside: Vec<String>,
+        asked: bool,
         revision: u64,
     ) -> bool {
         if self.terminal_revision.get() != revision {
@@ -253,6 +281,7 @@ impl Permissions {
             mode,
             sandbox,
             outside,
+            asked,
         });
         true
     }
@@ -264,6 +293,23 @@ impl Permissions {
             .position(|admitted| admitted.call == call)?;
         let admitted = admissions.remove(index)?;
         (admitted.command == command && admitted.mode == self.mode()).then_some(admitted)
+    }
+
+    /// Studio judged a command it let through as one that starts in the project.
+    fn check_folder(
+        &self,
+        admitted: &Admission,
+        folder: &str,
+        project: &str,
+    ) -> Result<(), String> {
+        let left = !is_inside(folder, project);
+        self.left_project.set(left);
+        if left && !admitted.asked {
+            return Err(format!(
+                "The terminal is in {folder}, outside the project, so this command needs the user's approval. Run it again to ask."
+            ));
+        }
+        Ok(())
     }
 
     fn change(&self, change: Change, active_goal: Option<String>) {
@@ -491,11 +537,15 @@ impl Terminal {
                 });
             }
         };
+        // Studio's check knows the project, not where an approved `cd` left the shell.
+        let left = !answer.sandbox && mode != Mode::Full && self.permissions.left_project.get();
+        let asks = left || answer.decision == Decision::Ask;
         if !self.permissions.admit(
             input.tool_call_id.clone(),
             command,
             answer.sandbox,
             answer.outside,
+            asks,
             revision,
         ) {
             return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
@@ -504,13 +554,15 @@ impl Terminal {
                     .into(),
             });
         }
-        if answer.decision == Decision::Run {
+        if !asks {
             return ai::ToolPreExecutionOutcome::Continue(input);
         }
         ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
             value: input,
             reason: if answer.sandbox {
                 SANDBOX_REASON
+            } else if left {
+                LEFT_REASON
             } else {
                 DIRECT_REASON
             }
@@ -551,6 +603,10 @@ impl ShellLaunch for Terminal {
         // Plan keeps the project read-only, even under Full access.
         let unconfined = admitted.mode == Mode::Full && matches!(launch.mode, ai::Mode::Build);
         if !admitted.sandbox || unconfined {
+            if admitted.mode != Mode::Full {
+                self.permissions
+                    .check_folder(&admitted, &launch.working_directory, &project()?)?;
+            }
             return Ok(None);
         }
         let sandbox = self
@@ -597,6 +653,7 @@ mod tests {
             "ls".into(),
             true,
             Vec::new(),
+            false,
             first.terminal_revision.get()
         ));
         first.change(change(serde_json::json!({"terminal":"full"})), None);
@@ -607,6 +664,7 @@ mod tests {
             "pwd".into(),
             true,
             Vec::new(),
+            false,
             first.terminal_revision.get()
         ));
         assert_eq!(second.take("2", "pwd"), None);
@@ -620,13 +678,48 @@ mod tests {
         let pending = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);
         permissions.change(change(serde_json::json!({"terminal":"auto"})), None);
-        assert!(!permissions.admit("1".into(), "ls".into(), true, Vec::new(), pending));
+        assert!(!permissions.admit("1".into(), "ls".into(), true, Vec::new(), false, pending));
         assert_eq!(permissions.take("1", "ls"), None);
 
         let next = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"edits":"ask"})), None);
-        assert!(permissions.admit("2".into(), "pwd".into(), true, Vec::new(), next));
+        assert!(permissions.admit("2".into(), "pwd".into(), true, Vec::new(), false, next));
         assert_eq!(permissions.take("2", "pwd").unwrap().mode, Mode::Auto);
+    }
+
+    #[test]
+    fn a_command_asks_while_the_shell_is_outside_the_project() {
+        let permissions = Permissions::default();
+        let admitted = |asked| Admission {
+            call: "1".into(),
+            command: "ls".into(),
+            mode: Mode::Auto,
+            sandbox: false,
+            asked,
+        };
+        let check = |asked, folder| permissions.check_folder(&admitted(asked), folder, "/work/app");
+        assert!(check(false, "/work/app/src").is_ok());
+        assert!(!permissions.left_project.get());
+        // The approved `cd ../private` ran before this one, which nobody was asked about.
+        assert!(
+            check(false, "/work/private")
+                .unwrap_err()
+                .contains("/work/private")
+        );
+        assert!(permissions.left_project.get(), "running it again asks");
+        assert!(check(true, "/work/private").is_ok());
+        assert!(check(true, "/work/app").is_ok());
+        assert!(!permissions.left_project.get());
+    }
+
+    #[test]
+    fn folders_are_compared_by_whole_names() {
+        assert!(is_inside("/work/app", "/work/app/"));
+        assert!(!is_inside("/work/app-old", "/work/app"));
+        assert!(!is_inside("/work/App", "/work/app"));
+        assert!(is_inside(r"C:\Work\app\src", r"\\?\c:\work\App"));
+        assert!(!is_inside(r"C:\work\private", r"C:\work\app"));
+        assert!(!is_inside(r"D:\work\app", r"C:\work\app"));
     }
 
     fn edit(tool_name: &str) -> ai::ToolPreExecution {
@@ -738,6 +831,7 @@ mod tests {
             "ls".into(),
             true,
             Vec::new(),
+            false,
             permissions.terminal_revision.get()
         ));
         assert_eq!(permissions.take("1", "pwd"), None);
@@ -814,6 +908,7 @@ mod tests {
             "ls".into(),
             true,
             Vec::new(),
+            false,
             permissions.terminal_revision.get()
         ));
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);
