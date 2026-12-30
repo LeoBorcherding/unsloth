@@ -46,6 +46,7 @@ mod loopback_http;
 mod macos_event_guard;
 #[cfg(target_os = "macos")]
 mod macos_tray;
+mod mimir_bundle;
 mod native_backend_lease;
 mod native_clipboard;
 mod native_file_dialogs;
@@ -2760,6 +2761,8 @@ fn main() {
             if let Err(error) = desktop_backend_owner::ensure_installed_studio_root_id() {
                 warn!("Desktop backend ownership id unavailable: {error}");
             }
+            // Here too, for a window that attaches to a Studio someone started in a terminal.
+            mimir_bundle::install_in_background(app.handle());
             preflight::start_launch_cli_probe(commands::start_backend_at_launch(
                 app.handle().clone(),
             ));

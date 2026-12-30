@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+name: Coding agent build
+
+# Tests the coding agent in mimir/ and builds it for every desktop platform. release-desktop.yml
+# calls this for the files it signs and bundles, so what ships is what was built and started here.
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: 'The release tag to build'
+        type: string
+        required: true
+  workflow_dispatch:
+  pull_request:
+    paths: &paths
+      - 'mimir/**'
+      - 'scripts/package_mimir.py'
+      - 'studio/backend/coding_sandbox_terminal.py'
+      - 'studio/backend/core/coding_*.py'
+      - 'studio/backend/routes/coding.py'
+      - 'studio/tools/coding_*.py'
+      - '.github/workflows/mimir-build.yml'
+  push:
+    branches: [main]
+    paths: *paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_NET_RETRY: '6'
+  CARGO_TERM_COLOR: never
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+  MIMIR_DISABLE_MODELS_FETCH: '1'
+
+jobs:
+  plugins:
+    name: Studio plugins
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - &harden
+        name: Harden runner (audit)
+        uses: step-security/harden-runner@2729a7c62761011636927c1fdd6ae297c79cf96c  # v2.24.1
+        with:
+          egress-policy: audit
+
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      # rustup reads mimir/rust-toolchain.toml, which pins the compiler and the Wasm target.
+      - &toolchain
+        name: Install the pinned Rust toolchain
+        shell: bash
+        working-directory: mimir
+        run: rustup toolchain install
+
+      - name: Test the plugins
+        if: ${{ !inputs.ref }}
+        run: |
+          for plugin in studio-frontend git-workspace studio-sandbox-terminal; do
+            cargo fmt --manifest-path "mimir/plugins/$plugin/Cargo.toml" -- --check
+            cargo test --locked --manifest-path "mimir/plugins/$plugin/Cargo.toml"
+          done
+
+      - name: Build the plugins
+        run: python3 scripts/package_mimir.py plugins "$RUNNER_TEMP/plugins"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mimir-plugins
+          path: ${{ runner.temp }}/plugins
+          if-no-files-found: error
+
+  agent:
+    name: Agent (${{ matrix.artifact }})
+    needs: plugins
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {artifact: macos-aarch64, os: macos-latest}
+          # The oldest supported Ubuntu, whose glibc is then the oldest the agent needs.
+          - {artifact: linux-x64, os: ubuntu-22.04}
+          - {artifact: linux-arm64, os: ubuntu-22.04-arm}
+          - {artifact: windows-x64, os: windows-latest}
+          - {artifact: windows-arm64, os: windows-11-arm}
+    steps:
+      - *harden
+      - *checkout
+      - *toolchain
+
+      # Not for a release: a cache would let another run choose what gets signed.
+      - name: Rust cache
+        if: ${{ !inputs.ref }}
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: mimir
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build the agent
+        shell: bash
+        run: |
+          "$(command -v python3 || command -v python)" scripts/package_mimir.py host "$RUNNER_TEMP/agent"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: mimir-plugins
+          path: ${{ runner.temp }}/plugins
+
+      - name: Start it with its plugins
+        shell: bash
+        env:
+          MIMIR_CODING_AGENT_DIR: ${{ runner.temp }}/profile
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/agent/mimir" --version
+          for plugin in studio-frontend git-workspace studio-sandbox-terminal; do
+            time "$RUNNER_TEMP/agent/mimir" plugin install "$RUNNER_TEMP/plugins/$plugin"
+          done
+          "$RUNNER_TEMP/agent/mimir" plugin list --json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: mimir-${{ matrix.artifact }}
+          path: ${{ runner.temp }}/agent
+          if-no-files-found: error
+
+  test:
+    name: Agent tests
+    if: ${{ !inputs.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - *harden
+      - *checkout
+      - *toolchain
+      - name: Rust cache
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: mimir
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Format, lint and test
+        working-directory: mimir
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo guests
+          cargo test --locked --workspace --no-fail-fast

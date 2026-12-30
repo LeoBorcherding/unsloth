@@ -230,6 +230,7 @@ fn start_watched_backend(
     port: u16,
     awaiting_window: bool,
 ) -> Result<u64, String> {
+    crate::mimir_bundle::install_in_background(app);
     let generation =
         process::start_backend(app, state, port, shutdown, diagnostics, awaiting_window)?;
     tokio::spawn(health_watchdog(
