@@ -7486,10 +7486,14 @@ export function ImagesPage({
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
+  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
+  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
+  const uploaded = Boolean(initImage) && initSourceId === null && !onExample;
+  const stripShowsOnly = stripPickShowsOnly(workflow, uploaded);
   const takePicture = (picture: StagePicture) =>
     void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const stageButton = stagePicture &&
-    offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
+    offersStagePicture({ workflow, hasSource: Boolean(initImage), uploaded, sourceOnStage, generating: busy === "generating" }) && (
       <Button
         size="sm"
         variant="ghost"
@@ -7504,7 +7508,6 @@ export function ImagesPage({
       </Button>
     );
   const pictureAwaited = useRef(false);
-  const [stageExample, setStageExample] = useState<{ id: string; key: string; dataUrl: string } | null>(null);
   const { marks: exampleMarks, loaded: examplesReady } = useLoadedExampleMarks(active);
   const noPictures =
     useLibraryStore(
@@ -7558,7 +7561,6 @@ export function ImagesPage({
     showSource(galleryId);
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
-  const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
   const takesMoreImages = usesExtras && !onExample && referenceImages.filter(Boolean).length < maxExtras;
   const withTypedWords = (openTool: () => void) => {
     const { workflow: from } = useImageWorkflowStore.getState();
@@ -7668,12 +7670,12 @@ export function ImagesPage({
       (image) =>
         edit === editRequest.current &&
         claimed === previewRequest.current &&
-        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
+        useImageWorkflowStore.getState().workflow === workflow &&
         pickVersion(image),
       () => toast.error("Could not open the image"),
     );
   };
-  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : void readSource(item, workOn));
+  const pickStripItem = (item: LibraryItem) => (stripShowsOnly ? showItem(item) : void readSource(item, workOn));
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
       if (onComposer) addPicture(file);
@@ -8174,7 +8176,7 @@ export function ImagesPage({
               <PictureStrip
                 active={active}
                 current={
-                  onExample && !stagePreviewShown && (stageUpload || !stripPickShowsOnly(workflow))
+                  onExample && !stagePreviewShown && (stageUpload || !stripShowsOnly)
                     ? stageExample?.id
                     : stagePreviewShown || stageUpload || !selected
                       ? null
@@ -8186,7 +8188,7 @@ export function ImagesPage({
                       progress={genProgress}
                       current={stagePreviewShown}
                       onPick={() => {
-                        if (stripPickShowsOnly(workflow)) previewRequest.current += 1;
+                        if (stripShowsOnly) previewRequest.current += 1;
                         else editRequest.current += 1;
                         setPickedDuringRun(false);
                         setStageView("result");

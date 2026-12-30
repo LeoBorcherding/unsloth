@@ -49,8 +49,22 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
   assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
   assert.match(
     show,
-    /edit === editRequest\.current &&\s*claimed === previewRequest\.current &&\s*stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow\) &&\s*pickVersion\(image\)/,
+    /edit === editRequest\.current &&\s*claimed === previewRequest\.current &&\s*useImageWorkflowStore\.getState\(\)\.workflow === workflow &&\s*pickVersion\(image\)/,
   );
+});
+
+test("a strip pick only shows the picture while the source is an upload, which the strip does not have", () => {
+  for (const workflow of ["edit", "transform", "inpaint", "extend", "upscale"] as const) {
+    assert.equal(stripPickShowsOnly(workflow, true), true, workflow);
+    assert.equal(stripPickShowsOnly(workflow, false), false, workflow);
+    const at = { workflow, hasSource: true, sourceOnStage: false, generating: true } as const;
+    assert.equal(offersStagePicture({ ...at, uploaded: true }), true, workflow);
+    assert.equal(offersStagePicture({ ...at, uploaded: false }), false, workflow);
+  }
+  const page = readSrc("features/images/images-page.tsx");
+  assert.ok(page.includes("const uploaded = Boolean(initImage) && initSourceId === null && !onExample;"));
+  assert.ok(page.includes("const stripShowsOnly = stripPickShowsOnly(workflow, uploaded);"));
+  assert.ok(page.includes("(stripShowsOnly ? showItem(item) : void readSource(item, workOn))"));
 });
 
 test("the picture on the stage can become the reference while a run is in progress", () => {
