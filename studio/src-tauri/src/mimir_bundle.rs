@@ -63,13 +63,14 @@ fn install(bundle: &Path, root: &Path) -> io::Result<()> {
         }
         fs::rename(&staged, &target)?;
     }
-    if previous != build {
-        let pointer = root.join(format!(".{CURRENT}.tmp-{}", std::process::id()));
-        fs::write(&pointer, &build)?;
-        fs::rename(&pointer, root.join(CURRENT))?;
-        info!("Installed coding agent {build}");
+    if previous == build {
+        return Ok(());
     }
-    // The previous build may still be running a terminal session.
+    let pointer = root.join(format!(".{CURRENT}.tmp-{}", std::process::id()));
+    fs::write(&pointer, &build)?;
+    fs::rename(&pointer, root.join(CURRENT))?;
+    info!("Installed coding agent {build}");
+    // The previous build may still be running a terminal session, so it stays until the next update.
     for entry in fs::read_dir(root)?.flatten() {
         let name = entry.file_name();
         if name != CURRENT && name != build.as_str() && name != previous {
@@ -136,7 +137,10 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("studio/mimir");
         for build in ["0.2.55-aaa", "0.2.56-bbb", "0.2.57-ccc"] {
-            install(&bundle(temp.path(), build), &root).unwrap();
+            // The app installs at launch and again when it starts Studio.
+            for _ in 0..2 {
+                install(&bundle(temp.path(), build), &root).unwrap();
+            }
             assert_eq!(fs::read_to_string(root.join(CURRENT)).unwrap(), build);
             assert_eq!(
                 fs::read_to_string(root.join(build).join(AGENT)).unwrap(),
