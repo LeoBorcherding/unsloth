@@ -24,7 +24,7 @@ import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { isManagedEngineId, isStackEngine } from "@/lib/managed-engine";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { onLlamaCpp } from "../lib/bench-engine";
+import { loadEngine, onLlamaCpp } from "../lib/bench-engine";
 import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
 import { settingText } from "../lib/engine-sweeps";
 
@@ -284,6 +284,27 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
   ];
 }
 
+/** What a model loaded on another engine for the run is given: `engineSwitchLoad`'s context, chat's sampling. */
+export function switchSettings(context: number | null, chat: BaseSetting[]): BaseSetting[] {
+  return [
+    {
+      field: "max_seq_length",
+      label: "Context",
+      value: context ? fmtTokens(context) : "Auto",
+    },
+    ...chat.filter((b) => SAMPLING_FIELDS.has(b.field)),
+  ];
+}
+
+/** The context that load asks for: chat's for a picked model, the loaded one's own otherwise. */
+export function switchContext(st: InferenceStatusResponse | null, picked: boolean): number | null {
+  return (
+    (picked
+      ? useChatRuntimeStore.getState().customContextLength
+      : st?.requested_context_length || st?.context_length) ?? null
+  );
+}
+
 export function useChatSettings(other: OtherModel | null = null): BaseSetting[] {
   const id = other?.id;
   const variant = other?.variant ?? null;
@@ -418,6 +439,30 @@ export function engineBaseLoad(st: InferenceStatusResponse): LoadModelRequest {
   set("n_ubatch", st.requested_n_ubatch);
   set("cache_ram", st.requested_cache_ram);
   return load as unknown as LoadModelRequest;
+}
+
+/** Loads a model on an engine it isn't running on. The engine keeps its own defaults, and the same
+ *  model keeps its context, so the two engines are measured alike. */
+export async function engineSwitchLoad(
+  engine: string,
+  model: string,
+  variant: string | null,
+  context: number | null,
+): Promise<LoadModelRequest> {
+  const own = loadEngine(engine) === "auto";
+  return {
+    model_path: model,
+    gguf_variant: variant,
+    hf_token: null,
+    is_lora: false,
+    max_seq_length: context ?? 0,
+    load_in_4bit: own,
+    // The installed engines have no Vision switch.
+    ...(own
+      ? { disable_vision: await visionOffFor({ id: model, variant }) }
+      : { engine: loadEngine(engine) }),
+    force_reload: true,
+  } as LoadModelRequest;
 }
 
 /** Slots the server was asked for that chat no longer has: a refreshed tab blanks an unsaved count.

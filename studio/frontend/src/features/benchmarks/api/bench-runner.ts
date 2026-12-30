@@ -27,7 +27,13 @@ import {
   snapshotChatTurn,
   userMessage,
 } from "./chat-session";
-import { engineLabel, onLlamaCpp } from "../lib/bench-engine";
+import {
+  LLAMA_CPP,
+  engineIdOf,
+  engineLabel,
+  onLlamaCpp,
+  sameFiles,
+} from "../lib/bench-engine";
 import { holdChatSettings } from "../lib/chat-hold";
 import { machineGpus } from "../lib/machine-gpus";
 import {
@@ -35,11 +41,13 @@ import {
   adoptLoadedModel,
   chatBaseLoad,
   engineBaseLoad,
+  engineSwitchLoad,
   chatSampling,
   chatSettings,
   getChatModelStatus,
   loadedModelKey,
   loadedSettings,
+  switchContext,
 } from "./chat-base";
 import {
   type BenchConfig,
@@ -48,6 +56,7 @@ import {
   type RunResult,
   type VariantLoad,
   type VariantOutcome,
+  fmtTokens,
   generationStop,
   lanePromptIndex,
   looksOutOfMemory,
@@ -502,15 +511,27 @@ export async function runBenchmark(
   const originalLoad = onLlamaCpp(original)
     ? restorePayload(original, await chatBaseLoad(original))
     : { ...engineBaseLoad(original), force_reload: true };
-  // A pick is a GGUF for llama.cpp, so the same file on another engine still has to be loaded there.
+  const here = status.active_model ? engineIdOf(status) : null;
+  // A pick with no engine named is a GGUF for llama.cpp, as runs saved before engines had tabs were.
+  const target = config.engine ?? (config.tuneModel ? LLAMA_CPP : here);
+  const switches = Boolean(target) && target !== here;
+  const other = config.tuneModel
+    ? { model: config.tuneModel, variant: config.tuneVariant ?? null }
+    : {
+        model: resolveInferenceCheckpointId(status) ?? status.active_model ?? "",
+        variant: status.gguf_variant ?? null,
+      };
   const picksOther =
-    Boolean(config.tuneModel) &&
-    (config.tuneModel !== status.active_model ||
-      !onLlamaCpp(status) ||
-      (config.tuneVariant ?? null) !== (status.gguf_variant ?? null));
+    (Boolean(config.tuneModel) &&
+      (config.tuneModel !== status.active_model ||
+        (config.tuneVariant ?? null) !== (status.gguf_variant ?? null))) ||
+    (switches && Boolean(other.model));
   // Its file grant lasts minutes and each load spends one, so its rows or its restore would fail.
   const asLoaded = config.sweep === "loaded";
-  if (original.native_load_id && (picksOther ? config.restoreAfter : !asLoaded))
+  if (
+    original.native_load_id &&
+    (picksOther ? config.restoreAfter || !config.tuneModel : !asLoaded)
+  )
     throw new BenchSetupError(
       "The loaded GGUF was opened with the file picker, which can't be reloaded for a sweep. Move it to a models folder and load it from the model list.",
     );
@@ -552,33 +573,58 @@ export async function runBenchmark(
   window.addEventListener("pagehide", onPageHide);
   events.onCloseHandled?.();
   try {
-    if (config.tuneModel && picksOther) {
-      // The restore sends llama.cpp settings, which would bring this model back in 4-bit or on another engine.
-      if (config.restoreAfter && original.active_model && !onLlamaCpp(original))
+    if (target && picksOther) {
+      if (target === "npu" || (!config.tuneModel && here && !sameFiles(here, target)))
         throw new BenchSetupError(
-          "The model loaded in chat runs on another backend, so a sweep can't put it back afterwards. Unload it, or turn off \"Restore chat's settings after\", then run again.",
+          target === "npu"
+            ? "Load an NPU model in chat first, then run it here."
+            : "The loaded model's files don't fit this engine. Pick a model for it first.",
         );
-      events.onProgress(`Loading ${config.tuneModel}`);
+      // Its reload would need the approval given to that exact code version.
+      if (config.restoreAfter && original.requires_trust_remote_code)
+        throw new BenchSetupError(
+          "The model loaded in chat needed your approval to run its own code, so a sweep can't put it back afterwards. Unload it, or turn off \"Restore chat's settings after\", then run again.",
+        );
+      if (target !== LLAMA_CPP) {
+        const query = new URLSearchParams({
+          engine: target,
+          model: loadedModelKey(other.model, other.variant),
+        });
+        const there = await getJson(`/api/benchmarks/sweeps?${query}`, signal);
+        if (there?.readable === false)
+          throw new BenchSetupError(
+            "This engine can't read this model's weights. Pick another model for it first.",
+          );
+      }
+      events.onProgress(`Loading ${other.model}`);
       // Set before the load: an aborted swap may already have switched the server, so restore covers it.
       swapped = true;
-      const picked = {
-        ...(await chatBaseLoad(
-          {
-            ...status,
-            active_model: config.tuneModel,
-            gguf_variant: config.tuneVariant ?? null,
-          },
-          false,
-        )),
-        // chatBaseLoad falls back to chat's quant, which belongs to another model here.
-        gguf_variant: config.tuneVariant ?? null,
-      };
-      await benchLoad(
-        variantLoad(picked, switchVariant(config.sweep, config.variants)),
-        signal,
-        events.leaseHolder,
-      );
-      status = await getInferenceStatus(signal, loadedModelKey(config.tuneModel, config.tuneVariant));
+      const row = switchVariant(config.sweep, config.variants);
+      const payload =
+        target === LLAMA_CPP
+          ? variantLoad(
+              {
+                ...(await chatBaseLoad(
+                  { ...status, active_model: other.model, gguf_variant: other.variant },
+                  false,
+                )),
+                // chatBaseLoad falls back to chat's quant, which belongs to another model here.
+                gguf_variant: other.variant,
+              },
+              row,
+            )
+          : await engineSwitchLoad(
+              target,
+              other.model,
+              other.variant,
+              switchContext(status, Boolean(config.tuneModel)),
+            );
+      await benchLoad(payload, signal, events.leaseHolder);
+      status = await getInferenceStatus(signal, loadedModelKey(other.model, other.variant));
+      if (status.active_model && engineIdOf(status) !== target)
+        throw new BenchSetupError(
+          `The server loaded this model on ${engineLabel(status)} instead, so there is nothing to measure here.`,
+        );
     }
     if (!status.active_model)
       throw new BenchSetupError(
@@ -600,6 +646,7 @@ export async function runBenchmark(
       );
 
     const sameModel =
+      !switches &&
       Boolean(original.active_model) &&
       original.active_model === status.active_model &&
       (original.gguf_variant ?? null) === (status.gguf_variant ?? null);
@@ -651,9 +698,19 @@ export async function runBenchmark(
     let pin: VariantLoad | null = Object.keys(chatHeld).length ? { ...chatHeld } : null;
     // What the first measured row ran: every later row must match it in all it doesn't vary.
     let firstServed: Record<string, unknown> | null = null;
+    // A model loaded here first may not have been on disk when the page built its rows.
+    const ownWindow = swapped ? (offer?.context ?? null) : null;
     for (const variant of config.variants) {
       if (signal.aborted) throw abortError();
       const ctx = variant.load.max_seq_length;
+      if (ownWindow && ctx !== undefined && ctx > ownWindow) {
+        setOutcome({
+          label: variant.label,
+          state: "skipped",
+          reason: `this model's own context window is ${fmtTokens(ownWindow)}`,
+        });
+        continue;
+      }
       if (failedContext !== null && ctx !== undefined && ctx >= failedContext) {
         setOutcome({
           label: variant.label,

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.inference import bench_sweeps, engine_install
+from core.inference import bench_sweeps, engine_install, managed_engine
 from core.inference.engine_specs import Launch, managed_engine_ids, managed_server_engines
 from models.inference import LoadRequest
 
@@ -150,3 +150,105 @@ def test_a_stored_quantization_is_read_from_the_checkpoint(tmp_path):
         assert bench_sweeps.stored_quantized(str(tmp_path)) is expected
     config.write_text("not json")
     assert bench_sweeps.stored_quantized(str(tmp_path)) is None
+
+
+def test_only_engines_that_can_load_here_get_a_tab(monkeypatch):
+    from utils import hardware
+    from utils.hardware import DeviceType
+
+    rows = {
+        "vllm": {"installed": True},
+        "sglang": {"installed": False},
+        "strata": {"installed": True, "unsupported_reason": "No build for this GPU."},
+        "tabbyapi": {
+            "installed": True,
+            "unsupported_reason": "Checking for a supported NVIDIA GPU.",
+        },
+    }
+    monkeypatch.setattr(
+        engine_install,
+        "status",
+        lambda engine: {"name": engine, "formats": ["safetensors"], **rows.get(engine, {})},
+    )
+
+    def tabs(device, npu = False):
+        monkeypatch.setattr(hardware, "get_device", lambda: device)
+        found = bench_sweeps.available(npu)
+        assert found["checking"] is True
+        return [row["engine"] for row in found["engines"]]
+
+    assert tabs(DeviceType.CUDA) == ["llama.cpp", "vllm", "transformers"]
+    assert tabs(DeviceType.MLX) == ["llama.cpp", "vllm", "mlx"]
+    assert tabs(DeviceType.CPU, npu = True) == ["llama.cpp", "vllm", "npu"]
+
+
+def test_a_tab_offers_its_sweeps_before_its_engine_has_a_model(stack):
+    stack(("auto", "bf16"))
+    for engine in managed_engine_ids():
+        there = bench_sweeps.offered_on(engine, "org/model")
+        assert there == {**bench_sweeps.offered(_status(engine = engine), {}), "readable": True}
+        assert bench_sweeps.offered_on(engine, None)["sweeps"] == there["sweeps"]
+    assert bench_sweeps.offered_on("llama.cpp", "org/model")["engine"] is None
+    assert bench_sweeps.offered_on("npu", None)["sweeps"] == []
+
+
+def test_every_status_maps_to_the_tab_that_lists_its_engine():
+    for fields, tab in (
+        ({"is_gguf": True}, "llama.cpp"),
+        ({"engine": "strata"}, "strata"),
+        ({"is_mlx": True}, "mlx"),
+        ({"is_npu": True}, "npu"),
+        ({}, "transformers"),
+        ({"active_model": None}, None),
+    ):
+        assert bench_sweeps.tab_of(_status(**fields)) == tab
+
+
+def test_an_offer_carries_the_checkpoints_own_context_window(tmp_path):
+    config = tmp_path / "config.json"
+    model = str(tmp_path)
+    for body, expected in (
+        ({"max_position_embeddings": 8192}, 8192),
+        ({"text_config": {"max_position_embeddings": 40960}}, 40960),
+        ({}, None),
+    ):
+        config.write_text(json.dumps(body))
+        assert bench_sweeps.offered_on("tabbyapi", model)["context"] == expected
+        loaded = _status(engine = "tabbyapi", active_model = model)
+        assert bench_sweeps.offered(loaded, {})["context"] == expected
+    assert bench_sweeps.offered_on("tabbyapi", "org/not-on-disk")["context"] is None
+
+
+def test_exl3_weights_are_offered_only_to_an_engine_that_reads_them(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"quantization_config": {"quant_method": "exl3", "bits": 4}}))
+    model = str(tmp_path)
+    assert bench_sweeps.offered_on("tabbyapi", model)["readable"] is True
+    for engine in ("vllm", "sglang", "transformers", "mlx"):
+        assert bench_sweeps.readable(engine, model) is False
+    assert bench_sweeps.readable("vllm", "org/not-on-disk") is True
+    assert bench_sweeps.readable("vllm", "org/not-on-disk-exl3") is False
+    assert bench_sweeps.readable("tabbyapi", "org/not-on-disk-exl3") is True
+
+
+@pytest.mark.parametrize("platform", ["cuda", "rocm"])
+@pytest.mark.parametrize("method", ["exl3", "gptq", "awq", "bitsandbytes", None])
+def test_readable_agrees_with_what_the_load_refuses(tmp_path, monkeypatch, platform, method):
+    quant = {"quantization_config": {"quant_method": method}} if method else {}
+    (tmp_path / "config.json").write_text(json.dumps(quant))
+    monkeypatch.setattr(managed_engine, "_model_chat_template", lambda config, token: None)
+    monkeypatch.setattr(
+        managed_engine,
+        "profile",
+        lambda engine: {"platform": platform, "bitsandbytes": platform == "cuda"},
+    )
+    config = SimpleNamespace(
+        path = str(tmp_path), identifier = str(tmp_path), is_local = True, is_gguf = False
+    )
+    for engine in ("vllm", "sglang", "tabbyapi"):
+        try:
+            managed_engine.validate_model(config, engine = engine)
+            loads = True
+        except ValueError:
+            loads = False
+        assert bench_sweeps.readable(engine, str(tmp_path)) is loads, engine

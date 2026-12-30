@@ -10,10 +10,11 @@ import type {
   ModelSelectorChangeMeta,
 } from "@/features/model-picker/components/model-selector/types";
 import { cn } from "@/lib/utils";
-import type { ReactElement } from "react";
+import type { ComponentProps, ReactElement } from "react";
 
 export function BenchModelPicker({
   models,
+  format = "gguf",
   value,
   ggufVariant,
   loaded,
@@ -24,6 +25,8 @@ export function BenchModelPicker({
   onPick,
 }: {
   models: ModelOption[];
+  /** The files the engine loads. */
+  format?: ComponentProps<typeof ModelSelector>["format"];
   value?: string;
   ggufVariant?: string | null;
   /** Whether the pick is resident. Undefined lets ModelSelector treat any value as loaded. */
@@ -38,7 +41,7 @@ export function BenchModelPicker({
     <div className={cn("min-w-0", locked && "pointer-events-none opacity-60")}>
       <ModelSelector
         models={models}
-        format="gguf"
+        format={format}
         value={value ?? undefined}
         activeGgufVariant={ggufVariant ?? null}
         loaded={loaded}

@@ -17,7 +17,13 @@ import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
-import { loadedSettings, useChatSettings } from "../api/chat-base";
+import {
+  type OtherModel,
+  loadedSettings,
+  switchContext,
+  switchSettings,
+  useChatSettings,
+} from "../api/chat-base";
 import { snapshotChatTurn } from "../api/chat-session";
 import {
   type BaseSetting,
@@ -169,15 +175,19 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 
 /** The Run Settings every row shares: the live run's own, or what chat has set right now. */
 export function SettingsRows({
-  ownModel = true,
-  loaded = null,
+  other = null,
+  otherEngine = false,
   unread = false,
+  adapt,
 }: {
-  ownModel?: boolean;
-  /** Set when the rows start from the resident model as it runs, so its own settings are listed. */
-  loaded?: InferenceStatusResponse | null;
+  /** The model the run loads first; null when it measures chat's own as it stands. */
+  other?: OtherModel | null;
+  /** The rows load on an engine other than llama.cpp, so chat's sheet isn't where they come from. */
+  otherEngine?: boolean;
   /** The rows here are another engine's, so none of them says what is swept. */
   unread?: boolean;
+  /** What the rows start from, given chat's settings; left out when chat's are used as they are. */
+  adapt?: (chat: BaseSetting[]) => BaseSetting[];
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
@@ -187,17 +197,11 @@ export function SettingsRows({
     (unread ? [] : config.variants.filter((v) => !disabled.includes(v.label)));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
-  const chatSettings = useChatSettings(
-    ownModel || !config.tuneModel
-      ? null
-      : { id: config.tuneModel, variant: config.tuneVariant ?? null },
-  );
-  const settings =
-    live?.run.base ??
-    (loaded ? loadedSettings(loaded, chatSettings) : chatSettings);
+  const chatSettings = useChatSettings(other);
+  const settings = live?.run.base ?? adapt?.(chatSettings) ?? chatSettings;
   const fromChat =
     (live?.run.config.sweep ?? config.sweep) !== "loaded" &&
-    !(live ? live.run.meta.engine : loaded);
+    !(live ? live.run.meta.engine : otherEngine);
   const shown = settings.filter((b) => SHOWN_SETTINGS.includes(b.field));
   const session =
     (live?.run.config.promptSet ?? config.promptSet) === SESSION_PROMPT_ID;
@@ -235,44 +239,66 @@ export function SettingsRows({
   );
 }
 
-/** What Run measures; `engineName` is set when the model isn't on llama.cpp. */
+/** What Run measures on this tab. */
 interface RunTarget {
   status: InferenceStatusResponse | null;
+  /** The tab's engine when it isn't llama.cpp. */
   engineName: string | null;
   /** The rows here aren't this engine's: its list of sweeps isn't in yet. */
   unread: boolean;
+  /** The run loads the model on this engine before it measures. */
+  loadsFirst: boolean;
+  /** Why the loaded model can't be used here; null when it can. */
+  noModel: string | null;
 }
 
 /** The model the next run measures, and whether it is the one chat has loaded. */
-function useRunModel({ status, engineName }: RunTarget) {
+function useRunModel({ status, engineName, loadsFirst, noModel }: RunTarget) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
   const rows = config.variants.filter((v) => !disabled.includes(v.label)).length;
-  const tuneModel = config.tuneModel ?? null;
+  const tuneModel = noModel ? null : (config.tuneModel ?? null);
   const ownModel =
     !tuneModel ||
     (tuneModel === status?.active_model &&
       (config.tuneVariant ?? null) === (status?.gguf_variant ?? null));
-  const loaded = status?.active_model ? status : null;
-  const fromLoaded = !tuneModel && (engineName || config.sweep === "loaded");
+  const loaded = status?.active_model && !noModel ? status : null;
+  const adapt = (chat: BaseSetting[]) =>
+    loaded && !loadsFirst && (engineName || config.sweep === "loaded")
+      ? loadedSettings(loaded, chat)
+      : engineName
+        ? switchSettings(switchContext(loaded, Boolean(tuneModel)), chat)
+        : chat;
   const modelPath = tuneModel
     ? (models.find((m) => m.id === tuneModel)?.name ?? tuneModel)
     : loaded
-      ? status?.active_model
+      ? loaded.active_model
       : null;
-  return { config, rows, ownModel, modelPath, loaded: fromLoaded ? loaded : null };
+  // Chat's own model counts too when this tab moves it off the engine it is on.
+  const other =
+    tuneModel && !ownModel
+      ? { id: tuneModel, variant: config.tuneVariant ?? null }
+      : !tuneModel && loaded?.active_model && loadsFirst
+        ? { id: loaded.active_model, variant: loaded.gguf_variant ?? null }
+        : null;
+  return { config, rows, other, modelPath, adapt };
 }
 
 export function RunSummary(target: RunTarget): ReactElement {
-  const { config, rows, ownModel, loaded } = useRunModel(target);
+  const { config, rows, other, adapt } = useRunModel(target);
   return (
     <>
       <MetaRow
         label="Generations"
         value={target.unread ? "–" : rows * (config.warmup + config.repetitions)}
       />
-      <SettingsRows ownModel={ownModel} loaded={loaded} unread={target.unread} />
+      <SettingsRows
+        other={other}
+        otherEngine={Boolean(target.engineName)}
+        unread={target.unread}
+        adapt={adapt}
+      />
     </>
   );
 }
@@ -289,7 +315,8 @@ export function RunFooter({
   onRetryMetadata?: () => void;
   onRun: () => void;
 }): ReactElement {
-  const { config, rows, ownModel, modelPath } = useRunModel(target);
+  const { noModel, loadsFirst } = target;
+  const { config, rows, modelPath } = useRunModel(target);
   const hasModel = Boolean(modelPath);
   const ready =
     hasModel && rows > 0 && !target.unread && !metadataPending && !metadataError;
@@ -324,17 +351,26 @@ export function RunFooter({
             className="size-4"
           />
           {!hasModel
-            ? "Load a model first"
+            ? noModel
+              ? "No model for this engine"
+              : "Load a model first"
             : rows === 0 && !target.unread
               ? "Pick a row to compare"
               : config.sweep === "tune"
                 ? "Run auto-tune"
                 : "Run benchmark"}
         </Button>
-        {!ownModel && (
-          <p className="truncate text-center text-ui-11p5 text-muted-foreground" title={modelPath ?? undefined}>
-            Loads {modelShort(modelPath)} first
+        {noModel ? (
+          <p className="text-center text-ui-11p5 leading-relaxed text-muted-foreground">
+            {noModel}
           </p>
+        ) : (
+          loadsFirst &&
+          hasModel && (
+            <p className="truncate text-center text-ui-11p5 text-muted-foreground" title={modelPath ?? undefined}>
+              Loads {modelShort(modelPath)} first
+            </p>
+          )
         )}
       </div>
     </>
