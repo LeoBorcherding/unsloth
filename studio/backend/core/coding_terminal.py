@@ -90,6 +90,7 @@ def _asks_about_folder(command: str, root: str) -> bool:
     """Whether the user confirms because of the project: the sandbox may not hold the command in."""
     from core.inference import os_sandbox
 
+    # A hard-linked file is the project's to read: only someone outside the sandbox can have put it there.
     if command_policy.reads_only_inside(command, root):
         return False
     try:
