@@ -99,6 +99,7 @@ class TestFamiliesAreBounded:
             "llama-server",
             "diffusion-server",
             "lemonade",
+            "llama-embedding",
             "sglang",
             "vllm",
             "maya",
