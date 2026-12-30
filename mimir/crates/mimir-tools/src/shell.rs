@@ -756,9 +756,7 @@ async fn start_retained_command(
                 .env
                 .iter()
                 .filter(|(key, _)| {
-                    !launched
-                        || key == STATE_FILE_ENV
-                        || is_host_owned_env_key(key, cfg!(windows))
+                    !launched || key == STATE_FILE_ENV || is_host_owned_env_key(key, cfg!(windows))
                 })
                 .cloned(),
         )
