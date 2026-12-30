@@ -175,6 +175,7 @@ export function CodingWorkspace({
       const info = await git.inspect();
       if (!current) return;
       setWorkspace(info);
+      if (!info) return;
       const next = await git.changes(info.base ? "task" : "uncommitted");
       if (!current) return;
       setChanges({ phase: "ready", value: next });
