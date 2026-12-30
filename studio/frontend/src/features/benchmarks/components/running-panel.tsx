@@ -60,7 +60,16 @@ export function RunningPanel({
       {quants.length > 1 && (
         <MetaRow
           label="Quants"
-          value={quants.length > 2 ? quants.length : quants.join(", ")}
+          value={
+            quants.length > 2 ? (
+              <>
+                <span aria-hidden={true}>{quants.length}</span>
+                <span className="sr-only">{quants.join(", ")}</span>
+              </>
+            ) : (
+              quants.join(", ")
+            )
+          }
           title={quants.join(", ")}
         />
       )}
