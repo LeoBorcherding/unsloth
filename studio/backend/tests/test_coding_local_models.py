@@ -83,6 +83,7 @@ async def test_catalog_lists_each_downloaded_quant_like_on_device(monkeypatch):
         [
             repo("org/Split-27B-GGUF", capabilities = {"can_chat": True, "supports_vision": True}),
             repo("org/Speech-GGUF", capabilities = {"can_chat": False}),
+            repo("org/Pictures-GGUF", task = "text-to-image"),
         ],
         {
             "org/Split-27B-GGUF": [
@@ -392,6 +393,13 @@ def test_a_custom_folder_model_lists_its_thinking_before_it_loads(monkeypatch, t
         choice = local_choice(row(load_id = str(folder), format_variant = quant))
         assert choice["reasoning"]["thinking"] is thinking
         assert choice["reasoning"]["toggle"] is thinking
+
+    def unreadable(_folder):
+        raise PermissionError("no access")
+
+    # One folder that cannot be read must not take down the whole list.
+    monkeypatch.setattr("utils.models.model_config.detect_gguf_model", unreadable)
+    assert local_choice(row(load_id = str(one)))["reasoning"]["thinking"] is False
 
 
 @pytest.mark.parametrize("default", [True, False])

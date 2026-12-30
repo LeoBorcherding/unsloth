@@ -62,14 +62,17 @@ def _template_reasoning(
 
 
 def _template_file(row, load_id: str, variant: str | None) -> str | None:
-    """The GGUF that carries the chat template: the file itself, or the one a load picks in a custom folder."""
+    """The GGUF whose chat template a load uses: the file itself, or the one it picks in a custom folder."""
     if load_id.lower().endswith(".gguf"):
         return load_id
     if row.model_format != "gguf" or not os.path.isdir(load_id):
         return None
     from utils.models.model_config import _find_local_gguf_by_variant, detect_gguf_model
 
-    return _find_local_gguf_by_variant(load_id, variant) if variant else detect_gguf_model(load_id)
+    try:
+        return _find_local_gguf_by_variant(load_id, variant) if variant else detect_gguf_model(load_id)
+    except OSError:
+        return None
 
 
 def local_choice(row) -> dict:
@@ -99,11 +102,13 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
     """One row per fully downloaded quant, as Chat's On Device list shows them."""
     from hub.services.models.cache_inventory import list_cached_gguf_response
     from hub.services.models.gguf_variants import get_gguf_variants_answer
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
 
     repos = [
         repo
         for repo in (await list_cached_gguf_response())["cached"]
-        if (repo.get("capabilities") or {}).get("can_chat")
+        # Picture, video and speech repositories say can_chat too.
+        if (repo.get("capabilities") or {}).get("can_chat") and repo.get("task") in CHAT_GGUF_TASKS
     ]
     answers = await asyncio.gather(
         *(
