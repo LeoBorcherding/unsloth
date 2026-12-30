@@ -501,6 +501,9 @@ def unsandboxed(tmp_path):
         "python -c \"import os; os.remove('calc.py')\"",
         "echo 'unterminated",
         "echo a\rri calc.py",
+        "Set-Content calc.py 'print(3)'; python calc.py",
+        "'print(3)' > src\\a.py; python src\\a.py",
+        "python -m out",
         "",
     ],
 )
@@ -524,6 +527,8 @@ def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, 
         ".venv\\Scripts\\python.exe -m pytest",
         'python calc.py; echo "exit: $LASTEXITCODE"',
         "cd src; python a.py",
+        "python -m src.a --json",
+        "node --version",
         "Set-Content -Path notes.txt -Value 'hello world'",
         "'hi' | Out-File out.txt",
         "New-Item -ItemType Directory build",
@@ -553,12 +558,19 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "touch link/x",
         "cat src/diary",
         "cat src/dia*",
+        "cat **/diary",
         "cd src && cat diary",
         "(cd src); cat ../private/diary.txt",
         "cat link/../diary.txt",
         "curl https://example.invalid",
         "./build.sh",
         "sed -i s/a/b/ calc.py",
+        "echo 'print(3)' > calc.py; python3 calc.py",
+        "cp src/a.py calc.py && python3 calc.py",
+        "cp src/* . && python3 a.py",
+        "python3 -m out",
+        "python3 -m http.server",
+        "cat a\0b",
     ],
 )
 def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
@@ -572,6 +584,9 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
         "ls -la && git status",
         "python3 calc.py",
         "python3 -m pytest -q 2>&1 | tail -20",
+        "python3 calc.py 1 > out.txt; python3 calc.py 2; cat calc.py > copy.txt; python3 calc.py",
+        "python3 -m src.a",
+        "cd src && node --test",
         'pytest -q; echo "exit $?"',
         "uv run pytest",
         ".venv/bin/python -m pytest",
@@ -585,3 +600,15 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
 )
 def test_without_a_sandbox_everyday_work_runs(unsandboxed, command):
     assert not unsandboxed(command, False)
+
+
+def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatch):
+    from core import coding_command_policy
+
+    for name in "abc":
+        (tmp_path / name / name).mkdir(parents = True)
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 10)
+    assert coding_command_policy._matches(["*", "*"], str(tmp_path))
+    # Reading a large project would hold up every chat.
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 9)
+    assert coding_command_policy._matches(["*", "*"], str(tmp_path)) is None
