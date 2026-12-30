@@ -20,7 +20,7 @@ from fastapi import HTTPException
 
 from core.coding_terminal import MODES, checkout
 from core.coding_worktree import worktree_repository
-from core.inference import os_sandbox
+from core.inference import os_sandbox, tool_path_approval
 
 
 def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
@@ -70,6 +70,18 @@ def _nvm_node(home: str, root: str) -> str | None:
     return installed[max(installed)] if installed else None
 
 
+def _shown(folder: str, home: str) -> bool:
+    """Whether a toolchain folder can be mounted: a link may lead to the home folder or to credentials."""
+    real = os.path.realpath(folder)
+    return (
+        os.path.isdir(real)
+        and not os_sandbox._is_within(os.path.realpath(home), real)
+        and not tool_path_approval._references_sensitive_path(real + os.sep)
+        and not os_sandbox._holds_a_credential_file(real)
+        and not os.path.lexists(os.path.join(real, "credentials.toml"))
+    )
+
+
 def toolchains(home: str, root: str) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
     """The user's own Rust, Node and Pythons: folders to mount, PATH entries and variables.
 
@@ -78,25 +90,25 @@ def toolchains(home: str, root: str) -> tuple[tuple[str, ...], tuple[str, ...], 
     """
     mounts, path, env = [], [], {}
     rustup = os.path.join(home, ".rustup")
-    if os.path.isdir(rustup):
+    if _shown(rustup, home):
         mounts.append(rustup)
         env["RUSTUP_HOME"] = rustup
     # Not ~/.cargo itself, which holds registry credentials.
     cargo = os.path.join(home, ".cargo", "bin")
-    if os.path.isdir(cargo):
+    if _shown(cargo, home):
         mounts.append(cargo)
         path.append(cargo)
     for node in (_nvm_node(home, root), os.path.join(home, ".unsloth", "node")):
-        if node and os.path.isdir(node):
+        if node and _shown(node, home):
             mounts.append(node)
             path.append(os.path.join(node, "bin"))
     # A uv virtual environment links to its interpreter here.
     pythons = os.path.join(home, ".local", "share", "uv", "python")
-    if os.path.isdir(pythons):
+    if _shown(pythons, home):
         mounts.append(pythons)
     # Its shims pick the version that the project's .python-version names.
     pyenv = os.path.join(home, ".pyenv")
-    if os.path.isdir(os.path.join(pyenv, "shims")):
+    if os.path.isdir(os.path.join(pyenv, "shims")) and _shown(pyenv, home):
         mounts.append(pyenv)
         path.append(os.path.join(pyenv, "shims"))
         env["PYENV_ROOT"] = pyenv

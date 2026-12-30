@@ -312,6 +312,32 @@ def test_toolchains_are_the_users_own_and_leave_credentials_out(monkeypatch, tmp
     assert path[-1] == str(shims)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "POSIX toolchain folders")
+def test_a_toolchain_link_never_opens_the_home_folder_or_credentials(tmp_path):
+    from coding_sandbox_terminal import toolchains
+
+    home, elsewhere = tmp_path / "home", tmp_path / "disk/rustup"
+    for folder in (
+        home / ".ssh",
+        home / ".cargo",
+        home / ".local/share/uv",
+        home / ".unsloth",
+        elsewhere,
+    ):
+        folder.mkdir(parents = True)
+    (home / ".cargo/credentials.toml").write_text("secret")
+    (home / ".cargo/bin").symlink_to(home / ".cargo")
+    (home / ".local/share/uv/python").symlink_to(home)
+    (home / ".unsloth/node").symlink_to(tmp_path)
+    rustup = home / ".rustup"
+    rustup.symlink_to(home / ".ssh")
+    assert toolchains(str(home), str(tmp_path)) == ((), (), {})
+    # A toolchain kept on another disk still works.
+    rustup.unlink()
+    rustup.symlink_to(elsewhere)
+    assert toolchains(str(home), str(tmp_path))[0] == (str(rustup),)
+
+
 @pytest.mark.parametrize(
     ("name", "text", "version"),
     [
