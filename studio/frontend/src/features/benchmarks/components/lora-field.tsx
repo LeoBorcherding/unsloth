@@ -26,8 +26,8 @@ import { type ReactElement, useMemo } from "react";
 import { type BenchLora, MAX_LORAS, NO_ADAPTER_LABEL, lorasFromArgs, modelShort } from "../lib/bench-math";
 import { otherBase } from "../lib/lora-fit";
 import { CHAT_LORAS, useBenchmarksStore } from "../stores/benchmarks-store";
+import { Field } from "./bench-parts";
 import { PickerMenu } from "./picker-menu";
-import { Field } from "./setup-panel";
 
 const keepOpen = (e: Event) => e.preventDefault();
 
@@ -53,7 +53,9 @@ export function LoraField({
     () => [...trained, ...downloadedLoraRows(downloaded)],
     [trained, downloaded],
   );
-  const chat = useMemo(() => (ownModel ? lorasFromArgs(chatArgs) : []), [ownModel, chatArgs]);
+  // The run or repo: every export of one base has the same file name.
+  const nameOf = (path: string) => rows.find((r) => r.ggufAdapter === path)?.name ?? loraAdapterLabel(path);
+  const chat = (ownModel ? lorasFromArgs(chatArgs) : []).map((l) => ({ ...l, name: nameOf(l.path) }));
   const asChat = loras.length === 0 && !noAdapter;
   const choices = loraAdapterChoices(rows);
   const listed = new Set(choices.map((c) => c.path));
@@ -81,8 +83,7 @@ export function LoraField({
     const inChat = chat.find((l) => l.path === path);
     const added: BenchLora = inChat ?? {
       path,
-      // The run or repo: every export of one base has the same file name.
-      name: rows.find((r) => r.ggufAdapter === path)?.name ?? loraAdapterLabel(path),
+      name: nameOf(path),
       scale: remembered?.find((l) => l.path === path)?.scale ?? 1,
       baseModel,
     };
@@ -91,7 +92,7 @@ export function LoraField({
     else pick({ loras: [...loras, added] });
   };
 
-  const chatText = chat.length ? chat.map((l) => l.name).join(" + ") : "no adapter";
+  const chatText = chat.length ? chat.map((l) => modelShort(l.name)).join(" + ") : "no adapter";
   const text = asChat
     ? ownModel
       ? `Same as chat (${chatText})`
@@ -172,7 +173,7 @@ export function LoraField({
               key={lora.path}
               title={lora.path}
               data-bench-lora=""
-              className="flex min-w-0 items-center gap-2 rounded-lg bg-primary/5 py-1 pl-2.5 pr-1"
+              className="flex min-w-0 items-center gap-2 rounded-lg bg-wash-5 py-1 pl-2.5 pr-1"
             >
               <span className="line-clamp-3 min-w-0 flex-1 break-words text-ui-12 leading-tight text-foreground">
                 {modelShort(lora.name)}
@@ -188,7 +189,7 @@ export function LoraField({
               <button
                 type="button"
                 aria-label={`Remove ${lora.name}`}
-                className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-primary/15"
+                className="grid size-5 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground"
                 onClick={() => pick({ loras: loras.filter((l) => l !== lora) })}
               >
                 <HugeiconsIcon icon={Cancel01Icon} strokeWidth={2} className="size-3" />
