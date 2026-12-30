@@ -306,6 +306,9 @@ def _no_model_list_left_by_another_test():
     module = sys.modules.get("routes.inference")
     if module is not None and hasattr(module, "_CATALOG_CACHE"):
         module._CATALOG_CACHE.pop("listed", None)
+    module = sys.modules.get("core.coding_local_models")
+    if module is not None:
+        module._scanned_rows = None
 
 
 @pytest.fixture(autouse = True)
