@@ -224,11 +224,15 @@ def test_a_commit_carries_the_owners_git_name(tmp_path):
         root,
         "/bin/sh",
         "-c",
-        "git init -q && git commit -q --allow-empty -m x && git log --format='%an <%ae>'",
+        "git init -q && git commit -q --allow-empty -m x && git log --format='%an <%ae>'"
+        ' && echo "$GIT_CONFIG_SYSTEM"',
         stdin = json.dumps({"env": {}, "writable": []}),
         HOME = str(home),
     )
-    assert (done.returncode, done.stdout) == (0, "Maria <maria@example.com>\n"), done.stderr
+    assert done.returncode == 0, done.stderr
+    author, config = done.stdout.splitlines()
+    assert author == "Maria <maria@example.com>"
+    assert not Path(config).parent.exists()
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
