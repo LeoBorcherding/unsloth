@@ -212,6 +212,7 @@ export function createChildView(
         rows[index] = {
           ...row,
           id: prior.id,
+          ...(prior.reply ? { reply: prior.reply } : {}),
           ...(row.tool && !row.tool.argument && prior.tool?.argument
             ? { tool: { ...row.tool, argument: prior.tool.argument } }
             : {}),

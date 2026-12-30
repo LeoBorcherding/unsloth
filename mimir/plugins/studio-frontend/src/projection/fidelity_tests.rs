@@ -58,6 +58,53 @@ fn saved_error_turns_never_replay_provider_diagnostics_as_replies() {
 }
 
 #[test]
+fn a_saved_reply_carries_only_its_servers_timings() {
+    let mut record = saved(
+        "reply",
+        agent::MessageContent::Blocks(vec![
+            thinking("Check".into()),
+            agent::ContentBlock::DisplayText("Answer".into()),
+        ]),
+    );
+    let mut rows = |provider_usage: Value| {
+        let api::DisplayItem::Message(agent::Message::Assistant(message)) = &mut record.item else {
+            unreachable!()
+        };
+        message.stop_reason = Some(agent::StopReason::EndTurn);
+        message.usage = Some(agent::Usage {
+            input_tokens: 120,
+            output_tokens: 40,
+            reasoning_tokens: 10,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            total_tokens: 170,
+            provider_usage: mimir_plugin_sdk::json::encode(provider_usage),
+        });
+        entry(&record)
+    };
+    let timings = json!({"prompt_n":20,"prompt_ms":40.5,"predicted_n":50,"predicted_ms":1000.0,
+        "predicted_per_second":50.0,"first_token_ms":61.5,"chunks":48});
+    let mut reported = timings.clone();
+    reported["note"] = json!("PRIVATE_NOTE");
+
+    let shown = rows(json!({"openai":{"id":"PRIVATE_USAGE"},"timings":reported}));
+    assert_eq!(shown.len(), 2);
+    assert!(shown[0].get("reply").is_none(), "one record per message");
+    assert_eq!(
+        shown[1]["reply"],
+        json!({"stop_reason":"stop","tokens":50,"timings":timings})
+    );
+    assert!(!json!(shown).to_string().contains("PRIVATE_"));
+
+    let repeated =
+        rows(json!({"timings":{"predicted_n":1},"last_provider_usage":{"timings":timings}}));
+    assert_eq!(repeated[1]["reply"]["timings"], timings);
+
+    let cloud = rows(json!({"openai":{"completion_tokens":50}}));
+    assert_eq!(cloud[1]["reply"]["timings"], Value::Null);
+}
+
+#[test]
 fn fidelity_saved_answer_preserves_all_7171_bytes() {
     let answer = format!("{}TAIL", "x".repeat(7167));
     let rows = entry(&saved(

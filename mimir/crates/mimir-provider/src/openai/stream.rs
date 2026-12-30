@@ -7,7 +7,10 @@ use crate::{
     tool_names::ProviderToolNameMapper,
 };
 use mimir_types::{StopReason, StreamEvent, ThinkingKind, Usage};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 use tokio::sync::mpsc;
 
 use crate::STREAM_IDLE_TIMEOUT;
@@ -21,6 +24,11 @@ struct OpenAiStreamState {
     has_tool_calls: bool,
     stop_reason: Option<StopReason>,
     usage: OpenAiUsageSnapshot,
+    /// When the request was sent, for the wait until the first token.
+    started: Option<Instant>,
+    first_token_ms: Option<f64>,
+    chunks: u64,
+    server_timings: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -71,6 +79,7 @@ pub(crate) async fn run(
     req: reqwest::Request,
     tx: mpsc::Sender<StreamEvent>,
 ) {
+    let started = Instant::now();
     let Some(response) =
         crate::provider_http::execute_stream_request(&client, req, &tx, "OpenAI").await
     else {
@@ -92,24 +101,33 @@ pub(crate) async fn run(
             model: String::new(),
         })
         .await;
-    parse_response(response, tx).await;
+    parse_response(response, tx, started).await;
 }
 
-async fn parse_response(response: reqwest::Response, tx: mpsc::Sender<StreamEvent>) {
-    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT).await;
+async fn parse_response(
+    response: reqwest::Response,
+    tx: mpsc::Sender<StreamEvent>,
+    started: Instant,
+) {
+    parse_byte_stream_with_idle_timeout(response.bytes_stream(), tx, STREAM_IDLE_TIMEOUT, started)
+        .await;
 }
 
 async fn parse_byte_stream_with_idle_timeout<S, B, E>(
     stream: S,
     tx: mpsc::Sender<StreamEvent>,
     idle_timeout: Duration,
+    started: Instant,
 ) where
     S: futures::Stream<Item = std::result::Result<B, E>> + Unpin,
     B: AsRef<[u8]>,
     E: std::fmt::Display,
 {
     let mut lines = SseByteStream::new(stream, idle_timeout, "OpenAI Chat Completions");
-    let mut state = OpenAiStreamState::default();
+    let mut state = OpenAiStreamState {
+        started: Some(started),
+        ..OpenAiStreamState::default()
+    };
 
     drive_sse!(lines.next_data_line(&tx), data, return, {
         if data == "[DONE]" {
@@ -179,6 +197,17 @@ async fn handle_chunk(
 ) -> Option<StopReason> {
     let delta = &json["choices"][0]["delta"];
     let finish_reason = json["choices"][0]["finish_reason"].as_str();
+    if let Some(timings) = json["timings"].as_object() {
+        state.server_timings = Some(timings.clone());
+    }
+    if has_generated_text(delta) {
+        state.chunks += 1;
+        if state.first_token_ms.is_none() {
+            state.first_token_ms = state
+                .started
+                .map(|started| started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
 
     if let Some(thinking) = reasoning_delta(delta) {
         let index = if let Some(index) = state.thinking_index {
@@ -246,7 +275,10 @@ async fn handle_chunk(
         finish_reason.and_then(|reason| openai_stop_reason(reason, state.has_tool_calls));
 
     if let Some(usage) = json["usage"].as_object() {
-        let usage = openai_usage_delta(usage, &mut state.usage);
+        let mut usage = openai_usage_delta(usage, &mut state.usage);
+        if let Some(timings) = reply_timings(state) {
+            usage.provider_usage["timings"] = timings;
+        }
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
@@ -336,6 +368,48 @@ fn non_empty_str(value: &serde_json::Value) -> Option<&str> {
 
 fn reasoning_delta(delta: &serde_json::Value) -> Option<&str> {
     non_empty_str(&delta["reasoning_content"]).or_else(|| non_empty_str(&delta["reasoning"]))
+}
+
+fn has_generated_text(delta: &serde_json::Value) -> bool {
+    reasoning_delta(delta).is_some()
+        || non_empty_str(&delta["content"]).is_some()
+        || delta["tool_calls"]
+            .as_array()
+            .is_some_and(|calls| !calls.is_empty())
+}
+
+const SERVER_TIMING_FIELDS: [&str; 9] = [
+    "cache_n",
+    "prompt_n",
+    "prompt_ms",
+    "prompt_per_second",
+    "predicted_n",
+    "predicted_ms",
+    "predicted_per_second",
+    "draft_n",
+    "draft_n_accepted",
+];
+
+/// The server's own timings of one reply, with the first token and chunk count as seen here.
+/// `None` when the server reported none, as cloud providers don't.
+fn reply_timings(state: &OpenAiStreamState) -> Option<serde_json::Value> {
+    let server = state.server_timings.as_ref()?;
+    let mut timings = SERVER_TIMING_FIELDS
+        .iter()
+        .filter_map(|field| {
+            let value = server.get(*field).filter(|value| value.is_number())?;
+            Some(((*field).to_string(), value.clone()))
+        })
+        .collect::<serde_json::Map<_, _>>();
+    // Unsloth Studio measured these itself, so the prompt time includes the network.
+    if server.get("source").and_then(serde_json::Value::as_str) == Some("studio") {
+        timings.insert("source".to_string(), "studio".into());
+    }
+    if let Some(first_token) = state.first_token_ms {
+        timings.insert("first_token_ms".to_string(), first_token.into());
+    }
+    timings.insert("chunks".to_string(), state.chunks.into());
+    Some(serde_json::Value::Object(timings))
 }
 
 // Chat usage objects are cumulative snapshots, but `StreamAccumulator` adds deltas.
@@ -643,6 +717,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn llama_server_timings_are_kept_with_the_reply() {
+        let chunks = [
+            serde_json::json!({"choices":[{"delta":{"role":"assistant","content":null}}]}),
+            serde_json::json!({"choices":[{"delta":{"reasoning_content":"Hm."}}]}),
+            serde_json::json!({"choices":[{"delta":{"content":"Hello"}}]}),
+            serde_json::json!({"choices":[{"delta":{},"finish_reason":"stop"}]}),
+            serde_json::json!({
+                "choices": [],
+                "usage": {"prompt_tokens": 120, "completion_tokens": 50, "total_tokens": 170},
+                "timings": {
+                    "cache_n": 100, "prompt_n": 20, "prompt_ms": 40.5,
+                    "prompt_per_token_ms": 2.025, "prompt_per_second": 493.8,
+                    "predicted_n": 50, "predicted_ms": 1000.0, "predicted_per_second": 50.0,
+                    "draft_n": 30, "draft_n_accepted": 24, "note": "PRIVATE"
+                }
+            }),
+        ];
+        let reply = |chunks: Vec<serde_json::Value>| async move {
+            let body = chunks
+                .iter()
+                .map(|chunk| format!("data: {chunk}\n\n"))
+                .chain(["data: [DONE]\n\n".to_string()])
+                .collect::<String>();
+            let (tx, rx) = mpsc::channel(32);
+            parse_byte_stream_with_idle_timeout(
+                futures::stream::iter([Ok::<_, String>(body.into_bytes())]),
+                tx,
+                Duration::from_secs(5),
+                Instant::now(),
+            )
+            .await;
+            collect_response(rx).await
+        };
+
+        let mut timings = reply(chunks.to_vec()).await.usage.provider_usage["timings"].take();
+        assert!(timings["first_token_ms"].take().as_f64().unwrap() >= 0.0);
+        assert_eq!(
+            timings,
+            serde_json::json!({
+                "cache_n": 100, "prompt_n": 20, "prompt_ms": 40.5, "prompt_per_second": 493.8,
+                "predicted_n": 50, "predicted_ms": 1000.0, "predicted_per_second": 50.0,
+                "draft_n": 30, "draft_n_accepted": 24, "first_token_ms": null, "chunks": 2
+            })
+        );
+
+        let mut cloud = chunks.to_vec();
+        cloud[4].as_object_mut().unwrap().remove("timings");
+        let usage = reply(cloud).await.usage;
+        assert_eq!(usage.output_tokens, 50);
+        assert!(usage.provider_usage.get("timings").is_none());
+    }
+
+    #[tokio::test]
     async fn idle_stream_returns_error() {
         let stream = futures::stream::iter([Ok::<_, String>(
             b"data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\n"
@@ -651,7 +778,8 @@ mod tests {
         .chain(futures::stream::pending());
         let (tx, mut rx) = mpsc::channel(8);
 
-        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_millis(20)).await;
+        parse_byte_stream_with_idle_timeout(stream, tx, Duration::from_millis(20), Instant::now())
+            .await;
 
         let mut saw_text = false;
         let mut saw_timeout = false;

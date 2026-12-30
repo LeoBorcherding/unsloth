@@ -292,6 +292,8 @@ export interface CodingRow {
     questions?: NativeQuestion[] | null;
   };
   image_count?: number;
+  /** The model request that wrote this message, on the message's last row. */
+  reply?: ReplyRecord;
   tool?: {
     invocation_id: string | null;
     call_id: string;
@@ -318,6 +320,28 @@ export interface CodingRow {
     /** Null while running or saved, and on results saved before the harness recorded it. */
     outcome?: ToolOutcome | null;
   };
+}
+export interface ReplyRecord {
+  stop_reason: string | null;
+  tokens: number | null;
+  /** Null when the model's server didn't time itself, as cloud providers don't. */
+  timings: ReplyTimings | null;
+}
+/** llama-server's `timings`, plus the first token and chunk count as the harness saw them. */
+export interface ReplyTimings {
+  cache_n?: number;
+  prompt_n?: number;
+  prompt_ms?: number;
+  prompt_per_second?: number;
+  predicted_n?: number;
+  predicted_ms?: number;
+  predicted_per_second?: number;
+  draft_n?: number;
+  draft_n_accepted?: number;
+  first_token_ms?: number;
+  chunks?: number;
+  /** Measured by the Unsloth Studio backend, not the model's server. */
+  source?: "studio";
 }
 /** How a finished call ended. `reason`: what the person typed with a denial, or why it was refused. */
 export interface ToolOutcome {

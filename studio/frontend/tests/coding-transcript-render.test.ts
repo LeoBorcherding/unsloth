@@ -21,6 +21,8 @@ import * as planTypes from "../src/features/coding/plan-types.ts";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import * as subagent from "../src/features/coding/subagent.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
+import * as replyTimingFormat from "../src/components/assistant-ui/reply-timing-format.ts";
+import { enText } from "./helpers/en-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { latestWindow, projectTranscript } = transcriptModel;
@@ -32,8 +34,18 @@ const react = {
   useSyncExternalStore: <T>(subscribe: () => () => void, snapshot: () => T) =>
     React.useSyncExternalStore(subscribe, snapshot, snapshot),
 };
+const passChildren = ({ children }: { children?: React.ReactNode }) =>
+  React.createElement(React.Fragment, null, children);
 const stubs: Record<string, unknown> = {
   react,
+  "@/i18n": { useT: () => enText },
+  "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
+  // The card's content is rendered in place, as if the pointer were on the speed.
+  "@/components/ui/tooltip": {
+    Tooltip: passChildren,
+    TooltipTrigger: passChildren,
+    TooltipContent: passChildren,
+  },
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
   "react/jsx-runtime": jsxRuntime,
   "lucide-react": lucide,
@@ -82,6 +94,11 @@ stubs["./subagent-card"] = loadWithStubs(
   new URL("../src/features/coding/subagent-card.tsx", import.meta.url),
   stubs,
 );
+stubs["@/components/assistant-ui/reply-timing-format"] = replyTimingFormat;
+stubs["@/components/assistant-ui/reply-timing"] = loadWithStubs(
+  new URL("../src/components/assistant-ui/reply-timing.tsx", import.meta.url),
+  stubs,
+);
 const transcript = loadWithStubs<typeof Transcript>(
   new URL("../src/features/coding/transcript.tsx", import.meta.url),
   stubs,
@@ -128,6 +145,65 @@ test("multi-megabyte prose passes complete native text to the shared Markdown re
     /<div data-markdown="true">([\s\S]*?)<\/div>/,
   )?.[1];
   assert.equal(markdown, text);
+});
+
+test("a finished reply shows its speed and the chat's own card, without unknown lines", () => {
+  const markup = (reply: CodingRow["reply"]) =>
+    renderToStaticMarkup(
+      React.createElement(transcript.TranscriptBlocks, {
+        blocks: projectTranscript(
+          [
+            { id: "u", entry_id: "u", kind: "user", text: "Prompt" },
+            { id: "a", entry_id: "a", kind: "assistant", text: "Answer", reply },
+          ],
+          latestWindow(),
+        ),
+        run: null,
+      }),
+    );
+  const lines = (html: string) =>
+    [...html.matchAll(/<span class="text-muted-foreground">([^<]*)<\/span><span[^>]*>([^<]*)</g)]
+      .map(([, label, value]) => `${label}: ${value}`);
+  const timings = {
+    cache_n: 512,
+    prompt_n: 1000,
+    prompt_ms: 500,
+    prompt_per_second: 2000,
+    predicted_n: 93,
+    predicted_ms: 2000,
+    predicted_per_second: 46.5,
+    draft_n: 40,
+    draft_n_accepted: 30,
+    first_token_ms: 620,
+    chunks: 70,
+  };
+  const full = markup({ stop_reason: "stop", tokens: 93, timings });
+  assert.match(full, /<button[^>]*aria-label="Message timing"[^>]*>46\.5 tok\/s<\/button>/);
+  assert.deepEqual(lines(full), [
+    "Prompt eval: 500ms",
+    "Prompt speed: 2000.0 tok/s",
+    "Generation: 2.00s",
+    "Speed: 46.5 tok/s",
+    "Tokens: 93",
+    "Draft accepted: 30 / 40 (75%)",
+    "First token: 620ms",
+    "Cache hits: 512",
+    "Chunks: 70",
+    "Stop reason: End of turn",
+  ]);
+  const bare = markup({
+    stop_reason: "cancelled",
+    tokens: null,
+    timings: { predicted_n: 93, predicted_ms: 2000, predicted_per_second: 46.5 },
+  });
+  assert.deepEqual(lines(bare), [
+    "Generation: 2.00s",
+    "Speed: 46.5 tok/s",
+    "Stop reason: Stopped by you",
+  ]);
+  const cloud = markup({ stop_reason: "stop", tokens: 93, timings: null });
+  assert.match(cloud, /aria-label="Copy reply"/);
+  assert.doesNotMatch(cloud, /tok\/s|Message timing/);
 });
 
 test("formatted prose continues through the Markdown renderer", () => {

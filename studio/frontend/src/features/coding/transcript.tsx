@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+import { ReplyTiming, ReplyTimingRows } from "@/components/assistant-ui/reply-timing";
+import { stopReasonLabel } from "@/components/assistant-ui/reply-timing-format";
+import { useT } from "@/i18n";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import {
@@ -30,6 +33,7 @@ import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
 import { answeredQuestions } from "./question-flow";
+import type { ReplyStats } from "./reply-stats";
 import type { CodingRun } from "./run-session";
 import type { CodingRow } from "./run-types";
 import { AgentsCard } from "./subagent-card";
@@ -209,6 +213,23 @@ export function PendingUserBlock({ message }: { message: PendingUserMessage }) {
   );
 }
 
+function ReplySpeed({ stats }: { stats: ReplyStats }) {
+  const t = useT();
+  const { stopReason, ...figures } = stats;
+  return (
+    <ReplyTiming
+      badge={`${stats.rate.toFixed(1)} tok/s`}
+      side="top"
+      className="mt-1 h-7 px-2"
+    >
+      <ReplyTimingRows
+        {...figures}
+        stopReason={stopReasonLabel(t, stopReason, stopReason)}
+      />
+    </ReplyTiming>
+  );
+}
+
 function ProseBlock({
   block,
   actions,
@@ -238,6 +259,7 @@ function ProseBlock({
         <div className="flex items-center gap-0.5">
           <CopyText text={text} />
           {actions}
+          {block.stats && <ReplySpeed stats={block.stats} />}
         </div>
       )}
     </div>

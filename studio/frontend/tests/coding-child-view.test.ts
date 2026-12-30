@@ -281,7 +281,7 @@ test("uninspected child activity stays complete across selection and close/reope
   h.view.detach();
 });
 
-test("child saved results retain their invocation's arguments", async () => {
+test("child saved results retain their invocation's arguments and model figures", async () => {
   const h = harness();
   const tool: NonNullable<CodingRow["tool"]> = {
     invocation_id: "search-invocation",
@@ -297,8 +297,9 @@ test("child saved results retain their invocation's arguments", async () => {
     row_group: null,
     display_kind: "file_path_search",
   };
+  const reply = { stop_reason: "tool_calls", tokens: 9, timings: { predicted_n: 9 } };
   h.setRows([
-    { id: "call", entry_id: "call-entry", kind: "tool", tool },
+    { id: "call", entry_id: "call-entry", kind: "tool", tool, reply },
     {
       id: "result",
       entry_id: "result-entry",
@@ -316,6 +317,7 @@ test("child saved results retain their invocation's arguments", async () => {
   const rows = h.view.getSnapshot().inspection!.rows;
   assert.equal(rows.length, 1);
   assert.equal(rows[0].tool?.argument, "**/*.rs");
+  assert.deepEqual(rows[0].reply, reply);
   assert.equal(rows[0].tool?.output, "src/main.rs");
   assert.equal(rows[0].tool?.status, "completed");
   h.view.detach();
