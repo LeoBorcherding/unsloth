@@ -454,7 +454,11 @@ def unsandboxed(tmp_path):
         (project / "src" / "diary").symlink_to(private / "diary.txt")
     root = os.path.realpath(project)
     return lambda command, powershell: asks(
-        "auto", command, root, sandboxed = False, powershell = powershell
+        "auto",
+        command.replace("PROJECT", root),
+        root,
+        sandboxed = False,
+        powershell = powershell,
     )
 
 
@@ -478,6 +482,7 @@ def unsandboxed(tmp_path):
         "echo a\\> ..\\x.txt",
         "cat ..\\private\\diary.txt",
         "cat link\\diary.txt",
+        "cat PROJECT\\link\\diary.txt",
         "gci src,..\\private",
         "gci -Path:..\\private",
         "'..\\private' | gci",
@@ -559,6 +564,8 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "cat src/diary",
         "cat src/dia*",
         "cat **/diary",
+        "cat PROJECT/link/diary.txt",
+        "cat PROJECT/lin*/diary.txt",
         "cd src && cat diary",
         "(cd src); cat ../private/diary.txt",
         "cat link/../diary.txt",
@@ -593,6 +600,7 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
         "npm run build",
         "make test",
         "sed -n '1,20p' calc.py",
+        "cat PROJECT/calc.py PROJECT/src/*.py",
         "mkdir -p a/b && cp calc.py a/b/",
         "git add -A && git commit -m 'Fix it'",
         "git checkout -b topic",
@@ -608,7 +616,7 @@ def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatc
     for name in "abc":
         (tmp_path / name / name).mkdir(parents = True)
     monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 10)
-    assert coding_command_policy._matches(["*", "*"], str(tmp_path))
+    assert coding_command_policy._matches("*/*", str(tmp_path))
     # Reading a large project would hold up every chat.
     monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 9)
-    assert coding_command_policy._matches(["*", "*"], str(tmp_path)) is None
+    assert coding_command_policy._matches("*/*", str(tmp_path)) is None

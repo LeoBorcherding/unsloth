@@ -405,14 +405,14 @@ def _escapes(
     if path == "/dev/null":
         return False
     # A glob such as `.*` can match `..`.
-    names = [
+    path = "/".join(
         ".." if name[:1] == "." and fnmatch.fnmatchcase("..", name) else name
         for name in path.split("/")
-    ]
-    if not _within(os.path.normpath(os.path.join(cwd, "/".join(names))), root):
+    )
+    if not _within(os.path.normpath(os.path.join(cwd, path)), root):
         return True
     # Also where it really leads: a link inside the project can point anywhere.
-    places = _matches(names, cwd)
+    places = _matches(path, cwd)
     if places is None:
         return None
     try:
@@ -422,10 +422,11 @@ def _escapes(
         return True
 
 
-def _matches(names: list[str], cwd: str) -> list[str] | None:
+def _matches(path: str, cwd: str) -> list[str] | None:
     """The paths a pattern may name, or None if finding them means reading too many folder entries."""
-    places, left = [cwd], _MAX_NAMES
-    for name in names:
+    drive, rest = os.path.splitdrive(path)
+    places, left = [drive + os.sep if rest[:1] == "/" else cwd], _MAX_NAMES
+    for name in rest.split("/"):
         if "**" in name:
             # zsh also looks in every folder below.
             return None
