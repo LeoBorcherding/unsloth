@@ -64,10 +64,12 @@ def _run(run_id = "run-1", results = None):
     }
 
 
-def _client():
+def _client(via_api_key = False):
+    """A caller with a UI session (the get_current_subject override) or, with via_api_key,
+    an sk-unsloth API key, the other caller class the runs routes distinguish."""
     app = FastAPI()
     app.dependency_overrides[get_current_subject] = lambda: "unsloth"
-    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+    app.dependency_overrides[authenticated_via_api_key] = lambda: via_api_key
     app.include_router(benchmarks_routes.router, prefix = "/api/benchmarks")
     return TestClient(app)
 
@@ -200,6 +202,29 @@ def test_routes_round_trip_and_refuse_a_mismatched_id():
     assert client.delete("/api/benchmarks/runs/run-1").status_code == 404
 
 
+def test_api_key_caller_gets_host_paths_redacted_ui_caller_does_not():
+    """The runs routes hide local GGUF paths from API-key callers (the same host identity the
+    inference status route hides), while a UI session sees them as stored."""
+    run = _run()
+    run["model"] = "/Users/dev/models/Qwen3.5-4B-Q4_K_M.gguf"
+    run["config"]["tuneModel"] = "/Users/dev/checkpoints/ckpt-1000"
+    db.upsert_run(run)
+
+    ui = _client()
+    listed = ui.get("/api/benchmarks/runs").json()["runs"]
+    assert listed[0]["model"] == "/Users/dev/models/Qwen3.5-4B-Q4_K_M.gguf"
+    assert listed[0]["config"]["tuneModel"] == "/Users/dev/checkpoints/ckpt-1000"
+
+    api = _client(via_api_key = True)
+    listed = api.get("/api/benchmarks/runs").json()["runs"]
+    assert listed[0]["model"].startswith("ref:")
+    assert listed[0]["config"]["tuneModel"].startswith("ref:")
+    one = api.get("/api/benchmarks/runs/run-1").json()
+    assert one["model"].startswith("ref:")
+    # The sweep config's other fields survive the redaction untouched.
+    assert one["config"]["sweep"] == "draft"
+
+
 def test_unknown_kind_is_rejected_until_that_phase_ships():
     client = _client()
     body = _run()
@@ -284,8 +309,41 @@ def test_a_sweep_refuses_other_loads_until_it_lets_go(monkeypatch):
         TestClient(app).post("/api/inference/load").status_code == 200
     )  # the route's auth decides
     client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
-    # Only sweeps fence loads: llama-bench and Evals manage the server themselves.
+    # A llama-bench lease does not fence loads: it manages the server itself.
     client.post("/api/benchmarks/lease", json = {"holder": "tab-bbbbbbbb", "kind": "llama-bench"})
+    assert client.post("/api/inference/load").status_code == 200
+
+
+def test_a_running_eval_refuses_loads_from_every_tab(monkeypatch):
+    import pytest
+
+    monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
+    app = FastAPI()
+    app.post("/api/inference/load")(lambda: {"ok": True})
+    app.post("/api/inference/unload")(lambda: {"ok": True})
+    app.post("/api/inference/chat/completions")(lambda: {"ok": True})
+    app.add_middleware(benchmarks_routes.BenchmarkTrafficMiddleware)
+    client = TestClient(app, headers = {"Authorization": "Bearer t"})
+
+    assert benchmarks_routes.claim_run_lease("evals-test", "evals")
+    refused = client.post("/api/inference/load")
+    assert refused.status_code == 409 and "eval is running" in refused.json()["detail"]
+    assert client.post("/api/inference/unload").status_code == 409
+    # The eval's own generations still reach the server, and the route's auth decides uncredentialed loads.
+    assert client.post("/api/inference/chat/completions").status_code == 200
+    assert TestClient(app).post("/api/inference/load").status_code == 200
+    # Nor may a training start or a llama.cpp install unload the model it scores.
+    with pytest.raises(RuntimeError, match = "eval is running"):
+        benchmarks_routes.admit_chat_eviction()
+    benchmarks_routes.release_run_lease("evals-test")
+    assert client.post("/api/inference/load").status_code == 200
+
+    # One a client took and never released stops counting once it expires.
+    lease = {"holder": "tab-aaaaaaaa", "kind": "evals"}
+    assert _client().post("/api/benchmarks/lease", json = lease).status_code == 200
+    assert client.post("/api/inference/load").status_code == 409
+    benchmarks_routes._lease["expires"] = 0
     assert client.post("/api/inference/load").status_code == 200
 
 
@@ -581,7 +639,7 @@ def test_an_expired_lease_is_not_renewed_over_a_load_that_started_since(monkeypa
     mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
     benchmarks_routes._lease["expires"] = 0
-    assert benchmarks_routes._admit_load(None) is True
+    assert benchmarks_routes._admit_load(None)[0] is True
     refused = client.post("/api/benchmarks/lease", json = mine)
     assert refused.status_code == 409
     assert refused.json()["detail"]["error"] == "model_loading"
@@ -604,7 +662,7 @@ def test_a_heartbeat_fails_once_another_load_ran_after_the_lease_lapsed(monkeypa
     assert renew().status_code == 200
     # A finished load leaves nothing pending, and still ends the sweep.
     benchmarks_routes._lease["expires"] = 0
-    assert benchmarks_routes._admit_load(None) is True
+    assert benchmarks_routes._admit_load(None)[0] is True
     benchmarks_routes._load_done(None)
     lost = renew()
     assert lost.status_code == 409
@@ -622,6 +680,7 @@ def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     from core.inference import gpu_arbiter
 
     monkeypatch.setattr(benchmarks_routes, "_lease", None)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     client = _client()
     mine = {"holder": "tab-aaaaaaaa", "kind": "sweep"}
     assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
@@ -639,7 +698,12 @@ def test_an_image_or_video_load_cannot_evict_chat_mid_sweep(monkeypatch):
     finally:
         benchmarks_routes._request_holder.reset(token)
     client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
-    benchmarks_routes.admit_chat_eviction()()
+    release = benchmarks_routes.admit_chat_eviction()
+    # A run can't start while the eviction is still tearing chat down.
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 409
+    release()
+    assert client.post("/api/benchmarks/lease", json = mine).status_code == 200
+    client.delete("/api/benchmarks/lease", params = {"holder": "tab-aaaaaaaa"})
 
 
 def _kept_slot(monkeypatch, unload):
@@ -919,6 +983,7 @@ def test_a_model_swap_outside_the_load_routes_is_fenced_like_a_load(monkeypatch)
         "outside": 0,
     }
     monkeypatch.setattr(benchmarks_routes, "_lease", lease)
+    monkeypatch.setattr(benchmarks_routes, "_loads_in_flight", {})
     with pytest.raises(HTTPException) as refused:
         benchmarks_routes.admit_swap(_Req())
     assert refused.value.status_code == 409

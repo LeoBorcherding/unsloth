@@ -27,6 +27,9 @@ test("logging out stops a run first, and its lease goes after a renewal still on
     {
       zustand: await import("zustand"),
       "zustand/middleware": { persist: (create: unknown) => create },
+      "@/features/benchmark/stores/benchmark-runtime-store": {
+        useBenchmarkRuntimeStore: { getState: () => ({ isRunning: false, backendActive: false }) },
+      },
       "@/features/auth": { AUTH_SESSION_ENDING_EVENT: "session-ending" },
       "@/lib/toast": { toast: { info() {} } },
       "../api/apply-to-chat": {},

@@ -48959,6 +48959,40 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
     )
 
 
+@router.post("/tokenize")
+@account_access.gpu_busy_route
+async def llama_tokenize(request: Request, current_subject: str = Depends(get_current_subject)):
+    """llama-server ``/tokenize`` passthrough (GGUF only), for lm_eval's ``gguf`` backend."""
+    body = await _auto_switch_from_request_body(
+        request, current_subject, gguf_only = True, managed_engine_ok = False
+    )
+    llama_backend = get_llama_cpp_backend()
+    if not llama_backend.is_loaded:
+        _status, _detail = await _no_model_loaded_error(
+            "No GGUF model loaded. Load a GGUF model first.",
+            _raw_body_model(body) if isinstance(body, dict) else None,
+            request,
+            status = 503,
+        )
+        raise HTTPException(status_code = _status, detail = _detail)
+    if not isinstance(body, dict):
+        raise HTTPException(status_code = 400, detail = "Request body must be a JSON object")
+
+    # Through _LlamaUpstream: the child's key, plus one respawn if llama-server died mid-eval.
+    try:
+        async with _LlamaUpstream(llama_backend, "/tokenize") as upstream:
+            _resp = await upstream.post(body, timeout = 30)
+    except httpx.RequestError as _exc:
+        raise HTTPException(status_code = 502, detail = _friendly_error(_exc))
+    if _resp.status_code != 200:
+        raise _openai_passthrough_error(_resp.status_code, _resp.text)
+    return Response(
+        content = _resp.content,
+        status_code = _resp.status_code,
+        media_type = "application/json",
+    )
+
+
 _RESPONSES_CUSTOM_APPLY_PATCH = "apply_patch"
 
 

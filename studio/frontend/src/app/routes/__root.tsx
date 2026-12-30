@@ -310,6 +310,11 @@ const AudioPage = lazy(() =>
   loadAudioPage().then((m) => ({ default: m.AudioPage })),
 );
 
+// Global Evals driver, same job as useExportRuntimeLifecycle; lazy so its API and store stay out of the startup bundle.
+const BenchmarkRuntimeLifecycle = lazy(
+  () => import("@/features/benchmark/benchmark-runtime-lifecycle"),
+);
+
 // A read refused mid password change won't retry until reload, so wait for the session to settle.
 function PersonalizationSyncMount() {
   useRouterState({ select: (s) => s.location.pathname });
@@ -989,6 +994,11 @@ function RootLayout() {
 
   return (
     <AppProvider>
+      <LazyImportBoundary fallback={null}>
+        <Suspense fallback={null}>
+          <BenchmarkRuntimeLifecycle />
+        </Suspense>
+      </LazyImportBoundary>
       <CredentialBootstrapGate active={!isAuthFlowRoute}>
         <SharedRunConfigLinkHandler
           chatSearch={shouldMountChat ? chatSearch : null}

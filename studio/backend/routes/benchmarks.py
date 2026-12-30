@@ -171,6 +171,27 @@ class BenchmarkLease(BaseModel):
     renew: bool = False
 
 
+def _held_by_other(holder: Optional[str], now: float) -> bool:
+    return bool(_lease and _lease["holder"] != holder and _lease["expires"] > now)
+
+
+def claim_run_lease(holder: str, kind: str) -> bool:
+    """For a run the server drives itself (Evals): held until release_run_lease, no renewals."""
+    global _lease
+    with _lease_lock:
+        if _held_by_other(holder, time.monotonic()) or _loads_pending(holder):
+            return False
+        _lease = {"holder": holder, "kind": kind, "expires": float("inf"), "outside": 0}
+        return True
+
+
+def release_run_lease(holder: str) -> None:
+    global _lease
+    with _lease_lock:
+        if _lease and _lease["holder"] == holder:
+            _lease = None
+
+
 @router.post("/lease")
 async def take_lease(lease: BenchmarkLease, current_subject: str = Depends(get_current_subject)):
     """One benchmark at a time across tabs and devices: each reloads the one llama-server, so a
@@ -208,7 +229,7 @@ def _claim_lease(lease: BenchmarkLease) -> Optional[int]:
     global _lease
     now = time.monotonic()
     with _lease_lock:
-        if _lease and _lease["holder"] != lease.holder and _lease["expires"] > now:
+        if _held_by_other(lease.holder, now):
             raise HTTPException(
                 status_code = 409,
                 detail = {
@@ -358,6 +379,17 @@ def _sweep_holds_against(holder: Optional[str]) -> bool:
     )
 
 
+def _swap_refusal(holder: Optional[str]) -> Optional[str]:
+    """Why this caller may not swap the model now, or None. A sweep's rows and an eval's score both
+    belong to the model that was loaded when they started. Call under _lease_lock."""
+    if _sweep_holds_against(holder):
+        return SWEEP_BUSY_DETAIL
+    # A client can take an evals lease too, and its expiry counts as a sweep's does.
+    if _lease and _lease["kind"] == "evals" and _held_by_other(holder, time.monotonic()):
+        return EVAL_BUSY_DETAIL
+    return None
+
+
 # The lease header of the request being served, for code below the routes.
 _request_holder: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
     "benchmark_request_holder", default = None
@@ -374,13 +406,13 @@ def _forget_expired_sweep(holder: Optional[str]) -> None:
 
 def admit_chat_eviction() -> Callable[[], None]:
     """Called before an image or video model, a training run or a llama.cpp install unloads chat:
-    mid-sweep that would take the server from under the rows. Its callers turn the error into a refusal.
-    Counted as a load until the returned release runs, so no run starts under the teardown."""
+    mid-run that would take the server from under a sweep or an eval. Its callers turn the error into a
+    refusal. Counted as a load until the returned release runs, so no run starts under the teardown."""
     holder = _request_holder.get()
-    admitted = _admit_load(holder)
+    admitted, refused = _admit_load(holder)
     if admitted is False:
         from core.inference.gpu_arbiter import SweepRunningError
-        raise SweepRunningError(SWEEP_BUSY_DETAIL)
+        raise SweepRunningError(refused)
     return (lambda: _load_done(holder)) if admitted else (lambda: None)
 
 
@@ -398,34 +430,39 @@ def _loads_pending(holder: Optional[str]) -> bool:
     )
 
 
-def _admit_load(holder: Optional[str]) -> Optional[bool]:
+def _admit_load(holder: Optional[str]) -> tuple[Optional[bool], Optional[str]]:
     """A load reloads the one llama-server, so mid-sweep it would run the next rows under other
-    settings. Checked and counted under one lock, so a lease can't slip in between. None: the
-    holder's previous load is still running (a stopped variant left detached), so wait for it."""
+    settings, and mid-eval score another model. Checked and counted under one lock, so a lease
+    can't slip in between. (False, why) when refused. (None, None): the holder's previous load is
+    still running (a stopped variant left detached), so wait for it."""
     with _lease_lock:
-        if _sweep_holds_against(holder):
-            return False
+        refused = _swap_refusal(holder)
+        if refused:
+            return False, refused
         if holder is not None and _loads_in_flight.get(holder):
-            return None
+            return None, None
         _forget_expired_sweep(holder)
         _loads_in_flight[holder] = _loads_in_flight.get(holder, 0) + 1
-        return True
+        return True, None
 
 
-async def _admit_load_in_turn(holder: Optional[str]) -> bool:
-    """A runner's restore must land after the variant load or the reply it abandoned, not race it.
-    A closing tab has let its lease go by then, so the wait itself keeps a new sweep out."""
+async def _admit_load_in_turn(holder: Optional[str]) -> Optional[str]:
+    """The refusal, or None once admitted. A runner's restore must land after the variant load or
+    the reply it abandoned, not race it. A closing tab has let its lease go by then, so the wait
+    itself keeps a new run out."""
     if holder is None:
-        return bool(_admit_load(holder))
+        return _admit_load(holder)[1]
     with _lease_lock:
-        if _sweep_holds_against(holder):
-            return False
+        if refused := _swap_refusal(holder):
+            return refused
         _loads_waiting[holder] = _loads_waiting.get(holder, 0) + 1
     try:
         await _own_generations_done(holder)
-        while (admitted := _admit_load(holder)) is None:
+        while True:
+            admitted, refused = _admit_load(holder)
+            if admitted is not None:
+                return refused
             await asyncio.sleep(0.1)
-        return admitted
     finally:
         _step(_loads_waiting, holder, -1)
 
@@ -454,19 +491,19 @@ SWEEP_BUSY_DETAIL = (
     "A benchmark is running on this model. Stop it on the Benchmarks page or let it finish, "
     "then try again."
 )
+EVAL_BUSY_DETAIL = SWEEP_BUSY_DETAIL.replace("A benchmark", "An eval", 1)
 
 
 def admit_swap(request) -> Optional[Callable[[], None]]:
     """A model swap that skips LOAD_PATHS (auto-switch, preview), admitted like a load: 409 while a
-    sweep holds the server, else counted in flight until the returned release runs."""
+    sweep or an eval holds the server, else counted in flight until the returned release runs."""
     if request is None:
         return None
     headers = getattr(request, "headers", None)
     holder = headers.get(LEASE_HEADER.decode()) if headers is not None else None
-    admitted = _admit_load(holder)
+    admitted, refused = _admit_load(holder)
     if admitted is False:
-        from fastapi import HTTPException
-        raise HTTPException(status_code = 409, detail = SWEEP_BUSY_DETAIL)
+        raise HTTPException(status_code = 409, detail = refused)
     if admitted is None:
         return None
     return lambda: _load_done(holder)
@@ -521,7 +558,8 @@ def _recount_after_body(receive, holder: Optional[str], counted_on: list):
 
 class BenchmarkTrafficMiddleware:
     """Pure ASGI: a sweep shares the one llama-server. Other generations during it are counted and
-    shown with the run; other loads, which would swap the server under its rows, are refused."""
+    shown with the run; other loads, which would swap the server under its rows, are refused, as
+    they are while an Eval runs."""
 
     def __init__(self, app):
         self.app = app
@@ -561,11 +599,9 @@ class BenchmarkTrafficMiddleware:
                 return
             # Uncredentialed calls go on to the route's own 401.
             if path.rstrip("/") in LOAD_PATHS and _carries_bearer_credentials(scope, path):
-                if not await _admit_load_in_turn(holder):
+                if refused := await _admit_load_in_turn(holder):
                     from starlette.responses import JSONResponse
-                    await JSONResponse({"detail": SWEEP_BUSY_DETAIL}, status_code = 409)(
-                        scope, receive, send
-                    )
+                    await JSONResponse({"detail": refused}, status_code = 409)(scope, receive, send)
                     return
                 # A load still running after its client left (inference's padded answer) keeps
                 # counting until it ends, not until the response does.

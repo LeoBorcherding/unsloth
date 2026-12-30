@@ -15,6 +15,7 @@ import {
   unloadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { pinnedCheckpoint } from "@/features/hub";
 import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
 import { ggufOnManagedEngine } from "@/lib/managed-engine";
 import type { SystemInfoResponse } from "@/hooks/use-system";
@@ -620,7 +621,8 @@ export async function runBenchmark(
         const loaded = await withLimit(LOAD_LIMIT_MS, signal, "Loading", (s) =>
           benchLoad(variantLoad(base, withPin(variant, pin), variant.load.speculative_type === undefined), s, events.leaseHolder),
         );
-        modelId = loaded.model;
+        // A bare repo id goes to whichever of its kept quants was used last.
+        modelId = pinnedCheckpoint(loaded.model, base.gguf_variant);
       } catch (err) {
         if (signal.aborted) throw abortError();
         const message = err instanceof Error ? err.message : String(err);

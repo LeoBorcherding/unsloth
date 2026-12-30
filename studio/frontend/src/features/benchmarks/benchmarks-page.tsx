@@ -9,6 +9,9 @@ import {
   fetchGgufStagedMetadata,
 } from "@/features/chat";
 import { authFetch } from "@/features/auth";
+import { BenchmarkPage } from "@/features/benchmark/benchmark-page";
+import { EvalsModelPicker } from "@/features/benchmark/components/evals-model-picker";
+import { useEvalsModel } from "@/features/benchmark/use-evals-model";
 import { useSystemInfo } from "@/hooks/use-system";
 import { cn } from "@/lib/utils";
 import { ChartAverageIcon, GpuIcon, RamMemoryIcon } from "@hugeicons/core-free-icons";
@@ -171,7 +174,7 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
   );
 }
 
-type BenchTab = "benchmark" | "history";
+type BenchTab = "benchmark" | "quality" | "history";
 
 function BenchSubNav({
   value,
@@ -186,6 +189,7 @@ function BenchSubNav({
     disabled: boolean;
   }> = [
     { value: "benchmark", label: "Config sweeps", disabled: false },
+    { value: "quality", label: "Evals", disabled: false },
     {
       value: "history",
       label: (
@@ -352,6 +356,7 @@ export function BenchmarksPage(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the resolved window
   }, [contextSweep, maxContext]);
   const [tab, setTab] = useState<BenchTab>("benchmark");
+  const evals = useEvalsModel(tab === "quality");
   const resultsRef = useRef<HTMLDivElement | null>(null);
   // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them
   // up. Beside the setup they are already in view, and scrolling would only push the title off.
@@ -427,7 +432,8 @@ export function BenchmarksPage(): ReactElement {
               </div>
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
                 <MachinePills polling={!live} />
-                {tab !== "history" && (
+                {tab === "quality" && <EvalsModelPicker evals={evals} />}
+                {tab === "benchmark" && (
                   <SweepsModelPicker status={status} locked={Boolean(live)} />
                 )}
               </div>
@@ -500,6 +506,10 @@ export function BenchmarksPage(): ReactElement {
                 </div>
               </div>
             </div>
+          </TabsContent>
+
+          <TabsContent value="quality" className="mt-0">
+            <BenchmarkPage evals={evals} />
           </TabsContent>
 
           <TabsContent value="history" className="mt-0">

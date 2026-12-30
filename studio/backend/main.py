@@ -537,6 +537,7 @@ from datetime import datetime
 
 from routes import (
     auth_router,
+    benchmark_router,
     chat_export_router,
     chat_history_router,
     data_recipe_router,
@@ -2465,6 +2466,7 @@ app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
 app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
+app.include_router(benchmark_router, prefix = "/api/benchmarks/evals", tags = ["benchmarks"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
 app.include_router(monitor_history_router, prefix = "/api/system/history", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
