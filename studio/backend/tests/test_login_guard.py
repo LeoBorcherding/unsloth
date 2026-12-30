@@ -274,6 +274,33 @@ def test_a_full_table_never_ends_the_waits_of_a_key_without_an_account_limit(clo
     assert len(login_guard._misses) <= 20
 
 
+def test_what_is_dropped_from_a_full_table_is_what_was_used_longest_ago(clock, monkeypatch):
+    monkeypatch.setattr(login_guard, "MAX_TRACKED", 3)
+    monkeypatch.setattr(login_guard, "MAX_FAMILIAR", 3)
+    for name in ("target", "a", "b", "target", "c"):
+        login_guard.count((login_guard.LOCAL, name))
+        login_guard.signed_in((f"network-{name}", name), None, "j")
+    assert [name for _, name in login_guard._misses] == ["b", "target", "c"]
+    assert [name for _, name in login_guard._familiar] == ["b", "target", "c"]
+
+
+def test_a_wait_is_never_told_shorter_than_it_is(clock):
+    for _ in range(login_guard.FREE_MISSES + 2):
+        clock.now += login_guard.wait(("203.0.113.1", "unsloth"))
+        login_guard.count(("203.0.113.1", "unsloth"))
+    clock.now += 120.5
+    assert login_guard.wait(("203.0.113.1", "unsloth")) == 180
+    clock.now += 0.6
+    with pytest.raises(HTTPException) as exc:
+        _LOOP.run_until_complete(
+            auth_routes.login(
+                AuthLoginRequest(username = "unsloth", password = "x"), _Request("203.0.113.1")
+            )
+        )
+    assert exc.value.headers["Retry-After"] == "179"
+    assert exc.value.detail.endswith("in 3 minutes.")
+
+
 def test_a_flood_of_names_stays_bounded_and_keeps_the_target_counted(clock, monkeypatch):
     monkeypatch.setattr(login_guard, "MAX_TRACKED", 20)
     monkeypatch.setattr(login_guard, "MAX_FAMILIAR", 5)
@@ -401,6 +428,16 @@ def test_a_new_password_voids_every_mark_and_familiar_address(clock, installatio
     for mark in marks:
         assert sign_in(installation("192.0.2.2", mark), "guess").status_code == 429
     assert sign_in(installation("198.51.100.9"), "guess").status_code == 429
+
+
+def test_a_name_in_other_capitals_does_not_make_the_owners_network_a_stranger(
+    clock, installation, monkeypatch
+):
+    monkeypatch.setattr(auth_routes.policy, "installation_is_multi_user", lambda: False)
+    assert sign_in(installation("198.51.100.9")).status_code == 200
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    sign_in(installation("198.51.100.9"), "wrong", username = "Unsloth")
+    assert sign_in(installation("198.51.100.9")).status_code == 200
 
 
 def test_the_browser_that_changes_the_password_stays_known(clock, installation, monkeypatch):

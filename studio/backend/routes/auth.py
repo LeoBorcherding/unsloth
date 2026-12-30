@@ -546,7 +546,8 @@ async def login(
     else:
         guard_key = key
         seen = login_guard.familiar_credential(guard_key)
-        if seen is not None and seen != storage.get_jwt_secret(username):
+        # None is the name in other capitals, which one account does not match: not a new password.
+        if seen is not None and (storage.get_jwt_secret(username) or seen) != seen:
             login_guard.forget_network(guard_key)
     # Nor can a flood of names, which fills the limit of the shared address itself.
     unknown_key = (key[0], unknown_key[1])
