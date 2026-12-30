@@ -1067,12 +1067,12 @@ def set_alias(
     )
 
 
-def test_owner_signs_in_with_a_chosen_name_and_unsloth_keeps_working(auth_env):
+def test_owner_signs_in_with_a_chosen_name_in_any_case(auth_env):
     client, _, _ = auth_env
     assert create(client, "alice").status_code == 201
     response = set_alias(client, "Riley")
     assert response.status_code == 200 and response.json() == {"login_alias": "riley"}
-    for name in ("Riley", "riley", "unsloth"):
+    for name in ("Riley", "riley"):
         session = login(client, name, "owner-password")
         assert session.status_code == 200, name
         assert session.json()["account_id"] == "owner"
@@ -1112,13 +1112,32 @@ def test_only_the_owner_sets_the_sign_in_name(matrix):
     assert storage.list_accounts()[0]["login_alias"] is None
 
 
-def test_owner_sign_in_name_shares_the_owner_rate_limit_bucket(auth_env):
+def test_a_chosen_sign_in_name_replaces_unsloth_until_it_is_cleared(auth_env):
+    client, _, _ = auth_env
+    create(client, "alice")
+    assert login(client, "unsloth", "owner-password").status_code == 200
+    set_alias(client, "riley")
+    refused = login(client, "Unsloth", "owner-password")
+    unknown = login(client, "nobody", "owner-password")
+    assert (refused.status_code, refused.json()) == (unknown.status_code, unknown.json())
+    assert refused.status_code == 401
+    assert login(client, "riley", "owner-password").json()["account_id"] == "owner"
+    set_alias(client, None)
+    assert login(client, "riley", "owner-password").status_code == 401
+    assert login(client, "unsloth", "owner-password").status_code == 200
+
+
+def test_guessing_at_a_replaced_unsloth_does_not_reveal_the_chosen_name(auth_env, monkeypatch):
     client, auth, _ = auth_env
     create(client, "alice")
     set_alias(client, "riley")
+    spent = []
+    monkeypatch.setattr(auth.hashing, "equalize_login_work", spent.append)
     for _ in range(auth._LOGIN_MAX_FAILS):
-        assert login(client, "riley", "wrong").status_code == 401
-    assert login(client, "unsloth", "owner-password").status_code == 429
+        assert login(client, "unsloth", "wrong").status_code == 401
+    assert len(spent) == auth._LOGIN_MAX_FAILS
+    assert login(client, "unsloth", "wrong").status_code == 429
+    assert login(client, "riley", "owner-password").status_code == 200
 
 
 def test_account_list_shows_each_profile_name_and_avatar_without_creating_databases(auth_env):
@@ -1212,8 +1231,11 @@ def test_cli_reset_resolves_the_owner_sign_in_name(matrix, reset_cli):
     set_alias(client, "riley")
     result = reset_cli.invoke(studio_cli.studio_app, ["reset-password", "--username", "Riley"])
     assert result.exit_code == 0, result.output
-    assert "New password for 'unsloth' (also signs in as 'riley'): reset-password" in result.output
+    assert "New password for 'unsloth' (signs in as 'riley'): reset-password" in result.output
     assert login(client, "riley", "reset-password").json()["account_id"] == "owner"
+    # On the host "unsloth" still finds the owner, so a forgotten name can be looked up.
+    result = reset_cli.invoke(studio_cli.studio_app, ["reset-password", "--username", "unsloth"])
+    assert result.exit_code == 0 and "(signs in as 'riley')" in result.output
     assert login(client, "alice", "alice-password").status_code == 200
     result = reset_cli.invoke(studio_cli.studio_app, ["reset-password", "--username", "nobody"])
     assert result.exit_code == 1 and "account not found" in result.output

@@ -385,14 +385,9 @@ function OwnerAccountsTab() {
                             : t("settings.accounts.privateAccount")}
                         </p>
                         <p className="break-all text-xs text-muted-foreground">
-                          {account.role === "owner" && account.login_alias
-                            ? t("settings.accounts.signsInAsOwner", {
-                                alias: account.login_alias,
-                                username: account.username,
-                              })
-                            : t("settings.accounts.signsInAs", {
-                                username: account.username,
-                              })}
+                          {t("settings.accounts.signsInAs", {
+                            username: account.login_alias || account.username,
+                          })}
                         </p>
                         {account.role !== "owner" &&
                           account.model_allowlist?.length ? (

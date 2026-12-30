@@ -238,7 +238,7 @@ class AccountResponse(BaseModel):
 
 class OwnerLoginAliasRequest(BaseModel):
     login_alias: Optional[str] = Field(
-        None, description = 'Owner sign-in name; null, empty or "unsloth" clears it'
+        None, description = 'Replaces "unsloth" at sign-in; null, empty or "unsloth" restores it'
     )
 
 

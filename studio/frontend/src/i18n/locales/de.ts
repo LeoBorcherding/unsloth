@@ -1867,9 +1867,8 @@ export const de = {
     accounts: {
       ownerPasswordDescription: "Lege das Passwort für den Besitzer dieser Installation fest, bevor du ein weiteres Konto hinzufügst. Du verwendest es zur Anmeldung, sobald diese Installation mehrere Konten hat.",
       signsInAs: "Meldet sich als {username} an",
-      signsInAsOwner: "Meldet sich als {alias} oder {username} an",
       signInName: "Ihr Anmeldename",
-      signInNameDescription: "Der Name, mit dem Sie sich anmelden, wenn diese Installation mehr als ein Konto hat. unsloth funktioniert immer auch. Leer lassen, um nur unsloth zu verwenden.",
+      signInNameDescription: "Der Name, mit dem Sie sich anmelden, wenn diese Installation mehr als ein Konto hat. Er ersetzt unsloth. Leer lassen, um nur unsloth zu verwenden.",
       signInNameSave: "Name speichern",
       title: "Konten",
       description: "Private Unsloth-Konten anlegen. Neue Nutzer melden sich mit einem einmaligen Einrichtungscode an und wählen ein Passwort.",

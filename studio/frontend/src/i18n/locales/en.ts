@@ -1871,9 +1871,8 @@ export const en = {
     accounts: {
       ownerPasswordDescription: "Choose the owner's password before adding another account. You will use it to sign in once this installation has multiple accounts.",
       signsInAs: "Signs in as {username}",
-      signsInAsOwner: "Signs in as {alias} or {username}",
       signInName: "Your sign-in name",
-      signInNameDescription: "The name you type to sign in when this installation has more than one account. unsloth always works too. Leave empty to use only unsloth.",
+      signInNameDescription: "The name you type to sign in when this installation has more than one account. It replaces unsloth. Leave empty to use only unsloth.",
       signInNameSave: "Save name",
       title: "Accounts",
       description: "Create private Unsloth accounts. New users sign in with a one-time setup code and choose a password.",

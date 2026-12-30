@@ -487,8 +487,8 @@ def _login_failure_detail() -> str:
 _login_check_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "auth-login")
 
 
-def _check_login(username: str, password: str):
-    record = storage.get_user_and_secret(username)
+def _check_login(username: str | None, password: str):
+    record = storage.get_user_and_secret(username) if username is not None else None
     if record is None:
         # No shared unknown-user bucket: it would be an account existence oracle.
         hashing.equalize_login_work(password)
@@ -503,10 +503,15 @@ def _check_login(username: str, password: str):
 async def login(payload: AuthLoginRequest, request: Request) -> Token:
     """Login with username/password. Per-account + per-IP rate-limited."""
     username = payload.username
-    if policy.installation_is_multi_user():
-        # Resolve first so both owner sign-in names share one rate limit.
-        username = storage.resolve_login_username(username.casefold())
+    # Keyed on the typed name: sharing the owner's bucket would give its chosen name away.
     key = _bucket_key(request, username)
+    if policy.installation_is_multi_user():
+        username = username.casefold()
+        if username == storage.DEFAULT_ADMIN_USERNAME and storage.owner_login_alias():
+            # Fails like a name that does not exist.
+            username = None
+        else:
+            username = storage.resolve_login_username(username)
     unknown_key = _unknown_user_key(request)
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key))
     if blocked_for > 0:
