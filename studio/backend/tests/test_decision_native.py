@@ -62,6 +62,9 @@ log("start", argv=args, env={k: os.environ.get(k) for k in ("CUDA_VISIBLE_DEVICE
 if mode == "exit":
     print("stub: failed to load model", flush=True)
     sys.exit(3)
+if mode == "secrets":
+    exec(os.environ["STUB_PRINT"])
+    sys.exit(3)
 if mode == "unknown_arch":
     print("error loading model architecture: unknown model architecture: 'laya'", flush=True)
     sys.exit(1)
@@ -574,6 +577,18 @@ def test_a_server_that_dies_at_startup_is_a_startup_error(home, stub, tmp_path):
     assert "Starting managed engine" not in str(failed.value)
     (text,) = _listed_logs()
     assert "stub: failed to load model" in text and text.rstrip().endswith("Exited with code 3.")
+
+
+def test_no_credential_the_server_printed_stays_in_its_log(home, stub, tmp_path, monkeypatch):
+    from ._engine_log_secrets import PRINT, assert_none_shown
+
+    model = tmp_path / "m.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setenv("STUB_PRINT", PRINT)
+    stub.set_mode("secrets")
+    with pytest.raises(native_worker.NativeError):
+        native_worker.NativeClefAgent(model, None, "clef-flash", gpu = False)
+    assert_none_shown("llama-decision")
 
 
 def test_the_binary_comes_from_studios_resolver(monkeypatch, tmp_path):

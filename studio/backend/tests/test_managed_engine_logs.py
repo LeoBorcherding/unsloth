@@ -382,9 +382,77 @@ def test_a_line_the_child_never_ended_keeps_the_log_readable(
         return Path(log.path).read_text(encoding = "utf-8")
 
     exited = "" if last_write_fails else "Exited with code 0.\n"
-    assert run(3) == "Starting managed engine.\n\u00e9\u00e9\u00e9." + (exited and f"\n{exited}")
+    assert run(3) == f"Starting managed engine.\n\u00e9\u00e9\u00e9.\n{exited}"
     monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
     assert run(2500).endswith(f"the middle was left out.\n{exited}")
+
+
+def _written_by_a_child(engine_name, output: bytes):
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    child = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+        input = output,
+        stdout = log.hand_over(),
+    )
+    return log, child.returncode
+
+
+_SECRET = "hf_" + "EfGh" * 9
+
+
+def test_a_line_that_cannot_be_read_stops_no_other_from_being_masked(engine_name):
+    lines = [b"caf\xe9 " + _SECRET.encode(), _SECRET.encode("utf-16-le"), b"x" * 40_000, b"last"]
+    log, code = _written_by_a_child(engine_name, b"\r\n".join([_SECRET.encode(), *lines]))
+    log.finish(code)
+    assert Path(log.path).read_text(encoding = "utf-8").splitlines() == [
+        "Starting managed engine.",
+        "hf_<redacted>",
+        "caf\ufffd hf_<redacted>",
+        "[log record omitted: not UTF-8 text the redactor can mask]",
+        "[oversized log record omitted]",
+        "last",
+        "Exited with code 0.",
+    ]
+    if os.name != "nt":
+        assert os.stat(log.path).st_mode & 0o777 == 0o600
+
+
+def test_a_failed_rewrite_keeps_the_whole_log_and_says_nothing_of_it(engine_name, monkeypatch):
+    log, code = _written_by_a_child(engine_name, _SECRET.encode())
+    said = []
+    monkeypatch.setattr(
+        managed_engine_log,
+        "get_logger",
+        lambda _name: SimpleNamespace(warning = lambda *args: said.append(args)),
+    )
+
+    def fail(_source, _target):
+        raise OSError(28, f"No space left for {_SECRET}")
+
+    monkeypatch.setattr(managed_engine_log, "_replace", fail)
+    log.finish(code)
+    assert f"{_SECRET}\nExited with code 0.\n" in Path(log.path).read_text(encoding = "utf-8")
+    assert len(said) == 1 and _SECRET not in str(said)
+    assert [path.name for path in Path(log.path).parent.iterdir()] == [Path(log.path).name]
+
+
+def test_a_large_log_is_masked_without_holding_up_its_owner(engine_name, monkeypatch):
+    monkeypatch.setattr(managed_engine_log, "_MASK_AT_ONCE_BYTES", 10)
+    log, code = _written_by_a_child(engine_name, _SECRET.encode())
+    go, mask = threading.Event(), managed_engine_log.ManagedEngineLog._mask
+    monkeypatch.setattr(
+        managed_engine_log.ManagedEngineLog, "_mask", lambda self: go.wait(30) and mask(self)
+    )
+    log.finish(code)
+    # Still open for the pruner, or the newer logs could push it out halfway.
+    assert log.path in managed_engine_log.OPEN_LOGS
+    go.set()
+    for thread in threading.enumerate():
+        if thread.name == "engine-log-mask":
+            thread.join(30)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert _SECRET not in text and text.endswith("Exited with code 0.\n")
+    assert log.path not in managed_engine_log.OPEN_LOGS
 
 
 def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):

@@ -23,6 +23,7 @@ from typing import Any, Callable
 import httpx
 
 from utils import gpu_stop
+from utils.log_redaction import redact_log_text
 from utils.windows_power import full_speed_without_window
 
 DEFAULT_CTX = 16384
@@ -413,7 +414,7 @@ class NativeClefAgent:
 
         log = self._log = ManagedEngineLog.open("llama-decision")
         if log is not None:
-            log.write_redacted(" ".join(self.command))
+            log.write_redacted(redact_log_text(" ".join(self.command)))
         try:
             self._process = spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
@@ -429,7 +430,7 @@ class NativeClefAgent:
         except BaseException as exc:
             self._remove_key()
             if log is not None:
-                log.write_redacted(f"Could not be started: {exc}")
+                log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
                 log.close()
             raise
         full_speed_without_window(self._process)
