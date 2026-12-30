@@ -18,8 +18,6 @@ import {
 } from "@/features/chat";
 import { isUnderKeepaliveBudget } from "@/lib/keepalive-budget";
 import { isManagedEngineId } from "@/lib/managed-engine";
-import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
-import { resolveGpuVramUsedGb } from "@/hooks/gpu-vram";
 import type { SystemInfoResponse } from "@/hooks/use-system";
 import {
   assistantMessage,
@@ -37,6 +35,7 @@ import {
   sameFiles,
 } from "../lib/bench-engine";
 import { holdChatSettings } from "../lib/chat-hold";
+import { machineGpus } from "../lib/machine-gpus";
 import {
   type ChatSampling,
   adoptLoadedModel,
@@ -317,8 +316,8 @@ async function readVramUsedGb(signal: AbortSignal): Promise<number | null> {
     if (!res.ok) return null;
     const sys = (await res.json()) as SystemInfoResponse;
     const gpu = sys.inference_gpu?.available ? sys.inference_gpu : sys.gpu;
-    const used = resolveGpuVramUsedGb(gpuMemoryDisplay(gpu).usageGpu);
-    return used === null ? null : Math.round(used * 10) / 10;
+    const { usedGb } = machineGpus(gpu);
+    return usedGb === null ? null : Math.round(usedGb * 10) / 10;
   } catch {
     return null;
   }
@@ -614,7 +613,7 @@ export async function runBenchmark(
               },
               row,
             )
-          : engineSwitchLoad(
+          : await engineSwitchLoad(
               target,
               other.model,
               other.variant,

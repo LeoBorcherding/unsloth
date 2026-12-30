@@ -15,9 +15,14 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { servedCheckpoint } from "@/features/hub";
-import { currentRuntimePerModelConfig } from "@/features/model-picker";
+import {
+  currentRuntimePerModelConfig,
+  resolvePickConfig,
+  resolveResidentInitialConfig,
+} from "@/features/model-picker";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { isManagedEngineId, isStackEngine } from "@/lib/managed-engine";
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { loadEngine, onLlamaCpp } from "../lib/bench-engine";
 import { type BaseSetting, type ServedStatus, fmtTokens } from "../lib/bench-math";
@@ -41,6 +46,23 @@ function orAuto(v: number | string | null | undefined, served?: number | string 
   return String(v ?? (served == null ? "Auto" : `Auto (${served})`));
 }
 
+/** A model a run loads instead of the one chat has. */
+export interface OtherModel {
+  id: string;
+  variant: string | null;
+}
+
+function savedConfig({ id, variant }: OtherModel) {
+  const own = resolveResidentInitialConfig(id, variant);
+  return own.remembered ? own.config : null;
+}
+
+/** Vision off belongs to a model: like chat, another one loads with vision unless it was turned off there. */
+async function visionOffFor(model: OtherModel): Promise<boolean> {
+  const saved = await resolvePickConfig(model.id, model.id, model.variant, () => savedConfig(model));
+  return saved?.disableVision ?? false;
+}
+
 const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" };
 
 /**
@@ -50,7 +72,8 @@ const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" 
 export function chatSettings(
   s: ChatState,
   ownModel = true,
-  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel">,
+  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "disable_vision">,
+  visionOff = sent ? sent.disable_vision : s.disableVision,
 ): BaseSetting[] {
   const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
@@ -100,7 +123,7 @@ export function chatSettings(
     {
       field: "disable_vision",
       label: "Vision",
-      value: s.disableVision ? "off" : "on",
+      value: visionOff ? "off" : "on",
     },
     {
       field: "reasoning_budget",
@@ -282,10 +305,16 @@ export function switchContext(st: InferenceStatusResponse | null, picked: boolea
   );
 }
 
-export function useChatSettings(ownModel = true): BaseSetting[] {
+export function useChatSettings(other: OtherModel | null = null): BaseSetting[] {
+  const id = other?.id;
+  const variant = other?.variant ?? null;
+  const visionOff = useMemo(
+    () => (id ? (savedConfig({ id, variant })?.disableVision ?? false) : undefined),
+    [id, variant],
+  );
   return useChatRuntimeStore(
     useShallow((s) =>
-      chatSettings(s, ownModel).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
+      chatSettings(s, !other, undefined, visionOff).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
     ),
   ).map((row) => {
     const [field, label, value] = row.split("\u0000");
@@ -390,7 +419,7 @@ export function engineBaseLoad(st: InferenceStatusResponse): LoadModelRequest {
     return load as unknown as LoadModelRequest;
   }
   load.load_in_4bit = st.load_in_4bit ?? true;
-  load.disable_vision = st.vision_disabled_by_user ?? false;
+  load.disable_vision = st.disable_vision ?? false;
   set("chat_template_override", st.chat_template_override || null);
   set("n_parallel", st.requested_parallel_slots);
   if (!st.is_mlx) return load as unknown as LoadModelRequest;
@@ -414,12 +443,12 @@ export function engineBaseLoad(st: InferenceStatusResponse): LoadModelRequest {
 
 /** Loads a model on an engine it isn't running on. The engine keeps its own defaults, and the same
  *  model keeps its context, so the two engines are measured alike. */
-export function engineSwitchLoad(
+export async function engineSwitchLoad(
   engine: string,
   model: string,
   variant: string | null,
   context: number | null,
-): LoadModelRequest {
+): Promise<LoadModelRequest> {
   const own = loadEngine(engine) === "auto";
   return {
     model_path: model,
@@ -428,7 +457,10 @@ export function engineSwitchLoad(
     is_lora: false,
     max_seq_length: context ?? 0,
     load_in_4bit: own,
-    ...(own ? {} : { engine: loadEngine(engine) }),
+    // The installed engines have no Vision switch.
+    ...(own
+      ? { disable_vision: await visionOffFor({ id: model, variant }) }
+      : { engine: loadEngine(engine) }),
     force_reload: true,
   } as LoadModelRequest;
 }
@@ -469,7 +501,9 @@ export async function chatBaseLoad(
     reasoning_budget_message: reasoningBudgetMessage,
     llama_extra_args: [...(s.loadedLlamaExtraArgs ?? [])],
     tensor_parallel: s.tensorParallel,
-    disable_vision: s.disableVision,
+    disable_vision: ownModel
+      ? s.disableVision
+      : await visionOffFor({ id: status.active_model ?? "", variant: status.gguf_variant ?? null }),
     gpu_memory_mode: s.gpuMemoryMode,
     gpu_layers: s.gpuLayers,
     n_cpu_moe: s.nCpuMoe,

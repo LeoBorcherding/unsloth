@@ -58,6 +58,7 @@ const chatState = {
   customContextLength: null as number | null,
   loadedCustomContextLength: null as number | null,
   speculativeType: "auto",
+  disableVision: false,
   gpuMemoryMode: "auto",
   gpuLayers: -1,
   reasoningBudget: -1,
@@ -145,12 +146,22 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
   },
 );
 let flags: Body | null = null;
+/** Settings chat saved for a model, by the name it is loaded under. */
+let saved: Record<string, Body> = {};
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "../lib/engine-sweeps": sweeps,
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
-  "@/features/model-picker": runSettings,
+  "@/features/model-picker": {
+    ...runSettings,
+    resolveResidentInitialConfig: (id: string, variant: string | null) => {
+      const config = saved[`${id}:${variant}`];
+      return { config: config ?? {}, remembered: Boolean(config) };
+    },
+    resolvePickConfig: async (_: string, __: string, ___: string | null, local: () => Body | null) => local(),
+  },
   "@/features/model-picker/api/llama-flags": { loadManagedLlamaFlags: async () => flags },
+  react: {},
   "zustand/react/shallow": {},
   "@/lib/managed-engine": managedEngine,
   "../lib/bench-engine": engine,
@@ -162,8 +173,7 @@ const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/chat": chat,
   "@/lib/managed-engine": managedEngine,
   "@/lib/keepalive-budget": { isUnderKeepaliveBudget: () => true },
-  "@/hooks/gpu-memory-display": { gpuMemoryDisplay: () => ({}) },
-  "@/hooks/gpu-vram": { resolveGpuVramUsedGb: () => null },
+  "../lib/machine-gpus": { machineGpus: () => ({ usedGb: null }) },
   "./chat-session": {
     createReplyRecorder: () => ({ add() {}, content: () => [], toolNames: () => [] }),
     snapshotChatTurn: async () => {
@@ -223,6 +233,8 @@ beforeEach(() => {
   kept = {};
   caps = {};
   answers = {};
+  saved = {};
+  chatState.disableVision = false;
   system = {};
   hardware = {};
   adopted = [];
@@ -488,6 +500,25 @@ test("a picked model kept loaded beside the primary is the one measured", async 
   assert.deepEqual(loads().map((c) => c.body.model_path), [other, other, MODEL]);
 });
 
+test("a picked model loads with its own Vision setting, not the one chat's model has", async () => {
+  const other = "unsloth/other-GGUF";
+  const vision = async () => {
+    calls = [];
+    status = { ...status, active_model: MODEL };
+    const { base } = await run({ tuneModel: other, tuneVariant: "Q8_0" });
+    return [loads().map((c) => c.body.disable_vision), base?.find((b) => b.field === "disable_vision")?.value];
+  };
+  onLoad = async (body) => {
+    status = { ...status, active_model: body.model_path, gguf_variant: body.gguf_variant };
+    return loaded();
+  };
+  chatState.disableVision = true;
+  assert.deepEqual(await vision(), [[false, false, true], "on"]);
+  saved[`${other}:Q8_0`] = { disableVision: true };
+  chatState.disableVision = false;
+  assert.deepEqual(await vision(), [[true, true, false], "off"]);
+});
+
 test("Benchmarks reads chat's own model, not the primary one", async () => {
   const mine = "unsloth/mine-GGUF";
   chatState.params.checkpoint = mine;
@@ -710,6 +741,16 @@ test("an MLX row the model can't run is skipped with the server's reason", async
   ]);
 });
 
+test("Vision turned off for an MLX model stays off on every row and the restore", async () => {
+  // An adapter keeps its vision tower whatever was asked, so only `disable_vision` still says it.
+  status = engineStatus({ is_mlx: true, engine: "auto", disable_vision: true, vision_disabled_by_user: false });
+  onLoad = echo((b) => ({ mlx_kv_quant: b.mlx_kv_quant }));
+  answers.sweeps = offer("mlx", "mlx_kv_quant", ["auto", "8"]);
+  const variants = sweeps.engineVariants("kv", answers.sweeps as sweeps.EngineOffer);
+  await run({ sweep: "kv", variants });
+  assert.deepEqual(loads().map((c) => c.body.disable_vision), [true, true, true]);
+});
+
 test("a sweep the loaded engine doesn't take is refused before anything loads", async () => {
   status = engineStatus({ engine: "tabbyapi" });
   answers.sweeps = offer("tabbyapi", "max_seq_length", null);
@@ -736,6 +777,25 @@ test("another engine's tab loads the same model there with its context, and chat
     ["org/model", "sglang", 4096, undefined],
   );
   assert.deepEqual([back.engine, back.engine_seed], ["vllm", 7]);
+});
+
+test("a model moved to MLX for a run keeps the Vision setting saved for it", async () => {
+  const sent = async (engine: string) => {
+    calls = [];
+    status = engineStatus({ engine: "auto" });
+    await run({ ...AS_LOADED, engine });
+    return loads()[0].body.disable_vision;
+  };
+  onLoad = async (body) => {
+    const own = !body.engine;
+    status = engineStatus({ engine: body.engine ?? "auto", is_mlx: own && !status.is_mlx });
+    return { model: "org/model" };
+  };
+  assert.equal(await sent("mlx"), false);
+  saved["org/model:null"] = { disableVision: true };
+  assert.equal(await sent("mlx"), true);
+  // An installed engine has no such setting.
+  assert.equal(await sent("vllm"), undefined);
 });
 
 test("a run on an engine never starts from files it can't load, or on an engine the server didn't use", async () => {

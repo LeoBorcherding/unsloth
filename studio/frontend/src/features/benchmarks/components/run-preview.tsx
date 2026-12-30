@@ -18,6 +18,7 @@ import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
 import {
+  type OtherModel,
   loadedSettings,
   switchContext,
   switchSettings,
@@ -174,12 +175,13 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 
 /** The Run Settings every row shares: the live run's own, or what chat has set right now. */
 export function SettingsRows({
-  ownModel = true,
+  other = null,
   otherEngine = false,
   unread = false,
   adapt,
 }: {
-  ownModel?: boolean;
+  /** The model the run loads first; null when it measures chat's own as it stands. */
+  other?: OtherModel | null;
   /** The rows load on an engine other than llama.cpp, so chat's sheet isn't where they come from. */
   otherEngine?: boolean;
   /** The rows here are another engine's, so none of them says what is swept. */
@@ -195,7 +197,7 @@ export function SettingsRows({
     (unread ? [] : config.variants.filter((v) => !disabled.includes(v.label)));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
-  const chatSettings = useChatSettings(ownModel);
+  const chatSettings = useChatSettings(other);
   const settings = live?.run.base ?? adapt?.(chatSettings) ?? chatSettings;
   const fromChat =
     (live?.run.config.sweep ?? config.sweep) !== "loaded" &&
@@ -273,11 +275,18 @@ function useRunModel({ status, engineName, loadsFirst, noModel }: RunTarget) {
     : loaded
       ? loaded.active_model
       : null;
-  return { config, rows, ownModel, modelPath, adapt };
+  // Chat's own model counts too when this tab moves it off the engine it is on.
+  const other =
+    tuneModel && !ownModel
+      ? { id: tuneModel, variant: config.tuneVariant ?? null }
+      : !tuneModel && loaded?.active_model && loadsFirst
+        ? { id: loaded.active_model, variant: loaded.gguf_variant ?? null }
+        : null;
+  return { config, rows, other, modelPath, adapt };
 }
 
 export function RunSummary(target: RunTarget): ReactElement {
-  const { config, rows, ownModel, adapt } = useRunModel(target);
+  const { config, rows, other, adapt } = useRunModel(target);
   return (
     <>
       <MetaRow
@@ -285,7 +294,7 @@ export function RunSummary(target: RunTarget): ReactElement {
         value={target.unread ? "–" : rows * (config.warmup + config.repetitions)}
       />
       <SettingsRows
-        ownModel={ownModel}
+        other={other}
         otherEngine={Boolean(target.engineName)}
         unread={target.unread}
         adapt={adapt}
