@@ -5,9 +5,11 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections import OrderedDict, deque
+from typing import Optional
 
 # Misses one network may make on one account before it waits, then the wait after each more.
 FREE_MISSES = 5
@@ -36,10 +38,11 @@ MAX_SHARED_WAIT = 300
 
 _lock = threading.Lock()
 # (network, name) -> (misses, when the last one was)
-_misses: dict[tuple[str, str], tuple[int, float]] = {}
+_misses: OrderedDict[tuple[str, str], tuple[int, float]] = OrderedDict()
 # slot -> when unfamiliar networks guessed at a name in it
 _strangers: dict[int, deque] = {}
-_familiar: OrderedDict[tuple[str, str], None] = OrderedDict()
+# (network, name) -> the credential it signed in with
+_familiar: OrderedDict[tuple[str, str], str] = OrderedDict()
 
 
 def reset() -> None:
@@ -92,42 +95,58 @@ def _account_wait(name: str, now: float) -> float:
     return ACCOUNT_WINDOW_SECONDS - (now - stamps[0])
 
 
-def take(key: tuple[str, str]) -> int:
-    """Seconds to wait, or 0 after counting this guess. Unknown names count like real ones.
+def _wait(key: tuple[str, str], now: float) -> float:
+    wait = _own_wait(key, now)
+    return max(wait, _account_wait(key[1], now)) if _is_stranger(key) else wait
+
+
+def wait(key: tuple[str, str]) -> int:
+    """Seconds before this network may guess at this name again. Unknown names wait like real ones.
 
     The host itself, and browsers and networks that already signed in to the account, skip the
     account-wide limit, so a stranger's guesses cannot lock the owner out.
     """
-    now = time.monotonic()
-    name = key[1]
     with _lock:
-        stranger = _is_stranger(key)
-        wait = _own_wait(key, now)
-        if stranger:
-            wait = max(wait, _account_wait(name, now))
-        if wait > 0:
-            return max(1, int(wait))
-        count = _own_misses(key, now)[0]
-        if key not in _misses and len(_misses) >= MAX_TRACKED:
-            # The account-wide limit still holds for whichever entry this forgets.
-            del _misses[min(_misses, key = lambda k: _misses[k][0])]
-        _misses[key] = (count + 1, now)
-        if stranger:
-            _strangers.setdefault(_slot(name), deque()).append(now)
-        return 0
+        return max(0, math.ceil(_wait(key, time.monotonic())))
 
 
-def signed_in(key: tuple[str, str]) -> None:
+def count(key: tuple[str, str]) -> Optional[float]:
+    """Counts one guess. Pass what it returns to signed_in() if the guess was right."""
+    now = time.monotonic()
+    with _lock:
+        _misses[key] = (_own_misses(key, now)[0] + 1, now)
+        _misses.move_to_end(key)
+        if len(_misses) > MAX_TRACKED:
+            # The oldest, not the smallest: a fresh target would be pushed out by every other name.
+            _misses.popitem(last = False)
+        if not _is_stranger(key):
+            return None
+        _strangers.setdefault(_slot(key[1]), deque()).append(now)
+        return now
+
+
+def signed_in(key: tuple[str, str], stamp: Optional[float], credential: str) -> None:
     """Forget this network's misses and stop holding the account-wide limit against it."""
     with _lock:
-        _, last = _misses.pop(key, (0, None))
+        _misses.pop(key, None)
         stamps = _strangers.get(_slot(key[1]))
         # Give back only this sign-in: earlier misses may have been guesses.
-        if stamps and last in stamps:
-            stamps.remove(last)
+        if stamps and stamp in stamps:
+            stamps.remove(stamp)
         if key[0] in (LOCAL, UNNAMED_PROXY) or key[0].startswith((_BROWSER, _RELAYED)):
             return
-        _familiar[key] = None
+        _familiar[key] = credential
         _familiar.move_to_end(key)
         if len(_familiar) > MAX_FAMILIAR:
             _familiar.popitem(last = False)
+
+
+def familiar_credential(key: tuple[str, str]) -> Optional[str]:
+    """What this network last signed in with. Forget the network once that is replaced."""
+    with _lock:
+        return _familiar.get(key)
+
+
+def forget_network(key: tuple[str, str]) -> None:
+    with _lock:
+        _familiar.pop(key, None)

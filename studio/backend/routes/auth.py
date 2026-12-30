@@ -9,6 +9,7 @@ import base64
 import hashlib
 import importlib.util
 import ipaddress
+import math
 import os
 import shlex
 import sqlite3
@@ -544,13 +545,20 @@ async def login(
         guard_key = (login_guard.UNNAMED_PROXY, key[1])
     else:
         guard_key = key
+        seen = login_guard.familiar_credential(guard_key)
+        if seen is not None and seen != storage.get_jwt_secret(username):
+            login_guard.forget_network(guard_key)
     # Nor can a flood of names, which fills the limit of the shared address itself.
     unknown_key = (key[0], unknown_key[1])
-    blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(
-        guard_key
+    blocked_for = max(
+        _login_blocked(key), _login_blocked(unknown_key), login_guard.wait(guard_key)
     )
     if blocked_for > 0:
-        wait = f"{blocked_for} seconds" if blocked_for < 120 else f"{blocked_for // 60} minutes"
+        wait = (
+            f"{blocked_for} seconds"
+            if blocked_for < 120
+            else f"{math.ceil(blocked_for / 60)} minutes"
+        )
         raise HTTPException(
             status_code = status.HTTP_429_TOO_MANY_REQUESTS,
             detail = f"Too many failed login attempts. Try again in {wait}.",
@@ -559,6 +567,7 @@ async def login(
 
     # Count before awaiting the hash so a burst cannot all pass the check.
     _record_login_failure(key)
+    counted = login_guard.count(guard_key)
     record = await asyncio.get_running_loop().run_in_executor(
         _login_check_pool, _check_login, username, payload.password
     )
@@ -571,9 +580,9 @@ async def login(
 
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
-    login_guard.signed_in(guard_key)
+    login_guard.signed_in(guard_key, counted, jwt_secret)
     if response is not None and not browser:
-        known_browser.remember(request, response, username)
+        known_browser.remember(request, response, username, jwt_secret)
     return await _issue_tokens_off_loop(
         username,
         secret = jwt_secret,
@@ -900,6 +909,7 @@ async def change_password(
     current_subject: str = Depends(get_current_subject_allow_password_change),
     is_desktop: bool = Depends(authenticated_via_desktop_jwt),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Changing passwords")),
+    response: Response = None,
 ) -> Token:
     """Allow the authenticated user to replace the default password."""
     new_secret = await asyncio.get_running_loop().run_in_executor(
@@ -915,6 +925,9 @@ async def change_password(
             request.app.state.bootstrap_password = None
         except AttributeError:
             pass
+    if response is not None:
+        # The new password voided the mark this browser had.
+        known_browser.remember(request, response, current_subject, new_secret)
     return await _issue_tokens_off_loop(
         current_subject,
         secret = new_secret,

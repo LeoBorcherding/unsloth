@@ -8,13 +8,21 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from starlette.datastructures import Headers
 
-from auth import login_guard
+from auth import login_guard, storage
 from models.auth import AuthLoginRequest
 from routes import auth as auth_routes
 
 PASSWORD = "right-password"
 # One loop for every try: on Windows each new loop takes a port, and thousands use them all up.
 _LOOP = asyncio.new_event_loop()
+_stored_secret = storage.get_jwt_secret
+
+
+def take(key):
+    if wait := login_guard.wait(key):
+        return wait
+    login_guard.count(key)
+    return 0
 
 
 class _Request:
@@ -48,6 +56,8 @@ def clock(monkeypatch):
         "_check_login",
         lambda username, password: ("s", "h", "j", False) if password == PASSWORD else None,
     )
+
+    monkeypatch.setattr(storage, "get_jwt_secret", lambda username: "j")
 
     async def issue(username, **_kwargs):
         return username
@@ -90,7 +100,7 @@ def guesses_checked(
 def test_each_miss_past_the_fifth_makes_one_network_wait_longer(clock):
     waits = []
     for _ in range(login_guard.FREE_MISSES + 8):
-        while (wait := login_guard.take(("203.0.113.1", "unsloth"))) > 0:
+        while (wait := take(("203.0.113.1", "unsloth"))) > 0:
             waits.append(wait)
             clock.now += wait
     assert waits == [60, 120, 300, 600, 900, 1800, 1800, 1800]
@@ -182,6 +192,22 @@ def test_made_up_proxy_addresses_still_share_the_account_budget(clock):
     assert checked == login_guard.MAX_PER_ACCOUNT
 
 
+@pytest.mark.parametrize(
+    "named",
+    [
+        lambda i: {"x-real-ip": f"203.0.113.{i}"},
+        # Whatever the visitor sent comes first; the proxy adds the real address last.
+        lambda i: {"x-forwarded-for": f"192.0.2.1, 203.0.113.{i}"},
+    ],
+)
+def test_the_address_the_proxy_itself_adds_tells_visitors_apart(clock, named):
+    for i in (5, 9):
+        attempt("127.0.0.1", headers = {"host": "studio.example.com", **named(i)})
+    assert login_guard._misses.keys() == {
+        login_guard.relayed_key(f"203.0.113.{i}", "unsloth") for i in (5, 9)
+    }
+
+
 def test_only_a_same_host_proxy_can_name_a_visitor(clock):
     for i in range(login_guard.FREE_MISSES + 1):
         attempt("203.0.113.1", headers = through_proxy(f"10.0.0.{i}"))
@@ -192,7 +218,7 @@ def test_only_a_same_host_proxy_can_name_a_visitor(clock):
 def test_a_proxy_that_adds_no_headers_never_makes_the_host_wait_long(clock):
     waits = []
     for _ in range(login_guard.FREE_MISSES + 6):
-        while (wait := login_guard.take((login_guard.LOCAL, "unsloth"))) > 0:
+        while (wait := take((login_guard.LOCAL, "unsloth"))) > 0:
             waits.append(wait)
             clock.now += wait
     assert waits == [60, 120, 300, 300, 300, 300]
@@ -223,20 +249,45 @@ def test_signing_in_often_never_uses_up_the_account_budget(clock):
     assert attempt("192.0.2.1", PASSWORD) == 200
 
 
+def test_overlapping_sign_ins_never_use_up_the_account_budget(clock, monkeypatch):
+    async def together():
+        payload = AuthLoginRequest(username = "unsloth", password = PASSWORD)
+        request = _Request("127.0.0.1", through_proxy("198.51.100.9"))
+        await asyncio.gather(*(auth_routes.login(payload, request) for _ in range(3)))
+
+    for _ in range(login_guard.MAX_PER_ACCOUNT):
+        _LOOP.run_until_complete(together())
+    assert not any(login_guard._strangers.values())
+    assert attempt("192.0.2.1", PASSWORD) == 200
+
+
+def test_a_full_table_never_ends_the_waits_of_a_key_without_an_account_limit(clock, monkeypatch):
+    monkeypatch.setattr(login_guard, "MAX_TRACKED", 20)
+    for i in range(20):
+        for _ in range(3):
+            take((login_guard.LOCAL, f"old-{i}"))
+    checked = 0
+    for i in range(login_guard.FREE_MISSES * 3):
+        checked += take((login_guard.LOCAL, "unsloth")) == 0
+        take((login_guard.LOCAL, f"junk-{i}"))
+    assert checked == login_guard.FREE_MISSES
+    assert len(login_guard._misses) <= 20
+
+
 def test_a_flood_of_names_stays_bounded_and_keeps_the_target_counted(clock, monkeypatch):
     monkeypatch.setattr(login_guard, "MAX_TRACKED", 20)
     monkeypatch.setattr(login_guard, "MAX_FAMILIAR", 5)
     monkeypatch.setattr(login_guard, "ACCOUNT_SLOTS", 50)
     for i in range(login_guard.MAX_PER_ACCOUNT):
-        assert login_guard.take((f"203.0.113.{i}", "unsloth")) == 0
+        assert take((f"203.0.113.{i}", "unsloth")) == 0
     # Every made-up name guessed at as often as the target.
     for i in range(300):
         for peer in range(login_guard.MAX_PER_ACCOUNT):
-            login_guard.take((f"192.0.{i}.{peer}", f"junk-{i}"))
-        login_guard.signed_in((f"198.51.100.{i}", f"name-{i}"))
+            take((f"192.0.{i}.{peer}", f"junk-{i}"))
+        login_guard.signed_in((f"198.51.100.{i}", f"name-{i}"), None, "j")
     assert len(login_guard._misses) <= 20 and len(login_guard._strangers) <= 50
     assert len(login_guard._familiar) <= 5
-    assert login_guard.take(("192.0.2.250", "unsloth")) > 0
+    assert take(("192.0.2.250", "unsloth")) > 0
 
 
 def test_a_long_wait_is_told_in_minutes(clock):
@@ -251,16 +302,41 @@ def test_a_long_wait_is_told_in_minutes(clock):
     assert int(exc.value.headers["Retry-After"]) > 120
 
 
+def test_the_wait_told_is_the_whole_wait(clock):
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.02)
+    # This address has also used up its minute.
+    for i in range(auth_routes._LOGIN_MAX_FAILS):
+        assert attempt("198.51.100.9", username = f"other-{i}") == 401
+        auth_routes._record_login_failure(("198.51.100.9", "unsloth"))
+    with pytest.raises(HTTPException) as exc:
+        _LOOP.run_until_complete(
+            auth_routes.login(
+                AuthLoginRequest(username = "unsloth", password = PASSWORD),
+                _Request("198.51.100.9"),
+            )
+        )
+    told = int(exc.value.headers["Retry-After"])
+    assert told > 3000
+    clock.now += told
+    assert attempt("198.51.100.9", PASSWORD) == 200
+
+
 @pytest.fixture
 def installation(clock, tmp_path, monkeypatch):
     import secrets
-
-    from auth import storage
 
     monkeypatch.setattr(storage, "DB_PATH", tmp_path / "auth.db")
     monkeypatch.setattr(storage, "_BOOTSTRAP_PW_PATH", tmp_path / ".bootstrap_password")
     for name in ("unsloth", "alice"):
         storage.create_initial_user(name, PASSWORD, secrets.token_urlsafe(64))
+    monkeypatch.setattr(storage, "get_jwt_secret", _stored_secret)
+    monkeypatch.setattr(
+        auth_routes,
+        "_check_login",
+        lambda name, password: (
+            ("s", "h", _stored_secret(name), False) if password == PASSWORD else None
+        ),
+    )
     monkeypatch.setattr(auth_routes.policy, "installation_is_multi_user", lambda: True)
 
     async def issue(username, **_kwargs):
@@ -314,6 +390,47 @@ def test_a_stolen_browser_mark_still_waits_and_covers_one_account(clock, install
     assert codes == [401] * login_guard.FREE_MISSES + [429] * (30 - login_guard.FREE_MISSES)
     guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2, username = "alice")
     assert sign_in(installation("192.0.2.77", mark), username = "alice").status_code == 429
+
+
+def test_a_new_password_voids_every_mark_and_familiar_address(clock, installation):
+    marks = [sign_in(installation("198.51.100.9")).cookies for _ in range(4)]
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    assert sign_in(installation("192.0.2.1", marks[0])).status_code == 200
+    assert sign_in(installation("198.51.100.9")).status_code == 200
+    storage.update_password("unsloth", "another-password")
+    for mark in marks:
+        assert sign_in(installation("192.0.2.2", mark), "guess").status_code == 429
+    assert sign_in(installation("198.51.100.9"), "guess").status_code == 429
+
+
+def test_the_browser_that_changes_the_password_stays_known(clock, installation, monkeypatch):
+    browser = installation("198.51.100.9")
+    overrides = browser.app.dependency_overrides
+    overrides[auth_routes.get_current_subject_allow_password_change] = lambda: "unsloth"
+    overrides[auth_routes.authenticated_via_desktop_jwt] = lambda: False
+    overrides[auth_routes.authenticated_without_credential] = lambda: False
+    assert sign_in(browser).status_code == 200
+    old_mark = dict(browser.cookies)
+    changed = browser.post(
+        "/api/auth/change-password",
+        json = {"current_password": PASSWORD, "new_password": "another-password"},
+    )
+    assert changed.status_code == 200, changed.text
+    login_guard.reset()
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2)
+    assert sign_in(installation("192.0.2.1", old_mark)).status_code == 429
+    assert sign_in(installation("192.0.2.1", dict(browser.cookies))).status_code == 200
+
+
+def test_two_installations_on_one_host_name_keep_their_own_marks(clock, installation):
+    names = {
+        name
+        for port in (8888, 8889)
+        for name in sign_in(
+            installation("198.51.100.9", base_url = f"http://studio.example.com:{port}")
+        ).cookies
+    }
+    assert len(names) == 2
 
 
 def test_strangers_behind_the_same_proxy_never_make_a_known_browser_or_the_host_wait(
