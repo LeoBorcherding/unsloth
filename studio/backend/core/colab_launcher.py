@@ -187,7 +187,7 @@ print("UNSLOTH_LINK " + json.dumps(data), flush=True)
 # Asks the CLI itself: since 0.7.6 the oauth2 token is in the OS keyring, so no file shows a sign-in.
 # With stdin closed, a signed-out oauth2 provider prints its code prompt and exits instead of waiting.
 PROBE_SCRIPT = r"""
-command -v uv >/dev/null 2>&1 && echo "UNSLOTH_PROBE uv=yes"
+echo "UNSLOTH_PROBE uv=$(command -v uv 2>/dev/null)"
 c=$(command -v colab 2>/dev/null) || { echo "UNSLOTH_PROBE cli=missing"; exit 0; }
 echo "UNSLOTH_PROBE cli=$c"
 py=$(head -n1 "$c" | sed -n 's/^#!\([^ ]*\).*/\1/p')
@@ -361,20 +361,24 @@ def classify(text: str) -> Optional[str]:
     return None
 
 
+def _typed(name: str, path: Optional[str]) -> str:
+    """*name* as the user has to type it: their PATH may lack the ~/.local/bin that Runner.argv adds."""
+    return f"~/.local/bin/{name}" if (path or "").endswith(f"/.local/bin/{name}") else name
+
+
 def setup_commands(
     state: str,
     *,
-    has_uv: bool = True,
+    uv: Optional[str] = None,
     cli: Optional[str] = None,
     keyring: bool = True,
 ) -> list[str]:
-    # The terminal that just installed uv may not have ~/.local/bin on PATH yet.
-    bin_dir = "" if has_uv else "~/.local/bin/"
-    get_uv = [] if has_uv else ["curl -LsSf https://astral.sh/uv/install.sh | sh"]
+    get_uv = [] if uv else ["curl -LsSf https://astral.sh/uv/install.sh | sh"]
+    uv_tool = f"{_typed('uv', uv) if uv else '~/.local/bin/uv'} tool install"
     # WSL and headless Linux have no OS keyring; without this file fallback no sign-in is kept.
     package = "google-colab-cli --with keyrings.alt"
-    install = [*get_uv, f"{bin_dir}uv tool install {package}"]
-    signin = [f"{bin_dir}colab --auth oauth2 sessions"]
+    install = [*get_uv, f"{uv_tool} {package}"]
+    signin = ["~/.local/bin/colab --auth oauth2 sessions"]
     if state == "unsupported":
         # Typed into a Windows terminal, so the rest has to be sent into the new distro.
         return ["wsl --install -d Ubuntu-24.04"] + [
@@ -385,19 +389,13 @@ def setup_commands(
     if state == "kernel_client":
         return [
             *get_uv,
-            f"{bin_dir}uv tool install --force {package} --with "
+            f"{uv_tool} --force {package} --with "
             "'jupyter-kernel-client @ git+https://github.com/googlecolab/jupyter-kernel-client.git'",
         ]
     if state == "signed_out" and not keyring:
-        return [
-            *get_uv,
-            f"{bin_dir}uv tool install --force {package}",
-            "~/.local/bin/colab --auth oauth2 sessions",
-        ]
+        return [*get_uv, f"{uv_tool} --force {package}", *signin]
     if state == "signed_out":
-        # The user's PATH may lack the ~/.local/bin that Runner.argv adds.
-        uv_bin = bool(cli) and cli.endswith("/.local/bin/colab")
-        return [f"{'~/.local/bin/' if uv_bin else ''}colab --auth oauth2 sessions"]
+        return [f"{_typed('colab', cli)} --auth oauth2 sessions"]
     return []
 
 
@@ -417,7 +415,7 @@ def capability(runner: Optional[Runner] = None) -> dict:
             "state": state,
             "ready": False,
             "message": "The Colab CLI runs on Linux and macOS. On Windows it needs WSL, which was not found.",
-            "setup": setup_commands(state, has_uv = False),
+            "setup": setup_commands(state),
         }
     try:
         result = run_shell(runner, PROBE_SCRIPT, timeout = PROBE_TIMEOUT)
@@ -427,7 +425,7 @@ def capability(runner: Optional[Runner] = None) -> dict:
             "state": "unsupported",
             "ready": False,
             "message": str(exc),
-            "setup": setup_commands("unsupported", has_uv = False),
+            "setup": setup_commands("unsupported"),
         }
     facts: dict[str, str] = {}
     other: list[str] = []
@@ -439,7 +437,6 @@ def capability(runner: Optional[Runner] = None) -> dict:
         elif line.strip():
             other.append(line)
     detail = "\n".join(other[-8:]) or None
-    has_uv = facts.get("uv") == "yes"
     if not facts:
         state = "unsupported"
         message = (
@@ -470,7 +467,10 @@ def capability(runner: Optional[Runner] = None) -> dict:
         "ready": state == "ready",
         "message": message,
         "setup": setup_commands(
-            state, has_uv = has_uv, cli = facts.get("cli"), keyring = facts.get("keyring") != "missing"
+            state,
+            uv = facts.get("uv"),
+            cli = facts.get("cli"),
+            keyring = facts.get("keyring") != "missing",
         ),
         "cli": facts.get("cli"),
     }

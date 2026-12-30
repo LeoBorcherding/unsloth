@@ -27,7 +27,7 @@ NL = chr(10)
 MODEL = "unsloth/Qwen3.5-9B-GGUF"
 REMOTE_KEY = "sk-unsloth-" + "b" * 32
 TUNNEL = "https://quiet-otter.trycloudflare.com"
-READY_PROBE = "UNSLOTH_PROBE uv=yes\nUNSLOTH_PROBE cli=/root/.local/bin/colab\nUNSLOTH_PROBE auth=oauth2\nUNSLOTH_PROBE sessions_rc=0\n[colab] No active sessions found on server."
+READY_PROBE = "UNSLOTH_PROBE uv=/usr/bin/uv\nUNSLOTH_PROBE cli=/root/.local/bin/colab\nUNSLOTH_PROBE auth=oauth2\nUNSLOTH_PROBE sessions_rc=0\n[colab] No active sessions found on server."
 
 
 @pytest.fixture(autouse = True)
@@ -185,7 +185,7 @@ def test_status_not_found_exits_zero_but_is_not_alive():
             "curl -LsSf https://astral.sh/uv/install.sh | sh",
         ),
         (
-            "UNSLOTH_PROBE uv=yes\nUNSLOTH_PROBE cli=/c\nUNSLOTH_PROBE auth=none",
+            "UNSLOTH_PROBE uv=/usr/bin/uv\nUNSLOTH_PROBE cli=/c\nUNSLOTH_PROBE auth=none",
             "signed_out",
             "colab --auth oauth2 sessions",
         ),
@@ -217,11 +217,11 @@ def test_capability_states(monkeypatch, probe, state, setup_has):
 
 def test_capability_with_uv_skips_the_uv_installer(monkeypatch):
     monkeypatch.setattr(
-        cl, "run_shell", FakeColab(probe = "UNSLOTH_PROBE uv=yes\nUNSLOTH_PROBE cli=missing")
+        cl, "run_shell", FakeColab(probe = "UNSLOTH_PROBE uv=/usr/bin/uv\nUNSLOTH_PROBE cli=missing")
     )
     assert cl.capability()["setup"] == [
         "uv tool install google-colab-cli --with keyrings.alt",
-        "colab --auth oauth2 sessions",
+        "~/.local/bin/colab --auth oauth2 sessions",
     ]
 
 
@@ -710,16 +710,38 @@ def test_stop_during_the_ready_transition_still_stops_the_vm(monkeypatch):
 
 
 def test_a_fresh_uv_is_called_by_path_until_the_terminal_picks_it_up():
-    assert cl.setup_commands("missing_cli", has_uv = False) == [
+    assert cl.setup_commands("missing_cli") == [
         "curl -LsSf https://astral.sh/uv/install.sh | sh",
         "~/.local/bin/uv tool install google-colab-cli --with keyrings.alt",
         "~/.local/bin/colab --auth oauth2 sessions",
     ]
-    assert cl.setup_commands("missing_cli", has_uv = True) == [
-        "uv tool install google-colab-cli --with keyrings.alt",
-        "colab --auth oauth2 sessions",
-    ]
-    assert cl.setup_commands("signed_out", has_uv = False) == ["colab --auth oauth2 sessions"]
+    for uv, typed in (
+        ("/usr/bin/uv", "uv"),
+        ("/home/u/.local/bin/uv", "~/.local/bin/uv"),
+    ):
+        assert cl.setup_commands("missing_cli", uv = uv) == [
+            f"{typed} tool install google-colab-cli --with keyrings.alt",
+            "~/.local/bin/colab --auth oauth2 sessions",
+        ]
+    assert cl.setup_commands("signed_out") == ["colab --auth oauth2 sessions"]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+def test_the_install_command_runs_in_a_terminal_without_the_uv_bin_dir(tmp_path, monkeypatch):
+    local_bin = tmp_path / ".local" / "bin"
+    local_bin.mkdir(parents = True)
+    uv = local_bin / "uv"
+    uv.write_text('#!/bin/sh\necho "ran $*"\n')
+    uv.chmod(0o755)
+    env = {"HOME": str(tmp_path), "PATH": "/usr/bin:/bin"}
+    probe = subprocess.run(
+        cl.Runner("native").argv(cl.PROBE_SCRIPT), env = env, capture_output = True, text = True
+    ).stdout
+    monkeypatch.setattr(cl, "run_shell", FakeColab(probe = probe))
+    cap = cl.capability(cl.Runner("native"))
+    assert cap["state"] == "missing_cli"
+    out = subprocess.run(["bash", "-c", cap["setup"][0]], env = env, capture_output = True, text = True)
+    assert out.stdout.startswith("ran tool install google-colab-cli"), out.stderr
 
 
 def test_sign_in_names_the_uv_bin_colab_the_probe_found(monkeypatch):
@@ -729,7 +751,7 @@ def test_sign_in_names_the_uv_bin_colab_the_probe_found(monkeypatch):
     assert cl.setup_commands("signed_out", cli = "/usr/bin/colab") == ["colab --auth oauth2 sessions"]
     probe = chr(10).join(
         [
-            "UNSLOTH_PROBE uv=yes",
+            "UNSLOTH_PROBE uv=/usr/bin/uv",
             "UNSLOTH_PROBE cli=/home/u/.local/bin/colab",
             "UNSLOTH_PROBE auth=none",
         ]
@@ -741,10 +763,12 @@ def test_sign_in_names_the_uv_bin_colab_the_probe_found(monkeypatch):
 
 
 def test_the_kernel_client_repair_brings_uv_when_it_is_missing():
-    repair = cl.setup_commands("kernel_client", has_uv = False)
+    repair = cl.setup_commands("kernel_client")
     assert repair[0] == "curl -LsSf https://astral.sh/uv/install.sh | sh"
     assert repair[1].startswith("~/.local/bin/uv tool install --force google-colab-cli --with ")
-    assert cl.setup_commands("kernel_client")[0].startswith("uv tool install --force")
+    assert cl.setup_commands("kernel_client", uv = "/usr/bin/uv")[0].startswith(
+        "uv tool install --force"
+    )
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
@@ -839,7 +863,7 @@ def test_a_machine_without_a_keyring_is_told_how_to_keep_a_sign_in(tmp_path, mon
     facts = _probe_with_cli(tmp_path, f"echo '{NO_KEYRING}'; echo '{SIGN_IN_PROMPT}'; exit 1")
     assert facts["keyring"] == "missing"
     # The stand-in is a shell script, so the probe's Python check on it always fails.
-    facts = {**facts, "uv": "yes", "kernel_client": "ok"}
+    facts = {**facts, "uv": "/usr/bin/uv", "kernel_client": "ok"}
     probe = NL.join(f"{cl.PROBE_MARKER}{k}={v}" for k, v in facts.items())
     monkeypatch.setattr(cl, "run_shell", FakeColab(probe = probe))
     cap = cl.capability(cl.Runner("wsl"))
