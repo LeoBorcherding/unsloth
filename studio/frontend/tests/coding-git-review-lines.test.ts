@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
   changedLines,
@@ -84,4 +85,11 @@ test("the Changed tree nests each changed file under its folders", () => {
     ),
     ["hub/", "  workers/", "    download.py", "  a.py", "CHANGELOG.md"],
   );
+});
+
+test("the rows keep their own red and green, out of reach of the other diff view's styles", () => {
+  const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
+  const row = /key=\{index\}\s+(data-[a-z-]+)=\{index\}/.exec(read("features/coding/git-review-diff.tsx"))?.[1];
+  assert.ok(row, "each row carries its index");
+  assert.ok(!read("index.css").includes(`[${row}`), `index.css styles ${row}`);
 });
