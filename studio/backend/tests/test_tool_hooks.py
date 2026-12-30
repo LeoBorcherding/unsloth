@@ -159,12 +159,183 @@ class TestEvaluate:
     def test_a_slow_pattern_is_cut_off_and_counts_as_a_match(self, rules, owner):
         import time
 
-        pytest.importorskip("regex")
         rules([{"tool": "python", "pattern": r"(a|aa)+$", "action": "deny"}])
         started = time.monotonic()
         verdict = hooks.evaluate("python", {"code": "a" * 60 + "!"})
         assert verdict.action == "deny"
         assert time.monotonic() - started < 5
+
+    @pytest.mark.parametrize(
+        "command",
+        ['git "push" origin', "git 'push' origin", "git pu\\sh origin", "git  push", "git\tpush"],
+    )
+    def test_quotes_escapes_and_spacing_do_not_slip_past_a_block(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "cd / && rm -rf x",
+            "ls; rm -rf x",
+            "true || rm -rf x",
+            "echo y | rm -rf x",
+            "(rm -rf x)",
+            "echo $(rm -rf x)",
+            "X=1 Y='a b' rm -rf x",
+            "sudo rm -rf x",
+            "env X=1 rm -rf x",
+            "sh -c 'rm -rf x'",
+            'bash -lc "cd / && rm -rf x"',
+            "eval 'rm -rf x'",
+            "echo x | xargs rm -rf",
+            "echo x | xargs -n 1 rm -rf",
+            "xargs --max-args 1 rm -rf",
+            "sudo -u root rm -rf x",
+            "/usr/bin/sudo rm -rf x",
+            "nice -n 5 rm -rf x",
+            "timeout 5 rm -rf x",
+            "env -u X rm -rf x",
+            "if rm -rf x; then :; fi",
+            "find . -exec rm -rf {} ;",
+            "coproc rm -rf x",
+            "unbuffer rm -rf x",
+            "su -c 'rm -rf x'",
+            "> /tmp/log rm -rf x",
+            "2>&1 rm -rf x",
+            "&> /dev/null rm -rf x",
+            ">>log rm -rf x",
+            "2> err sudo -u root rm -rf x",
+            "r$''m -rf x",
+            "$'rm' -rf x",
+            "r$'m' -rf x",
+            "$'r\\x6d' -rf x",
+            'r$""m -rf x',
+            "rm$'\\0junk' -rf x",
+            "rm$'\\x00junk' -rf x",
+            "rm$'\\c@junk' -rf x",
+        ],
+    )
+    def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "command", ["grep 'rm -rf' log", "echo rm -rf x", "echo '> x' rm -rf", "cat <<EOF rm -rf"]
+    )
+    def test_an_anchored_pattern_skips_text_that_is_not_run(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            'git "$(printf push)" origin',
+            "git `echo push`",
+            "git $X",
+            "$CMD push",
+            "g$(echo it) push",
+        ],
+    )
+    def test_a_word_built_at_run_time_counts_when_it_could_finish_a_match(
+        self, rules, owner, command
+    ):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    @pytest.mark.parametrize(
+        "command", ["ls $HOME", "echo $(date)", "cd $(pwd) && ls", "git status $Y"]
+    )
+    def test_a_word_built_at_run_time_elsewhere_is_left_alone(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^git push", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}) is None
+
+    @pytest.mark.parametrize(
+        "command",
+        [
+            "{rm,-rf,/tmp/x}",
+            "{rm,} -rf x",
+            "{{rm,},} -rf x",
+            "sudo {rm,-rf} x",
+            "{r..s..99}m -rf x",
+        ],
+    )
+    def test_brace_expansion_is_expanded_before_matching(self, rules, owner, command):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    def test_brace_expansion_elsewhere_is_left_alone(self, rules, owner):
+        rules([{"tool": "terminal", "field": "command", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("terminal", {"command": "ls {a,b}.txt ${HOME}"}) is None
+
+    @pytest.mark.parametrize("pattern", ["rm -rf", "^python"])
+    def test_code_an_interpreter_runs_is_caught_by_an_unanchored_or_interpreter_rule(
+        self, rules, owner, pattern
+    ):
+        # Rules read the text of a call, not the code an interpreter runs: ^rm -rf alone cannot see it.
+        rules([{"tool": "terminal", "field": "command", "pattern": pattern, "action": "deny"}])
+        command = """python -c 'import os; os.system("rm -rf /tmp/x")'"""
+        assert hooks.evaluate("terminal", {"command": command}).action == "deny"
+
+    def test_shell_forms_stay_limited_to_the_terminal(self, rules, owner):
+        rules([{"tool": "*", "pattern": "^rm -rf", "action": "deny"}])
+        assert hooks.evaluate("python", {"code": "x = 1; rm -rf"}) is None
+
+    @pytest.mark.parametrize("stored", [None, {"rules": []}, "[{"])
+    def test_a_corrupt_store_refuses_instead_of_dropping_every_rule(
+        self, monkeypatch, owner, stored
+    ):
+        import storage.studio_db as studio_db
+
+        # A row that does not parse reads as its fallback, a row that parses to the wrong shape as itself.
+        monkeypatch.setattr(
+            studio_db,
+            "get_app_setting",
+            lambda _key, fallback = None: fallback if stored in (None, "[{") else stored,
+        )
+        monkeypatch.setattr(
+            studio_db,
+            "get_app_settings",
+            lambda keys: {key: None if stored in (None, "[{") else stored for key in keys},
+        )
+        hooks.invalidate()
+        try:
+            assert "could not read the tool rules" in hooks.denial(
+                "terminal", {"command": "ls"}, confirm_tool_calls = True
+            )
+        finally:
+            hooks.invalidate()
+
+    def test_one_invalid_stored_rule_refuses_and_the_rest_load_as_damaged(self, monkeypatch, owner):
+        import storage.studio_db as studio_db
+
+        stored = [
+            {"id": "ok", "tool": "terminal", "pattern": "ls", "action": "ask"},
+            {"id": "old", "tool": "terminal", "pattern": "git push", "action": "maybe"},
+        ]
+        monkeypatch.setattr(studio_db, "get_app_setting", lambda _key, fallback = None: stored)
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys: {k: stored for k in keys})
+        hooks.invalidate()
+        try:
+            assert "damaged" in hooks.denial(
+                "terminal", {"command": "pwd"}, confirm_tool_calls = True
+            )
+            with pytest.raises(hooks.DamagedRules) as raised:
+                hooks.get_tool_hooks()
+            assert [rule["id"] for rule in raised.value.rules] == ["ok"]
+        finally:
+            hooks.invalidate()
+
+    def test_no_stored_rules_is_no_rules(self, monkeypatch, owner):
+        import storage.studio_db as studio_db
+
+        monkeypatch.setattr(studio_db, "get_app_setting", lambda _key, fallback = None: fallback)
+        monkeypatch.setattr(studio_db, "get_app_settings", lambda keys: {})
+        hooks.invalidate()
+        try:
+            assert hooks.evaluate("terminal", {"command": "ls"}) is None
+        finally:
+            hooks.invalidate()
 
 
 class TestConfirmation:
@@ -462,6 +633,23 @@ class TestRoute:
         assert "Rule 1: pattern" in put.json()["detail"]
         assert state["rules"] == []
 
+    def test_damaged_rules_read_as_damaged_and_a_save_replaces_them(self, build, monkeypatch):
+        import routes.settings as settings
+
+        make, state = build
+
+        kept = hooks.normalize_rules([{"id": "ok", "tool": "terminal"}])
+
+        def damaged():
+            raise hooks.DamagedRules("The saved tool rules are damaged.", kept)
+
+        monkeypatch.setattr(settings, "get_tool_hooks", damaged)
+        with make(OWNER) as client:
+            got = client.get("/tool-hooks")
+            assert got.status_code == 200 and got.json() == {"rules": kept, "damaged": True}
+            assert client.put("/tool-hooks", json = {"rules": []}).status_code == 200
+        assert state["rules"] == []
+
     @pytest.mark.parametrize(
         "account, via_api_key",
         [(AccountContext("a" * 32, "alice"), False), (OWNER, True)],
@@ -633,6 +821,13 @@ class TestAllow:
             ("git status;(rm x)", False),
             ("git status(){ touch x;};git status", False),
             (r"git status ${p:=$'\x24\x28touch x\x29'} ${p@P}", False),
+            ("sudo git status", False),
+            ("env X=1 git status", False),
+            ("echo . | xargs git status", False),
+            ("sh -c 'git status'", False),
+            ("if git status; then rm x; fi", False),
+            ("$'git' status", False),
+            ("{git,rm} status", False),
         ],
     )
     @pytest.mark.parametrize("pattern", ["git status", "^git status"])
@@ -641,6 +836,13 @@ class TestAllow:
     ):
         rules([{"tool": "terminal", "pattern": pattern, "action": "allow"}])
         assert (hooks.evaluate("terminal", {"command": command}) is not None) is allowed
+
+    @pytest.mark.parametrize("pattern", ["sudo", "^xargs", "find"])
+    def test_an_allow_on_a_command_runner_never_lifts_the_card(self, rules, owner, pattern):
+        # sudo, xargs and find -exec run a later word the rule never read as a command.
+        rules([{"tool": "terminal", "pattern": pattern, "action": "allow"}])
+        for command in ("sudo rm -rf x", "xargs rm -rf", "find . -exec rm -rf {} ;"):
+            assert hooks.evaluate("terminal", {"command": command}) is None
 
     def test_a_terminal_allow_reads_only_the_command(self, rules, owner):
         rules([{"tool": "terminal", "pattern": "git status", "action": "allow"}])
