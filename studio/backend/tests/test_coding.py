@@ -188,6 +188,18 @@ async def test_browse_is_canonical_bounded_os_discovery(coding_app, tmp_path, mo
     assert not hasattr(app.state, "coding_runtime"), "browsing does not grant native trust"
 
 
+def test_a_drives_root_leads_to_the_other_drives(monkeypatch, tmp_path):
+    from routes.coding import _browse
+    from utils.paths import external_media
+
+    here, other = Path(tmp_path.anchor), Path("X:/")
+    monkeypatch.setattr(external_media, "windows_drive_roots", lambda: [here, other])
+    root = _browse(str(here))
+    assert root["entries"][0] == {"name": str(other), "path": str(other), "is_git": False}
+    assert str(here) not in [entry["path"] for entry in root["entries"]]
+    assert str(other) not in [entry["path"] for entry in _browse(str(tmp_path))["entries"]]
+
+
 @pytest.mark.asyncio
 async def test_browse_symlink_loop_is_an_actionable_invalid_directory(coding_app, tmp_path):
     app, headers = coding_app
