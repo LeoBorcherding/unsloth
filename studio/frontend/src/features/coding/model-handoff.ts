@@ -34,22 +34,68 @@ function excerpt(text: string, maxBytes: number, clipped = false): string {
   return new TextDecoder().decode(prefix, { stream: true }) + mark;
 }
 
-/** Seed the editable first message with visible conversation text. Tool output,
- * reasoning and attachments stay with the source conversation. */
-export function handoffContext(state: Pick<CodingRunState, "rows" | "native">): string {
+export type BriefPart = {
+  kind: "text" | "heading" | "user" | "assistant";
+  text: string;
+};
+/** A part and its exact text in the brief. */
+export type BriefBlock = BriefPart & { source: string };
+
+type HandoffSource = Pick<CodingRunState, "rows" | "native">;
+
+/** The brief's pieces, in order. Tool output, reasoning and attachments stay
+ * with the source conversation. */
+export function handoffBlocks(state: HandoffSource): BriefBlock[] {
+  const text = (source: string): BriefBlock => ({ kind: "text", text: source, source });
+  const heading = (name: string): BriefBlock => ({ kind: "heading", text: name, source: `## ${name}` });
+  const blocks: BriefBlock[] = [];
+  const plan = state.native?.plan;
+  if (plan?.markdown && plan.status !== "abandoned")
+    blocks.push(
+      heading(`Plan (${plan.status.replaceAll("_", " ")})`),
+      text(`${plan.markdown}${plan.clipped ? " […]" : ""}`),
+    );
   const messages = state.rows.filter((row) =>
     (row.kind === "user" || row.kind === "assistant") && row.text?.trim(),
-  ).slice(-6).map((row) => {
-    const author = row.kind === "user" ? "User" : "Assistant";
-    return `**${author}**\n\n${excerpt(row.text ?? "", 1200, row.clipped)}`;
+  ).slice(-6).map((row): BriefBlock => {
+    const kind = row.kind === "user" ? "user" : "assistant";
+    const said = excerpt(row.text ?? "", 1200, row.clipped);
+    return { kind, text: said, source: `**${kind === "user" ? "User" : "Assistant"}**\n\n${said}` };
   });
-  const parts: string[] = [];
-  const plan = state.native?.plan;
-  if (plan?.markdown && plan.status !== "abandoned") {
-    const status = plan.status.replaceAll("_", " ");
-    parts.push(`## Plan (${status})\n\n${plan.markdown}${plan.clipped ? " […]" : ""}`);
+  if (messages.length) blocks.push(heading("Recent messages"), ...messages);
+  return blocks.length ? [text("Continue this work from the following context."), ...blocks] : [];
+}
+
+/** Seed the editable first message with visible conversation text. */
+export function handoffContext(state: HandoffSource): string {
+  return excerpt(handoffBlocks(state).map(({ source }) => source).join("\n\n"), MAX_HANDOFF_BYTES);
+}
+
+/** The brief as its blocks, for display only. What was edited or cut stays as
+ * written: marks in the text may be the person's own. */
+export function briefParts(brief: string, blocks: readonly BriefBlock[]): BriefPart[] {
+  const parts: BriefPart[] = [];
+  let from = 0;
+  const add = (kind: BriefPart["kind"], raw: string) => {
+    const text = raw.trim();
+    if (text) parts.push({ kind, text });
+  };
+  for (const block of blocks) {
+    const at = blockStart(brief, block.source, from);
+    if (at < 0) continue;
+    add("text", brief.slice(from, at));
+    add(block.kind, block.text);
+    from = at + block.source.length;
   }
-  if (messages.length) parts.push("## Recent messages\n\n" + messages.join("\n\n"));
-  if (!parts.length) return "";
-  return excerpt(["Continue this work from the following context.", ...parts].join("\n\n"), MAX_HANDOFF_BYTES);
+  add("text", brief.slice(from));
+  return parts;
+}
+
+/** Where `source` stands as whole paragraphs, at or after `from`. */
+function blockStart(brief: string, source: string, from: number): number {
+  for (let at = brief.indexOf(source, from); at >= 0; at = brief.indexOf(source, at + 1)) {
+    const rest = brief.slice(at + source.length);
+    if ((!at || brief.startsWith("\n\n", at - 2)) && (!rest || rest.startsWith("\n\n"))) return at;
+  }
+  return -1;
 }
