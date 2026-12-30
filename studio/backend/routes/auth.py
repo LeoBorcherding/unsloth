@@ -520,7 +520,9 @@ def _check_login(username: str, password: str):
 
 @router.post("/login", response_model = Token)
 async def login(
-    payload: AuthLoginRequest, request: Request, response: Response = None
+    payload: AuthLoginRequest,
+    request: Request,
+    response: Response = None,
 ) -> Token:
     """Login with username/password. Rate-limited per IP, per account and across all IPs."""
     username = payload.username

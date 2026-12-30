@@ -243,22 +243,33 @@ def installation(clock, tmp_path, monkeypatch):
     monkeypatch.setattr(auth_routes.policy, "installation_is_multi_user", lambda: True)
 
     async def issue(username, **_kwargs):
-        return {"access_token": "a", "refresh_token": "r", "token_type": "bearer", "must_change_password": False}
+        return {
+            "access_token": "a",
+            "refresh_token": "r",
+            "token_type": "bearer",
+            "must_change_password": False,
+        }
 
     monkeypatch.setattr(auth_routes, "_issue_tokens_off_loop", issue)
     app = FastAPI()
     app.include_router(auth_routes.router, prefix = "/api/auth")
 
-    def browser(peer, cookies = None, base_url = "https://studio.example.com"):
+    def browser(
+        peer,
+        cookies = None,
+        base_url = "https://studio.example.com",
+    ):
         return TestClient(app, client = (peer, 5000), base_url = base_url, cookies = cookies)
 
     return browser
 
 
-def sign_in(browser, password = PASSWORD, username = "unsloth"):
-    return browser.post(
-        "/api/auth/login", json = {"username": username, "password": password}
-    )
+def sign_in(
+    browser,
+    password = PASSWORD,
+    username = "unsloth",
+):
+    return browser.post("/api/auth/login", json = {"username": username, "password": password})
 
 
 def test_a_browser_that_signed_in_before_gets_in_from_a_new_address_during_an_attack(
@@ -278,13 +289,9 @@ def test_a_browser_that_signed_in_before_gets_in_from_a_new_address_during_an_at
 
 def test_a_stolen_browser_mark_still_waits_and_covers_one_account(clock, installation):
     mark = sign_in(installation("198.51.100.9")).cookies
-    codes = [
-        sign_in(installation(f"192.0.2.{i}", mark), "wrong").status_code for i in range(30)
-    ]
+    codes = [sign_in(installation(f"192.0.2.{i}", mark), "wrong").status_code for i in range(30)]
     assert codes == [401] * login_guard.FREE_MISSES + [429] * (30 - login_guard.FREE_MISSES)
-    guesses_checked(
-        clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2, username = "alice"
-    )
+    guesses_checked(clock, [f"203.0.113.{i}" for i in range(50)], hours = 0.2, username = "alice")
     assert sign_in(installation("192.0.2.77", mark), username = "alice").status_code == 429
 
 

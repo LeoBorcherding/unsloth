@@ -33,7 +33,9 @@ def _cookie_name(account_id: str) -> str:
 
 def _signature(account_id: str, browser_id: str) -> str:
     secret = storage._read_or_create_app_secret(_SECRET_KEY)
-    return hmac.new(secret, f"{account_id}:{browser_id}".encode("utf-8"), hashlib.sha256).hexdigest()
+    return hmac.new(
+        secret, f"{account_id}:{browser_id}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
 
 
 def recognise(request, username: Optional[str]) -> Optional[str]:
