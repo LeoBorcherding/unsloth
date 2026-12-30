@@ -13,6 +13,10 @@ use crate::turn_mode::prompts::{self as turn_mode_prompts, BuildPromptContext};
 
 const SKILL_DESCRIPTION_PROMPT_LINE_CHARS: usize = 180;
 const SKILL_DESCRIPTION_PROMPT_LINES: usize = 2;
+/// Every request carries the list, so a large collection shares about 3,000 tokens.
+const SKILL_LIST_PROMPT_CHARS: usize = 12_000;
+/// Below this a cut description says nothing, so the name stands alone.
+const SKILL_DESCRIPTION_MIN_CHARS: usize = 20;
 
 /// Explained once in the stable prefix so each appended update carries only its changed sections.
 const RUNTIME_CONTEXT_PROTOCOL: &str = "The host adds `<runtime_context>` updates at the end of a user message or tool result. They come from the host, not the user or the tool, and carry the active mode, guidance and facts as named `<section>`s. A section replaces its earlier value, removed=\"true\" expires its earlier guidance, unmentioned sections stay active, and reset=\"true\" discards every earlier section.";
@@ -402,15 +406,56 @@ fn skills_block(opts: &AgentContractOptions) -> String {
     let skills = opts.prompt_context.listed_skills().collect::<Vec<_>>();
     if !skills.is_empty() {
         text.push_str("\n\nAvailable skills:");
-        for skill in skills {
-            let description = skill_prompt_description_lines(skill.description());
-            let _ = write!(text, "\n- {}: {}", skill.short_name(), description[0]);
-            for line in description.iter().skip(1) {
-                let _ = write!(text, "\n  {line}");
+        let descriptions = skills
+            .iter()
+            .map(|skill| skill_prompt_description_lines(skill.description()))
+            .collect::<Vec<_>>();
+        let names = skills
+            .iter()
+            .map(|skill| skill.short_name().chars().count() + "\n- : ".len())
+            .sum::<usize>();
+        let limit = shared_description_limit(
+            descriptions
+                .iter()
+                .map(|lines| lines.iter().map(|line| line.chars().count() + 3).sum())
+                .collect(),
+            SKILL_LIST_PROMPT_CHARS.saturating_sub(names),
+        );
+        for (skill, description) in skills.iter().zip(descriptions) {
+            let _ = write!(text, "\n- {}", skill.short_name());
+            let Some(limit) = limit else {
+                let _ = write!(text, ": {}", description.join("\n  "));
+                continue;
+            };
+            let description = description.join(" ");
+            if description.chars().count() <= limit {
+                let _ = write!(text, ": {description}");
+            } else if limit >= SKILL_DESCRIPTION_MIN_CHARS {
+                let end = byte_index_at_char(&description, limit - 3);
+                let end = description[..end].rfind(' ').unwrap_or(end);
+                let _ = write!(text, ": {}...", description[..end].trim_end());
             }
         }
     }
     text
+}
+
+/// The longest length every description may have for all to fit; `None` when they already do.
+fn shared_description_limit(mut lengths: Vec<usize>, budget: usize) -> Option<usize> {
+    if lengths.iter().sum::<usize>() <= budget {
+        return None;
+    }
+    lengths.sort_unstable();
+    let mut left = budget;
+    let mut limit = 0;
+    for (index, length) in lengths.iter().enumerate() {
+        limit = left / (lengths.len() - index);
+        if *length > limit {
+            break;
+        }
+        left -= length;
+    }
+    Some(limit)
 }
 
 fn skill_prompt_description_lines(description: &str) -> Vec<String> {
@@ -611,6 +656,68 @@ mod tests {
                 .combined_instructions()
                 .contains("Use edit_file for partial changes.")
         );
+    }
+
+    fn listed(skills: &[(String, String)]) -> String {
+        use mimir_tools::prompt_context::{
+            PromptContextRegistry, PromptLayer, PromptOwner, SkillDescriptor, SkillListing,
+        };
+
+        let registry = PromptContextRegistry::new();
+        for (order, (name, description)) in skills.iter().enumerate() {
+            registry
+                .add_skill(
+                    PromptOwner::native("test-skills"),
+                    SkillDescriptor {
+                        local_name: name.clone(),
+                        description: description.clone(),
+                        source_path: None,
+                        bundled: false,
+                        listing: SkillListing::Listed,
+                        layer: PromptLayer::User,
+                        order: i32::try_from(order).unwrap(),
+                    },
+                    std::sync::Arc::new(|_, _| Box::pin(async { Ok(String::new()) })),
+                )
+                .unwrap();
+        }
+        let text = skills_block(&AgentContractOptions {
+            prompt_context: registry.snapshot(),
+            ..Default::default()
+        });
+        text.split_once("Available skills:").unwrap().1.to_string()
+    }
+
+    #[test]
+    fn a_large_skill_collection_keeps_every_name_inside_the_list_budget() {
+        let long = "Reviews a change and reports what it found. ".repeat(20);
+        let mut skills = (0..118)
+            .map(|index| (format!("skill-number-{index}"), long.clone()))
+            .collect::<Vec<_>>();
+        skills.push(("short".into(), "Kept whole.".into()));
+        let list = listed(&skills);
+        let size = list.chars().count();
+        assert!((10_000..=SKILL_LIST_PROMPT_CHARS).contains(&size), "{size}");
+        assert_eq!(list.trim().lines().count(), skills.len());
+        for (name, _) in &skills {
+            assert!(list.contains(&format!("\n- {name}: ")), "{name}");
+        }
+        assert!(list.contains("\n- short: Kept whole."));
+
+        let names_only = (0..600)
+            .map(|index| (format!("skill-number-{index}"), long.clone()))
+            .collect::<Vec<_>>();
+        let list = listed(&names_only);
+        assert_eq!(list.trim().lines().count(), names_only.len());
+        assert!(!list.contains("Reviews"));
+    }
+
+    #[test]
+    fn a_small_skill_collection_keeps_its_full_descriptions() {
+        let long = "Reviews a change and reports what it found. ".repeat(20);
+        let list = listed(&[("first".into(), long.clone()), ("second".into(), long)]);
+        assert_eq!(list.trim().lines().count(), 4);
+        assert!(list.chars().count() > 700);
     }
 
     #[test]
