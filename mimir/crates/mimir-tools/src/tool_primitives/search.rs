@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use tokio_util::sync::CancellationToken;
 
+use super::fs::is_contained;
 use crate::text::split_file_text;
 
 const MAX_SEARCH_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -149,6 +150,7 @@ pub(crate) fn nonblank_glob(pattern: Option<&str>) -> Option<&str> {
 
 fn walk_files(
     root: &Path,
+    workspace: &Path,
     include_ignored: bool,
     cancel: &CancellationToken,
     mut visit: impl FnMut(&Path) -> bool,
@@ -177,7 +179,10 @@ fn walk_files(
             continue;
         };
         let is_file = entry.file_type().is_some_and(|kind| kind.is_file())
-            || (entry.path_is_symlink() && entry.path().is_file());
+            || (entry.path_is_symlink()
+                && entry.path().is_file()
+                // As in read_file, a link cannot reach a file outside.
+                && (is_contained(entry.path(), root) || is_contained(entry.path(), workspace)));
         if is_file && !visit(entry.path()) {
             break;
         }
@@ -195,7 +200,7 @@ pub(crate) async fn find_by_name(
     run_blocking(cancel, move |cancel| {
         let mut found = Vec::new();
         let mut examined = 0;
-        walk_files(&root, false, &cancel, |path| {
+        walk_files(&root, &root, false, &cancel, |path| {
             examined += 1;
             if path.file_name() == Some(name.as_os_str()) {
                 found.push(path.to_path_buf());
@@ -295,7 +300,8 @@ pub async fn grep(
         };
         let mut per_file = BTreeMap::new();
         let mut skipped = Skipped::default();
-        let unreadable = walk_files(&root, request.include_ignored, &cancel, |path| {
+        let ignored = request.include_ignored;
+        let unreadable = walk_files(&root, &workspace, ignored, &cancel, |path| {
             if filter.as_ref().is_some_and(|filter| !filter.matches(path)) {
                 return true;
             }
@@ -383,9 +389,10 @@ pub async fn glob(
 ) -> Result<GlobMatches, SearchError> {
     let filter = PathFilter::new(pattern, !case_sensitive, root, workspace)?;
     let root = root.to_path_buf();
+    let workspace = workspace.to_path_buf();
     run_blocking(cancel, move |cancel| {
         let mut result = GlobMatches::default();
-        result.unreadable = walk_files(&root, include_ignored, &cancel, |path| {
+        result.unreadable = walk_files(&root, &workspace, include_ignored, &cancel, |path| {
             if filter.matches(path) {
                 result.paths.push(path.to_path_buf());
                 result.capped = result.paths.len() >= MAX_GLOB_PATHS;
