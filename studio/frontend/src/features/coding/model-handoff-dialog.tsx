@@ -413,7 +413,7 @@ function HandoffDialog({
               )}
             >
               {briefError ??
-                "The new model sees only this brief. Tool output, reasoning and images stay here."}
+                "Tool output, reasoning and images stay here."}
               {bytes > MAX_HANDOFF_BYTES * 0.75 && (
                 <span className="tabular-nums">
                   {` ${kib(bytes)} of ${kib(MAX_HANDOFF_BYTES)} used.`}
