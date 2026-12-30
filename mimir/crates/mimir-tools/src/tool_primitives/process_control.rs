@@ -13,6 +13,8 @@ mod owner_loss;
 pub struct ShellOwnership {
     #[cfg(target_os = "linux")]
     protection: owner_loss::Ownership,
+    #[cfg(target_os = "macos")]
+    group: Option<u32>,
 }
 
 #[derive(Clone)]
@@ -52,7 +54,11 @@ impl ShellOwnership {
     pub fn watch(&mut self, pid: u32) -> std::io::Result<()> {
         #[cfg(target_os = "linux")]
         self.protection.watch(pid)?;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            self.group = Some(pid);
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         let _ = pid;
         Ok(())
     }
@@ -62,7 +68,11 @@ impl ShellOwnership {
         {
             self.protection.has_other_processes()
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(target_os = "macos")]
+        {
+            self.group.is_some_and(process_group_exists)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
         {
             false
         }
@@ -77,6 +87,10 @@ impl ShellOwnership {
         #[cfg(not(target_os = "linux"))]
         {
             let _ = deadline;
+            #[cfg(target_os = "macos")]
+            if let Some(group) = self.group.filter(|group| process_group_exists(*group)) {
+                terminate_process_group(group).await;
+            }
             Ok(false)
         }
     }
@@ -92,7 +106,10 @@ pub fn configure_shell_command(
         protection: owner_loss::configure(command)?,
     };
     #[cfg(not(target_os = "linux"))]
-    let ownership = ShellOwnership {};
+    let ownership = ShellOwnership {
+        #[cfg(target_os = "macos")]
+        group: None,
+    };
     Ok(ownership)
 }
 
@@ -140,6 +157,13 @@ fn signal_process_group(pid: u32, force: bool) {
         nix::sys::signal::Signal::SIGTERM
     };
     let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(-pid), signal);
+}
+
+/// Asks once the shell is reaped, so any member is something it left behind.
+#[cfg(target_os = "macos")]
+fn process_group_exists(pid: u32) -> bool {
+    i32::try_from(pid)
+        .is_ok_and(|pid| nix::sys::signal::kill(nix::unistd::Pid::from_raw(-pid), None).is_ok())
 }
 
 // Windows trees are addressed through the root PID, which is gone once reaped.
