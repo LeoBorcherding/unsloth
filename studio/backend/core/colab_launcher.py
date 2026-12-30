@@ -47,7 +47,8 @@ REPO_BRANCH = os.environ.get("UNSLOTH_COLAB_BRANCH", "main")
 # Past the CLI's own limit: four attempts of two 120 s requests, plus its backoff.
 ALLOCATE_TIMEOUT = 1200
 INSTALL_CELL_TIMEOUT = 3600
-START_CELL_TIMEOUT = 900
+# Covers the half hour Cloudflare may need to publish a new tunnel address.
+START_CELL_TIMEOUT = 2700
 STOP_TIMEOUT = 300
 PROBE_TIMEOUT = 120
 LOG_LINES = 200
@@ -133,7 +134,11 @@ try:
     # Nobody can sign in to this VM to load a model, so a request naming a GGUF repo has to.
     from utils.openai_auto_switch_settings import set_openai_auto_switch
     set_openai_auto_switch(True, None, auto_download=True)
-    url = colab.start_cloudflare_tunnel(port)
+    # Not colab.start_cloudflare_tunnel: it gives up on an address Cloudflare is slow to publish.
+    from cloudflare_tunnel import ADDRESS_WAIT, set_studio_tunnel_url_callback, start_studio_tunnel
+    set_studio_tunnel_url_callback(colab._publish_cloudflare_url)
+    url = start_studio_tunnel(port, managed_by="colab", address_wait=ADDRESS_WAIT,
+                              on_address_wait=lambda: Path(LINK + ".waiting").touch())
     if not url:
         raise RuntimeError("the Cloudflare tunnel did not produce a URL")
     key, _ = storage.create_api_key(username=storage.DEFAULT_ADMIN_USERNAME, name="unsloth-colab-connection")
@@ -152,23 +157,27 @@ while True:
 START_SCRIPT = """
 import json, os, subprocess, sys, time
 LINK, LOG, LAUNCHER = "/content/.unsloth-link.json", "/content/unsloth-studio.log", "/content/unsloth-launch.py"
-if os.path.exists(LINK):
-    os.remove(LINK)
+for path in (LINK, LINK + ".waiting"):
+    if os.path.exists(path):
+        os.remove(path)
 with open(LAUNCHER, "w") as f:
     f.write({launcher!r})
 venv = os.path.expanduser("~/.unsloth/studio/unsloth_studio/bin/python")
 python = venv if os.path.exists(venv) else sys.executable
 subprocess.Popen([python, LAUNCHER, {model!r}], cwd="/content/unsloth/studio/backend", stdin=subprocess.DEVNULL,
                  stdout=open(LOG, "ab"), stderr=subprocess.STDOUT, start_new_session=True)
-deadline = time.time() + 600
+deadline, told = time.time() + 2400, 0
 while time.time() < deadline and not os.path.exists(LINK):
+    if os.path.exists(LINK + ".waiting") and time.time() - told > 120:
+        told = time.time()
+        print("Waiting for Cloudflare to publish the VM's link. This can take a few minutes.", flush=True)
     time.sleep(2)
 if os.path.exists(LINK):
     with open(LINK) as f:
         data = json.load(f)
     os.remove(LINK)
 else:
-    data = {{"error": "Unsloth Studio did not report a link within 10 minutes"}}
+    data = {{"error": "Unsloth Studio did not report a link within 40 minutes"}}
 if "error" in data and os.path.exists(LOG):
     print(open(LOG, errors="replace").read()[-4000:])
 print("UNSLOTH_LINK " + json.dumps(data), flush=True)

@@ -8,6 +8,8 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
+import textwrap
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -503,6 +505,66 @@ def test_vm_scripts_are_valid_python():
     compile(start, "start", "exec")
     compile(cl.LAUNCHER_SCRIPT, "launcher", "exec")
     assert "--env" not in start and f"LAUNCHER, {MODEL!r}]" in start
+
+
+def test_the_vm_keeps_a_tunnel_whose_address_is_slow_to_appear(monkeypatch, tmp_path):
+    import cloudflare_tunnel
+
+    seen = {}
+
+    def start(port, *, managed_by, address_wait, on_address_wait):
+        seen.update(port = port, managed_by = managed_by, address_wait = address_wait)
+        on_address_wait()
+        return "https://vm.trycloudflare.com"
+
+    monkeypatch.setattr(cloudflare_tunnel, "start_studio_tunnel", start)
+    monkeypatch.setattr(
+        cloudflare_tunnel,
+        "set_studio_tunnel_url_callback",
+        lambda callback: seen.update(callback = callback),
+    )
+    source = cl.LAUNCHER_SCRIPT
+    body = source[source.index("    from cloudflare_tunnel") : source.index("    if not url:")]
+    link = tmp_path / "link.json"
+    scope = {
+        "Path": Path,
+        "LINK": str(link),
+        "port": 8888,
+        "colab": SimpleNamespace(_publish_cloudflare_url = "publish"),
+    }
+    exec(textwrap.dedent(body), scope)
+    assert scope["url"] == "https://vm.trycloudflare.com"
+    assert seen == {
+        "port": 8888,
+        "managed_by": "colab",
+        "address_wait": cloudflare_tunnel.ADDRESS_WAIT,
+        "callback": "publish",
+    }
+    assert (tmp_path / "link.json.waiting").exists()
+    assert cl.START_CELL_TIMEOUT > 2400 > cloudflare_tunnel.ADDRESS_WAIT
+
+
+def test_the_start_script_says_it_is_waiting_for_the_address(tmp_path):
+    launcher = (
+        "import json, os, sys, time\n"
+        f"link = {str(tmp_path / '.unsloth-link.json')!r}\n"
+        "assert not os.path.exists(link + '.waiting')\n"
+        "open(link + '.waiting', 'w').close()\n"
+        "time.sleep(5)\n"
+        "open(link + '.tmp', 'w').write(json.dumps({'url': 'https://x', 'api_key': 'k'}))\n"
+        "os.replace(link + '.tmp', link)\n"
+    )
+    (tmp_path / "unsloth/studio/backend").mkdir(parents = True)
+    (tmp_path / ".unsloth-link.json.waiting").touch()
+    script = cl.START_SCRIPT.format(launcher = launcher, model = MODEL).replace(
+        '"/content/', f'"{tmp_path}/'
+    )
+    env = {**os.environ, "HOME": str(tmp_path)}
+    out = subprocess.run(
+        [sys.executable, "-c", script], env = env, capture_output = True, text = True, timeout = 60
+    )
+    assert out.stdout.count("Waiting for Cloudflare") == 1, out.stderr
+    assert cl.parse_link(out.stdout) == {"url": "https://x", "api_key": "k"}
 
 
 def test_the_vm_preloads_the_model_through_its_download(capsys):
