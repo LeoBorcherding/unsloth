@@ -594,7 +594,7 @@ impl App {
                     self.state
                         .transcript
                         .has_user_turn()
-                        .then(|| "Continue this conversation with: mimir -c".to_string())
+                        .then(|| "Continue this conversation with: unsloth -c".to_string())
                 })
             }),
         }

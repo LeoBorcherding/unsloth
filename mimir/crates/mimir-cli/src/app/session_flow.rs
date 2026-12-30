@@ -496,7 +496,7 @@ impl App {
             && saved != self.session.config.cwd
         {
             self.exit_notice = Some(format!(
-                "This session was saved in {}.\nResume it with:\n  mimir --resume {}",
+                "This session was saved in {}.\nResume it with:\n  unsloth --resume {}",
                 saved.display(),
                 session.id
             ));

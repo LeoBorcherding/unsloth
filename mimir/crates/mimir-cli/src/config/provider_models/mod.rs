@@ -40,6 +40,32 @@ pub(super) fn apply_models_file(
         warnings.push(format!("{} is missing a providers object", path.display()));
         return;
     };
+    apply_providers(path, providers, settings, warnings, catalog);
+}
+
+/// Providers a host such as Studio lends this process, in the format of models.json.
+pub(super) fn apply_host_file(
+    path: &Path,
+    settings: &mut MimirSettings,
+    warnings: &mut Vec<String>,
+    catalog: Option<&ModelsDevCatalog>,
+) {
+    let value = read_optional_json(path, warnings);
+    if let Some(providers) = value
+        .as_ref()
+        .and_then(|value| value.get("providers")?.as_object())
+    {
+        apply_providers(path, providers, settings, warnings, catalog);
+    }
+}
+
+fn apply_providers(
+    path: &Path,
+    providers: &Map<String, Value>,
+    settings: &mut MimirSettings,
+    warnings: &mut Vec<String>,
+    catalog: Option<&ModelsDevCatalog>,
+) {
     let metadata =
         catalog.map(|catalog| MetadataCatalog::new(catalog.providers(), catalog.models()));
     let label = path.display();

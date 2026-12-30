@@ -154,7 +154,7 @@ async fn run_tui(
                 && mimir_memory::SessionLease::try_acquire(dir, &session.id)?.is_none()
             {
                 return Err(color_eyre::eyre::eyre!(
-                    "Session {} is open in another Mimir process; close it there first",
+                    "Session {} is already open somewhere else; close it there first",
                     session.id
                 ));
             }

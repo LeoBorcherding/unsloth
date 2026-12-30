@@ -247,7 +247,7 @@ fn lease(
         .map_err(|error| ConfigurationError::from(Report::new(error)))?
         .ok_or_else(|| {
             ConfigurationError::InvalidState(
-                "this conversation is open in another Mimir process; close it there first".into(),
+                "this conversation is already open somewhere else; close it there first".into(),
             )
         })
 }

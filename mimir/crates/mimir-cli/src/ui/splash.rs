@@ -17,8 +17,8 @@ use super::{
     theme,
 };
 
-const BANNER: &str = include_str!("../../assets/mimir-banner.txt");
-const PRODUCT_NAME: &str = "mimir";
+const BANNER: &str = include_str!("../../assets/banner.txt");
+const PRODUCT_NAME: &str = "unsloth";
 const PRODUCT_SUFFIX: &str = " agent";
 const VERSION_PREFIX: &str = "version: ";
 const DIR_PREFIX: &str = "dir: ";
@@ -26,7 +26,6 @@ const MODEL_PREFIX: &str = "model: ";
 const LEFT_INSET: &str = " ";
 const SECTION_ITEM_PREFIX: &str = "  ";
 const SEPARATOR: &str = "  •  ";
-const LOGO_COLUMNS: usize = 21;
 const TOP_GAP_ROWS: usize = 1;
 const COMMAND_HINTS: [CommandHint; 4] = [
     CommandHint {
@@ -159,12 +158,9 @@ fn push_blank_lines(lines: &mut Vec<Line<'static>>, count: usize, height: usize)
 
 fn push_banner_lines(lines: &mut Vec<Line<'static>>, limit: usize) {
     for row in BANNER.trim_end_matches('\n').lines().take(limit) {
-        let logo_columns = LOGO_COLUMNS.min(row.len());
-        let (logo, wordmark) = row.split_at(logo_columns);
         lines.push(Line::from(vec![
             Span::styled(LEFT_INSET, banner_style()),
-            Span::styled(logo, logo_style()),
-            Span::styled(wordmark, banner_style()),
+            Span::styled(row, banner_style()),
         ]));
     }
 }
@@ -271,13 +267,6 @@ fn version_value() -> String {
 }
 
 fn banner_style() -> Style {
-    Style::default()
-        .fg(theme::info_highlight_color())
-        .bg(theme::app_bg())
-        .add_modifier(Modifier::BOLD)
-}
-
-fn logo_style() -> Style {
     Style::default()
         .fg(theme::accent_color())
         .bg(theme::app_bg())

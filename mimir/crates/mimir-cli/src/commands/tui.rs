@@ -253,7 +253,7 @@ pub(crate) fn tui_commands() -> Vec<NativeCommand> {
             |_| Ok(TuiCommand::Help),
         ),
         (
-            CommandDescriptor::new("quit", "Quit Mimir", CommandArgument::None, 13)
+            CommandDescriptor::new("quit", "Quit", CommandArgument::None, 13)
                 .aliases(["exit"])
                 .explicit_while_busy(),
             |_| Ok(TuiCommand::Quit),

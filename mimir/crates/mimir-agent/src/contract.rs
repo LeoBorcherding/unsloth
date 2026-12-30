@@ -298,7 +298,7 @@ fn role_prompt_block(opts: &AgentContractOptions) -> String {
 }
 
 fn build_environment_block(opts: &AgentContractOptions) -> String {
-    let mut text = String::from("You are Mimir, a coding agent working in the user's workspace.");
+    let mut text = String::from("You are Unsloth's coding agent, working in the user's workspace.");
     if let Some(provider) = &opts.provider {
         let _ = write!(text, "\n- Provider: {provider}");
     }

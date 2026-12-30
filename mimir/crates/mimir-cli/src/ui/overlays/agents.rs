@@ -324,7 +324,7 @@ fn render_definitions(agents: &AgentsOverlay, area: Rect, buffer: &mut Buffer) {
         ));
         details.push(detail_line(
             "Source",
-            definition.source.as_deref().unwrap_or("Mimir built-in"),
+            definition.source.as_deref().unwrap_or("Built in"),
             area.width,
             false,
         ));

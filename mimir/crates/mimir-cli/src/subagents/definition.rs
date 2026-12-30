@@ -105,7 +105,7 @@ pub(super) fn parse_definition(
         return Err(format!("agent name '{name}' must use lowercase kebab-case"));
     }
     if is_builtin_name(&name) {
-        return Err(format!("agent name '{name}' is reserved by Mimir"));
+        return Err(format!("agent name '{name}' is reserved"));
     }
 
     let description = normalized_required(&frontmatter.description, "description")?;

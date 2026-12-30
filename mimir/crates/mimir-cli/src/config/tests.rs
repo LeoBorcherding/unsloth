@@ -176,6 +176,42 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
 }
 
 #[test]
+fn a_host_adds_its_providers_to_the_saved_ones() {
+    let _lock = ENV_LOCK.lock().expect("env lock should not poison");
+    let tempdir = tempfile::tempdir().expect("tempdir should be created");
+    let cwd = tempdir.path().join("repo");
+    fs::create_dir_all(&cwd).expect("repo should be created");
+    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let host = tempdir.path().join("host.json");
+    let _host = EnvGuard::set("MIMIR_HOST_CONFIG", &host);
+    fs::write(
+        ConfigStore::from_env().models_path(),
+        r#"{"providers":{"mine":{"baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"none","models":{"a":{}}}}}"#,
+    )
+    .expect("models should be written");
+
+    // Code's host file lends only MCP servers and skills.
+    fs::write(&host, r#"{"mcpServers":{},"agentSkillDirectories":[]}"#).unwrap();
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(settings.custom_providers.len(), 1);
+
+    fs::write(
+        &host,
+        r#"{"mcpServers":{},"agentSkillDirectories":[],"providers":{"studio-connection-one":{"name":"Lab","baseUrl":"http://127.0.0.1:8888/api/coding/connections/one/v1","api":"openai-responses","auth":"none","headers":{"Authorization":"Bearer lent"},"models":{"big":{"name":"Big","input":["text","image"],"limit":{"context":128000},"reasoning":true,"reasoningOptions":[{"type":"effort","values":["low","high"]}]}}}}}"#,
+    )
+    .unwrap();
+    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(settings.custom_providers.contains_key("mine"));
+    let lent = &settings.custom_providers["studio-connection-one"];
+    assert_eq!(lent.headers[0].value, "Bearer lent");
+    let model = &lent.models[0];
+    assert_eq!(model.context_window, Some(128_000));
+    assert!(model.capabilities.vision && model.capabilities.thinking);
+}
+
+#[test]
 fn models_json_reasoning_toggle_rejects_unencoded_budget_metadata() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
