@@ -103,6 +103,11 @@ fn hostile() -> Checkout {
     let task = invoke(&source, r#"{"op":"create","id":"task"}"#);
     let task: serde_json::Value = serde_json::from_str(&task).unwrap();
     let task = Path::new(task["checkout"].as_str().unwrap()).to_owned();
+    git(&source, &["config", "user.name", "Fixture"]);
+    git(
+        &source,
+        &["config", "user.email", "fixture@example.invalid"],
+    );
 
     // `#` drops the arguments Git appends. A failing filter or fsmonitor is ignored.
     let mark = |name: &str| format!("touch {}/{name} #", marks.display());
