@@ -79,12 +79,14 @@ export function StatPill({
   return (
     <span
       title={title}
-      className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-wash-5 px-3.5 text-ui-12p5 leading-none text-muted-foreground"
+      className="inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-wash-5 px-3.5 text-ui-12 leading-none text-muted-foreground"
     >
       {icon && (
         <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-3.5" />
       )}
-      <span className="font-medium tabular-nums text-foreground">{value}</span>
+      <span className="text-ui-14 font-medium tabular-nums text-foreground">
+        {value}
+      </span>
       {label && <span>{label}</span>}
     </span>
   );
@@ -162,7 +164,9 @@ function VariantRow({
         )}
       >
         <ColorCheck color={color} state={active ? "on" : "off"} />
-        <span className="min-w-0 truncate">{label}</span>
+        <span className="min-w-0 truncate pointer-coarse:whitespace-normal">
+          {label}
+        </span>
       </button>
       <button
         type="button"
@@ -175,11 +179,12 @@ function VariantRow({
             : "Measure the other rows against this one"
         }
         className={cn(
-          "shrink-0 rounded-full px-2 py-0.5 text-ui-11 transition-[color,background-color,opacity]",
+          "shrink-0 rounded-full px-2 py-0.5 text-ui-11 transition-[color,background-color]",
           isBase
             ? "bg-wash-6 text-muted-foreground hover:text-foreground"
-            : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100",
-          !active && "invisible",
+            : // Takes no room until it shows, so a long name isn't cut short for it.
+              "text-muted-foreground hover:text-foreground pointer-fine:not-group-hover:not-focus-visible:sr-only",
+          !active && "hidden",
         )}
       >
         {isBase ? "Baseline" : "Set baseline"}
@@ -189,7 +194,7 @@ function VariantRow({
 }
 
 const KIND_OPTIONS = [
-  { value: "sweep", label: "Config sweep" },
+  { value: "sweep", label: "Manual" },
   { value: "tune", label: "Auto-tune" },
 ] as const;
 
@@ -400,7 +405,7 @@ export function SetupPanel({
       {kind === "sweep" ? (
         <Field
           label="Sweep"
-          hint={`Which load setting changes from row to row. ${otherEngine ? (loadsFirst ? "Everything else is the engine's default." : "Everything else stays as the model is loaded now.") : "Everything else comes from chat's Run Settings."} ${engineBlurb(config.sweep, offer)}`}
+          hint={`Which load setting changes from row to row. ${otherEngine ? (loadsFirst ? "Everything else is the engine's default." : "Everything else stays as the model is loaded now.") : "Everything else comes from chat's settings."} ${engineBlurb(config.sweep, offer)}`}
         >
           <Select
             value={config.sweep}

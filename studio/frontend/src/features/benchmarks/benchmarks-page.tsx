@@ -24,7 +24,7 @@ import {
 } from "react";
 import { adoptLoadedModel, getChatModelStatus, loadedModelKey } from "./api/chat-base";
 import { EmptyPanel } from "./components/bench-parts";
-import { BENCH_GRID } from "./components/bench-ui";
+import { BENCH_CARD, BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
 import { RunFooter } from "./components/run-preview";
@@ -493,12 +493,15 @@ export function BenchmarksPage(): ReactElement {
   }, [sweepOffered, live, choosePreset]);
   const [history, setHistory] = useState(false);
   const resultsRef = useRef<HTMLDivElement | null>(null);
-  // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them up.
+  // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them
+  // up. Beside the setup they are already in view, and scrolling would only push the title off.
   const showResults = useCallback(() => {
     setHistory(false);
-    window.requestAnimationFrame(() =>
-      resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }),
-    );
+    window.requestAnimationFrame(() => {
+      const top = resultsRef.current?.getBoundingClientRect().top ?? 0;
+      if (top < 0 || top > window.innerHeight / 2)
+        resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
   }, []);
 
   useEffect(() => {
@@ -629,7 +632,10 @@ export function BenchmarksPage(): ReactElement {
                     footer={footer}
                   />
                 )}
-                <div ref={resultsRef} className="min-w-0 scroll-mt-6">
+                <div
+                  ref={resultsRef}
+                  className={cn("min-w-0 scroll-mt-6", !shown && "self-stretch")}
+                >
                   {shown ? (
                     <RunResults
                       key={shown.id}
@@ -652,7 +658,7 @@ export function BenchmarksPage(): ReactElement {
                       )}
                     </RunResults>
                   ) : shownId ? (
-                    <div className="h-80 animate-pulse rounded-2xl border bg-muted/30" />
+                    <div className={cn(BENCH_CARD, "h-80 animate-pulse")} />
                   ) : (
                     <EmptyPanel
                       icon={ChartAverageIcon}
