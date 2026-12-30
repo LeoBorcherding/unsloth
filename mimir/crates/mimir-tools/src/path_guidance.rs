@@ -383,6 +383,31 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn searches_skip_links_that_leave_the_working_directory() {
+        let layout = layout();
+        let link = |target: PathBuf, name: &str| {
+            std::os::unix::fs::symlink(target, layout.project.join(name)).unwrap();
+        };
+        std::fs::write(layout.project.join("inside.txt"), "inside secret\n").unwrap();
+        link(layout.outside.join("secret.txt"), "leaves.txt");
+        link(layout.project.join("inside.txt"), "stays.txt");
+        let grep = crate::grep_tool::GrepTool
+            .execute(json!({"pattern": "secret"}), &layout.ctx)
+            .await;
+        let glob = crate::glob_tool::GlobTool
+            .execute(json!({"pattern": "*.txt"}), &layout.ctx)
+            .await;
+        for result in [grep, glob] {
+            assert!(!result.is_error, "{}", result.content);
+            assert!(result.content.contains("inside.txt"), "{}", result.content);
+            assert!(result.content.contains("stays.txt"), "{}", result.content);
+            assert!(!result.content.contains("leaves.txt"), "{}", result.content);
+            assert!(!result.content.contains("outside secret"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn a_dangling_link_cannot_create_its_target_outside() {
         let layout = layout();
         let target = layout.outside.join("created.txt");
