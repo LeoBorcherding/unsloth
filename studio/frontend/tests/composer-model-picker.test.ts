@@ -2114,6 +2114,13 @@ test("only small screens change: every phone class and branch is gated on the mo
   assert.match(picker, /setChipTipOpen\(next && chipTip && !chipIconOnly\(\)\)/);
 });
 
+test("the chip's tooltip closes once an unload leaves it nothing to say", () => {
+  const picker = readSrc(
+    "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
+  );
+  assert.match(picker, /if \(chipTipOpen && !chipTip\) setChipTipOpen\(false\);/);
+});
+
 test("the collapsed icon chip never ejects and its tooltip names only the model", () => {
   const picker = readSrc(
     "components/assistant-ui/composer-model-picker/composer-model-picker.tsx",
