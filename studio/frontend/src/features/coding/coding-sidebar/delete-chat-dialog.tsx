@@ -124,8 +124,9 @@ export function DeleteChatDialog({
             has changes that are not committed. Deleting it loses them.
           </DialogDescription>
         ) : (
-          <DialogDescription className="sr-only">
-            {chat.title}. Its history is deleted.
+          <DialogDescription className="text-ui-13 leading-ui-18 text-nav-fg [overflow-wrap:anywhere]">
+            This permanently deletes “{chat.title}” and its messages. This cannot
+            be undone.
           </DialogDescription>
         )}
         {step === "confirm" && offered && (
