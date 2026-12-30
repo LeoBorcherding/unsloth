@@ -2024,6 +2024,26 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_text_piped_into_a_program_has_no_byte_order_mark() {
+        for path in ["powershell.exe", "pwsh.exe"] {
+            let shell = DetectedShell::new(ShellKind::PowerShell, path);
+            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+            let wrapped = wrap_state_command(shell.kind, "'größe 日本' | findstr.exe /v nothing");
+            let Ok(output) = std::process::Command::new(&shell.path)
+                .args(shell.command_args(&wrapped))
+                .env(STATE_FILE_ENV, &state_file)
+                .stdin(Stdio::null())
+                .output()
+            else {
+                continue; // PowerShell 7 is optional.
+            };
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(text.trim_end(), "größe 日本", "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_powershell_cmdlets_work_through_intermediate_process() {
         let Ok(inherited) = std::process::Command::new("pwsh")
             .args([
