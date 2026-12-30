@@ -654,7 +654,8 @@ what the agent needs, Resume) and verified (shield, objective, `n turns`). Its
 chevron opens the card under it (`goal-card.tsx`): a status line, the objective, the
 checks (met with the review's evidence line, the first unmet one active while the goal
 runs, the rest pending), the agent's alternative as a button when it offered one, and
-only the actions the harness admits right now. There are no disabled buttons; while a
+only the actions the harness admits right now. While it is open the strip keeps its label
+and only the text the card lacks, so nothing shows twice. There are no disabled buttons; while a
 change is on its way the strip says so ("Pausing…"). Running and paused cards end with
 one line: a turn ending doesn't finish the goal, only the reviewer can close it. Once
 verified the card says what the review did (it read the transcript and judged each
