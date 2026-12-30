@@ -504,6 +504,10 @@ def test_vm_scripts_are_valid_python():
     start = cl.START_SCRIPT.format(launcher = cl.LAUNCHER_SCRIPT, model = MODEL)
     compile(start, "start", "exec")
     compile(cl.LAUNCHER_SCRIPT, "launcher", "exec")
+    # The model downloads while the tunnel comes up.
+    assert cl.LAUNCHER_SCRIPT.index("target=preload") < cl.LAUNCHER_SCRIPT.index(
+        "start_studio_tunnel(port"
+    )
     assert "--env" not in start and f"LAUNCHER, {MODEL!r}]" in start
 
 

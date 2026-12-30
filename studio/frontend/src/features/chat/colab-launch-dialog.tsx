@@ -151,7 +151,12 @@ export function ColabLaunchDialog({
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const logRef = useRef<HTMLPreElement>(null);
+  const logRef = useRef<HTMLPreElement | null>(null);
+  // Reopening the dialog mounts a new log, which starts at the top.
+  const mountLog = useCallback((el: HTMLPreElement | null) => {
+    logRef.current = el;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, []);
 
   const check = useCallback(async () => {
     setChecking(true);
@@ -351,7 +356,7 @@ export function ColabLaunchDialog({
               )}
               role={error ? "alert" : undefined}
             >
-              {error ?? "The VM uses your Colab compute units until you stop it. Setup takes about 10 to 20 minutes."}
+              {error ?? "The VM uses your Colab compute units until you stop it. Setup takes about 10 to 30 minutes."}
             </p>
           </form>
         ) : (
@@ -389,7 +394,7 @@ export function ColabLaunchDialog({
             ) : null}
             {job.log.length > 0 ? (
               <pre
-                ref={logRef}
+                ref={mountLog}
                 aria-label="Launch log"
                 className="max-h-48 overflow-auto rounded-md border border-border/60 bg-muted/30 p-3 font-mono text-ui-11 leading-relaxed whitespace-pre-wrap break-all text-muted-foreground"
               >

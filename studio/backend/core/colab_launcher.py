@@ -90,7 +90,7 @@ print("UNSLOTH_STEP install " + ("ok" if rc == 0 else "failed rc=%d" % rc), flus
 
 # Detached on the VM so `colab exec` returns while the server and tunnel keep running.
 LAUNCHER_SCRIPT = """
-import json, os, secrets, sys, time, urllib.error, urllib.request
+import json, os, secrets, sys, threading, time, urllib.error, urllib.request
 from pathlib import Path
 sys.path.insert(0, "/content/unsloth/studio/backend")
 LINK = "/content/.unsloth-link.json"
@@ -113,6 +113,9 @@ def preload(port, key, model):
             if exc.code != 503:  # 503 is "still downloading"
                 print("preload:", exc.code, exc.read()[:500], flush=True)
                 return
+        except Exception as exc:
+            print("preload:", exc, flush=True)
+            return
         time.sleep(15)
 
 try:
@@ -134,6 +137,9 @@ try:
     # Nobody can sign in to this VM to load a model, so a request naming a GGUF repo has to.
     from utils.openai_auto_switch_settings import set_openai_auto_switch
     set_openai_auto_switch(True, None, auto_download=True)
+    key, _ = storage.create_api_key(username=storage.DEFAULT_ADMIN_USERNAME, name="unsloth-colab-connection")
+    # Downloads while the tunnel comes up, which can take longer than the model.
+    threading.Thread(target=preload, args=(port, key, sys.argv[1]), daemon=True).start()
     # Not colab.start_cloudflare_tunnel: it gives up on an address Cloudflare is slow to publish.
     from cloudflare_tunnel import ADDRESS_WAIT, set_studio_tunnel_url_callback, start_studio_tunnel
     set_studio_tunnel_url_callback(colab._publish_cloudflare_url)
@@ -141,15 +147,10 @@ try:
                               on_address_wait=lambda: Path(LINK + ".waiting").touch())
     if not url:
         raise RuntimeError("the Cloudflare tunnel did not produce a URL")
-    key, _ = storage.create_api_key(username=storage.DEFAULT_ADMIN_USERNAME, name="unsloth-colab-connection")
     emit({"url": url, "api_key": key})
 except BaseException as exc:
     emit({"error": "%s: %s" % (type(exc).__name__, exc)})
     raise
-try:
-    preload(port, key, sys.argv[1])
-except Exception as exc:
-    print("preload:", exc, flush=True)
 while True:
     time.sleep(3600)
 """
@@ -170,7 +171,7 @@ deadline, told = time.time() + 2400, 0
 while time.time() < deadline and not os.path.exists(LINK):
     if os.path.exists(LINK + ".waiting") and time.time() - told > 120:
         told = time.time()
-        print("Waiting for Cloudflare to publish the VM's link. This can take a few minutes.", flush=True)
+        print("Waiting for Cloudflare to publish the VM's link. This can take up to 30 minutes.", flush=True)
     time.sleep(2)
 if os.path.exists(LINK):
     with open(LINK) as f:
@@ -769,7 +770,7 @@ def _run_job(job: LaunchJob) -> None:
             raise Cancelled()
         allocated = False
         job.add(f"Added the connection {job.name} ({base_url}).")
-        job.add(f"The VM is now downloading {job.model}.")
+        job.add(f"The VM downloads and loads {job.model} on its own.")
     except Cancelled:
         outcome = "cancelled"
         job.add("Cancelled.")
