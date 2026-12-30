@@ -42,6 +42,23 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
     return env, tuple(writable)
 
 
+def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunch:
+    """Prepare a launch, with the sandbox's self-test shared by the commands of a few minutes."""
+    from core.inference import sandbox_probe
+    from utils.paths import studio_root
+
+    saved = str(studio_root() / "coding" / ".sandbox-check.json")
+    known = sandbox_probe.load_pass(saved)
+    try:
+        prepared = os_sandbox.prepare_tool_launch(plan)
+    except os_sandbox.SandboxUnavailableError:
+        Path(saved).unlink(missing_ok = True)
+        raise
+    if not known:
+        sandbox_probe.save_pass(saved)
+    return prepared
+
+
 def launch(
     mode: str,
     session: str,
@@ -53,6 +70,9 @@ def launch(
     """Run the shell argv Mimir appended, confined to the checkout."""
     from core.inference import tools
 
+    # The shell's exports reach this process too. Nothing started outside the sandbox may follow them.
+    for name in env:
+        os.environ.pop(name, None)
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
@@ -70,7 +90,7 @@ def launch(
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
-    prepared = os_sandbox.prepare_tool_launch(
+    prepared = _prepare(
         os_sandbox.ToolLaunchPlan(
             # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
             argv = (
@@ -134,4 +154,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    status = main()
+    sys.stderr.flush()
+    # Everything is cleaned up. Unloading the backend's modules only delays the command's result.
+    os._exit(status)

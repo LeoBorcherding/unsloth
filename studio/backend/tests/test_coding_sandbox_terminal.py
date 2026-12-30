@@ -252,6 +252,67 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+def _checks(tmp_path):
+    return tmp_path / "studio" / "coding" / ".sandbox-check.json"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_only_a_recent_pass_for_this_sandbox_is_taken_over(monkeypatch, tmp_path):
+    from core.inference import os_sandbox, sandbox_probe
+    from core.inference.sandbox_linux import BACKEND_NAME
+
+    saved = tmp_path / "check.json"
+    key = (BACKEND_NAME, os_sandbox._runtime_identity())
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+
+    def load():
+        sandbox_probe._cache.clear()
+        return sandbox_probe.load_pass(str(saved)), sandbox_probe._cache.get(key)
+
+    sandbox_probe._cache[key] = (False, "refused")
+    sandbox_probe.save_pass(str(saved))
+    assert not saved.exists(), "a failure is checked again each time"
+
+    sandbox_probe._cache[key] = (True, "passed")
+    sandbox_probe.save_pass(str(saved))
+    assert load() == (True, (True, "passed"))
+    os.utime(saved, (0, 0))
+    assert load() == (False, None), "too old"
+    os.utime(saved)
+    monkeypatch.setattr(sandbox_probe, "_pass_key", lambda: "another bwrap, kernel or profile")
+    assert load() == (False, None)
+    saved.write_text("[]")
+    assert load() == (False, None)
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_the_next_command_takes_the_last_ones_self_test_and_cannot_write_it(tmp_path):
+    saved, root = _checks(tmp_path), tmp_path / "checkout"
+    saved.parent.mkdir(parents = True)
+    root.mkdir()
+
+    def launch(script):
+        stdin = json.dumps({"env": {}, "writable": []})
+        return helper(tmp_path, root, "auto", "build", root, "/bin/sh", "-c", script, stdin = stdin)
+
+    assert launch("echo one").stdout == "one\n"
+    first = saved.stat().st_mtime_ns
+    assert launch("echo two").stdout == "two\n"
+    assert saved.stat().st_mtime_ns == first, "the second command took the first one's pass"
+    written = launch(f"echo x > {saved}")
+    assert written.returncode != 0 and saved.stat().st_mtime_ns == first
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_the_launcher_does_not_load_the_servers_request_models():
+    code = (
+        f"import sys; sys.path.insert(0, {str(HELPER.parent)!r}); import coding_sandbox_terminal; "
+        "from core.inference import tools; sys.exit('models' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-I", "-c", code], timeout = 60).returncode == 0
+
+
 def _git(cwd, *args):
     subprocess.run(
         [
