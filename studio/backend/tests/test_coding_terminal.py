@@ -83,14 +83,28 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
 
-    def decide(command, folder):
-        answer = run_as(OWNER, coding_terminal.decide, "off", command, str(folder))
+    def decide(
+        command,
+        folder,
+        mode = "off",
+    ):
+        answer = run_as(OWNER, coding_terminal.decide, mode, command, str(folder))
         return answer["decision"], answer["sandbox"]
 
     for folder in (project, chat):
         assert decide("rm -rf old", folder) == ("run", True)
-    assert decide("ls", home) == ("run", False)
-    assert decide("rm -rf old", home) == ("ask", False)
+    # Nothing contains these, so every command asks, whatever it looks like.
+    for command in ("ls", "python3 t.py", "rm -rf old"):
+        for mode in ("ask", "auto", "off"):
+            assert decide(command, home, mode) == ("ask", False)
+        assert decide(command, home, "full") == ("run", False)
+    # Also a command always allowed there before, which could follow a link out of the folder.
+    allowed = {str(folder.resolve()): ["cat"] for folder in (home, project)}
+    monkeypatch.setattr(coding_terminal.command_policy, "allowlists", lambda: allowed)
+    assert decide("cat notes.txt", project, "ask") == ("run", True)
+    for mode in ("ask", "auto", "off"):
+        assert decide("cat notes.txt", home, mode) == ("ask", False)
+    assert coding_terminal.contains(str(project)) and not coding_terminal.contains(str(home))
     for folder in (studio, studio / "coding", chat.parent):
         assert decide("ls", folder)[0] == "refuse"
 

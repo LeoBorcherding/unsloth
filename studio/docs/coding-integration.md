@@ -78,6 +78,7 @@ Routes below are under `/api/coding`. Interactive routes require the signed-in o
 
 - `GET /projects/browse` lists up to 200 subfolders of a host folder and marks Git folders. With `complete=true` it completes a partly typed last name.
 - `GET /projects/checkouts` lists a repository's Git worktrees, the one holding the given path first.
+- `GET /projects/sandbox` says whether a folder's commands run in Studio's sandbox.
 - `GET /projects/branches` lists a repository's local branches.
 - `POST /projects/reveal` opens a project folder in the host file manager. Only the installation owner can call it.
 - `GET /project/directory` lists one folder of a project.
@@ -209,7 +210,7 @@ To answer, call `POST /conversations/{id}/user-requests/{user_request_id}/answer
 - `outside_project` is true when a path or a `cd` leaves the folder. It is `null` when an expansion hides a path.
 - `always_allow` is the prefix to store, such as `npm test` or `git status`, or `null`.
 
-A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
+A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. On a computer with a sandbox, the sandbox can hold that folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
 
 ## Shell commands
 
@@ -284,7 +285,7 @@ The command runs in the OS sandbox with the checkout as its root:
 
 Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
-The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
+The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show, and `GET /projects/sandbox?path=` to say when the open folder can't be sandboxed. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
 
 ## Operator notes
 

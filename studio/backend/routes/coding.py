@@ -940,6 +940,13 @@ async def local_checkouts(path: str = Query(min_length = 1, max_length = 32768))
     return await asyncio.to_thread(_local_checkouts, path)
 
 
+@_interactive.get("/projects/sandbox")
+async def folder_sandbox(path: str = Query(min_length = 1, max_length = 32768)):
+    """Whether this folder's commands run in the sandbox. A home or system folder's cannot."""
+    _project_text(path, 32768)
+    return {"sandboxed": await asyncio.to_thread(coding_terminal.contains, path)}
+
+
 @_interactive.get("/projects/branches")
 async def local_branches(path: str = Query(min_length = 1, max_length = 32768)):
     _project_text(path, 32768)
@@ -1419,6 +1426,13 @@ class CommandAllowance(BaseModel):
 ProjectFolder = Annotated[str, Query(min_length = 1, max_length = 32768)]
 
 
+def _command_policy(command: str, project: str) -> dict:
+    policy = classify(command, project)
+    if coding_terminal.uncontained(project):
+        policy["always_allow"] = None
+    return policy
+
+
 def _project_folder(project: str) -> str:
     # The terminal helper keys its lookup by its working directory, which is always the real path.
     if not os.path.isabs(project) or not os.path.isdir(project):
@@ -1436,7 +1450,7 @@ def command_allowlist(project: ProjectFolder, response: Response):
 @_interactive.post("/command-allowlist")
 def always_allow_command(body: CommandAllowance):
     project = _project_folder(body.project)
-    prefix = classify(body.command, project)["always_allow"]
+    prefix = _command_policy(body.command, project)["always_allow"]
     if prefix is None:
         raise HTTPException(409, "This command can't be always allowed.")
     return {"project": project, "prefixes": set_allowed(project, prefix, True)}
@@ -2115,7 +2129,7 @@ def _attach_command_policy(event) -> None:
         except (AttributeError, KeyError, TypeError):
             continue
         if launch and isinstance(command, str) and isinstance(cwd, str):
-            approval["policy"] = classify(command, cwd)
+            approval["policy"] = _command_policy(command, cwd)
             approval["where"] = _home_relative(cwd)
             approval["sandbox"] = coding_terminal.contains(cwd)
 
