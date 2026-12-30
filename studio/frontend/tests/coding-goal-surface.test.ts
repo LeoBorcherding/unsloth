@@ -681,3 +681,37 @@ test("Start and Save keep focus while busy and only release it if the user staye
     }
   }
 });
+
+test("an open goal card leaves its strip only what the card doesn't show", async () => {
+  const { goalStrip } = loadWithStubs<{ goalStrip: Parameters<typeof open>[0] }>(
+    new URL("../src/features/coding/goal-strip.tsx", import.meta.url),
+    {
+      react,
+      "react/jsx-runtime": viewRuntime,
+      "lucide-react": new Proxy({}, { get: () => () => null }),
+      "./goal": goalModule,
+      "./goal-card": { GoalCard: "GoalCard", changeGoal() {}, pendingGoalText: () => null },
+      "./ui": { IconButton: "IconButton", PillButton: "PillButton", ProgressSegments: "ProgressSegments", Strip: "Strip" },
+      "./workspace-model": { goalActions: () => all },
+    },
+  );
+  const shown = async (value: Goal) => {
+    const view = open(goalStrip, () => ({ strip: { kind: "goal", goal: value }, state: runState({}, {}), run: {} }));
+    const read = () => ({
+      body: view.find("Strip")[0].props.body,
+      extras: view.find("PillButton").length + view.find("ProgressSegments").length,
+    });
+    await view.settle();
+    const closed = read();
+    view.find("IconButton")[0].props.onClick();
+    await view.settle();
+    assert.equal(view.find("GoalCard").length, 1);
+    return [closed, read()];
+  };
+  const [closed, opened] = await shown(goal({ done_when: criteria }));
+  assert.deepEqual(closed, { body: "Make downloads resume", extras: 2 });
+  assert.deepEqual(opened, { body: null, extras: 0 });
+  assert.deepEqual((await shown(blocked))[1], { body: null, extras: 0 });
+  // The verified card has no objective of its own.
+  assert.equal((await shown(verified))[1].body, "Make downloads resume");
+});
