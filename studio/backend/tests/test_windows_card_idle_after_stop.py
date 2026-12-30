@@ -237,7 +237,7 @@ def _decisions(child, port, _tmp_path):
     engine = NativeClefAgent.__new__(NativeClefAgent)
     engine._process, engine.port, engine.alias, engine._key = child, port, "m", "k"
     engine._client, engine._lock = httpx.Client(trust_env = False), threading.Lock()
-    engine._key_file = engine._log_path = None
+    engine._key_file = engine._log = None
     return lambda: engine.decide({}, {}), engine.close
 
 

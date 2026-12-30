@@ -353,6 +353,8 @@ class NativeClefAgent:
             raise NativeError(f"The decision GGUF is missing: {model}")
         env = LlamaCppBackend._llama_server_env_for_binary(binary)
         LlamaCppBackend._clear_device_placement_env(env)
+        # Raised, llama-server prints the prompt, which must not reach the log.
+        env.pop("LLAMA_ARG_LOG_VERBOSITY", None)
         if gpu:
             LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
             self.device = _pick_device(binary, env)
@@ -374,7 +376,7 @@ class NativeClefAgent:
         self.port = LlamaCppBackend._find_free_port()
         self._key = secrets.token_urlsafe(32)
         self._key_file: Path | None = None
-        self._log_path: Path | None = None
+        self._log = None
         if is_process_shutting_down():
             raise NativeError("Unsloth is shutting down; llama.cpp was not started.")
         if _llama_server_key_via_env():
@@ -407,29 +409,29 @@ class NativeClefAgent:
             str(self.ctx),
             *placement,
         ]
-        try:
-            self._log_path = self._server_log(self.port)
-            log = open(self._log_path, "wb")
-        except BaseException:
-            self._remove_files()
-            raise
+        from core.inference.managed_engine_log import ManagedEngineLog
+
+        log = self._log = ManagedEngineLog.open("llama-decision")
+        if log is not None:
+            log.write_redacted(" ".join(self.command))
         try:
             self._process = spawn_on_lifetime_thread(
                 lambda: subprocess.Popen(
                     self.command,
                     stdin = subprocess.DEVNULL,
-                    stdout = log,
+                    stdout = subprocess.DEVNULL if log is None else log.hand_over(),
                     stderr = subprocess.STDOUT,
                     env = env,
                     **windows_hidden_subprocess_kwargs(),
                     **child_popen_kwargs(),
                 )
             )
-        except BaseException:
-            self._remove_files()
+        except BaseException as exc:
+            self._remove_key()
+            if log is not None:
+                log.write_redacted(f"Could not be started: {exc}")
+                log.close()
             raise
-        finally:
-            log.close()
         full_speed_without_window(self._process)
         adopt_pid(self._process.pid)
         self._client = httpx.Client(trust_env = False, timeout = DECIDE_TIMEOUT_S)
@@ -440,34 +442,17 @@ class NativeClefAgent:
             self.close()
             raise
 
-    @staticmethod
-    def _server_log(port: int) -> Path:
-        import tempfile
-
-        try:
-            from utils.paths.storage_roots import studio_root
-            root = studio_root() / "logs"
-        except Exception:
-            root = Path(tempfile.gettempdir())
-        root.mkdir(parents = True, exist_ok = True)
-        # Per server: a retired one still exiting must not write into its successor's log.
-        return root / f"decision-llama-server-{os.getpid()}-{port}.log"
-
-    def _remove_files(self, keep_log: bool = False) -> None:
-        for path in (self._key_file, None if keep_log else self._log_path):
-            if path is not None:
-                try:
-                    path.unlink(missing_ok = True)
-                except OSError:
-                    pass
+    def _remove_key(self) -> None:
+        if self._key_file is not None:
+            try:
+                self._key_file.unlink(missing_ok = True)
+            except OSError:
+                pass
 
     def _log_tail(self) -> str:
-        if self._log_path is None:
+        if self._log is None:
             return ""
-        try:
-            lines = self._log_path.read_text(encoding = "utf-8", errors = "replace").splitlines()
-        except OSError:
-            return ""
+        lines = self._log.output().decode("utf-8", "replace").splitlines()
         return "\n".join(lines[-_SERVER_LOG_LINES:])
 
     @property
@@ -581,10 +566,8 @@ class NativeClefAgent:
             client.close()
         process = self._process
         if process is None:
-            self._remove_files()
+            self._remove_key()
             return
-        # A server that exited by itself keeps its log for diagnosis.
-        crashed = process.poll() is not None
         try:
             if process.poll() is None:
                 process.terminate()
@@ -598,4 +581,6 @@ class NativeClefAgent:
         gpu_stop.wake_card_if_it_worked(process.pid)
         if process.poll() is not None:
             forget_pid(process.pid)
-            self._remove_files(keep_log = crashed)
+            self._remove_key()
+            if self._log is not None:
+                self._log.finish(process.poll())

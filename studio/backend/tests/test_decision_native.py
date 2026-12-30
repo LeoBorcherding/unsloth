@@ -58,7 +58,7 @@ def log(kind, **data):
         f.write(json.dumps({"kind": kind, **data}) + "\n")
 
 
-log("start", argv=args, env={k: os.environ.get(k) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")})
+log("start", argv=args, env={k: os.environ.get(k) for k in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES")}, verbosity=os.environ.get("LLAMA_ARG_LOG_VERBOSITY"))
 if mode == "exit":
     print("stub: failed to load model", flush=True)
     sys.exit(3)
@@ -423,6 +423,15 @@ def test_a_malformed_export_is_not_served(tmp_path, edit):
     assert contract.read_export(folder) is None
 
 
+def _listed_logs():
+    from utils import debug_log_sources
+    return [
+        Path(source.realpath).read_text(encoding = "utf-8")
+        for source in debug_log_sources.list_sources()
+        if source.family == "llama-decision"
+    ]
+
+
 def test_cpu_flags_hide_the_gpu_and_keep_weights_unrepacked(home, stub, tmp_path):
     model, mmproj = tmp_path / "m.gguf", tmp_path / "mm.gguf"
     model.write_bytes(b"GGUF")
@@ -450,24 +459,32 @@ def test_cpu_flags_hide_the_gpu_and_keep_weights_unrepacked(home, stub, tmp_path
     assert not agent.is_alive()
 
 
-def test_the_key_is_passed_in_a_private_file_and_files_go_with_the_server(home, stub, tmp_path):
+def test_the_key_is_passed_in_a_private_file_that_goes_with_the_server(
+    home, stub, tmp_path, monkeypatch
+):
     from utils.paths.storage_roots import auth_root
 
+    # Raised, llama-server prints the question.
+    monkeypatch.setenv("LLAMA_ARG_LOG_VERBOSITY", "5")
     model = tmp_path / "m.gguf"
     model.write_bytes(b"GGUF")
     agent = native_worker.NativeClefAgent(model, None, "clef-flash", gpu = False)
     argv = stub.records("start")[0]["argv"]
-    key_file, log_file = Path(argv[argv.index("--api-key-file") + 1]), agent._log_path
+    key_file, log_file = Path(argv[argv.index("--api-key-file") + 1]), agent._log.path
+    assert stub.records("start")[0]["verbosity"] is None
     assert "--api-key" not in argv and agent._key not in " ".join(argv)
     assert key_file.parent == auth_root() and key_file.read_text(encoding = "utf-8") == agent._key
     assert len(agent._key) >= 32
     if os.name != "nt":
         assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
     second = native_worker.NativeClefAgent(model, None, "clef-flash", gpu = False)
-    assert second._log_path != log_file and second._key_file != key_file
+    assert second._log.path != log_file and second._key_file != key_file
     for each in (agent, second):
         each.close()
-    assert not key_file.exists() and not log_file.exists() and not second._key_file.exists()
+    assert not key_file.exists() and not second._key_file.exists()
+    logs = _listed_logs()
+    assert len(logs) == 2 and all("Exited with code" in text for text in logs)
+    assert not any(each._key in text for each in (agent, second) for text in logs)
 
 
 def test_a_shutdown_that_begins_during_the_spawn_kills_the_new_server(
@@ -552,12 +569,11 @@ def test_a_server_that_dies_at_startup_is_a_startup_error(home, stub, tmp_path):
     stub.set_mode("exit")
     with pytest.raises(native_worker.NativeError, match = "exited while loading") as failed:
         native_worker.NativeClefAgent(model, None, "clef-flash", gpu = False)
-    # The server's own output is quoted, and a server that died by itself keeps its log.
+    # Only the server's own output is quoted.
     assert "code 3" in str(failed.value) and "stub: failed to load model" in str(failed.value)
-    from utils.paths.storage_roots import studio_root
-
-    kept = list((studio_root() / "logs").glob("decision-llama-server-*.log"))
-    assert len(kept) == 1 and "stub: failed to load model" in kept[0].read_text(encoding = "utf-8")
+    assert "Starting managed engine" not in str(failed.value)
+    (text,) = _listed_logs()
+    assert "stub: failed to load model" in text and text.rstrip().endswith("Exited with code 3.")
 
 
 def test_the_binary_comes_from_studios_resolver(monkeypatch, tmp_path):

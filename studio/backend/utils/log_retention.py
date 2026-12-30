@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Optional
 
 DEFAULT_KEEP = 20
+# Logs still being written. An idle server's log is the oldest, but it is not finished.
+OPEN_LOGS: set[str] = set()
 
 
 def prune_log_dir(
@@ -27,7 +29,7 @@ def prune_log_dir(
             protected = Path(protect)
 
     entries = []
-    saw_protected = False
+    kept = 0
     try:
         candidates = list(log_dir.glob(pattern))
     except OSError:
@@ -37,15 +39,15 @@ def prune_log_dir(
             stat = path.stat()
             if not path.is_file():
                 continue
-            if protected is not None and path.resolve() == protected:
-                saw_protected = True
+            if str(path) in OPEN_LOGS or (protected is not None and path.resolve() == protected):
+                kept += 1
                 continue
         except OSError:
             continue
         entries.append((stat.st_mtime, path))
 
-    # The protected file occupies one of the `keep` slots.
-    room = keep - 1 if saw_protected else keep
+    # Protected files occupy `keep` slots.
+    room = keep - kept
     entries.sort(key = lambda item: item[0])
     if room > 0:
         entries = entries[:-room]
