@@ -366,6 +366,27 @@ def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monk
     assert Path(log.path).read_text(encoding = "utf-8") == text
 
 
+@pytest.mark.parametrize("last_write_fails", [False, True])
+def test_a_line_the_child_never_ended_keeps_the_log_readable(
+    engine_name, monkeypatch, last_write_fails
+):
+    import subprocess
+
+    def run(count):
+        log = managed_engine_log.ManagedEngineLog.open(engine_name)
+        script = f"import sys; sys.stdout.buffer.write(('\u00e9' * {count}).encode() + b'.')"
+        child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
+        if last_write_fails:
+            log.close()
+        log.finish(child.returncode)
+        return Path(log.path).read_text(encoding = "utf-8")
+
+    exited = "" if last_write_fails else "Exited with code 0.\n"
+    assert run(3) == "Starting managed engine.\n\u00e9\u00e9\u00e9." + (exited and f"\n{exited}")
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    assert run(2500).endswith(f"the middle was left out.\n{exited}")
+
+
 def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):
     import subprocess
 
