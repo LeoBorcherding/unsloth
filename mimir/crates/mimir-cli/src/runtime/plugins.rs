@@ -485,14 +485,9 @@ pub(crate) fn save_plugin_settings(
     if !mimir_plugin::valid_plugin_id(id) {
         return Err("invalid plugin ID".into());
     }
-    let global = document.path()
-        == std::path::absolute(store.settings_path()).map_err(|error| error.to_string())?;
-    if !global {
-        if !project_trusted
-            || document.path()
-                != std::path::absolute(ProjectResource::Settings.path(cwd))
-                    .map_err(|error| error.to_string())?
-        {
+    let is_at = |path: &Path| document.is_at(path).map_err(|error| error.to_string());
+    if !is_at(&store.settings_path())? {
+        if !project_trusted || !is_at(&ProjectResource::Settings.path(cwd))? {
             return Err("plugin policy target is not a trusted settings source".into());
         }
         let catalog = CatalogScan::scan(&store.agent_dir().join("plugins"));
