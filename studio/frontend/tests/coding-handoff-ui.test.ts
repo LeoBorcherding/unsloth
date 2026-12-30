@@ -143,7 +143,7 @@ const common = {
   react,
   "react/jsx-runtime": stubJsxRuntime(),
   "lucide-react": named(
-    "ArrowRight", "ChevronDown", "Ellipsis", "ListChecks", "LoaderCircle", "Pencil", "Shuffle",
+    "Ellipsis", "ListChecks", "Shuffle",
   ),
   "@/components/ui/button": named("Button"),
   "./model-target-picker": named("ModelTargetPicker"),
@@ -166,6 +166,14 @@ const { ReplyMenu } = loadWithStubs<typeof Dialog>(
     ),
     "@/components/ui/dropdown-menu": named("DropdownMenuItem"),
     "@/components/ui/non-modal-dropdown-menu": named("NonModalDropdownMenu"),
+    "@/components/ui/spinner": named("Spinner"),
+    "@/components/ui/textarea": named("Textarea"),
+    "@/hooks/use-composer-text-fade": { useComposerTextFade: () => {} },
+    "@/hooks/use-scroll-fades": { useScrollFades: () => ({}) },
+    "@/lib/chevron-icons": {},
+    "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
+    "@hugeicons/core-free-icons": {},
+    "@hugeicons/react": named("HugeiconsIcon"),
     "./model-handoff": handoff,
   },
 );
@@ -336,9 +344,19 @@ test("reply menu opens a read-first brief and hands off the reviewed text", asyn
   const seed = handoff.handoffContext(source as never);
   // Rendered, not raw text, until Edit.
   const preview = find(tree, (element) => element.props["data-testid"] === "coding-handoff-brief");
-  assert.equal(find(preview, (element) => "markdown" in element.props).props.markdown, seed);
+  assert.deepEqual(
+    findAll(preview, (element) => "markdown" in element.props).map(
+      (element) => element.props.markdown,
+    ),
+    [
+      "Continue this work from the following context.",
+      "# Plan\n\nDo it.",
+      "Add a word counter.",
+      "Here is the plan.",
+    ],
+  );
   assert.equal(
-    findAll(tree, (element) => element.type === "textarea").length,
+    findAll(tree, (element) => element.props["data-testid"] === "coding-handoff-brief-editor").length,
     0,
   );
   const confirm = () =>
@@ -355,7 +373,10 @@ test("reply menu opens a read-first brief and hands off the reviewed text", asyn
   (find(tree, (element) => element.props["data-testid"] === "coding-handoff-edit").props
     .onClick as () => void)();
   tree = view.rerender();
-  const editor = find(tree, (element) => element.type === "textarea");
+  const editor = find(
+    tree,
+    (element) => element.props["data-testid"] === "coding-handoff-brief-editor",
+  );
   assert.equal(editor.props.value, seed);
   (editor.props.onChange as (event: unknown) => void)({
     currentTarget: { value: "Finish the word counter." },
@@ -370,6 +391,45 @@ test("reply menu opens a read-first brief and hands off the reviewed text", asyn
     { provider: "studio-local", model: "inkling" },
     "Finish the word counter.",
   ]);
+});
+
+test("how the brief is shown never changes the text the new model gets", async () => {
+  const source = state();
+  const view = mount(ReplyMenu, { state: source });
+  (find(view.render(), (element) => element.props["data-testid"] === "coding-handoff").props
+    .onSelect as () => void)();
+  (find(view.rerender(), (element) => element.type === picker).props.onChange as (
+    next: unknown,
+  ) => void)(gguf);
+  (find(view.rerender(), (element) => element.props["data-testid"] === "coding-handoff-confirm")
+    .props.onClick as () => void)();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    calls.pop()?.[3],
+    "Continue this work from the following context.\n\n## Plan (review pending)\n\n# Plan\n\nDo it." +
+      "\n\n## Recent messages\n\n**User**\n\nAdd a word counter.\n\n**Assistant**\n\nHere is the plan.",
+  );
+});
+
+test("the brief splits only at its own marks", () => {
+  assert.deepEqual(handoff.briefParts("Just finish it.\n\nUse **User** names."), [
+    { kind: "text", text: "Just finish it.\n\nUse **User** names." },
+  ]);
+  // A reply cut inside a code block must not swallow the message after it.
+  assert.deepEqual(
+    handoff.briefParts("**Assistant**\n\n```py\nx = 1 […]\n\n**User**\n\nGo on."),
+    [
+      { kind: "assistant", text: "```py\nx = 1 […]" },
+      { kind: "user", text: "Go on." },
+    ],
+  );
+  assert.deepEqual(handoff.briefParts(""), []);
+});
+
+test("models on this computer say so in plain words", () => {
+  const { providerLabel } = targetsModule;
+  assert.equal(providerLabel({ id: "studio-local", name: "Studio local" }), "On this device");
+  assert.equal(providerLabel({ id: "openai", name: "OpenAI" }), "OpenAI");
 });
 
 test("a blocked handoff names its reason in the menu", () => {

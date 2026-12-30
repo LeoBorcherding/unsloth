@@ -53,3 +53,32 @@ export function handoffContext(state: Pick<CodingRunState, "rows" | "native">): 
   if (!parts.length) return "";
   return excerpt(["Continue this work from the following context.", ...parts].join("\n\n"), MAX_HANDOFF_BYTES);
 }
+
+export type BriefPart = {
+  kind: "text" | "heading" | "user" | "assistant";
+  text: string;
+};
+
+const BRIEF_MARK =
+  /(?:^|\n\n)(?:\*\*(User|Assistant)\*\*|## (Recent messages|Plan \([a-z ]+\)))(?=\n\n|$)/g;
+
+/** The brief split at the marks `handoffContext` writes, for display only.
+ * Edited text without them stays one part. */
+export function briefParts(brief: string): BriefPart[] {
+  const parts: BriefPart[] = [];
+  let kind: BriefPart["kind"] = "text";
+  let from = 0;
+  const close = (end: number) => {
+    const text = brief.slice(from, end).trim();
+    if (text) parts.push({ kind, text });
+  };
+  for (const mark of brief.matchAll(BRIEF_MARK)) {
+    close(mark.index);
+    if (mark[2]) parts.push({ kind: "heading", text: mark[2] });
+    kind =
+      mark[1] === "User" ? "user" : mark[1] === "Assistant" ? "assistant" : "text";
+    from = mark.index + mark[0].length;
+  }
+  close(brief.length);
+  return parts;
+}
