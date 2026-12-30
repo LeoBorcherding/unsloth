@@ -60,7 +60,7 @@ def asks(
     powershell: bool = sys.platform == "win32",
 ) -> bool:
     """Whether the user confirms this command first."""
-    # Without a sandbox to contain it, Run automatically still asks about a risky command, as in Chat.
+    # Without a sandbox to contain it, Run automatically decides like Approve for me.
     if mode == "full" or (mode == "off" and sandboxed):
         return False
     if mode == "ask":
@@ -72,8 +72,14 @@ def asks(
         if not command_policy.allows(command, root, prefixes):
             return True
         mode = "auto"
-    if command_policy.reads_only_inside(command, root):
+    if not powershell and command_policy.reads_only_inside(command, root):
         return False
+    if not sandboxed:
+        # Nothing would contain a mistake here, so a command Studio doesn't know asks.
+        known = command_policy.known_inside(command, root, powershell)
+        if known is None:
+            return True
+        command = known
     # The classifier knows Chat's working folder, not this checkout, so hand it relative paths.
     relative = re.sub(re.escape(root) + r"(?=$|[/\\\s'\";|&)])", ".", command)
     return tool_policy.needs_tool_confirmation(
@@ -83,7 +89,7 @@ def asks(
         name = "terminal",
         arguments = {"command": relative},
         sandbox_level = "high" if sandboxed else "low",
-    ) or (powershell and command_policy.powershell_is_risky(relative))
+    )
 
 
 def decide(mode: str, command: str, cwd: str) -> dict:

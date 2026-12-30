@@ -30,7 +30,10 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
   full: "Run commands outside the sandbox",
 };
 
-const UNSANDBOXED_FULL = "Run every command without asking";
+const UNSANDBOXED: Partial<Record<PermissionMode, string>> = {
+  auto: "Ask unless a command is known to stay in the project",
+  full: "Run every command without asking",
+};
 
 const FOOTER_ITEM =
   "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
@@ -144,9 +147,7 @@ export function TerminalPermissionMenu({
                     <span className="flex flex-col">
                       <span>{t(labelKey)}</span>
                       <span className="text-xs text-muted-foreground">
-                        {value === "full" && !sandboxed
-                          ? UNSANDBOXED_FULL
-                          : TERMINAL_DETAIL[value]}
+                        {(!sandboxed && UNSANDBOXED[value]) || TERMINAL_DETAIL[value]}
                       </span>
                     </span>
                   </DropdownMenuRadioItem>
