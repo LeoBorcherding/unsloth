@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import fnmatch
 import glob
-from itertools import islice
 import os
 import re
 import shlex
@@ -391,33 +390,61 @@ def _reads_credentials(part: _Part) -> bool:
     return any(map(_command_references_sensitive, filter(None, named + part.paths)))
 
 
-_MAX_MATCHES = 2000
+_MAX_NAMES = 2000
 
 
 def _escapes(
     path: str,
     cwd: str,
     root: str | None = None,
-) -> bool:
+) -> bool | None:
+    """Whether a path leads out of the project. None means it cannot tell."""
     root = root or cwd
     if path.startswith("~"):
         return True
     if path == "/dev/null":
         return False
     # A glob such as `.*` can match `..`.
-    names = [
+    path = "/".join(
         ".." if name[:1] == "." and fnmatch.fnmatchcase("..", name) else name
         for name in path.split("/")
-    ]
-    joined = os.path.join(cwd, "/".join(names))
+    )
+    if not _within(os.path.normpath(os.path.join(cwd, path)), root):
+        return True
     # Also where it really leads: a link inside the project can point anywhere.
-    found = {os.path.normpath(joined): root, os.path.realpath(joined): os.path.realpath(root)}
-    if glob.has_magic(joined):
-        matches = list(islice(glob.iglob(joined), _MAX_MATCHES + 1))
-        if len(matches) > _MAX_MATCHES:
-            return True
-        found.update(dict.fromkeys(map(os.path.realpath, matches), os.path.realpath(root)))
-    return not all(_within(place, base) for place, base in found.items())
+    places = _matches(path, cwd)
+    if places is None:
+        return None
+    try:
+        return not all(_within(os.path.realpath(place), os.path.realpath(root)) for place in places)
+    except ValueError:
+        # A null character.
+        return True
+
+
+def _matches(path: str, cwd: str) -> list[str] | None:
+    """The paths a pattern may name, or None if finding them means reading too many folder entries."""
+    drive, rest = os.path.splitdrive(path)
+    places, left = [drive + os.sep if rest[:1] == "/" else cwd], _MAX_NAMES
+    for name in rest.split("/"):
+        if "**" in name:
+            # zsh also looks in every folder below.
+            return None
+        # The pattern itself stays, for a program that is given it as text.
+        found = [os.path.join(place, name) for place in places]
+        if glob.has_magic(name):
+            for place in places:
+                try:
+                    entries = os.listdir(place)
+                except (OSError, ValueError):
+                    continue
+                left -= 1 + len(entries)
+                if left < 0:
+                    return None
+                matching = fnmatch.filter(entries, name.replace("[^", "[!"))
+                found += [os.path.join(place, entry) for entry in matching]
+        places = found
+    return places
 
 
 def _within(path: str, root: str) -> bool:
@@ -452,8 +479,10 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
                 word.partition("=")[2],
                 word[2:] if word[:1] == "-" and word[1:2] != "-" else "",
             )
-            if any(_escapes(value, folder, cwd) for value in values for folder in folders):
+            found = {_escapes(value, folder, cwd) for value in values for folder in folders}
+            if True in found:
                 return True
+            unknown |= None in found
     return None if unknown else False
 
 
@@ -518,7 +547,7 @@ _PROJECT_RUNS = {
     for prefix in (
         "npm run,npm start,pnpm run,pnpm build,yarn run,yarn build,bun run,make,cargo run,cargo check,"
         "cargo clippy,cargo fmt,go vet,go fmt,ruff,mypy,pyright,black,isort,flake8,tsc,eslint,prettier,"
-        "git branch,git switch,git checkout,git stash,git init,git describe,git remote -v"
+        "git branch,git switch,git checkout,git stash,git init,git describe,git remote -v,node --test"
     ).split(",")
 }
 _PROJECT_ARGUMENT = re.compile(r"[\w@%+=:,./-]+")
@@ -533,7 +562,7 @@ _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 _MAX_SCRIPT_BYTES = 512 * 1024
 
 
-def _python_is_known(words: list[str], folders: list[str]) -> bool:
+def _python_is_known(words: list[str], folders: list[str], written: list[str]) -> bool:
     """Whether Studio's Python check finds nothing risky in the code this runs. It cannot see into imports."""
     from core.inference.tools import _python_is_high_risk
 
@@ -545,10 +574,18 @@ def _python_is_known(words: list[str], folders: list[str]) -> bool:
         return True
     if words[0] == "-c":
         return len(words) > 1 and not _python_is_high_risk(words[1])
+    names = words[:1]
     if words[0] == "-m":
-        return len(words) > 1 and words[1] in _PYTHON_MODULES
-    scripts = [path for folder in folders if os.path.isfile(path := os.path.join(folder, words[0]))]
+        if len(words) < 2 or words[1] in _PYTHON_MODULES:
+            return len(words) > 1
+        module = words[1].replace(".", "/")
+        names = [f"{module}.py", f"{module}/__main__.py"]
+    paths = [os.path.join(folder, name) for folder in folders for name in names]
+    scripts = list(filter(os.path.isfile, paths))
     for path in scripts:
+        # The file on disk isn't what runs if this command changes it first.
+        if any(fnmatch.fnmatch(os.path.basename(path), _name(word)) for word in written):
+            return False
         with open(path, "rb") as stream:
             source = stream.read(_MAX_SCRIPT_BYTES + 1)
         if len(source) > _MAX_SCRIPT_BYTES or _python_is_high_risk(
@@ -558,22 +595,22 @@ def _python_is_known(words: list[str], folders: list[str]) -> bool:
     return bool(scripts)
 
 
-def _is_known(part: _Part, folders: list[str]) -> bool:
+def _is_known(part: _Part, folders: list[str], written: list[str]) -> bool:
     if part.assigns or None in part.words:
         return False
     if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
     program, *rest = part.words
     if found := _PROJECT_PROGRAM.fullmatch(program):
-        return _is_known(part._replace(words = [found[1], *rest]), folders)
+        return _is_known(part._replace(words = [found[1], *rest]), folders, written)
     if (program, *rest[:1]) in _RUN_PREFIXES and len(rest) > 1:
-        return _is_known(part._replace(words = rest[1:]), folders)
+        return _is_known(part._replace(words = rest[1:]), folders, written)
     if _PYTHON.fullmatch(program):
-        return _python_is_known(rest, folders)
+        return _python_is_known(rest, folders, written)
     if program == "sed":
         options = [word for word in rest if word[:1] == "-"]
         return options == ["-n"] == rest[:1] and bool(_SED_PRINT.fullmatch("".join(rest[1:2])))
-    if program in _HARMLESS:
+    if program in _HARMLESS or (rest == ["--version"] and "/" not in program):
         return True
     return any(tuple(part.words[:n]) in _PROJECT_RUNS for n in (1, 2, 3)) and all(
         map(_PROJECT_ARGUMENT.fullmatch, part.words)
@@ -588,9 +625,16 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
             not parts
             or _outside(parts, os.path.normpath(cwd)) is not False
             or any(map(_reads_credentials, parts))
-            or not all(_is_known(part, folders) for part, folders in _with_folders(parts, cwd))
         ):
             return None
+        written: list[str] = []
+        for part, folders in _with_folders(parts, cwd):
+            if not _is_known(part, folders, written):
+                return None
+            if part.writes:
+                written += part.paths
+            if _EFFECTS.get(_key(part.words)) == "writes":
+                written += part.words[1:]
     except (OSError, RecursionError):
         return None
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command

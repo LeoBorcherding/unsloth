@@ -3,6 +3,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import sys
 
 import httpx
 import pytest
@@ -428,7 +429,8 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         ("auto", "wc -l *", True),
         ("auto", "cat ../outside.txt", True),
     ):
-        assert asks(mode, command, root) is expected, (mode, command)
+        # POSIX commands in every case, so not read as PowerShell on Windows.
+        assert asks(mode, command, root, powershell = False) is expected, (mode, command)
 
 
 @pytest.fixture
@@ -443,14 +445,20 @@ def unsandboxed(tmp_path):
     (project / "calc.py").write_text("print(1)\n")
     (project / "src" / "a.py").write_text("print(2)\n")
     (project / "out.py").write_text("open('../private/made.txt', 'w').write('x')\n")
-    try:
+    if sys.platform == "win32":
+        # A symbolic link would need administrator rights there.
+        import _winapi
+        _winapi.CreateJunction(str(private), str(project / "link"))
+    else:
         (project / "link").symlink_to(private, target_is_directory = True)
         (project / "src" / "diary").symlink_to(private / "diary.txt")
-    except OSError:
-        pytest.skip("needs symlinks")
     root = os.path.realpath(project)
     return lambda command, powershell: asks(
-        "auto", command, root, sandboxed = False, powershell = powershell
+        "auto",
+        command.replace("PROJECT", root),
+        root,
+        sandboxed = False,
+        powershell = powershell,
     )
 
 
@@ -474,11 +482,12 @@ def unsandboxed(tmp_path):
         "echo a\\> ..\\x.txt",
         "cat ..\\private\\diary.txt",
         "cat link\\diary.txt",
+        "cat PROJECT\\link\\diary.txt",
         "gci src,..\\private",
         "gci -Path:..\\private",
         "'..\\private' | gci",
         "cd ..\\private",
-        "cd src; cat diary",
+        "cd src; cat ..\\link\\diary.txt",
         "cat C:\\Users\\me\\tax.txt",
         "cat \\\\server\\share\\x",
         "'x' > $HOME\\a.txt",
@@ -497,6 +506,9 @@ def unsandboxed(tmp_path):
         "python -c \"import os; os.remove('calc.py')\"",
         "echo 'unterminated",
         "echo a\rri calc.py",
+        "Set-Content calc.py 'print(3)'; python calc.py",
+        "'print(3)' > src\\a.py; python src\\a.py",
+        "python -m out",
         "",
     ],
 )
@@ -520,6 +532,8 @@ def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, 
         ".venv\\Scripts\\python.exe -m pytest",
         'python calc.py; echo "exit: $LASTEXITCODE"',
         "cd src; python a.py",
+        "python -m src.a --json",
+        "node --version",
         "Set-Content -Path notes.txt -Value 'hello world'",
         "'hi' | Out-File out.txt",
         "New-Item -ItemType Directory build",
@@ -532,6 +546,7 @@ def test_everyday_powershell_runs(unsandboxed, command):
     assert not unsandboxed(command, True)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
 @pytest.mark.parametrize(
     "command",
     [
@@ -548,30 +563,44 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "touch link/x",
         "cat src/diary",
         "cat src/dia*",
+        "cat **/diary",
+        "cat PROJECT/link/diary.txt",
+        "cat PROJECT/lin*/diary.txt",
         "cd src && cat diary",
         "(cd src); cat ../private/diary.txt",
         "cat link/../diary.txt",
         "curl https://example.invalid",
         "./build.sh",
         "sed -i s/a/b/ calc.py",
+        "echo 'print(3)' > calc.py; python3 calc.py",
+        "cp src/a.py calc.py && python3 calc.py",
+        "cp src/* . && python3 a.py",
+        "python3 -m out",
+        "python3 -m http.server",
+        "cat a\0b",
     ],
 )
 def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
     assert unsandboxed(command, False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
 @pytest.mark.parametrize(
     "command",
     [
         "ls -la && git status",
         "python3 calc.py",
         "python3 -m pytest -q 2>&1 | tail -20",
+        "python3 calc.py 1 > out.txt; python3 calc.py 2; cat calc.py > copy.txt; python3 calc.py",
+        "python3 -m src.a",
+        "cd src && node --test",
         'pytest -q; echo "exit $?"',
         "uv run pytest",
         ".venv/bin/python -m pytest",
         "npm run build",
         "make test",
         "sed -n '1,20p' calc.py",
+        "cat PROJECT/calc.py PROJECT/src/*.py",
         "mkdir -p a/b && cp calc.py a/b/",
         "git add -A && git commit -m 'Fix it'",
         "git checkout -b topic",
@@ -579,3 +608,15 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
 )
 def test_without_a_sandbox_everyday_work_runs(unsandboxed, command):
     assert not unsandboxed(command, False)
+
+
+def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatch):
+    from core import coding_command_policy
+
+    for name in "abc":
+        (tmp_path / name / name).mkdir(parents = True)
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 10)
+    assert coding_command_policy._matches("*/*", str(tmp_path))
+    # Reading a large project would hold up every chat.
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 9)
+    assert coding_command_policy._matches("*/*", str(tmp_path)) is None
