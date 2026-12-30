@@ -27,7 +27,7 @@ import { EmptyPanel } from "./components/bench-parts";
 import { BENCH_CARD, BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
-import { RunFooter } from "./components/run-preview";
+import { RunFooter, RunSummary } from "./components/run-preview";
 import { RunningPanel } from "./components/running-panel";
 import {
   SetupPanel,
@@ -477,6 +477,7 @@ export function BenchmarksPage(): ReactElement {
                     maxContext={maxContext}
                     shape={shape}
                     otherEngine={otherEngine}
+                    summary={<RunSummary status={status} />}
                     footer={footer}
                   />
                 )}

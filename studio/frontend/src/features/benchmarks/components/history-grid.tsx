@@ -30,12 +30,13 @@ import {
   type Family,
   type TimedBy,
   SWEEP_TITLE,
+  bestOf,
   familyOf,
   rankable,
   timedByTag,
   ctxNote,
-  simplestTied,
   speedupOver,
+  tied,
   modelShort,
   ranToEnd,
 } from "../lib/bench-math";
@@ -68,7 +69,7 @@ interface Scored {
 function scoreRun(run: BenchRunSummary): {
   rows: Scored[];
   best: Scored | null;
-  base: Scored | null;
+  even: boolean;
   speedup: number | null;
 } {
   const families = new Map(
@@ -95,10 +96,11 @@ function scoreRun(run: BenchRunSummary): {
   const ranked = rankable(rows.filter((r) => done.has(r.label)));
   const base = ranked.find((r) => r.isBaseline) ?? null;
   const challenger = ranked.find((r) => !r.isBaseline) ?? null;
-  // The fastest row, which can be the baseline, or the simplest tied with it.
-  const best = simplestTied(ranked, run.config.variants)?.pick ?? null;
+  const best = bestOf(ranked, run.config)?.best ?? null;
+  // As the run's own page: no ratio when the fastest challenger ties the baseline.
+  const even = Boolean(challenger && base && tied(challenger, base));
   const speedup = speedupOver(best, challenger, base);
-  return { rows, best, base, speedup };
+  return { rows, best, even, speedup };
 }
 
 /** Slim bars in rank order, so a run of two rows doesn't fill the card with two blocks. */
@@ -219,7 +221,7 @@ export function HistoryGrid({
 
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 4xl:grid-cols-4">
         {shown.map((run) => {
-          const { rows, best, speedup } = scoreRun(run);
+          const { rows, best, even, speedup } = scoreRun(run);
           const running = live?.run.id === run.id;
           const state = running
             ? "running"
@@ -298,9 +300,11 @@ export function HistoryGrid({
                           title={best.label}
                         >
                           {best.label}
-                          {speedup !== null && speedup > 1 && !best.isBaseline
-                            ? ` · ${speedup.toFixed(2)}×`
-                            : ""}
+                          {even
+                            ? " · even"
+                            : best.isBaseline || speedup === null || speedup <= 1
+                              ? ""
+                              : ` · ${speedup.toFixed(2)}×`}
                           {timedByTag(best) && ` · ${timedByTag(best)}`}
                         </span>
                       </>

@@ -321,12 +321,14 @@ export function SetupPanel({
   maxContext,
   shape,
   otherEngine,
+  summary,
   footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
   /** The engine the loaded model runs on when it isn't llama.cpp, whose settings the sweeps change. */
   otherEngine: string | null;
+  summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -360,7 +362,7 @@ export function SetupPanel({
   ];
 
   return (
-    <SetupCard footer={footer}>
+    <SetupCard summary={summary} footer={footer}>
       {!otherEngine && (
         <Tabs
           value={kind}
@@ -406,7 +408,7 @@ export function SetupPanel({
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
-          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+          {SWEEP_BLURB.tune} A simpler setting that ties the fastest wins.
         </p>
       )}
 
