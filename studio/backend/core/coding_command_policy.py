@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import fnmatch
 import os
 import re
@@ -333,24 +334,57 @@ def _name(word: str | None) -> str | None:
     return word and word.rsplit("/", 1)[-1]
 
 
+def _command(words: list[str | None]) -> list[str | None]:
+    """The command these words run, past keywords such as `then` and runners such as `timeout`."""
+    while words and words[0] in _KEYWORDS:
+        words = words[1:]
+    if words and _name(words[0]) in _RUNNERS:
+        # The first word naming a known program is the one this runner runs.
+        inner = next((i for i, word in enumerate(words[1:], 1) if _name(word) in _PROGRAMS), None)
+        return words if inner is None else _command(words[inner:])
+    return words
+
+
+def _script(words: list[str | None]) -> str | None:
+    """The script in `bash -c <script>` or `eval <script>`."""
+    words = _command(words)
+    program = _name(words[0]) if words else None
+    if program == "eval" and None not in words:
+        return " ".join(words[1:])
+    if program in _SHELLS:
+        for i, word in enumerate(words[1:-1], 1):
+            if _SHELL_COMMAND.fullmatch(word or ""):
+                return words[i + 1]
+            # Past the options, `pipefail` in `-o pipefail` included, comes a script file.
+            if not word or word[0] not in "-+" and words[i - 1][-1] not in "oO":
+                break
+    return None
+
+
+def _with_scripts(parts: list[_Part]) -> Iterator[_Part]:
+    """These commands, each followed by the ones in the script it runs."""
+    for part in parts:
+        script = _script(part.words)
+        if script is None:
+            yield part
+            continue
+        yield part._replace(words = [word for word in part.words if word != script])
+        inner = _parse(script)
+        # A script that can't be read is a word nobody knows.
+        yield from [_Part(["", None], [], [], False)] if inner is None else _with_scripts(inner)
+
+
 def _deletes(words: list[str | None]) -> bool:
     """Whether this command certainly deletes, whatever its unknown words turn out to be."""
-    program = _name(words[0])
+    words = _command(words)
+    program = _name(words[0]) if words else None
     if program in _DELETERS:
         return True
     if program == "find":
         return "-delete" in words or any(
             _deletes(words[i + 1 :]) for i, word in enumerate(words[:-1]) if word in _FIND_RUNS
         )
-    if program in _RUNNERS:
-        # The first word naming a known program is the one this runner runs.
-        inner = next((i for i, word in enumerate(words[1:], 1) if _name(word) in _PROGRAMS), None)
-        return inner is not None and _deletes(words[inner:])
-    script = None
-    if program in _SHELLS and len(words) > 2 and _SHELL_COMMAND.fullmatch(words[1] or ""):
-        script = words[2]
-    elif program == "eval" and None not in words:
-        script = " ".join(words[1:])
+    script = _script(words)
     if script is not None:
         return any(_deletes(part.words) for part in _parse(script) or () if part.words)
     key = _key(words)
@@ -400,7 +434,7 @@ def _escapes(path: str, cwd: str) -> bool:
 
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
     unknown = False
-    for part in parts:
+    for part in _with_scripts(parts):
         if part.words[:1] == ["cd"] and (len(part.words) == 1 or "-" in part.words):
             return True
         for word in part.words[1:] + part.paths:
@@ -422,8 +456,12 @@ def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
     """The paths outside the project that a command names, each with whether the command writes there."""
     found: dict[str, bool] = {}
     folder = cwd
-    for part in _parse(command) or ():
-        program, operands = _name((part.words or [None])[0]), part.words[1:]
+    try:
+        parts = list(_with_scripts(_parse(command) or []))
+    except RecursionError:
+        return []
+    for part in parts:
+        program, operands = _name((_command(part.words) or [None])[0]), part.words[1:]
         for i, word in enumerate(operands + part.paths):
             redirected = i >= len(operands)
             if word and word[:1] == "-" and not redirected:
@@ -457,6 +495,7 @@ def classify(command: str, cwd: str) -> CommandPolicy:
         if not parts:
             return unknown
         effects = [_effect(part) for part in parts]
+        outside = _outside(parts, os.path.normpath(cwd))
     except RecursionError:
         return unknown
     effect = (
@@ -466,7 +505,6 @@ def classify(command: str, cwd: str) -> CommandPolicy:
         if None in effects
         else max(effects, key = _RANK.index)
     )
-    outside = _outside(parts, os.path.normpath(cwd))
     # Reading a credential is never safe to run unasked, so it gets no safe tag.
     if (
         effect in ("read_only", "runs_tests")

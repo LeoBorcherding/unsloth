@@ -97,7 +97,7 @@ PROJECT = "/work/project"
         ("echo hello >", None, None, None),
         ("cat <", None, None, None),
         ("ls > | wc", None, None, None),
-        ("bash -c 'echo hi >'", None, False, None),
+        ("bash -c 'echo hi >'", None, None, None),
         ("", None, None, None),
         ("$(" * 5000 + ")" * 5000, None, None, None),
         ("cat /etc/hosts", "read_only", True, None),
@@ -154,10 +154,36 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
         ),
         ("cat $FILE", []),
         ("echo 'unterminated", []),
+        ("bash -c 'cat ../shared/data.csv'", [("/work/shared/data.csv", False)]),
+        (
+            "bash -euo pipefail -c 'cat /data/x | head > ../b'",
+            [("/data/x", False), ("/work/b", True)],
+        ),
+        ("bash run.sh -c 'cat ../x'", []),
+        ("eval 'cat ../x'", [("/work/x", False)]),
+        (
+            "cd ../other && sh -c 'cp a b'",
+            [("/work/other", False), ("/work/other/a", False), ("/work/other/b", True)],
+        ),
+        ("if true; then timeout 5 cp a ../b; fi", [("/work/b", True)]),
+        ("$(" * 3000 + "ls" + ")" * 3000, []),
     ],
 )
 def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expected):
     assert outside_paths(command, PROJECT) == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "outside"),
+    [
+        ("bash -c 'cat ../shared/data.csv'", True),
+        ("bash -c 'cat notes.txt'", False),
+        ("bash -c 'cat $FILE'", None),
+        ('bash -c "echo \'unterminated"', None),
+    ],
+)
+def test_tells_whether_a_wrapped_script_leaves_the_project(command, outside):
+    assert classify(command, PROJECT)["outside_project"] is outside
 
 
 @pytest.mark.parametrize(
