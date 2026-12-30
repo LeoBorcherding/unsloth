@@ -141,17 +141,20 @@ const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 export function SettingsRows({
   ownModel = true,
   loaded = null,
+  unread = false,
 }: {
   ownModel?: boolean;
   /** Set when the rows start from the resident model as it runs, so its own settings are listed. */
   loaded?: InferenceStatusResponse | null;
+  /** The rows here are another engine's, so none of them says what is swept. */
+  unread?: boolean;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const live = useBenchmarksStore((s) => s.live);
   const active =
     live?.run.config.variants ??
-    config.variants.filter((v) => !disabled.includes(v.label));
+    (unread ? [] : config.variants.filter((v) => !disabled.includes(v.label)));
   const varied = variedFields(active);
   const pinned = pinnedFields(active);
   const chatSettings = useChatSettings(ownModel);
@@ -193,22 +196,16 @@ export function SettingsRows({
   );
 }
 
-export function RunFooter({
-  status,
-  engineName,
-  metadataPending = false,
-  metadataError = null,
-  onRetryMetadata,
-  onRun,
-}: {
+/** What Run measures; `engineName` is set when the model isn't on llama.cpp. */
+interface RunTarget {
   status: InferenceStatusResponse | null;
-  /** The loaded model's engine when it isn't llama.cpp. */
   engineName: string | null;
-  metadataPending?: boolean;
-  metadataError?: string | null;
-  onRetryMetadata?: () => void;
-  onRun: () => void;
-}): ReactElement {
+  /** The rows here aren't this engine's: its list of sweeps isn't in yet. */
+  unread: boolean;
+}
+
+/** The model the next run measures, and whether it is the one chat has loaded. */
+function useRunModel({ status, engineName }: RunTarget) {
   const config = useBenchmarksStore((s) => s.config);
   const disabled = useBenchmarksStore((s) => s.disabled);
   const models = useChatRuntimeStore((s) => s.models);
@@ -225,25 +222,43 @@ export function RunFooter({
     : loaded
       ? status?.active_model
       : null;
+  return { config, rows, ownModel, modelPath, loaded: fromLoaded ? loaded : null };
+}
+
+export function RunSummary(target: RunTarget): ReactElement {
+  const { config, rows, ownModel, loaded } = useRunModel(target);
+  return (
+    <>
+      <MetaRow
+        label="Generations"
+        value={target.unread ? "–" : rows * (config.warmup + config.repetitions)}
+      />
+      <SettingsRows ownModel={ownModel} loaded={loaded} unread={target.unread} />
+    </>
+  );
+}
+
+export function RunFooter({
+  metadataPending = false,
+  metadataError = null,
+  onRetryMetadata,
+  onRun,
+  ...target
+}: RunTarget & {
+  metadataPending?: boolean;
+  metadataError?: string | null;
+  onRetryMetadata?: () => void;
+  onRun: () => void;
+}): ReactElement {
+  const { config, rows, ownModel, modelPath } = useRunModel(target);
   const hasModel = Boolean(modelPath);
-  const ready = hasModel && rows > 0 && !metadataPending && !metadataError;
+  const ready =
+    hasModel && rows > 0 && !target.unread && !metadataPending && !metadataError;
 
   return (
     <>
-      <div className="flex flex-col gap-2">
-        <MetaRow
-          label="Generations"
-          value={rows * (config.warmup + config.repetitions)}
-        />
-        <SettingsRows
-          ownModel={ownModel}
-          loaded={fromLoaded ? loaded : null}
-        />
-      </div>
-
       {metadataError && (
         <ErrorNote>
-          The model's details could not be read, so the rows can't be built:{" "}
           {metadataError}
           {onRetryMetadata && (
             <button
@@ -271,7 +286,7 @@ export function RunFooter({
           />
           {!hasModel
             ? "Load a model first"
-            : rows === 0
+            : rows === 0 && !target.unread
               ? "Pick a row to compare"
               : config.sweep === "tune"
                 ? "Run auto-tune"

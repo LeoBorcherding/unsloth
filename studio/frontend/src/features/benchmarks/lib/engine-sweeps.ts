@@ -251,3 +251,24 @@ export function rowStreams(sweep: SweepKind, load: VariantLoad): number {
     ? Math.max(1, load.n_parallel ?? load.engine_parallel_requests ?? 1)
     : 1;
 }
+
+/** Whether the rows on the page are another engine's, because this one's list isn't in yet. */
+export function rowsUnread(
+  engine: string | null,
+  config: Pick<BenchConfig, "sweep" | "variants">,
+  offer: EngineOffer | null,
+): boolean {
+  return engine !== null && (!offer || !sweepFits(config, offer));
+}
+
+/** What holds Run until another engine (null on llama.cpp) has said what it takes for this model. */
+export function offerHold(
+  engine: string | null,
+  offer: EngineOffer | null,
+  failed: boolean,
+): { pending: boolean; error: string | null } {
+  if (!engine || offer) return { pending: false, error: null };
+  return failed
+    ? { pending: false, error: `Couldn't check this model on ${engine}. Try again, or pick another model.` }
+    : { pending: true, error: null };
+}

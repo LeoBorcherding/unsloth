@@ -27,7 +27,7 @@ import { EmptyPanel } from "./components/bench-parts";
 import { BENCH_CARD, BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
-import { RunFooter } from "./components/run-preview";
+import { RunFooter, RunSummary } from "./components/run-preview";
 import { RunningPanel } from "./components/running-panel";
 import {
   SetupPanel,
@@ -43,7 +43,7 @@ import {
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
-import { type EngineOffer, sweepFits } from "./lib/engine-sweeps";
+import { type EngineOffer, offerHold, rowsUnread, sweepFits } from "./lib/engine-sweeps";
 import { useBenchmarksStore } from "./stores/benchmarks-store";
 
 function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
@@ -69,8 +69,17 @@ function useLoadedModel(paused: boolean): InferenceStatusResponse | null {
 }
 
 /** The sweeps the loaded model's engine takes; null while unknown and on llama.cpp. */
-function useEngineOffer(key: string | null): EngineOffer | null {
-  const [found, setFound] = useState<{ key: string; offer: EngineOffer } | null>(null);
+function useEngineOffer(key: string | null): {
+  offer: EngineOffer | null;
+  failed: boolean;
+  retry: () => void;
+} {
+  const [found, setFound] = useState<{ key: string; offer: EngineOffer | null } | null>(null);
+  const [asked, setAsked] = useState(0);
+  const retry = useCallback(() => {
+    setFound(null);
+    setAsked((n) => n + 1);
+  }, []);
   useEffect(() => {
     if (!key) return;
     const controller = new AbortController();
@@ -79,12 +88,15 @@ function useEngineOffer(key: string | null): EngineOffer | null {
     })
       .then((res) => (res.ok ? res.json() : null))
       .then((offer: EngineOffer | null) => {
-        if (offer?.sweeps) setFound({ key, offer });
+        setFound({ key, offer: offer?.sweeps ? offer : null });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (!controller.signal.aborted) setFound({ key, offer: null });
+      });
     return () => controller.abort();
-  }, [key]);
-  return key && found?.key === key ? found.offer : null;
+  }, [key, asked]);
+  const answered = key && found?.key === key ? found : null;
+  return { offer: answered?.offer ?? null, failed: answered?.offer === null, retry };
 }
 
 interface Backend {
@@ -379,7 +391,7 @@ export function BenchmarksPage(): ReactElement {
   }, [contextSweep, maxContext]);
   // A picked GGUF loads on llama.cpp whatever chat runs, so every sweep stays open for it.
   const onOther = Boolean(!config.tuneModel && status?.active_model && !onLlamaCpp(status));
-  const offer = useEngineOffer(
+  const { offer, failed: offerFailed, retry: retryOffer } = useEngineOffer(
     onOther && status?.active_model
       ? JSON.stringify([
           loadedModelKey(status.active_model, status.gguf_variant),
@@ -390,6 +402,7 @@ export function BenchmarksPage(): ReactElement {
   const otherEngine = onOther && status ? (offer?.name ?? engineLabel(status)) : null;
   // Until the engine answers, its rows can't be judged; the runner checks them again anyway.
   const sweepOffered = onOther && !offer ? true : sweepFits(config, offer);
+  const unread = rowsUnread(otherEngine, config, offer);
   useEffect(() => {
     if (!sweepOffered && !live) choosePreset("loaded");
   }, [sweepOffered, live, choosePreset]);
@@ -438,13 +451,17 @@ export function BenchmarksPage(): ReactElement {
       : pickedContextMissing
         ? "Couldn't read this model's context window. Retry, or pick another model."
         : null;
+  const hold = offerHold(otherEngine, offer, offerFailed);
+  const target = { status, engineName: otherEngine, unread };
   const footer = (
     <RunFooter
-      status={status}
-      engineName={otherEngine}
-      metadataPending={rowsPending}
-      metadataError={rowsError}
-      onRetryMetadata={retryShape}
+      {...target}
+      metadataPending={rowsPending || hold.pending}
+      metadataError={
+        hold.error ??
+        (rowsError && `The model's details could not be read, so the rows can't be built: ${rowsError}`)
+      }
+      onRetryMetadata={hold.error ? retryOffer : retryShape}
       onRun={() => void start()}
     />
   );
@@ -504,6 +521,9 @@ export function BenchmarksPage(): ReactElement {
                     shape={shape}
                     otherEngine={otherEngine}
                     offer={offer}
+                    unread={unread}
+                    offerFailed={offerFailed}
+                    summary={<RunSummary {...target} />}
                     footer={footer}
                   />
                 )}
