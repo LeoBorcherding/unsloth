@@ -263,6 +263,13 @@ function BenchSubNav({
   running: string | null;
   runCount: number;
 }): ReactElement {
+  const list = useRef<HTMLDivElement | null>(null);
+  // On a phone the row scrolls, so the open tab can start out of sight.
+  useEffect(() => {
+    list.current
+      ?.querySelector("[data-state=active]")
+      ?.scrollIntoView({ block: "nearest", inline: "center" });
+  }, [value, engines.length]);
   const items: ReadonlyArray<{
     value: string;
     label: ReactNode;
@@ -291,7 +298,8 @@ function BenchSubNav({
   return (
     <TabsList
       unstyled={true}
-      className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-3 text-ui-13 tracking-nav sm:gap-6"
+      ref={list}
+      className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-3 text-ui-13 tracking-nav max-sm:-mx-4 max-sm:-mb-px max-sm:flex-nowrap max-sm:gap-5 max-sm:overflow-x-auto max-sm:px-4 max-sm:pb-px sm:gap-6 [scrollbar-width:none]! [&::-webkit-scrollbar]:hidden!"
     >
       {items.map((item) => {
         const active = value === item.value;

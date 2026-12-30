@@ -44,6 +44,7 @@ import {
   type SweepKind,
   type Variant,
   familyOf,
+  modelShort,
 } from "../lib/bench-math";
 import {
   type BenchEngine,
@@ -295,8 +296,11 @@ export function SweepsModelPicker({
         })),
     [models, gguf],
   );
-  // NPU models load from chat, which sets the NPU up.
-  if (engine.engine === "npu") return null;
+  // NPU models load from chat, which sets the NPU up, so here the loaded one is only named.
+  if (engine.engine === "npu")
+    return onEngine && status?.active_model ? (
+      <StatPill value={modelShort(status.active_model)} title={status.active_model} />
+    ) : null;
   const resident =
     status?.active_model && sameFiles(engineIdOf(status), engine.engine) ? status : null;
   return (
