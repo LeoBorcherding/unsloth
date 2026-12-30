@@ -35,7 +35,7 @@ class _Reading:
     backend: object
     start: dict
     task: asyncio.Task | None = None
-    wanted: bool = False
+    waiting: int = 0
 
 
 _reading: _Reading | None = None
@@ -133,7 +133,7 @@ async def _run(reading: _Reading) -> None:
     busy = 0.0
     try:
         while not (await asyncio.wait({post}, timeout = _POLL_S))[0]:
-            busy = busy + _POLL_S if inference_in_flight() and not reading.wanted else 0.0
+            busy = busy + _POLL_S if inference_in_flight() and not reading.waiting else 0.0
             if busy >= _OTHER_REQUEST_GRACE_S:
                 return
         post.result()
@@ -177,8 +177,11 @@ async def settle(backend, body: dict) -> None:
     current = _reading
     if current is None or current.backend is not backend or current.task is None:
         return
-    if start_of(body) == current.start:
-        current.wanted = True
-    else:
+    wants_it = start_of(body) == current.start
+    if not wants_it:
         current.task.cancel()
-    await asyncio.wait({current.task})
+    current.waiting += wants_it
+    try:
+        await asyncio.wait({current.task})
+    finally:
+        current.waiting -= wants_it

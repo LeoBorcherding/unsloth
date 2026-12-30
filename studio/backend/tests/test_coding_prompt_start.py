@@ -6,6 +6,7 @@ import stat
 import sys
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from starlette.requests import Request
 
@@ -115,6 +116,46 @@ async def test_another_request_stops_the_read(monkeypatch, backend, server):
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_message_no_longer_keeps_the_read_going(monkeypatch, backend, server):
+    monkeypatch.setattr(prompt_start, "_OTHER_REQUEST_GRACE_S", 0.1)
+    monkeypatch.setattr(llama_keepwarm, "inference_in_flight", lambda: True)
+    await prompt_start.remember(backend, body())
+    await prompt_start.read_ahead(backend)
+    messages = [asyncio.create_task(prompt_start.settle(backend, body())) for _ in range(2)]
+    await asyncio.wait_for(server.started.wait(), 5)
+    for message in messages:
+        await asyncio.sleep(0.4)
+        assert prompt_start.reading(backend), "a message still waits for it"
+        message.cancel()
+    async with asyncio.timeout(5):
+        while prompt_start.reading(backend):
+            await asyncio.sleep(0.01)
+    assert server.read == 0
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_goes_away_mid_read_leaves_nothing_behind(monkeypatch, backend, server):
+    async def post(*_):
+        server.started.set()
+        await server.finish.wait()
+        raise httpx.ReadError("llama-server was stopped")
+
+    monkeypatch.setattr(prompt_start, "_post", post)
+    await prompt_start.remember(backend, body())
+    await prompt_start.read_ahead(backend)
+    await asyncio.wait_for(server.started.wait(), 5)
+    message = asyncio.create_task(prompt_start.settle(backend, body()))
+    await asyncio.sleep(0)
+    server.finish.set()
+    await asyncio.wait_for(message, 5)
+    assert not prompt_start.reading(backend)
+    # The next load reads again.
+    server.started.clear()
+    await prompt_start.read_ahead(backend)
+    await asyncio.wait_for(server.started.wait(), 5)
+
+
+@pytest.mark.asyncio
 async def test_a_restored_conversation_is_not_replaced(backend, server):
     await prompt_start.remember(backend, body())
     backend._slot_tokens = lambda: {0: 9000}
@@ -167,8 +208,6 @@ async def test_a_message_through_the_route_waits_and_is_kept(
 ):
     import json
     import threading
-
-    import httpx
 
     from models.inference import ChatCompletionRequest, ChatMessage
     from .test_openai_tool_passthrough import _ConnectedRequest, _passthrough_backend
