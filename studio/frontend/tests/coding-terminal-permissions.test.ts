@@ -215,7 +215,9 @@ const { permissionsLabel, TerminalPermissionMenu } = loadWithStubs<typeof import
   new URL("../src/features/coding/terminal-permission-pill.tsx", import.meta.url),
   {
     "react/jsx-runtime": stubJsxRuntime(),
-    react: { useEffect() {}, useState: () => [false, () => {}] },
+    // The folder Studio said it cannot sandbox is the only state that starts as null.
+    react: { useEffect() {}, useState: (initial: unknown) => [initial ?? "/home/me", () => {}] },
+    "./api": {},
     "lucide-react": {},
     "@/i18n": { translate: (key: string) => key, useT: () => (key: string) => key },
     "@/components/ui/alert-dialog": {}, "@/components/ui/dropdown-menu": {},
@@ -246,6 +248,17 @@ test("without a sandbox the menu offers no mode that depends on one", () => {
   assert.match(menu("auto", false), /Run every command without asking/);
   // A chat that already uses it still shows its own choice.
   assert.match(menu("off", false), /mode:off/);
+});
+
+test("a folder the sandbox cannot hold says that every command asks", () => {
+  const menu = (folder: string, sandboxed = true) => JSON.stringify(
+    TerminalPermissionMenu({ mode: "auto", sandboxed, folder, onChange() {} }),
+  );
+  assert.match(menu("/home/me"), /mode:auto.*Ask before every command, since this folder can't be sandboxed/);
+  assert.doesNotMatch(menu("/home/me"), /mode:off|look risky|outside the sandbox/);
+  assert.match(menu("/home/me/project"), /look risky.*mode:off/);
+  // Windows and macOS have no sandbox to miss.
+  assert.doesNotMatch(menu("/home/me", false), /can't be sandboxed/);
 });
 
 test("the permission label distinguishes goal-only grants from persistent approval", () => {

@@ -17,6 +17,7 @@ import { FullAccessConfirmContent, type PermissionMode } from "@/features/chat";
 import { PERMISSION_MODE_OPTIONS } from "@/features/chat/permission-mode-select";
 import { Lock, Unlock } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { readFolderSandbox } from "./api";
 import {
   type CodingRun,
   type CodingRunState,
@@ -31,6 +32,23 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
 };
 
 const UNSANDBOXED_FULL = "Run every command without asking";
+
+const UNCONTAINED = "Ask before every command, since this folder can't be sandboxed";
+
+/** True once Studio says a computer with a sandbox cannot use it for this folder. */
+function useUncontained(folder: string | null) {
+  const [uncontained, setUncontained] = useState<string | null>(null);
+  useEffect(() => {
+    if (!folder) return;
+    const request = new AbortController();
+    readFolderSandbox(folder, request.signal).then(
+      (sandboxed) => setUncontained(sandboxed ? null : folder),
+      () => {},
+    );
+    return () => request.abort();
+  }, [folder]);
+  return folder !== null && uncontained === folder;
+}
 
 const FOOTER_ITEM =
   "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
@@ -56,7 +74,8 @@ export function TerminalPermissionMenu({
   mode,
   edits = null,
   allowEditsUntilGoalEnds = false,
-  sandboxed = true,
+  sandboxed: hasSandbox = true,
+  folder = null,
   disabled,
   onChange,
   onEditsChange,
@@ -71,6 +90,8 @@ export function TerminalPermissionMenu({
   allowEditsUntilGoalEnds?: boolean;
   /** Without a sandbox, "Run automatically" asks about the same commands as "Approve for me". */
   sandboxed?: boolean;
+  /** The project, which a sandbox may still be unable to hold. */
+  folder?: string | null;
   disabled?: boolean;
   onChange: (mode: PermissionMode) => void;
   onEditsChange?: (edits: "ask" | "allow") => void;
@@ -80,6 +101,8 @@ export function TerminalPermissionMenu({
 }) {
   const fullAccessAllowed = useFullAccessAllowed() && mode !== null;
   const [confirm, setConfirm] = useState(false);
+  const uncontained = useUncontained(hasSandbox ? folder : null);
+  const sandboxed = hasSandbox && !uncontained;
   const close = () => {
     setConfirm(false);
     onCloseRequest?.();
@@ -146,7 +169,9 @@ export function TerminalPermissionMenu({
                       <span className="text-xs text-muted-foreground">
                         {value === "full" && !sandboxed
                           ? UNSANDBOXED_FULL
-                          : TERMINAL_DETAIL[value]}
+                          : uncontained && value !== "ask"
+                            ? UNCONTAINED
+                            : TERMINAL_DETAIL[value]}
                       </span>
                     </span>
                   </DropdownMenuRadioItem>
@@ -204,12 +229,14 @@ export function TerminalPermissionPill({
   conversationId,
   commandsAvailable,
   sandboxed,
+  folder,
 }: {
   run: CodingRun;
   state: CodingRunState;
   conversationId: string;
   commandsAvailable: boolean;
   sandboxed?: boolean;
+  folder: string;
 }) {
   const channel = useRef<BroadcastChannel | null>(null);
   const connected = state.connection === "connected";
@@ -265,6 +292,7 @@ export function TerminalPermissionPill({
       edits={current.edits}
       allowEditsUntilGoalEnds={current.allowEditsUntilGoalEnds}
       sandboxed={sandboxed}
+      folder={folder}
       disabled={
         control.kind === "changing" || Boolean(codingModeControlReason(state))
       }

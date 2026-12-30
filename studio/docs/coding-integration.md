@@ -78,6 +78,7 @@ Routes below are under `/api/coding`. Interactive routes require the signed-in o
 
 - `GET /projects/browse` lists up to 200 subfolders of a host folder and marks Git folders. With `complete=true` it completes a partly typed last name.
 - `GET /projects/checkouts` lists a repository's Git worktrees, the one holding the given path first.
+- `GET /projects/sandbox` says whether a folder's commands run in Studio's sandbox.
 - `GET /projects/branches` lists a repository's local branches.
 - `POST /projects/reveal` opens a project folder in the host file manager. Only the installation owner can call it.
 - `GET /project/directory` lists one folder of a project.
@@ -233,7 +234,7 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a risky command asks first, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. On such a Linux folder every command asks first, in every mode but Full access. On macOS and Windows a risky one does. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
 ### Ask, Auto, Off and Full
 
@@ -284,7 +285,7 @@ The command runs in the OS sandbox with the checkout as its root:
 
 Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
-The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
+The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show, and `GET /projects/sandbox?path=` to say when the open folder can't be sandboxed. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
 
 ## Operator notes
 

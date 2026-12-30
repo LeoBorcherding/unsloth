@@ -274,6 +274,7 @@ export function CodingPage() {
                             mode={runtime.status?.terminal_permissions === "available" ? state.terminalMode : null}
                             edits={state.askBeforeEdits ? "ask" : "allow"}
                             sandboxed={runtime.status?.terminal_sandbox}
+                            folder={project}
                             onEditsChange={session.selectDraftEdits}
                             disabled={creating}
                             onChange={session.selectDraftTerminalMode}

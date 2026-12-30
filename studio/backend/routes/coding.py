@@ -933,6 +933,13 @@ async def local_checkouts(path: str = Query(min_length = 1, max_length = 32768))
     return await asyncio.to_thread(_local_checkouts, path)
 
 
+@_interactive.get("/projects/sandbox")
+async def folder_sandbox(path: str = Query(min_length = 1, max_length = 32768)):
+    """Whether this folder's commands run in the sandbox. A home or system folder's cannot."""
+    _project_text(path, 32768)
+    return {"sandboxed": await asyncio.to_thread(coding_terminal.contains, path)}
+
+
 @_interactive.get("/projects/branches")
 async def local_branches(path: str = Query(min_length = 1, max_length = 32768)):
     _project_text(path, 32768)
