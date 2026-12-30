@@ -550,9 +550,7 @@ async def login(
             login_guard.forget_network(guard_key)
     # Nor can a flood of names, which fills the limit of the shared address itself.
     unknown_key = (key[0], unknown_key[1])
-    blocked_for = max(
-        _login_blocked(key), _login_blocked(unknown_key), login_guard.wait(guard_key)
-    )
+    blocked_for = max(_login_blocked(key), _login_blocked(unknown_key), login_guard.wait(guard_key))
     if blocked_for > 0:
         wait = (
             f"{blocked_for} seconds"
