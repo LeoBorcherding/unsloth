@@ -24,6 +24,7 @@ import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type BaseSetting, fmtTokens, sameQuant, withOnlyLoras } from "../lib/bench-math";
+import { runsChatLoras } from "../lib/lora-fit";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -385,4 +386,11 @@ export async function chatBaseLoad(
     base.n_parallel ??= await forgottenSlots(status);
   }
   return base;
+}
+
+/** Chat's adapters fit only chat's model, so a load of another one goes without them. */
+export function withModelArgs(load: LoadModelRequest, chat: InferenceStatusResponse): LoadModelRequest {
+  return runsChatLoras(load.model_path, chat.active_model ?? null)
+    ? load
+    : { ...load, llama_extra_args: withOnlyLoras(load.llama_extra_args ?? [], []) };
 }

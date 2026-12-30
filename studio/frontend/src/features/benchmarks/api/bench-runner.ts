@@ -28,7 +28,7 @@ import {
   userMessage,
 } from "./chat-session";
 import { holdChatSettings } from "../lib/chat-hold";
-import { loraSkipReason, refusedLoras, runsChatLoras } from "../lib/lora-fit";
+import { loraSkipReason, refusedLoras } from "../lib/lora-fit";
 import { machineGpus } from "../lib/machine-gpus";
 import {
   type ChatSampling,
@@ -39,6 +39,7 @@ import {
   getChatModelStatus,
   loadedModelKey,
   visionOffFor,
+  withModelArgs,
 } from "./chat-base";
 import { needsDownload, quantSkipReason } from "./quants";
 import {
@@ -74,7 +75,6 @@ import {
   servedMismatch,
   switchVariant,
   variantLoad,
-  withOnlyLoras,
   withPin,
 } from "../lib/bench-math";
 
@@ -993,12 +993,6 @@ async function firstLoadable(config: BenchConfig, signal: AbortSignal): Promise<
 
 function onLlamaCpp(status: InferenceStatusResponse): boolean {
   return status.is_gguf !== false && !ggufOnManagedEngine(true, status.engine);
-}
-
-function withModelArgs(load: LoadPayload, chat: InferenceStatusResponse): LoadPayload {
-  return runsChatLoras(load.model_path, chat.active_model ?? null)
-    ? load
-    : { ...load, llama_extra_args: withOnlyLoras(load.llama_extra_args ?? [], []) };
 }
 
 function restorePayload(before: InferenceStatusResponse, base: LoadPayload): LoadPayload {

@@ -148,6 +148,11 @@ const runSettings = loadWithStubs<{ currentRuntimePerModelConfig: () => Body }>(
 let flags: Body | null = null;
 /** Settings chat saved for a model, by the name it is loaded under. */
 let saved: Record<string, Body> = {};
+const loraFit = loadWithStubs<typeof LoraFit>(new URL("../src/features/benchmarks/lib/lora-fit.ts", import.meta.url), {
+  "@/features/model-picker": await import("../src/features/model-picker/model-config/lora-base-match.ts"),
+  "./bench-math": math,
+});
+
 const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   "@/features/chat": chat,
   "@/features/hub": { servedCheckpoint: (_: unknown, id: string) => id },
@@ -163,6 +168,7 @@ const chatBase = loadWithStubs<typeof ChatBase>(api("chat-base"), {
   react: {},
   "zustand/react/shallow": {},
   "../lib/bench-math": math,
+  "../lib/lora-fit": loraFit,
 });
 /** What is downloaded, by quant, and the memory the fit check sees. */
 let disk: Record<string, number> = {};
@@ -193,10 +199,6 @@ const quants = loadWithStubs<typeof Quants>(api("quants"), {
   "@/i18n": { translate: (key: string) => key },
   "@/lib/gguf-fit": ggufFit,
   "../lib/bench-math": math,
-});
-const loraFit = loadWithStubs<typeof LoraFit>(new URL("../src/features/benchmarks/lib/lora-fit.ts", import.meta.url), {
-  "@/features/model-picker": await import("../src/features/model-picker/model-config/lora-base-match.ts"),
-  "./bench-math": math,
 });
 const { runBenchmark } = loadWithStubs<typeof Runner>(api("bench-runner"), {
   "@/features/auth": { authFetch },
@@ -572,17 +574,20 @@ test("another quant takes the Vision setting chat would switch to, chat's own ke
   assert.deepEqual(await vision(), [sent(false, true), "each quant's own"]);
 });
 
-test("applying a quant's row loads it with that quant's Vision setting", async () => {
-  onLoad = servesQuants;
-  chatState.disableVision = true;
-  const { applyVariantToChat } = loadWithStubs<typeof Apply>(api("apply-to-chat"), {
+const applier = () =>
+  loadWithStubs<typeof Apply>(api("apply-to-chat"), {
     "@/features/chat": {
       ...chat,
       useChatRuntimeStore: Object.assign(() => undefined, chat.useChatRuntimeStore, { setState: () => {} }),
     },
     "../lib/bench-math": math,
     "./chat-base": chatBase,
-  });
+  }).applyVariantToChat;
+
+test("applying a quant's row loads it with that quant's Vision setting", async () => {
+  onLoad = servesQuants;
+  chatState.disableVision = true;
+  const applyVariantToChat = applier();
   // A run of several quants has none of its own.
   for (const row of await quantRows()) await applyVariantToChat(row, MODEL, null);
   saved[`${MODEL}:Q8_0`] = { disableVision: true };
@@ -592,6 +597,20 @@ test("applying a quant's row loads it with that quant's Vision setting", async (
     ["Q4_K_M", true],
     ["Q8_0", false],
     ["Q8_0", true],
+  ]);
+});
+
+test("applying a row to another model leaves chat's adapters behind", async () => {
+  onLoad = servesQuants;
+  chatState.loadedLlamaExtraArgs = ["--no-warmup", "--lora", "/loras/mine.gguf"];
+  const apply = applier();
+  const [row] = await quantRows();
+  await apply(row, "unsloth/other-GGUF", null);
+  status = { ...status, active_model: MODEL, gguf_variant: "Q4_K_M" };
+  await apply(row, MODEL, null);
+  assert.deepEqual(loads().map((c) => c.body.llama_extra_args), [
+    ["--no-warmup"],
+    ["--no-warmup", "--lora", "/loras/mine.gguf"],
   ]);
 });
 
