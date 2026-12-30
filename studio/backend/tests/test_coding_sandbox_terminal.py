@@ -304,6 +304,95 @@ def test_a_sandboxed_command_cannot_link_a_file_from_outside_into_the_project(tm
     assert result.stderr.count("cross-device") == 2, result.stderr
 
 
+def _script(path, text):
+    path.parent.mkdir(parents = True, exist_ok = True)
+    path.write_text(f"#!/bin/sh\necho {text}\n")
+    path.chmod(0o755)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "POSIX toolchain folders")
+def test_toolchains_are_the_users_own_and_leave_credentials_out(monkeypatch, tmp_path):
+    from coding_sandbox_terminal import toolchains
+
+    root = tmp_path / "project"
+    root.mkdir()
+    assert toolchains(str(tmp_path), str(root)) == ((), (), {})
+    _script(tmp_path / ".cargo/bin/cargo", "cargo")
+    (tmp_path / ".cargo/credentials.toml").write_text("secret")
+    (tmp_path / ".rustup/toolchains").mkdir(parents = True)
+    for version in ("v9.11.2", "v22.3.0", "v20.1.0"):
+        _script(tmp_path / ".nvm/versions/node" / version / "bin/node", version)
+    # The agent's exports reach the launcher, so they must not choose what is mounted.
+    for name in ("RUSTUP_HOME", "CARGO_HOME", "NVM_DIR", "HOME"):
+        monkeypatch.setenv(name, str(tmp_path / ".ssh"))
+    node = str(tmp_path / ".nvm/versions/node/v22.3.0")
+    cargo, rustup = str(tmp_path / ".cargo/bin"), str(tmp_path / ".rustup")
+    assert toolchains(str(tmp_path), str(root)) == (
+        (rustup, cargo, node),
+        (cargo, f"{node}/bin"),
+        {"RUSTUP_HOME": rustup},
+    )
+
+    shims = tmp_path / ".pyenv/shims"
+    shims.mkdir(parents = True)
+    mounts, path, env = toolchains(str(tmp_path), str(root))
+    assert mounts[-1] == env["PYENV_ROOT"] == str(tmp_path / ".pyenv")
+    assert path[-1] == str(shims)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "version"),
+    [
+        (".nvmrc", "v20\n", "v20.11.0"),
+        (".nvmrc", "20.1", "v20.1.0"),
+        (".node-version", "9.11.2\n", "v9.11.2"),
+        (".nvmrc", "18", "v22.3.0"),
+        (".nvmrc", "lts/*", "v22.3.0"),
+        (".nvmrc", "../../.ssh", "v22.3.0"),
+    ],
+)
+def test_the_projects_version_file_picks_an_installed_node(tmp_path, name, text, version):
+    from coding_sandbox_terminal import _nvm_node
+
+    versions = tmp_path / ".nvm/versions/node"
+    for installed in ("v9.11.2", "v22.3.0", "v20.1.0", "v20.11.0"):
+        _script(versions / installed / "bin/node", installed)
+    (tmp_path / name).write_text(text)
+    assert _nvm_node(str(tmp_path), str(tmp_path)) == str(versions / version)
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_a_sandboxed_command_finds_the_projects_tools(monkeypatch, tmp_path, capfd):
+    import tempfile
+
+    import coding_sandbox_terminal as terminal
+
+    # The sandbox has its own /tmp, which would hide a home kept there.
+    with tempfile.TemporaryDirectory(dir = "/var/tmp") as home:
+        home = Path(home)
+        _script(home / ".cargo/bin/cargo-fixture", "cargo")
+        _script(home / ".unsloth/node/bin/node-fixture", "node")
+        _script(home / ".local/share/uv/python/cpython-3.12/bin/python3.12", "python")
+        (home / ".cargo/credentials.toml").write_text("secret")
+        project = home / "project"
+        (project / ".venv/bin").mkdir(parents = True)
+        (project / ".venv/bin/python").symlink_to(
+            home / ".local/share/uv/python/cpython-3.12/bin/python3.12"
+        )
+        monkeypatch.setattr(terminal, "_home", lambda: str(home))
+        monkeypatch.setattr(terminal, "checkout", lambda mode, root: root)
+        monkeypatch.chdir(project)
+        script = (
+            "cargo-fixture; node-fixture; .venv/bin/python; "
+            f"cat {home}/.cargo/credentials.toml; echo x > {home}/.cargo/bin/new"
+        )
+        code = terminal.launch("auto", "build", str(project), {}, (), ["/bin/sh", "-c", script])
+        out, err = capfd.readouterr()
+        assert out == "cargo\nnode\npython\n", err
+        assert code != 0 and "Read-only file system" in err
+        assert not (home / ".cargo/bin/new").exists()
+
+
 def _git(cwd, *args):
     subprocess.run(
         [

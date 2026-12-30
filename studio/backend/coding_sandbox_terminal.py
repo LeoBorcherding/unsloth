@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -42,6 +43,64 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
     return env, tuple(writable)
 
 
+def _home() -> str:
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _nvm_node(home: str, root: str) -> str | None:
+    """The nvm Node that the project's version file names, else the newest one installed."""
+    installed = {}
+    for node in Path(home, ".nvm", "versions", "node").glob("v[0-9]*/bin/node"):
+        installed[tuple(int(n) for n in re.findall(r"\d+", node.parts[-3]))] = str(node.parents[1])
+    for name in (".nvmrc", ".node-version"):
+        wanted = Path(root, name)
+        # A pipe here would block the read.
+        if not wanted.is_file():
+            continue
+        with open(wanted, encoding = "utf-8", errors = "replace") as file:
+            version = re.match(r"\s*v?(\d+(?:\.\d+){0,2})\s*$", file.read(64))
+        if version:
+            parts = tuple(int(n) for n in version[1].split("."))
+            matching = [found for found in installed if found[: len(parts)] == parts]
+            if matching:
+                return installed[max(matching)]
+    return installed[max(installed)] if installed else None
+
+
+def toolchains(home: str, root: str) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
+    """The user's own Rust, Node and Pythons: folders to mount, PATH entries and variables.
+
+    Only fixed places under the account's home. The launcher's environment holds the agent's
+    exports, so a variable like RUSTUP_HOME must not choose what is mounted.
+    """
+    mounts, path, env = [], [], {}
+    rustup = os.path.join(home, ".rustup")
+    if os.path.isdir(rustup):
+        mounts.append(rustup)
+        env["RUSTUP_HOME"] = rustup
+    # Not ~/.cargo itself, which holds registry credentials.
+    cargo = os.path.join(home, ".cargo", "bin")
+    if os.path.isdir(cargo):
+        mounts.append(cargo)
+        path.append(cargo)
+    for node in (_nvm_node(home, root), os.path.join(home, ".unsloth", "node")):
+        if node and os.path.isdir(node):
+            mounts.append(node)
+            path.append(os.path.join(node, "bin"))
+    # A uv virtual environment links to its interpreter here.
+    pythons = os.path.join(home, ".local", "share", "uv", "python")
+    if os.path.isdir(pythons):
+        mounts.append(pythons)
+    # Its shims pick the version that the project's .python-version names.
+    pyenv = os.path.join(home, ".pyenv")
+    if os.path.isdir(os.path.join(pyenv, "shims")):
+        mounts.append(pyenv)
+        path.append(os.path.join(pyenv, "shims"))
+        env["PYENV_ROOT"] = pyenv
+    return tuple(mounts), tuple(path), env
+
+
 def launch(
     mode: str,
     session: str,
@@ -56,6 +115,9 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    mounts, path, variables = toolchains(_home(), root)
+    # After the system's folders, so nothing there shadows a system command.
+    safe_env.update(variables, PATH = os.pathsep.join((safe_env["PATH"], *path)))
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -90,6 +152,7 @@ def launch(
             workdir_scanned = True,
             execution_kind = "terminal",
             share_model_storage = False,
+            toolchain_paths = mounts,
             approved_write_paths = writable + (git_dirs if session == "build" else ()),
             approved_read_paths = git_dirs if session == "plan" else (),
         )
