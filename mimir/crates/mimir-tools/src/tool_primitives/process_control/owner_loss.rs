@@ -325,6 +325,15 @@ pub(super) fn configure(command: &mut tokio::process::Command) -> io::Result<Own
             if let Some(error) = fork_error {
                 return Err(error);
             }
+            // When memory runs out, the command ends before Mimir and the model server; a refused mark changes nothing.
+            let mark = libc::open(
+                c"/proc/self/oom_score_adj".as_ptr(),
+                libc::O_WRONLY | libc::O_CLOEXEC,
+            );
+            if mark >= 0 {
+                libc::write(mark, c"1000".as_ptr().cast(), 4);
+                libc::close(mark);
+            }
             Ok(())
         });
     }

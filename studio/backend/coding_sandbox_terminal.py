@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Start a command Studio admitted, inside the sandbox of the selected Linux checkout."""
 
+import atexit
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -58,6 +60,11 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    # HOME is the checkout here, so Git would not find who is committing.
+    git_identity = tools._git_identity_env(command[-1], root)
+    safe_env |= git_identity
+    for path in git_identity.values():
+        atexit.register(shutil.rmtree, os.path.dirname(path), ignore_errors = True)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -81,7 +88,7 @@ def launch(
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
-    prepared = os_sandbox.prepare_tool_launch(
+    prepared = tools._prepare_tool_launch(
         os_sandbox.ToolLaunchPlan(
             # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
             argv = (
