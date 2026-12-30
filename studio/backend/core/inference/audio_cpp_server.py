@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, BinaryIO, Optional
 
@@ -22,6 +23,7 @@ from core.inference import audio_cpp_full_runtime
 from core.inference.audio_cpp_models import AudioCppModel
 from core.inference.audio_cpp_failures import classify_audio_cpp_failure, failure_of
 from core.inference.audio_errors import sanitize_runtime_tail
+from core.inference.managed_engine_log import ManagedEngineLog
 from loggers import get_logger
 from utils import binary_scan, gpu_stop
 from utils.prebuilt.child_env import isolate_home, scrub_env
@@ -557,6 +559,9 @@ class _SlimRuntimeFailedError(Exception):
 class AudioCppServer:
     """Not thread-safe; owners serialise."""
 
+    # None when it could not be opened: the output then goes to a file in _config_dir.
+    _log: Optional[ManagedEngineLog] = None
+
     def __init__(
         self,
         process: subprocess.Popen,
@@ -680,7 +685,6 @@ class AudioCppServer:
             config["device"] = device
         config_path = config_dir / "server.json"
         config_path.write_text(json.dumps(config), encoding = "utf-8")
-        log_path = config_dir / "server.log"
         command = [binary, "--config", str(config_path), "--no-ui"]
         threads = _cpu_threads()
         if threads is None and backend == "cpu":
@@ -714,11 +718,18 @@ class AudioCppServer:
             keep_vulkan_kernels(env, binary)
         # Released as late as possible: the server binds the port moments after this close.
         reservation.close()
+        log = ManagedEngineLog.open("audio.cpp")
+        if log is not None:
+            log.write_redacted(f"{model.id} ({model.family}) on {backend}: {' '.join(command)}")
         try:
-            with open(log_path, "wb") as log:
+            with (
+                nullcontext(log.hand_over())
+                if log
+                else open(config_dir / "server.log", "wb") as out
+            ):
                 process = subprocess.Popen(
                     command,
-                    stdout = log,
+                    stdout = out,
                     stderr = subprocess.STDOUT,
                     stdin = subprocess.DEVNULL,
                     env = env,
@@ -726,6 +737,9 @@ class AudioCppServer:
                     **child_popen_kwargs(),
                 )
         except OSError as exc:
+            if log is not None:
+                log.write_redacted(f"Could not be started: {exc}")
+                log.close()
             shutil.rmtree(config_dir, ignore_errors = True)
             failure = AudioCppUnavailableError(f"The audio runtime could not be started: {exc}")
             if audio_cpp_full_runtime.is_slim(binary):
@@ -736,6 +750,7 @@ class AudioCppServer:
         if on_process is not None:
             on_process(process)
         server = cls(process, port, model, model_id, backend, config_dir, binary)
+        server._log = log
         server.model_path = entry["path"]
         server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
@@ -745,7 +760,7 @@ class AudioCppServer:
                 )
             server._wait_until_ready(cancel_event)
         except AudioCppUnavailableError as exc:
-            # Only an exit that names the collision; read before stop() removes the log.
+            # Only an exit that names the collision; read before stop() adds its own line or removes the file.
             lost = not server.alive() and bool(_PORT_TAKEN.search(server.log_tail()))
             slim_failed = not lost and server._slim_failed(failure = failure_of(exc), starting = True)
             refused = slim_failed and audio_cpp_full_runtime.refused(server.log_tail())
@@ -762,7 +777,9 @@ class AudioCppServer:
 
     def log_tail(self, limit: int = 2000) -> str:
         try:
-            data = (self._config_dir / "server.log").read_bytes()
+            data = (
+                self._log.output() if self._log else (self._config_dir / "server.log").read_bytes()
+            )
         except OSError:
             return ""
         tail = data[-limit:]
@@ -817,7 +834,7 @@ class AudioCppServer:
             server.stop()
             raise AudioCppUnavailableError("The audio runtime stopped while serving the request.")
         self.process, self.port, self.backend = server.process, server.port, server.backend
-        self._config_dir, self.binary = server._config_dir, server.binary
+        self._config_dir, self.binary, self._log = server._config_dir, server.binary, server._log
         audio_cpp_full_runtime.remember(slim, self.model)
 
     def _wait_until_ready(self, cancel_event: Optional[threading.Event]) -> None:
@@ -1012,10 +1029,15 @@ class AudioCppServer:
                     logger.warning(
                         "audio.cpp: server pid %s still exiting after SIGKILL", process.pid
                     )
-                    shutil.rmtree(self._config_dir, ignore_errors = True)
+                    self._remove_files()
                     return
         forget_pid(process.pid)
         gpu_stop.wake_card_if_it_worked(process.pid)
+        self._remove_files()
+
+    def _remove_files(self) -> None:
+        if self._log is not None:
+            self._log.finish(self.process.poll())
         shutil.rmtree(self._config_dir, ignore_errors = True)
 
 

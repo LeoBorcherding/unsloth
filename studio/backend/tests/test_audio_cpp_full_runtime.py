@@ -6,12 +6,14 @@ import json
 import sys
 import textwrap
 import types
+from pathlib import Path
 
 import pytest
 
 from core.inference import audio_cpp_full_runtime as full_runtime
 from core.inference import audio_cpp_server as srv
 from core.inference.audio_cpp_models import AudioCppModel, AudioCppVariant, RepoFile
+from utils import debug_log_sources
 
 REFUSAL = (
     "This model file has weights in audio.cpp's own format TQ2_1, which Unsloth's shared runtime cannot read. "
@@ -389,3 +391,42 @@ def test_a_refused_request_without_internet_leaves_the_slim_server_running(slim,
         assert server.alive() and slim.remembered() == []
     finally:
         server.stop()
+
+
+def _listed_logs():
+    sources = [s for s in debug_log_sources.list_sources() if s.family == "audio.cpp"]
+    return [Path(s.realpath).read_text(encoding = "utf-8") for s in reversed(sources)]
+
+
+@pytest.fixture
+def studio_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+
+
+def test_each_server_has_its_own_log_that_stays_after_the_stop(slim, studio_home):
+    slim.does("bad file at start")
+    server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    server.stop()
+    first, second = _listed_logs()
+    assert "wrong shape" in first and "Exited with code 1." in first
+    assert "wrong shape" not in second and "Exited with code" in second
+    assert all(_model().id in text and "--config" in text for text in (first, second))
+
+
+def test_the_error_quotes_the_servers_words_only(slim, studio_home, monkeypatch):
+    slim.does("crash at start")
+    monkeypatch.setenv("FAKE_FULL", "crash at start")
+    with pytest.raises(srv.AudioCppUnavailableError) as failed:
+        srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    assert "Last output" not in str(failed.value)
+
+
+def test_a_server_starts_without_a_log(slim, studio_home, monkeypatch):
+    monkeypatch.setattr(srv.ManagedEngineLog, "open", lambda *args: None)
+    slim.does("refuse at start")
+    server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
+    try:
+        assert _ask(server)["by"] == "full" and server.log_tail() is not None
+    finally:
+        server.stop()
+    assert _listed_logs() == []
