@@ -544,6 +544,13 @@ def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, 
     assert unsandboxed(command, True)
 
 
+def test_a_cmd_switch_that_names_a_folder_asks(unsandboxed, monkeypatch):
+    exists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda path: path[-2:] == "/s" or exists(path))
+    assert unsandboxed("dir /s", True)
+    assert not unsandboxed("dir /b", True)
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason = "Only Windows patterns ignore case")
 def test_a_powershell_pattern_ignores_case(unsandboxed):
     assert unsandboxed("Get-Content L*\\diary.txt", True)
