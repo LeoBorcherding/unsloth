@@ -284,6 +284,7 @@
 	[data-slot="dialog-title"],
 	[data-slot="alert-dialog-title"] {
 		font-family: var(--font-heading) !important;
+		font-feature-settings: var(--font-heading-features, "calt" 0);
 		font-weight: 500 !important;
 	}
 	/* Every red button, hand-rolled ones included, takes the button shade of red. */
@@ -494,6 +495,7 @@
 }
 .announcement-surface {
 	--font-heading: var(--custom-heading-font, "Hellix", "Space Grotesk Variable", var(--font-sans));
+	--font-heading-features: "calt" 0;
 }
 
 html.client-mac {
@@ -2210,7 +2212,10 @@ html[data-chat-font] .aui-root {
 	--leading-10: calc(2.5rem * var(--ui-font-scale, 1));
 	/* Reference the :root tokens so runtime font overrides reach every font-* utility. */
 	--font-sans: var(--font-sans);
+	--font-sans--font-feature-settings: normal;
 	--font-heading: var(--font-heading);
+	/* Hellix's calt thins every bracket and circles a bold (1). */
+	--font-heading--font-feature-settings: var(--font-heading-features, "calt" 0);
 	--color-verified: var(--verified);
 	--color-sidebar-ring: var(--ring-soft);
 	--color-sidebar-border: var(--sidebar-border);
@@ -2256,6 +2261,7 @@ html[data-chat-font] .aui-root {
 	--color-foreground: var(--foreground);
 	--color-background: var(--background);
 	--font-mono: var(--font-mono);
+	--font-mono--font-feature-settings: normal;
 	--font-serif: var(--font-serif);
 	--tracking-tighter: 0em;
 	--tracking-tight: 0em;
@@ -3725,6 +3731,7 @@ html[data-chat-font] .aui-root {
 			"Space Grotesk Variable",
 			var(--font-sans)
 		);
+		font-feature-settings: "calt" 0;
 		font-weight: 500;
 	}
 
@@ -5030,7 +5037,9 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root {
 		--font-heading: var(--font-sans);
+		--font-heading-features: normal;
 		font-family: var(--font-sans);
+		font-feature-settings: normal;
 	}
 
 	@media screen {
