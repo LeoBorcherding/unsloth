@@ -538,6 +538,7 @@ export function CodingSurface({
           state={state}
           run={run}
           commandsAvailable={runtimeStatus?.terminal_permissions === "available"}
+          sandboxed={runtimeStatus?.terminal_sandbox}
         />
       }
       questionFocus={

@@ -73,6 +73,7 @@ def coding_app(monkeypatch, tmp_path):
         ),
         ("POST", "/local-models/inspect", {"incarnation": "process", "operation_id": "operation"}),
         ("POST", "/local-models/release", {"incarnation": "process", "operation_id": "operation"}),
+        ("POST", "/terminal/check", {"mode": "auto", "command": "ls", "cwd": "/"}),
         ("GET", "/conversations/known-id/models", None),
         ("POST", "/conversations/known-id/models/refresh", None),
         ("GET", "/conversations", None),

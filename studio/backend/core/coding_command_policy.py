@@ -392,8 +392,9 @@ def _escapes(path: str, cwd: str) -> bool:
         ".." if name[:1] == "." and fnmatch.fnmatchcase("..", name) else name
         for name in path.split("/")
     ]
-    resolved = os.path.normpath(os.path.join(cwd, "/".join(names)))
-    return resolved != cwd and not resolved.startswith(cwd.rstrip("/") + "/")
+    resolved = os.path.normcase(os.path.normpath(os.path.join(cwd, "/".join(names))))
+    root = os.path.normcase(cwd)
+    return resolved != root and not resolved.startswith(root.rstrip(os.sep) + os.sep)
 
 
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
@@ -464,6 +465,49 @@ def reads_only_inside(command: str, cwd: str) -> bool:
     """Whether the command certainly only reads inside the project, so no mode that may skip asking asks about it."""
     policy = classify(command, cwd)
     return policy["effect"] == "read_only" and policy["outside_project"] is False
+
+
+# Mimir runs PowerShell on Windows, where Studio's risk check only knows POSIX and cmd names.
+_PS_COMMAND = re.compile(
+    r"(?:^|[;|&({\n]|\$[\w:]+\s*=)\s*(?:[.&]\s+)?([a-z_%?][\w.\\:-]*)", re.IGNORECASE
+)
+_PS_RISKY_VERBS = set(
+    "add clear copy disable dismount enable export import install invoke mount move new register "
+    "remove rename reset restart set start stop suspend uninstall unregister update".split()
+)
+_PS_SAFE = set(
+    "clear-host import-csv invoke-restmethod invoke-webrequest set-location set-strictmode start-sleep".split()
+)
+# These change files, which the agent may do inside the project without asking.
+_PS_WRITES = set(
+    "add-content copy-item export-csv move-item new-item out-file rename-item set-content tee-object "
+    "ac copy cp cpi md mi mkdir move mv ni ren rni sc tee".split()
+)
+_PS_RISKY = set(
+    "bitsadmin certutil clc cmd cscript del diskpart erase format format-volume icacls icm iex kill "
+    "mshta net netsh powershell pwsh rd reg regsvr32 ri rm rmdir rundll32 runas saps sc.exe schtasks "
+    "shutdown spps spsv start sudo takeown taskkill winget wmic wscript".split()
+)
+# A drive, a parent, the home folder, a registry or environment path, or a value only known when it runs.
+_PS_ELSEWHERE = re.compile(r"(?:^|[\s'\"=,(])(?:[a-z]+:|[\\/~]|\.\.)|\$", re.IGNORECASE)
+# A call through a string or variable and a .NET member hide what runs.
+_PS_HIDDEN = re.compile(r"(?:^|[\s;|&({])[&.]\s*['\"$(]|::")
+
+
+def powershell_is_risky(command: str) -> bool:
+    """Whether PowerShell may delete, run something hidden, write outside the project or change the system."""
+    if _PS_HIDDEN.search(command):
+        return True
+    for word in _PS_COMMAND.findall(command):
+        name = word.lower().rsplit("\\", 1)[-1]
+        if name in _PS_WRITES:
+            if _PS_ELSEWHERE.search(command):
+                return True
+        elif name in _PS_RISKY or name.removesuffix(".exe") in _PS_RISKY:
+            return True
+        elif name not in _PS_SAFE and "-" in name and name.split("-", 1)[0] in _PS_RISKY_VERBS:
+            return True
+    return False
 
 
 def allows(command: str, cwd: str, prefixes: list[str]) -> bool:

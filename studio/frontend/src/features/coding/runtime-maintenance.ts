@@ -19,6 +19,8 @@ export interface CodingRuntimeStatus {
   };
   /** Supplied only after checking the installed plugins. */
   terminal_permissions?: "available" | "unavailable";
+  /** Whether this computer can run commands inside a project sandbox. */
+  terminal_sandbox?: boolean;
   git_workspace?: boolean;
   cleanup: {
     confirmed: boolean;

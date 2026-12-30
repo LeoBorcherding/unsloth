@@ -30,6 +30,8 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
   full: "Run commands outside the sandbox",
 };
 
+const UNSANDBOXED_FULL = "Run every command without asking";
+
 const FOOTER_ITEM =
   "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
@@ -54,6 +56,7 @@ export function TerminalPermissionMenu({
   mode,
   edits = null,
   allowEditsUntilGoalEnds = false,
+  sandboxed = true,
   disabled,
   onChange,
   onEditsChange,
@@ -66,6 +69,8 @@ export function TerminalPermissionMenu({
   /** Edit approval, when the session has one to change. */
   edits?: "ask" | "allow" | null;
   allowEditsUntilGoalEnds?: boolean;
+  /** Without a sandbox, "Run automatically" asks about the same commands as "Approve for me". */
+  sandboxed?: boolean;
   disabled?: boolean;
   onChange: (mode: PermissionMode) => void;
   onEditsChange?: (edits: "ask" | "allow") => void;
@@ -127,7 +132,9 @@ export function TerminalPermissionMenu({
                 }}
               >
                 {PERMISSION_MODE_OPTIONS.filter(
-                  ({ value }) => value !== "full" || fullAccessAllowed,
+                  ({ value }) =>
+                    (value !== "full" || fullAccessAllowed) &&
+                    (value !== "off" || sandboxed || mode === "off"),
                 ).map(({ value, labelKey }) => (
                   <DropdownMenuRadioItem
                     key={value}
@@ -137,7 +144,9 @@ export function TerminalPermissionMenu({
                     <span className="flex flex-col">
                       <span>{t(labelKey)}</span>
                       <span className="text-xs text-muted-foreground">
-                        {TERMINAL_DETAIL[value]}
+                        {value === "full" && !sandboxed
+                          ? UNSANDBOXED_FULL
+                          : TERMINAL_DETAIL[value]}
                       </span>
                     </span>
                   </DropdownMenuRadioItem>
@@ -194,11 +203,13 @@ export function TerminalPermissionPill({
   state,
   conversationId,
   commandsAvailable,
+  sandboxed,
 }: {
   run: CodingRun;
   state: CodingRunState;
   conversationId: string;
   commandsAvailable: boolean;
+  sandboxed?: boolean;
 }) {
   const channel = useRef<BroadcastChannel | null>(null);
   const connected = state.connection === "connected";
@@ -253,6 +264,7 @@ export function TerminalPermissionPill({
       mode={commandsAvailable ? current.terminal : null}
       edits={current.edits}
       allowEditsUntilGoalEnds={current.allowEditsUntilGoalEnds}
+      sandboxed={sandboxed}
       disabled={
         control.kind === "changing" || Boolean(codingModeControlReason(state))
       }

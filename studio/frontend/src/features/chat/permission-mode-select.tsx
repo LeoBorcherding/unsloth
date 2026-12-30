@@ -472,7 +472,7 @@ export function FullAccessConfirmContent({
         </AlertDialogTitle>
         <AlertDialogDescription className="text-pretty leading-relaxed">
           {terminal
-            ? "Terminal commands in this conversation will run without asking, outside the sandbox. They can read or change files outside this project and use the network."
+            ? "Terminal commands in this conversation will run without asking. They can read or change files outside this project and use the network."
             : t("permissionMenu.fullAccess.description")}
         </AlertDialogDescription>
       </AlertDialogHeader>

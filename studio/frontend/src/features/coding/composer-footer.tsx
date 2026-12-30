@@ -56,6 +56,7 @@ export function ComposerFooter({
   state,
   run,
   commandsAvailable,
+  sandboxed,
 }: {
   cwd: string | null;
   picker?: ReactNode;
@@ -65,6 +66,7 @@ export function ComposerFooter({
   state: CodingRunState | null;
   run: CodingRun | null;
   commandsAvailable?: boolean;
+  sandboxed?: boolean;
 }) {
   const compression = state?.native?.compression;
   return (
@@ -77,6 +79,7 @@ export function ComposerFooter({
             state={state}
             conversationId={conversationId}
             commandsAvailable={Boolean(commandsAvailable)}
+            sandboxed={sandboxed}
           />
         ))}
       {compression?.status === "running" && (

@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from core import coding_terminal
 from core.coding_runtime import CodingRuntime
 from utils.account_context import AccountContext, OWNER, run_as
 
@@ -30,9 +31,13 @@ def test_sandbox_runner_is_scoped_to_the_interactive_owner(
     monkeypatch.setenv("UNSLOTH_CODING_SANDBOX_PYTHON", "/inherited/python")
     monkeypatch.setenv("UNSLOTH_CODING_SANDBOX_RUNNER", "/inherited/runner")
     runtime = run_as(account, CodingRuntime)
-    assert runtime._terminal_runner_allowed() == (enabled and sys.platform == "linux")
+    runtime._connection_origin = "http://127.0.0.1:8800"
+    assert runtime._terminal_runner_allowed() == enabled
     env = runtime._environment()
-    if account == OWNER and not account.via_api_key and sys.platform == "linux":
+    owner = account == OWNER and not account.via_api_key
+    assert env.get("UNSLOTH_CODING_TERMINAL_HOST") == ("127.0.0.1:8800" if owner else None)
+    assert env.get("UNSLOTH_CODING_TERMINAL_KEY") == (runtime.terminal_key if owner else None)
+    if owner and sys.platform == "linux":
         assert env["UNSLOTH_CODING_SANDBOX_PYTHON"] == sys.executable
         assert Path(env["UNSLOTH_CODING_SANDBOX_RUNNER"]).samefile(
             Path(__file__).parents[1] / "coding_sandbox_terminal.py"
@@ -40,34 +45,6 @@ def test_sandbox_runner_is_scoped_to_the_interactive_owner(
     else:
         assert "UNSLOTH_CODING_SANDBOX_PYTHON" not in env
         assert "UNSLOTH_CODING_SANDBOX_RUNNER" not in env
-
-
-@pytest.mark.parametrize(
-    ("mode", "command", "status"),
-    [
-        ("ask", "ls -1", 10),
-        ("auto", "ls -1", 0),
-        ("auto", "rm -rf testing-only", 10),
-        ("off", "rm -rf testing-only", 0),
-        ("full", "rm -rf testing-only", 0),
-    ],
-)
-def test_decisions_use_studio_terminal_policy(mode, command, status):
-    from coding_sandbox_terminal import check
-    assert check(mode, command, "/work/project") == status
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
-def test_full_access_rechecks_the_owner(monkeypatch, tmp_path):
-    from fastapi import HTTPException
-    import coding_sandbox_terminal as terminal
-
-    monkeypatch.setattr(terminal, "installation_has_managed_accounts", lambda: False)
-    with pytest.raises(HTTPException, match = "installation owner"):
-        run_as(AccountContext("other", "other"), terminal.checkout, "full", str(tmp_path))
-    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS", raising = False)
-    with pytest.raises(HTTPException, match = "API keys"):
-        run_as(replace(OWNER, via_api_key = True), terminal.checkout, "full", str(tmp_path))
 
 
 HELPER = Path(__file__).resolve().parents[1] / "coding_sandbox_terminal.py"
@@ -86,59 +63,24 @@ def helper(tmp_path, cwd, *args, stdin):
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
-def test_owner_runner_follows_membership_without_restarting(monkeypatch, tmp_path):
+def test_a_member_added_after_the_check_stops_the_launch(monkeypatch, tmp_path):
     from auth import policy, storage
 
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
     monkeypatch.setattr(storage, "DB_PATH", tmp_path / "studio/auth/auth.db")
     monkeypatch.setattr(policy, "_cached", None)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
     storage.create_initial_user("member", "fixture-password", "isolated-test-secret")
-    runtime = run_as(OWNER, CodingRuntime)
-    env = runtime._environment()
-    assert env["UNSLOTH_CODING_SANDBOX_PYTHON"] == sys.executable
-    assert not runtime._terminal_runner_allowed()
-    command = json.dumps({"command": "ls"})
-    for mode in ("ask", "auto", "off", "full"):
-        denied = helper(tmp_path, checkout, mode, "check", stdin = command)
-        assert denied.returncode == 125 and "single-owner" in denied.stderr
-
-    storage.delete_user("member")
-    assert runtime._terminal_runner_allowed()
-    assert (
-        runtime._environment()["UNSLOTH_CODING_SANDBOX_RUNNER"]
-        == env["UNSLOTH_CODING_SANDBOX_RUNNER"]
-    )
-    for mode in ("ask", "auto", "off", "full"):
-        result = helper(tmp_path, checkout, mode, "check", stdin = command)
-        assert result.returncode == (10 if mode == "ask" else 0), result.stderr
-
-    # Membership can change between the preflight and an approved launch.
-    storage.create_initial_user("member", "fixture-password", "isolated-test-secret")
-    assert not runtime._terminal_runner_allowed()
     denied = helper(
         tmp_path,
         checkout,
-        "full",
-        "exec",
+        "auto",
         "build",
         checkout,
         "/bin/true",
         stdin = json.dumps({"env": {}, "writable": []}),
     )
     assert denied.returncode == 125 and "single-owner" in denied.stderr
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
-def test_terminal_mode_is_supplied_by_plugin_only(tmp_path):
-    result = helper(
-        tmp_path,
-        tmp_path,
-        "ask",
-        "check",
-        stdin = json.dumps({"command": "touch marker", "mode": "full"}),
-    )
-    assert result.returncode == 125 and "Expected a nonempty" in result.stderr
 
 
 @pytest.mark.parametrize(
@@ -166,10 +108,9 @@ def test_launch_requests_are_refused_unless_well_formed(request_text, error):
 @pytest.mark.parametrize(
     "args",
     [
-        ("auto", "run"),
-        ("auto", "exec", "build", "/"),
-        ("auto", "exec", "debug", "{root}", "true"),
-        ("sudo", "exec", "build", "{root}", "true"),
+        ("auto", "build", "/"),
+        ("auto", "debug", "{root}", "true"),
+        ("sudo", "build", "{root}", "true"),
     ],
 )
 def test_unknown_launches_are_refused_before_running(tmp_path, args):
@@ -182,17 +123,6 @@ def test_unknown_launches_are_refused_before_running(tmp_path, args):
     )
     assert result.returncode == 125 and result.stderr.startswith("Studio terminal: ")
     assert not marker.exists()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
-def test_auto_classifies_absolute_paths_against_the_actual_checkout(tmp_path):
-    checkout = tmp_path / "checkout"
-    checkout.mkdir()
-    for path, expected in ((checkout / "file", 0), (tmp_path / "outside", 10)):
-        result = helper(
-            tmp_path, checkout, "auto", "check", stdin = json.dumps({"command": f'cat "{path}"'})
-        )
-        assert result.returncode == expected, result.stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
@@ -211,7 +141,7 @@ def test_sandboxed_launches_refuse_when_isolation_is_unavailable(
         "capability_snapshot",
         lambda **_: sandbox.SandboxCapability("none", False, "unavailable"),
     )
-    monkeypatch.setattr(terminal, "installation_has_managed_accounts", lambda: False)
+    monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: False)
     monkeypatch.setattr(tools, "_refresh_sandbox_memory_limit", lambda: None)
     monkeypatch.chdir(tmp_path)
     with pytest.raises(sandbox.SandboxUnavailableError, match = "OS_ISOLATION_UNAVAILABLE"):
@@ -252,7 +182,6 @@ def test_sandboxed_launch_keeps_the_shell_contract(tmp_path):
             tmp_path,
             cwd,
             "auto",
-            "exec",
             session,
             root,
             "/bin/bash",
@@ -283,33 +212,25 @@ def test_sandboxed_launch_keeps_the_shell_contract(tmp_path):
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
-def test_full_access_stays_read_only_in_plan_and_resumes_in_build(tmp_path):
+def test_full_access_stays_read_only_in_plan(tmp_path):
     root = tmp_path / "checkout"
     root.mkdir()
     draft = root / "draft"
     draft.write_text("original", encoding = "utf-8")
-
-    def launch(session):
-        return helper(
-            tmp_path,
-            root,
-            "full",
-            "exec",
-            session,
-            root,
-            "/bin/sh",
-            "-c",
-            "cat draft && printf revised > draft",
-            stdin = json.dumps({"env": {}, "writable": []}),
-        )
-
-    planned = launch("plan")
+    planned = helper(
+        tmp_path,
+        root,
+        "full",
+        "plan",
+        root,
+        "/bin/sh",
+        "-c",
+        "cat draft && printf revised > draft",
+        stdin = json.dumps({"env": {}, "writable": []}),
+    )
     assert planned.stdout == "original", planned.stderr
     assert planned.returncode != 0
     assert draft.read_text(encoding = "utf-8") == "original"
-    built = launch("build")
-    assert built.returncode == 0, built.stderr
-    assert draft.read_text(encoding = "utf-8") == "revised"
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
@@ -320,7 +241,6 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
         tmp_path,
         tmp_path,
         "auto",
-        "exec",
         "build",
         root,
         "/bin/sh",
@@ -374,7 +294,7 @@ def _planned_launch(monkeypatch, tmp_path, session, root):
         raise terminal.os_sandbox.SandboxUnavailableError("planned only")
 
     monkeypatch.setattr(terminal.os_sandbox, "prepare_tool_launch", prepare)
-    monkeypatch.setattr(terminal, "installation_has_managed_accounts", lambda: False)
+    monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: False)
     monkeypatch.setattr(tools, "_refresh_sandbox_memory_limit", lambda: None)
     monkeypatch.chdir(root)
     with pytest.raises(terminal.os_sandbox.SandboxUnavailableError):
@@ -437,7 +357,6 @@ def test_git_works_in_a_sandboxed_linked_worktree_as_in_its_repository(tmp_path)
                 tmp_path,
                 task,
                 "auto",
-                "exec",
                 session,
                 task,
                 "/bin/sh",

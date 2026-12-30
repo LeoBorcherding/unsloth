@@ -21,7 +21,7 @@ import tempfile
 import uuid
 from typing import Any
 
-from core import coding_components
+from core import coding_components, coding_install, coding_terminal
 from core.coding_summaries import SummaryBoard
 from state import active_generations
 from utils.account_context import AccountContext, OWNER_ACCOUNT_ID, current_account
@@ -128,8 +128,11 @@ class CodingRuntime:
         # Native positions are comparable only within one process incarnation.
         # An opaque random epoch scopes browser observation, not execution authority.
         self.observation_epoch = uuid.uuid4().hex
-        self.executable = executable or os.environ.get("UNSLOTH_MIMIR_EXECUTABLE", "mimir")
-        self.bundle = os.environ.get("UNSLOTH_MIMIR_PLUGINS")
+        agent = coding_install.locate()
+        self.executable = executable or (agent.executable if agent else "mimir")
+        self.bundle = agent.plugins if agent else None
+        # Lets the terminal plugin ask Studio about a command, and nothing else.
+        self.terminal_key = secrets.token_urlsafe(32)
         self.process: asyncio.subprocess.Process | None = None
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
@@ -198,11 +201,8 @@ class CodingRuntime:
             self._component_task = None
         return setup
 
-    def _terminal_runner_supported(self) -> bool:
-        return self._owner_session and sys.platform == "linux"
-
     def _terminal_runner_allowed(self) -> bool:
-        if not self._terminal_runner_supported():
+        if not self._owner_session:
             return False
         from auth.policy import installation_has_managed_accounts
         return not installation_has_managed_accounts()
@@ -210,7 +210,6 @@ class CodingRuntime:
     def _environment(self) -> dict[str, str]:
         environment = dict(os.environ)
         environment.pop("MIMIR_HOST_CONFIG", None)
-        environment.pop("UNSLOTH_STUDIO_PASSWORD", None)
         environment.pop("MIMIR_WATCH_PASSWORD", None)
         environment.pop("UNSLOTH_MIMIR_PLUGINS", None)
         # A trusted project's settings can change plugin selection after the
@@ -221,20 +220,26 @@ class CodingRuntime:
             if requirements
             else coding_components.TERMINAL
         )
-        if self.bundle and not environment.get("MIMIR_CODING_AGENT_DIR"):
-            from utils.paths import studio_root
-            environment["MIMIR_CODING_AGENT_DIR"] = str(studio_root() / "coding" / "agent")
+        if self.bundle:
+            environment["MIMIR_CODING_AGENT_DIR"] = str(coding_install.profile_dir())
         # Neither installer nor native guests inherit an old incarnation's descriptor.
         environment.pop("MIMIR_STUDIO_LOCAL_FD", None)
-        for key in ("UNSLOTH_CODING_SANDBOX_PYTHON", "UNSLOTH_CODING_SANDBOX_RUNNER"):
-            environment.pop(key, None)
-        # Membership can change during a conversation. The helper checks it
-        # before any approval and again at launch, without restarting Mimir.
-        if self._terminal_runner_supported():
-            environment["UNSLOTH_CODING_SANDBOX_PYTHON"] = sys.executable
-            environment["UNSLOTH_CODING_SANDBOX_RUNNER"] = str(
-                Path(__file__).resolve().parents[1] / "coding_sandbox_terminal.py"
-            )
+        for key in list(environment):
+            # A command outside the sandbox inherits these, and they open Studio itself.
+            if key.startswith(("UNSLOTH_CODING_", "UNSLOTH_STUDIO_DESKTOP_OWNER_")) or (
+                key.startswith("UNSLOTH_") and key.endswith(("_SECRET", "_PASSWORD", "_TOKEN"))
+            ):
+                environment.pop(key)
+        # Membership can change during a conversation. Studio checks it before
+        # any approval and again at launch, without restarting Mimir.
+        if self._owner_session and self._connection_origin:
+            environment["UNSLOTH_CODING_TERMINAL_HOST"] = self._connection_origin.partition("://")[2]
+            environment["UNSLOTH_CODING_TERMINAL_KEY"] = self.terminal_key
+            if coding_terminal.SANDBOXED:
+                environment["UNSLOTH_CODING_SANDBOX_PYTHON"] = sys.executable
+                environment["UNSLOTH_CODING_SANDBOX_RUNNER"] = str(
+                    Path(__file__).resolve().parents[1] / "coding_sandbox_terminal.py"
+                )
         return environment
 
     def status(self) -> dict[str, Any]:
@@ -296,6 +301,7 @@ class CodingRuntime:
             status["terminal_permissions"] = (
                 "available" if self._terminal_runner_allowed() else "unavailable"
             )
+            status["terminal_sandbox"] = coding_terminal.SANDBOXED
             status["git_workspace"] = setup.git_enabled
         return status
 
@@ -303,7 +309,7 @@ class CodingRuntime:
         """Point Mimir's Studio-local provider at this server's listening socket.
 
         The origin comes from the socket (or UNSLOTH_MIMIR_STUDIO_URL), never the
-        Host header. The pipe bootstrap is POSIX-only; other hosts still run Coding.
+        Host header.
         """
         origin = _studio_origin(request)
         if not origin:
@@ -311,7 +317,7 @@ class CodingRuntime:
         if not current_account().is_signed_in_owner:
             raise CodingRuntimeError("denied", "Sign in to Studio to use Code.")
         self._connection_origin = origin
-        if os.name != "posix" or os.environ.get("UNSLOTH_MIMIR_LOCAL_SERVING") == "0":
+        if os.environ.get("UNSLOTH_MIMIR_LOCAL_SERVING") == "0":
             return
         # Setup, process publication and shutdown share one linearization lock.
         async with self._start_lock:
@@ -429,30 +435,14 @@ class CodingRuntime:
                         '{"mcpServers":{},"agentSkillDirectories":[]}', encoding = "utf-8"
                     )
                     environment["MIMIR_HOST_CONFIG"] = str(catalog)
-                read_fd = write_fd = None
-                try:
-                    if self.local_serving is not None:
-                        bootstrap = json.dumps(
-                            {
-                                "origin": self._local_origin,
-                                "key": self.local_serving.key,
-                                "incarnation": self.local_serving.incarnation,
-                            },
-                            separators = (",", ":"),
-                        ).encode("utf-8")
-                        read_fd, write_fd = os.pipe()
-                        # Fit an atomic write before spawning; no buffered writer
-                        # or credential-bearing environment survives into Mimir.
-                        if len(bootstrap) > min(4096, os.fpathconf(write_fd, "PC_PIPE_BUF")):
-                            raise CodingRuntimeError(
-                                "invalid",
-                                "Coding couldn't pass Studio's local model settings to its coding agent.",
-                            )
-                        if os.write(write_fd, bootstrap) != len(bootstrap):
-                            raise OSError("Incomplete private bootstrap write")
-                        os.close(write_fd)
-                        write_fd = None
-                        environment["MIMIR_STUDIO_LOCAL_FD"] = str(read_fd)
+                serving = self.local_serving
+                with (
+                    coding_install.lend_local_models(
+                        self._local_origin, serving.key, serving.incarnation
+                    )
+                    if serving is not None
+                    else contextlib.nullcontext(({}, {}))
+                ) as (variables, inherited):
                     self.process = await asyncio.create_subprocess_exec(
                         self.executable,
                         "plugin",
@@ -462,23 +452,16 @@ class CodingRuntime:
                         stdout = asyncio.subprocess.PIPE,
                         stderr = asyncio.subprocess.PIPE,
                         limit = MAX_FRAME + 4,
-                        env = environment,
-                        pass_fds = (read_fd,) if read_fd is not None else (),
+                        env = {**environment, **variables},
+                        **inherited,
                     )
-                finally:
-                    # Native consumes/closes its transferred copy before plugins
-                    # or threads start. Parent copies close even on cancellation.
-                    for descriptor in (write_fd, read_fd):
-                        if descriptor is not None:
-                            os.close(descriptor)
             except OSError as exc:
                 if self._capability_directory is not None:
                     self._capability_directory.cleanup()
                     self._capability_directory = None
                 raise CodingRuntimeError(
                     "unavailable",
-                    "Coding couldn't start its coding agent. Check that the agent is installed on the Studio host "
-                    "and that UNSLOTH_MIMIR_EXECUTABLE points to it.",
+                    "Coding couldn't start its coding agent. Update or reinstall the Unsloth app, then try again.",
                 ) from exc
             self._connection_account = None
             self._connection_token = None
@@ -1359,11 +1342,14 @@ async def prepare_owner_login(app) -> None:
 
 
 def connection_account_for(app, bearer: str) -> AccountContext | None:
+    from core import coding_attach
+
     runtime = getattr(app.state, "coding_runtime", None)
-    if not runtime or not bearer or not bearer.isascii():
+    if not bearer or not bearer.isascii():
         return None
     if (
-        runtime._connection_token
+        runtime
+        and runtime._connection_token
         and secrets.compare_digest(bearer, runtime._connection_token)
         and runtime._connection_account is not None
         and runtime._connection_account.is_signed_in_owner
@@ -1374,7 +1360,7 @@ def connection_account_for(app, bearer: str) -> AccountContext | None:
         and not active_generations.fenced(runtime._account.account_id)
     ):
         return runtime._connection_account
-    return None
+    return coding_attach.connection_account(app, bearer)
 
 
 async def close_coding_runtime(app) -> None:
