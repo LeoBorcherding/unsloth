@@ -101,7 +101,12 @@ const GIT_OPTIONS: &[&str] = &[
 ];
 
 // A missing object must not start a fetch or a remote helper while polling.
-const READ_ENV: &[(&str, &str)] = &[("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+const READ_ENV: &[(&str, &str)] = &[
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    // Git translates its messages, and `workspace::find` reads one.
+    ("LC_ALL", "C"),
+];
 
 const READ_OPTIONS: &[&str] = &[
     "--no-optional-locks",
@@ -176,5 +181,9 @@ mod tests {
         let invoke = |tail| futures::executor::block_on(command(Git::default(), cwd, tail));
         assert_eq!(invoke(r#"{"op":"inspect"}"#).unwrap(), "null");
         assert!(invoke(r#"{"op":"create","id":"task"}"#).is_err());
+
+        std::fs::write(folder.path().join(".git"), "broken").unwrap();
+        let error = invoke(r#"{"op":"inspect"}"#).unwrap_err();
+        assert!(error.contains("invalid gitfile format"), "{error}");
     }
 }

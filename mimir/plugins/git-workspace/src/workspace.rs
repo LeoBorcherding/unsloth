@@ -147,7 +147,13 @@ async fn find(git: Git<'_>, cwd: &str) -> Result<Option<Workspace>, String> {
         .run(cwd, &["rev-parse", "--show-toplevel"], 16384)
         .await?;
     if out.code != 0 {
-        return Ok(None);
+        let reason = String::from_utf8_lossy(&out.stderr);
+        // Git also fails on a checkout it can't read or doesn't trust.
+        return if reason.contains("not a git repository (or any") {
+            Ok(None)
+        } else {
+            Err(format!("Git could not open this folder: {}", reason.trim()))
+        };
     }
     if out.truncated {
         return Err("Git checkout path is too long".into());
