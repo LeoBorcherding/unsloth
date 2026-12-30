@@ -9167,7 +9167,7 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
 }
 /* Code marks the picked option with this grey; at 60% it blends into a light card, so start darker. */
 html[data-glass]:not(.dark) [data-coding-greys],
-html[data-glass-clear]:not(.dark) #root [data-coding-greys] {
+html[data-glass-clear][data-glass-plain]:not(.dark) #root [data-coding-greys] {
   --secondary: color-mix(in srgb, color-mix(in srgb, var(--foreground) 8%, var(--glass-page-secondary)) var(--clear-alpha, 60%), transparent);
   --color-secondary: var(--secondary);
 }
