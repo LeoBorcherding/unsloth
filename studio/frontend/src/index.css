@@ -9145,6 +9145,12 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
   --color-panel-surface-hover: var(--glass-hover);
   --color-chat-icon-bg-hover: var(--glass-hover);
 }
+/* At 60% the grey above all but disappears on a light page, so chips and bubbles start from a darker one. */
+html[data-glass]:not(.dark) :is([data-coding-transcript], [data-wallpaper-route="page"] [data-streamdown="inline-code"], [data-slot="dialog-content"] [data-streamdown="inline-code"]),
+html[data-glass-clear][data-glass-plain]:not(.dark) #root :is([data-coding-transcript], [data-wallpaper-route="page"] [data-streamdown="inline-code"], [data-slot="dialog-content"] [data-streamdown="inline-code"]) {
+  --muted: color-mix(in srgb, color-mix(in srgb, var(--foreground) 4%, var(--glass-page-muted)) var(--clear-alpha, 60%), transparent);
+  --color-muted: var(--muted);
+}
 /* No backdrop-filter on the pane: sticky headers in a backdrop root re-tint it into bands. */
 html[data-glass] [data-wallpaper-workspace][data-wallpaper-route="page"]:not([data-windows-wallpaper-page]) > .chat-wallpaper::after {
   content: none;
