@@ -1055,6 +1055,43 @@ async fn studio_local_first_inference_uses_protected_resident_capabilities() {
 }
 
 #[tokio::test]
+async fn studio_local_older_thinking_controls_survive_a_newer_catalog() {
+    let server = Server::new().await;
+    let mut auth = mimir_provider::registry::AuthStore::default();
+    let older = server.studio.catalog().await.unwrap();
+    server.evidence.lock().unwrap().resident_model = Some(json!({
+        "id":"first", "name":"Same local label", "api_model":"studio/first",
+        "supports_vision":false,
+        "reasoning":{"thinking":true,"toggle":true,"levels":[],"preserve":true}
+    }));
+    // Another chat reads the catalog once the model has loaded.
+    let newer = server.studio.catalog().await.unwrap();
+    assert_ne!(older.models, newer.models);
+    server
+        .studio
+        .authenticate_native(&older, &mut auth)
+        .unwrap();
+    server
+        .studio
+        .authenticate_native(&newer, &mut auth)
+        .unwrap();
+
+    let mut models = older.models.to_vec();
+    models[0].thinking_toggle = true;
+    models[0].preserve_thinking_default = None;
+    let edited = mimir_provider::registry::ProviderSpec {
+        models: models.into(),
+        ..older
+    };
+    assert!(
+        server
+            .studio
+            .authenticate_native(&edited, &mut auth)
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn studio_local_invalid_resident_catalog_releases_without_inference() {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut server = Server::new().await;
