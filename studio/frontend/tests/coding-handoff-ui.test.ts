@@ -411,19 +411,40 @@ test("how the brief is shown never changes the text the new model gets", async (
   );
 });
 
-test("the brief splits only at its own marks", () => {
-  assert.deepEqual(handoff.briefParts("Just finish it.\n\nUse **User** names."), [
-    { kind: "text", text: "Just finish it.\n\nUse **User** names." },
-  ]);
-  // A reply cut inside a code block must not swallow the message after it.
-  assert.deepEqual(
-    handoff.briefParts("**Assistant**\n\n```py\nx = 1 […]\n\n**User**\n\nGo on."),
-    [
-      { kind: "assistant", text: "```py\nx = 1 […]" },
-      { kind: "user", text: "Go on." },
+test("the brief splits only where it was put together", () => {
+  // A reply cut inside a code block, and one that quotes a transcript.
+  const cut = "```py\nx = 1 […]";
+  const quoted = "Write it like this:\n\n**User**\n\nHi\n\n## Recent messages\n\n**Assistant**\n\nHello";
+  const source = {
+    native: null,
+    rows: [
+      { kind: "assistant", text: cut },
+      { kind: "user", text: quoted },
+      { kind: "assistant", text: "Done." },
     ],
-  );
-  assert.deepEqual(handoff.briefParts(""), []);
+  } as never;
+  const blocks = handoff.handoffBlocks(source);
+  const brief = handoff.handoffContext(source);
+  const head = [
+    { kind: "text", text: "Continue this work from the following context." },
+    { kind: "heading", text: "Recent messages" },
+    { kind: "assistant", text: cut },
+  ];
+  assert.deepEqual(handoff.briefParts(brief, blocks), [
+    ...head,
+    { kind: "user", text: quoted },
+    { kind: "assistant", text: "Done." },
+  ]);
+  // Edited text shows as written, marks included; the rest keeps its look.
+  assert.deepEqual(handoff.briefParts(brief.replace("Hi", "Hey"), blocks), [
+    ...head,
+    { kind: "text", text: `**User**\n\n${quoted.replace("Hi", "Hey")}` },
+    { kind: "assistant", text: "Done." },
+  ]);
+  assert.deepEqual(handoff.briefParts("Just finish it.\n\n**User**\n\nMine.", blocks), [
+    { kind: "text", text: "Just finish it.\n\n**User**\n\nMine." },
+  ]);
+  assert.deepEqual(handoff.briefParts("", blocks), []);
 });
 
 test("models on this computer say so in plain words", () => {

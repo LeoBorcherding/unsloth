@@ -33,6 +33,7 @@ import {
   type BriefPart,
   briefParts,
   handoffBlockedReason,
+  handoffBlocks,
   handoffContext,
   handoffContextError,
   MAX_HANDOFF_BYTES,
@@ -184,6 +185,7 @@ function HandoffDialog({
   const origin = native?.configuration ?? null;
   const targets = useCodingTargets(native?.info.id ?? null, origin);
   const [seed] = useState(() => handoffContext(state));
+  const [blocks] = useState(() => handoffBlocks(state));
   const [brief, setBrief] = useState(seed);
   // Read first; the raw text opens only on request, or when there is nothing to read.
   const [editing, setEditing] = useState(!seed.trim());
@@ -389,7 +391,7 @@ function HandoffDialog({
                 data-testid="coding-handoff-brief"
               >
                 <div className="flex flex-col gap-4 pt-1 pb-6">
-                  {briefParts(brief).map((part, index) => (
+                  {briefParts(brief, blocks).map((part, index) => (
                     <BriefBlock key={index} part={part} />
                   ))}
                 </div>
