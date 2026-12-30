@@ -13,6 +13,7 @@ import {
   type InferenceStatusResponse,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { cn } from "@/lib/utils";
 import { ArrowRight01Icon, Rocket01Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactElement, useEffect, useState } from "react";
@@ -22,6 +23,7 @@ import { onLlamaCpp } from "../lib/bench-engine";
 import {
   type BaseSetting,
   type ChatFeatures,
+  type Variant,
   chatFeaturesShort,
   chatFeaturesText,
   modelShort,
@@ -31,7 +33,7 @@ import {
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { ErrorNote, MetaRow } from "./bench-parts";
-import { RUN_BUTTON } from "./bench-ui";
+import { DETAILS_POPOVER, RUN_BUTTON } from "./bench-ui";
 
 /** What a chat-session turn would send with chat's settings right now, rebuilt as they change. */
 function useChatSessionFeatures(on: boolean): ChatFeatures | null {
@@ -86,12 +88,60 @@ function useChatSessionFeatures(on: boolean): ChatFeatures | null {
   return features;
 }
 
-export function SettingsPopover({
+const pinnedLabel = (v: string) =>
+  /^\d+$/.test(v) ? Number(v).toLocaleString() : v;
+
+export const settingsTitle = (fromChat: boolean) =>
+  fromChat ? "From chat's settings" : "What the model runs with";
+
+/** Chat's Run Settings, with what these rows change or hold instead. */
+export function SettingsList({
   settings,
-  varied,
+  variants,
 }: {
   settings: BaseSetting[];
-  varied: Set<string>;
+  variants: Variant[];
+}): ReactElement {
+  const varied = variedFields(variants);
+  const pinned = pinnedFields(variants);
+  return (
+    <div className="flex flex-col gap-1">
+      {settings.map((b) => {
+        const pin = pinned.get(b.field);
+        const value = varied.has(b.field)
+          ? "swept"
+          : pin === undefined
+            ? b.value
+            : `${pinnedLabel(pin)} (pinned)`;
+        return <DetailRow key={b.field} label={b.label} value={value} />;
+      })}
+    </div>
+  );
+}
+
+export function DetailRow({
+  label,
+  value,
+}: {
+  label: string;
+  value: string;
+}): ReactElement {
+  return (
+    <div className="flex justify-between gap-4 text-xs">
+      <span className="shrink-0 text-muted-foreground">{label}</span>
+      <span className="truncate font-medium tabular-nums" title={value}>
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function SettingsPopover({
+  settings,
+  variants,
+}: {
+  settings: BaseSetting[];
+  variants: Variant[];
 }): ReactElement {
   return (
     <Popover>
@@ -108,33 +158,13 @@ export function SettingsPopover({
           />
         </button>
       </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        className="max-h-[min(60vh,var(--radix-popover-content-available-height))] w-80 overflow-y-auto"
-      >
-        <p className="mb-2 text-xs font-semibold">
-          {varied.size ? "From chat's settings" : "What the model runs with"}
-        </p>
-        <div className="flex flex-col gap-1">
-          {settings.map((b) => (
-            <div key={b.field} className="flex justify-between gap-4 text-xs">
-              <span className="text-muted-foreground">{b.label}</span>
-              <span
-                className="truncate font-medium tabular-nums"
-                title={b.value}
-              >
-                {varied.has(b.field) ? "swept" : b.value}
-              </span>
-            </div>
-          ))}
-        </div>
+      <PopoverContent align="end" className={cn(DETAILS_POPOVER, "w-80")}>
+        <p className="mb-2 text-xs font-semibold">{settingsTitle(variedFields(variants).size > 0)}</p>
+        <SettingsList settings={settings} variants={variants} />
       </PopoverContent>
     </Popover>
   );
 }
-
-const pinnedLabel = (v: string) =>
-  /^\d+$/.test(v) ? Number(v).toLocaleString() : v;
 
 const SHOWN_SETTINGS = ["max_seq_length", "cache_type_kv", "n_parallel"];
 
@@ -188,7 +218,7 @@ export function SettingsRows({
       )}
       <MetaRow
         label="Run settings"
-        value={<SettingsPopover settings={settings} varied={varied} />}
+        value={<SettingsPopover settings={settings} variants={active} />}
       />
     </>
   );
