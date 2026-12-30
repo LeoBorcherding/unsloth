@@ -22,6 +22,7 @@ export {
 export {
   hfModelFitsDevice,
   loadScopedGpu,
+  withMediaLoadRam,
   searchRowFitsDevice,
 } from "./components/model-selector/recommended-fit";
 export {
@@ -56,6 +57,7 @@ export {
   useVllmAvailable,
   useVllmPlatform,
 } from "./hooks/use-vllm-available";
+export { EnginesInViewContext } from "./hooks/use-engines";
 export { ManagedEngineOfferDialog } from "./components/managed-engine-offer-dialog";
 export {
   confirmManagedEngineIfNeeded,

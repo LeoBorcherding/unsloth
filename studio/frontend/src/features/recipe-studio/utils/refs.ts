@@ -341,7 +341,7 @@ export function replaceRef(template: string, from: string, to: string): string {
         SET_RE.test(unmarked(statement)) &&
         !boundAt(scopes, from, at + tag.length)
       )
-        return `{%${head.replace(target, to)}${renameRoot(read, from, to)}${filter}%}`;
+        return `{%${head.replace(target, () => to)}${renameRoot(read, from, to)}${filter}%}`;
       const kept = bound.includes(from) ? filter : renameRoot(filter, from, to);
       return `{%${head}${renameRoot(read, from, to)}${kept}%}`;
     },
@@ -361,7 +361,7 @@ export function renameRoot(
   );
   return expression
     .split(/('(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")/)
-    .map((part, i) => (i % 2 ? part : part.replace(root, to)))
+    .map((part, i) => (i % 2 ? part : part.replace(root, () => to)))
     .join("");
 }
 
