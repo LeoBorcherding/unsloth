@@ -39,7 +39,7 @@ from models.auth import (
     UpdateApiKeyRequest,
 )
 from models.users import Token
-from auth import storage, hashing, login_guard, policy
+from auth import storage, hashing, known_browser, login_guard, policy
 from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
@@ -516,7 +516,9 @@ def _check_login(username: str, password: str):
 
 
 @router.post("/login", response_model = Token)
-async def login(payload: AuthLoginRequest, request: Request) -> Token:
+async def login(
+    payload: AuthLoginRequest, request: Request, response: Response = None
+) -> Token:
     """Login with username/password. Rate-limited per IP, per account and across all IPs."""
     username = payload.username
     if policy.installation_is_multi_user():
@@ -524,8 +526,13 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
         username = storage.resolve_login_username(username.casefold())
     key = _bucket_key(request, username)
     unknown_key = _unknown_user_key(request)
-    # Its own count, so strangers relayed over loopback cannot use up the host's tries.
-    guard_key = (login_guard.LOCAL, key[1]) if is_direct_local_request(request) else key
+    # Their own counts, so strangers behind the same address cannot use up these tries.
+    if browser := known_browser.recognise(request, username):
+        guard_key = login_guard.browser_key(browser, key[1])
+    elif is_direct_local_request(request):
+        guard_key = (login_guard.LOCAL, key[1])
+    else:
+        guard_key = key
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(
         guard_key
     )
@@ -552,6 +559,8 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
     login_guard.signed_in(guard_key)
+    if response is not None and not browser:
+        known_browser.remember(request, response, username)
     return await _issue_tokens_off_loop(
         username,
         secret = jwt_secret,

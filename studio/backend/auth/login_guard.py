@@ -24,8 +24,9 @@ MAX_FAMILIAR = 1024
 # Names share this many counters, so no flood of made-up names can push a real one out.
 ACCOUNT_SLOTS = 8192
 
-# Not an address, so it cannot collide with a network.
+# Not addresses, so neither can collide with a network.
 LOCAL = "local"
+_BROWSER = "browser:"
 
 _lock = threading.Lock()
 # (network, name) -> (misses, when the last one was)
@@ -42,9 +43,18 @@ def reset() -> None:
         _familiar.clear()
 
 
+def browser_key(browser_id: str, name: str) -> tuple[str, str]:
+    """Counted per browser, not per address, so a stolen mark gains nothing from rotating them."""
+    return (_BROWSER + browser_id, name)
+
+
 def _slot(name: str) -> int:
     # str hashes are seeded per process, so nobody can aim two names at one slot.
     return hash(name) % ACCOUNT_SLOTS
+
+
+def _is_stranger(key: tuple[str, str]) -> bool:
+    return key[0] != LOCAL and not key[0].startswith(_BROWSER) and key not in _familiar
 
 
 def _own_misses(key: tuple[str, str], now: float) -> tuple[int, float]:
@@ -71,13 +81,13 @@ def _account_wait(name: str, now: float) -> float:
 def take(key: tuple[str, str]) -> int:
     """Seconds to wait, or 0 after counting this guess. Unknown names count like real ones.
 
-    The host itself and networks that already signed in to the account skip the account-wide
-    limit, so a stranger's guesses cannot lock the owner out of either.
+    The host itself, and browsers and networks that already signed in to the account, skip the
+    account-wide limit, so a stranger's guesses cannot lock the owner out.
     """
     now = time.monotonic()
     name = key[1]
     with _lock:
-        stranger = key[0] != LOCAL and key not in _familiar
+        stranger = _is_stranger(key)
         wait = _own_wait(key, now)
         if stranger:
             wait = max(wait, _account_wait(name, now))
@@ -101,6 +111,8 @@ def signed_in(key: tuple[str, str]) -> None:
         # Give back only this sign-in: earlier misses may have been guesses.
         if stamps and last in stamps:
             stamps.remove(last)
+        if key[0] == LOCAL or key[0].startswith(_BROWSER):
+            return
         _familiar[key] = None
         _familiar.move_to_end(key)
         if len(_familiar) > MAX_FAMILIAR:
