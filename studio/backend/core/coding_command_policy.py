@@ -567,7 +567,7 @@ _HARMLESS = set(
     "basename cmp cut date dirname exit false file jq md5sum nl realpath seq sha256sum shasum sleep sort "
     "test tr tree true uname uniq whoami [".split()
 )
-# These run the project's own code, as its tests and its hooks on `git commit` do. No check can tell what that code does.
+# These run the project's own code, as its tests and Git hooks do. No check can tell what that code does.
 _PROJECT_RUNS = {
     tuple(prefix.split())
     for prefix in (
@@ -758,8 +758,10 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
         elif part.words != ["echo"] or not cmdlet:
             for word in [text] if kind == "quoted" else text.split(","):
                 path = _ps_path(word, cwd)
-                # cmd's `dir /s /b`: PowerShell only says that it finds no such folder.
+                # cmd's `dir /s /b`: PowerShell only says that it finds no such folder, unless the drive has one.
                 if part.words[0] in ("ls", "tree") and _PS_SWITCH.fullmatch(path):
+                    if os.path.lexists(os.path.join(cwd, path)):
+                        return None
                     continue
                 value = re.split("[:=]", path, maxsplit = 1)[-1] if path[:1] == "-" else path
                 if (_PS_ELSEWHERE if cmdlet else _PS_PROGRAM_ELSEWHERE).match(value):

@@ -233,7 +233,7 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project or it runs the project's tests, builds or Git commits, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project or it runs the project's tests, builds or everyday Git commands, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
 ### Ask, Auto, Off and Full
 
@@ -244,7 +244,7 @@ Studio checks the installation's account policy before approval, and the launche
 | `off` | Run automatically | Skip command classification and use the sandbox. Without a sandbox it decides like Auto, and Code does not offer it. |
 | `full` | Full access | Skip command classification. In Build the command runs directly. On Linux, Plan keeps it in the sandbox. |
 
-`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. Without a sandbox, a command runs unasked only when every part of it is in that file's tables, every path stays in the project after links are followed, and the risk check finds nothing. Windows commands are read as PowerShell, and variables, script blocks and escapes ask. Tests, builds and Git commits are a deliberate exception, because an agent runs them all the time. They run unasked, and the project's own code in them, such as a test, `conftest.py` or a commit hook, can do anything and is not checked. Python asks every time, unless it runs `pytest` or `unittest`. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
+`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. Without a sandbox, a command runs unasked only when every part of it is in that file's tables, every path stays in the project after links are followed, and the risk check finds nothing. Windows commands are read as PowerShell, and variables, script blocks and escapes ask. Tests, builds and everyday Git commands are a deliberate exception, because an agent runs them all the time. They run unasked, and the project's own code in them, such as a test, `conftest.py` or a Git hook, can do anything and is not checked. Python asks every time, unless it runs `pytest` or `unittest`. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
 
 ### Launch a command in the sandbox
 
