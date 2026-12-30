@@ -720,6 +720,11 @@ export function CodingSurface({
                   )}
                 </div>
               </section>
+              {/* Column width, as in chat: across empty gutters the gradient rounds to a visible seam. */}
+              <div
+                aria-hidden
+                className="thread-bottom-fade pointer-events-none absolute bottom-0 left-1/2 h-7 w-full max-w-(--thread-max-width) -translate-x-1/2 bg-gradient-to-t from-background to-[rgb(from_var(--background)_r_g_b/0)]"
+              />
               {(reading.away || state?.viewingEarlier) && (
                 <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
                   <Button
