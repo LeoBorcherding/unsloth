@@ -89,6 +89,7 @@ class FakeColab:
         timeout,
         on_line = None,
         cancel = None,
+        keep = None,
     ):
         if script == cl.PROBE_SCRIPT:
             kind, (rc, out) = "probe", (0, self.probe)
@@ -959,9 +960,8 @@ def test_stopping_the_server_cancels_a_launch_and_exit_still_waits_for_it(monkey
     assert cl.current_job()["state"] == "cancelled"
 
 
-@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
-@pytest.mark.parametrize("studio_quit", [True, False])
-def test_a_vm_allocated_after_studio_quit_is_stopped(tmp_path, studio_quit):
+def _slow_allocation(tmp_path, monkeypatch):
+    """A `colab` that hands out a VM once `go` exists, and the calls it got."""
     bindir = tmp_path / ".local" / "bin"
     bindir.mkdir(parents = True)
     colab, calls, go = bindir / "colab", tmp_path / "calls", tmp_path / "go"
@@ -971,20 +971,51 @@ def test_a_vm_allocated_after_studio_quit_is_stopped(tmp_path, studio_quit):
         f'echo "$*" >> "{calls}"{NL}'
     )
     colab.chmod(0o755)
+    monkeypatch.setenv("HOME", str(tmp_path))
     argv = cl.Runner("native").argv(cl._allocate("unsloth-a", "oauth2", "L4"))
-    proc = subprocess.Popen(
-        [shutil.which("bash"), *argv[1:]],
-        stdout = subprocess.PIPE,
-        env = {**os.environ, "HOME": str(tmp_path)},
-    )
-    if studio_quit:
+    return calls, go, [shutil.which("bash"), *argv[1:]]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+@pytest.mark.parametrize("output_open", [True, False])
+def test_a_vm_allocated_after_studio_quit_is_stopped(tmp_path, monkeypatch, output_open):
+    calls, go, argv = _slow_allocation(tmp_path, monkeypatch)
+    proc = subprocess.Popen(argv, stdin = subprocess.PIPE, stdout = subprocess.PIPE)
+    proc.stdin.close()
+    # Through wsl.exe the output still looks open after Studio is gone.
+    if not output_open:
         proc.stdout.close()
     go.touch()
-    if not studio_quit:
-        proc.stdout.read()
     assert proc.wait(20) == 0
-    ran = calls.read_text()
-    assert " new " in ran and (" stop " in ran) is studio_quit
+    ran = calls.read_text().splitlines()
+    assert len(ran) == 2 and " new " in ran[0] and " stop " in ran[1]
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason = "needs bash")
+def test_a_vm_nobody_answers_for_is_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(cl, "KEEP_TIMEOUT", 1)
+    calls, go, argv = _slow_allocation(tmp_path, monkeypatch)
+    go.touch()
+    proc = subprocess.Popen(argv, stdin = subprocess.PIPE, stdout = subprocess.DEVNULL)
+    assert proc.wait(20) == 0
+    assert " stop " in calls.read_text()
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "native runner")
+@pytest.mark.parametrize("wanted", [True, False])
+def test_an_allocated_vm_is_kept_only_while_the_launch_is_wanted(tmp_path, monkeypatch, wanted):
+    calls, go, _ = _slow_allocation(tmp_path, monkeypatch)
+    go.touch()
+    lines = []
+    result = cl.run_shell(
+        cl.Runner("native"),
+        cl._allocate("unsloth-a", "oauth2", "L4"),
+        timeout = 30,
+        on_line = lines.append,
+        keep = lambda: wanted,
+    )
+    assert result.returncode == 0 and cl.ALLOCATED not in result.output + "".join(lines)
+    assert (" stop " in calls.read_text()) is not wanted
 
 
 def test_colab_routes_refuse_api_keys_and_managed_accounts(monkeypatch):

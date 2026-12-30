@@ -35,6 +35,7 @@ STAGES = ("allocating", "installing", "starting", "linking", "ready")
 LINK_MARKER = "UNSLOTH_LINK "
 INSTALL_OK = "UNSLOTH_STEP install ok"
 PROBE_MARKER = "UNSLOTH_PROBE "
+ALLOCATED = "UNSLOTH_ALLOCATED"
 SESSION_PREFIX = "unsloth-"
 PROVIDER_TYPE = "unsloth_studio"
 NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -51,6 +52,7 @@ INSTALL_CELL_TIMEOUT = 3600
 START_CELL_TIMEOUT = 2700
 STOP_TIMEOUT = 300
 PROBE_TIMEOUT = 120
+KEEP_TIMEOUT = 60
 LOG_LINES = 200
 
 _KEY_RE = re.compile(r"sk-unsloth-[A-Za-z0-9]+")
@@ -275,7 +277,9 @@ def run_shell(
     timeout: float,
     on_line: Optional[Callable[[str], None]] = None,
     cancel: Optional[threading.Event] = None,
+    keep: Optional[Callable[[], bool]] = None,
 ) -> ShellResult:
+    """*keep* answers a script that prints ALLOCATED; see _allocate."""
     kwargs: dict = {}
     if os.name != "nt":
         kwargs["start_new_session"] = True
@@ -284,7 +288,7 @@ def run_shell(
     try:
         proc = subprocess.Popen(
             runner.argv(script),
-            stdin = subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdin = subprocess.PIPE if stdin is not None or keep else subprocess.DEVNULL,
             stdout = subprocess.PIPE,
             stderr = subprocess.STDOUT,
             env = {**os.environ, "PYTHONUNBUFFERED": "1", "NO_COLOR": "1", "TERM": "dumb"},
@@ -325,6 +329,14 @@ def run_shell(
         for raw in proc.stdout:
             line = raw.decode("utf-8", errors = "replace").replace("\x00", "").rstrip("\r\n")
             line = line.split("\r")[-1]  # progress bars redraw with bare \r
+            if keep and line.strip() == ALLOCATED:
+                try:
+                    if keep():
+                        proc.stdin.write(b"keep\n")
+                    proc.stdin.close()
+                except OSError:
+                    pass
+                continue
             tail.append(line)
             if on_line:
                 on_line(line)
@@ -529,11 +541,16 @@ def _colab(session: str, auth: Optional[str], *args: str) -> str:
 
 
 def _allocate(session: str, auth: Optional[str], gpu: str) -> str:
-    """`colab new`, then stop the VM if nobody reads the output any more: Studio quit meanwhile."""
+    """`colab new`, then stop the VM unless run_shell says to keep it: Studio quit or cancelled meanwhile.
+
+    Asked for, not read off a closed pipe: wsl.exe hides from Linux that Studio is gone.
+    """
     new = _colab(session, auth, "new", "-s", session, "--gpu", gpu)
     stop = _colab(session, auth, "stop", "-s", session)
     return (
-        f"{new}; rc=$?; trap '' PIPE; echo 2>/dev/null || {{ {stop}; }} >/dev/null 2>&1; exit $rc"
+        f"trap '' HUP PIPE; {{ {new}; }} </dev/null; rc=$?; echo; echo {ALLOCATED} 2>/dev/null; "
+        f"read -r -t {KEEP_TIMEOUT} answer; "
+        f'[ "$answer" = keep ] || {{ {stop}; }} >/dev/null 2>&1; exit $rc'
     )
 
 
@@ -652,7 +669,7 @@ def _step(
     *,
     stdin: Optional[str] = None,
     timeout: float,
-    interruptible: bool = True,
+    allocating: bool = False,
 ) -> ShellResult:
     if job.cancel.is_set():
         raise Cancelled()
@@ -668,7 +685,9 @@ def _step(
         stdin = stdin,
         timeout = timeout,
         on_line = on_line,
-        cancel = job.cancel if interruptible else None,
+        # Killed between Google assigning the VM and the CLI saving it, `colab stop` can't find it.
+        cancel = None if allocating else job.cancel,
+        keep = (lambda: not job.cancel.is_set()) if allocating else None,
     )
     if job.cancel.is_set():
         raise Cancelled()
@@ -706,8 +725,7 @@ def _run_job(job: LaunchJob) -> None:
             runner,
             _allocate(job.session, auth, job.gpu),
             timeout = ALLOCATE_TIMEOUT,
-            # Killed between Google assigning the VM and the CLI saving it, `colab stop` can't find it.
-            interruptible = False,
+            allocating = True,
         )
         if result.returncode != 0:
             kind = classify(result.output)
