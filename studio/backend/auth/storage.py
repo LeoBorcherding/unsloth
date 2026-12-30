@@ -598,6 +598,8 @@ def _ensure_account_api_keys(conn: sqlite3.Connection, existing: set) -> None:
             WHERE NOT EXISTS (SELECT 1 FROM api_keys k WHERE k.key_hash = b.key_hash)
               AND EXISTS (SELECT 1 FROM auth_user u WHERE u.account_id = b.account_id)"""
     )
+    for table in ("api_keys", "account_api_keys"):
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {table}_account_id ON {table}(account_id)")
     conn.commit()
     _account_keys_synced.add(db_key)
 
