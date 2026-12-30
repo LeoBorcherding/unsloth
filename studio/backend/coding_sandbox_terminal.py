@@ -91,6 +91,7 @@ def launch(
             env = safe_env,
             preexec_fn = tools._sandbox_preexec,
             requested_mode = "required",
+            admitted_terminal_root = root,
             execution_kind = "terminal",
             share_model_storage = False,
             approved_write_paths = writable + (git_dirs if session == "build" else ()),

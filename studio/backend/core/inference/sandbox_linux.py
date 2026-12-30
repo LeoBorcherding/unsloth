@@ -632,7 +632,7 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
     return tuple(inside)
 
 
-def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
+def _validate_workdir(workdir: str, admitted_root: str | None = None) -> tuple[str, tuple[str, ...]]:
     """os.path.ismount misses a same-filesystem bind mount, so read the mount table."""
     resolved = os.path.realpath(workdir)
     if not os.path.isdir(resolved) or os.path.dirname(resolved) == resolved:
@@ -640,6 +640,10 @@ def _validate_workdir(workdir: str) -> tuple[str, tuple[str, ...]]:
     for mount in _host_mount_points():
         if mount != resolved and _within(mount, resolved):
             raise WorkdirUnsafeError(f"the session workdir contains a nested host mount: {mount}")
+    if admitted_root is not None:
+        if admitted_root != resolved:
+            raise WorkdirUnsafeError("the approved terminal folder changed before launch")
+        return resolved, ()
     return resolved, scan_workdir_for_host_channels(resolved)
 
 
@@ -960,7 +964,9 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     bwrap = _trusted_bwrap_path()
     if not plan.argv:
         raise SandboxUnavailableError("a sandboxed launch needs a command to run")
-    workdir, workdir_limitations = _validate_workdir(plan.workdir)
+    workdir, workdir_limitations = _validate_workdir(
+        plan.workdir, plan.admitted_terminal_root if plan.execution_kind == "terminal" else None
+    )
     # Keep the caller's workdir spelling: tools.py built the script path from it.
     inner = os.path.abspath(plan.workdir)
     system_roots = _without_studio_state(

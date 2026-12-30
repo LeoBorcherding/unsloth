@@ -37,7 +37,7 @@ const UNSANDBOXED: Partial<Record<PermissionMode, string>> = {
   full: "Run every command without asking",
 };
 
-const UNCONTAINED = "Ask before every command, since this folder can't be sandboxed";
+const UNCONTAINED = "Ask except for pwd and ls, since this folder can't be sandboxed";
 
 /** True once Studio says a computer with a sandbox cannot use it for this folder. */
 function useUncontained(folder: string | null) {

@@ -234,7 +234,9 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project or it runs the project's tests, builds or everyday Git commands, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the launcher must sandbox the command. On macOS and Windows, automatic modes run recognized project commands, tests and builds and ask about other commands. In a Linux folder the sandbox cannot contain, such as Home, automatic modes only run bare `pwd` and `ls` without asking. Saved command grants do not apply there. Full access skips these prompts.
+
+For a Linux checkout with a hard link, named pipe, socket or unreadable directory, Code asks before anything beyond a recognized project read. For a checkout too large to finish scanning, risky commands still ask in Run automatically. Studio refuses its own data folder except for the folders it creates for chats without a project.
 
 ### Ask, Auto, Off and Full
 

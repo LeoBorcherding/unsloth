@@ -57,7 +57,7 @@ def contains(path: str) -> bool:
 
 
 def uncontained(path: str) -> bool:
-    """Whether this computer has a sandbox that can't hold this folder. Nothing runs there unasked."""
+    """Whether this computer has a sandbox that can't hold this folder."""
     return SANDBOXED and not contains(path)
 
 
@@ -110,6 +110,22 @@ def asks(
     )
 
 
+def _asks_about_folder(command: str, root: str) -> bool:
+    """Whether the user confirms because of the project: the sandbox may not hold the command in."""
+    from core.inference import os_sandbox
+
+    # A hard-linked file is the project's to read: only someone outside the sandbox can have put it there.
+    if command_policy.reads_only_inside(command, root):
+        return False
+    try:
+        unfinished = os_sandbox.scan_workdir_for_host_channels(root)
+    except os_sandbox.WorkdirUnsafeError:
+        return True
+    # A project too large to check gets Chat's rule: risky commands ask, in Run automatically too. Asking about
+    # every write would stop the agent at each step, over a link that nothing in the sandbox can have made.
+    return bool(unfinished) and asks("auto", command, root)
+
+
 def decide(mode: str, command: str, cwd: str) -> dict:
     from fastapi import HTTPException
 
@@ -117,10 +133,14 @@ def decide(mode: str, command: str, cwd: str) -> dict:
     try:
         _authorize(mode, cwd)
         if uncontained(cwd):
-            sandboxed, ask = False, mode != "full"
+            sandboxed = False
+            # A home folder also holds unrelated files. Don't reuse project grants there.
+            ask = mode != "full" and (mode == "ask" or command.strip() not in ("pwd", "ls"))
         else:
-            ask = asks(mode, command, root, sandboxed = sandboxed)
-        decision, reason = "ask" if ask else "run", None
+            ask = asks(mode, command, root, sandboxed = sandboxed) or (
+                sandboxed and mode != "full" and _asks_about_folder(command, root)
+            )
+        decision, reason = ("ask" if ask else "run"), None
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:

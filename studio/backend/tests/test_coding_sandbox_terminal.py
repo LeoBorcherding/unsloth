@@ -277,6 +277,58 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+@pytest.mark.parametrize("hazard", ["hard link", "pipe", "too large"])
+def test_an_admitted_command_starts_in_a_project_studio_asked_about(tmp_path, hazard):
+    root = tmp_path / "checkout"
+    root.mkdir()
+    if hazard == "hard link":
+        (tmp_path / "outside").write_text("kept")
+        os.link(tmp_path / "outside", root / "linked")
+    elif hazard == "pipe":
+        os.mkfifo(root / "pipe")
+    else:
+        for index in range(50_001):
+            os.mknod(root / str(index))
+    secret = tmp_path / "secret"
+    secret.write_text("outside")
+    result = helper(
+        tmp_path,
+        root,
+        "auto",
+        "build",
+        root,
+        "/bin/sh",
+        "-c",
+        f"echo ran; touch made; cat {secret}",
+        stdin = json.dumps({"env": {}, "writable": []}),
+    )
+    assert result.stdout == "ran\n", result.stderr
+    assert (root / "made").exists()
+    assert "No such file" in result.stderr, "the rest of the computer stays outside"
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_a_sandboxed_command_cannot_link_a_file_from_outside_into_the_project(tmp_path):
+    root, state = tmp_path / "checkout", tmp_path / "state"
+    root.mkdir()
+    state.write_text("outside")
+    result = helper(
+        tmp_path,
+        root,
+        "off",
+        "build",
+        root,
+        "/bin/sh",
+        "-c",
+        f"cat {state}; ln {state} linked; ln /etc/hosts hosts; ls",
+        stdin = json.dumps({"env": {}, "writable": [str(state)]}),
+    )
+    # The one outside file it may write, and one it may read: both are other mounts.
+    assert result.stdout == "outside", result.stderr
+    assert result.stderr.count("cross-device") == 2, result.stderr
+
+
 def _git(cwd, *args):
     subprocess.run(
         [
@@ -422,3 +474,17 @@ def test_git_works_in_a_sandboxed_linked_worktree_as_in_its_repository(tmp_path)
                 ["git", "branch"], cwd = repo, capture_output = True, text = True
             ).stdout
         )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux checkout validation")
+def test_terminal_admission_is_scoped_to_one_checkout(tmp_path):
+    from core.inference import sandbox_linux
+
+    root = tmp_path / "checkout"
+    root.mkdir()
+    with pytest.raises(sandbox_linux.WorkdirUnsafeError, match = "changed before launch"):
+        sandbox_linux._validate_workdir(str(root), str(tmp_path))
+    (root / "linked").touch()
+    os.link(root / "linked", tmp_path / "outside")
+    with pytest.raises(sandbox_linux.WorkdirUnsafeError):
+        sandbox_linux._validate_workdir(str(root))

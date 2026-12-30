@@ -251,11 +251,11 @@ test("without a sandbox the menu offers no mode that depends on one", () => {
   assert.doesNotMatch(menu("off", false), /sandbox/);
 });
 
-test("a folder the sandbox cannot hold says that every command asks", () => {
+test("a folder the sandbox cannot hold names the two commands that run without asking", () => {
   const menu = (folder: string, sandboxed = true) => JSON.stringify(
     TerminalPermissionMenu({ mode: "auto", sandboxed, folder, onChange() {} }),
   );
-  assert.match(menu("/home/me"), /mode:auto.*Ask before every command, since this folder can't be sandboxed/);
+  assert.match(menu("/home/me"), /mode:auto.*Ask except for pwd and ls, since this folder can't be sandboxed/);
   assert.doesNotMatch(menu("/home/me"), /mode:off|look risky|outside the sandbox/);
   assert.match(menu("/home/me/project"), /look risky.*mode:off/);
   // Windows and macOS have no sandbox to miss.
