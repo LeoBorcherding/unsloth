@@ -15,10 +15,15 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat";
 import { servedCheckpoint } from "@/features/hub";
-import { currentRuntimePerModelConfig } from "@/features/model-picker";
+import {
+  currentRuntimePerModelConfig,
+  resolvePickConfig,
+  resolveResidentInitialConfig,
+} from "@/features/model-picker";
 import { loadManagedLlamaFlags } from "@/features/model-picker/api/llama-flags";
+import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { type BaseSetting, fmtTokens } from "../lib/bench-math";
+import { type BaseSetting, fmtTokens, sameQuant } from "../lib/bench-math";
 
 type LoadModelRequest = Parameters<typeof loadModel>[0];
 type ChatState = ReturnType<typeof useChatRuntimeStore.getState>;
@@ -38,6 +43,30 @@ function orAuto(v: number | string | null | undefined, served?: number | string 
   return String(v ?? (served == null ? "Auto" : `Auto (${served})`));
 }
 
+/** A model a run loads instead of the one chat has. */
+export interface OtherModel {
+  id: string;
+  variant: string | null;
+}
+
+function savedConfig({ id, variant }: OtherModel) {
+  const own = resolveResidentInitialConfig(id, variant);
+  return own.remembered ? own.config : null;
+}
+
+/** Vision off belongs to a model: like chat, another one loads with vision unless it was turned off there. */
+export async function visionOffFor(model: OtherModel): Promise<boolean> {
+  const saved = await resolvePickConfig(model.id, model.id, model.variant, () => savedConfig(model));
+  return saved?.disableVision ?? false;
+}
+
+/** One value for the rows' Vision, which each quant can have saved differently. */
+function visionLabel(off: boolean | null | undefined | boolean[]): string {
+  const values = new Set([off].flat().map(Boolean));
+  if (values.size > 1) return "each quant's own";
+  return values.has(true) ? "off" : "on";
+}
+
 const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" };
 
 /**
@@ -47,7 +76,8 @@ const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" 
 export function chatSettings(
   s: ChatState,
   ownModel = true,
-  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel">,
+  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel" | "disable_vision">,
+  visionOff: boolean | null | undefined | boolean[] = sent ? sent.disable_vision : s.disableVision,
 ): BaseSetting[] {
   const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
@@ -97,7 +127,7 @@ export function chatSettings(
     {
       field: "disable_vision",
       label: "Vision",
-      value: s.disableVision ? "off" : "on",
+      value: visionLabel(visionOff),
     },
     {
       field: "reasoning_budget",
@@ -190,10 +220,32 @@ export function chatSettings(
   return rows;
 }
 
-export function useChatSettings(ownModel = true): BaseSetting[] {
+/** `quants` are the ones the rows load: like chat, each but the loaded one takes its own Vision setting. */
+export function useChatSettings(other: OtherModel | null = null, quants: string[] = []): BaseSetting[] {
+  const own = useChatRuntimeStore((s) => s.params.checkpoint);
+  const id = other?.id ?? own;
+  const picked = other !== null;
+  const names = (quants.length ? quants : other ? [other.variant ?? ""] : []).join("\u0000");
+  const saved = useMemo(
+    () =>
+      names || picked
+        ? names.split("\u0000").map((quant) => ({
+            quant,
+            off: savedConfig({ id, variant: quant || null })?.disableVision ?? false,
+          }))
+        : [],
+    [id, names, picked],
+  );
   return useChatRuntimeStore(
     useShallow((s) =>
-      chatSettings(s, ownModel).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
+      chatSettings(
+        s,
+        !other,
+        undefined,
+        saved.length
+          ? saved.map((q) => (!other && sameQuant(q.quant, s.activeGgufVariant) ? s.disableVision : q.off))
+          : undefined,
+      ).map((b) => `${b.field}\u0000${b.label}\u0000${b.value}`),
     ),
   ).map((row) => {
     const [field, label, value] = row.split("\u0000");
@@ -297,7 +349,9 @@ export async function chatBaseLoad(
     reasoning_budget_message: reasoningBudgetMessage,
     llama_extra_args: [...(s.loadedLlamaExtraArgs ?? [])],
     tensor_parallel: s.tensorParallel,
-    disable_vision: s.disableVision,
+    disable_vision: ownModel
+      ? s.disableVision
+      : await visionOffFor({ id: status.active_model ?? "", variant: status.gguf_variant ?? null }),
     gpu_memory_mode: s.gpuMemoryMode,
     gpu_layers: s.gpuLayers,
     n_cpu_moe: s.nCpuMoe,

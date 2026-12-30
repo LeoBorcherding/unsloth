@@ -11,7 +11,7 @@ import {
   loadModel,
   useChatRuntimeStore,
 } from "@/features/chat";
-import { type Variant, variantLoad } from "../lib/bench-math";
+import { type Variant, sameQuant, variantLoad } from "../lib/bench-math";
 import { adoptLoadedModel, chatBaseLoad, getChatModelStatus, loadedModelKey } from "./chat-base";
 
 export async function applyVariantToChat(
@@ -21,15 +21,21 @@ export async function applyVariantToChat(
 ): Promise<void> {
   const status = await getChatModelStatus();
   const target = modelPath ?? status.active_model;
+  // A row that names its quant is that quant: a run of several has none of its own.
+  const quant = variant.load.gguf_variant ?? ggufVariant;
   if (!target) throw new Error("Load a model in chat first.");
   const same =
     target === status.active_model &&
-    (ggufVariant === undefined || ggufVariant === status.gguf_variant);
+    (quant === undefined || sameQuant(quant, status.gguf_variant));
   const base = same
     ? await chatBaseLoad(status)
     : {
-        ...(await chatBaseLoad({ ...status, active_model: target }, false)),
-        gguf_variant: ggufVariant ?? null,
+        ...(await chatBaseLoad(
+          { ...status, active_model: target, gguf_variant: quant ?? null },
+          false,
+        )),
+        // chatBaseLoad falls back to chat's quant, which belongs to another model here.
+        gguf_variant: quant ?? null,
       };
   const payload = variantLoad(base, variant);
   // The sheet's own fields move first, so a poll landing mid-load cannot revert them.
