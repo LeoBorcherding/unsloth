@@ -1609,6 +1609,50 @@ fn plain_controller(
     (runtime, controller)
 }
 
+#[derive(Clone, Default)]
+struct CapturedLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_failed_request_leaves_its_reason_in_the_log() {
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let _log = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, controller) = plain_controller(&temp);
+    let lease = controller.acquire_prompt().unwrap();
+    let id = lease.id().to_owned();
+    let completion = lease
+        .run(mimir_agent::RunInput::new("hello"))
+        .await
+        .unwrap();
+    let reason = completion.outcome.as_ref().unwrap_err().to_string();
+    drop(completion);
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("WARN") && line.contains(&id) && line.contains(&reason)),
+        "{reason}: {log}"
+    );
+    controller.shutdown().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
 fn captured_through(activity: Vec<api::ViewActivity>, marker: &str) -> Vec<api::ViewItem> {
     let mut items = Vec::new();
     for activity in activity {
