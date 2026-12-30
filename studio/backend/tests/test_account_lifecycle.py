@@ -695,7 +695,8 @@ def test_cli_single_account_default_output_and_desktop_cleanup_unchanged(auth_en
     assert result.output == (
         "New password for 'unsloth': reset-password\n"
         "Sessions and API keys revoked. A running Unsloth takes it on the next request, "
-        "though repeated failed logins can hold the rate limit shut for up to a minute.\n"
+        "though repeated failed logins can hold sign-in shut for up to an hour. Restarting it "
+        "clears that.\n"
     )
     assert storage.validate_desktop_secret(desktop) is None
     assert storage.verify_refresh_token(token) is None
