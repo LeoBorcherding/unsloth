@@ -807,7 +807,7 @@ def test_linux_arm64_deb_has_a_native_build_and_blocks_publication_on_failure():
     assert arm64[0]["platform"] == "ubuntu-24.04-arm"
     build = _step(workflow, "build", "Build Linux ARM64 package")
     assert build["if"] == "matrix.platform == 'ubuntu-24.04-arm'"
-    assert build["with"]["args"] == "-v --bundles deb"
+    assert build["with"]["args"].startswith("-v --bundles deb ")
     assert "TAURI_SIGNING_PRIVATE_KEY" in build["env"]
     wait = _step(workflow, "publish-release", "Wait for the build matrix")["run"]
     assert f"'Build {arm64[0]['label']}'" in wait

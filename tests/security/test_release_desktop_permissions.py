@@ -55,7 +55,9 @@ def test_build_matrix_hands_off_assets_without_release_credentials():
     build = jobs["build"]
     publish = jobs["publish-release"]
 
-    assert "permissions" not in build
+    # Read access only: it waits for the coding agent's job, which runs without the release secrets.
+    assert build["permissions"] == {"contents": "read", "actions": "read"}
+    assert "secrets" not in jobs["mimir"]
     tauri_steps = [
         step
         for step in build["steps"]
