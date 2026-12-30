@@ -170,6 +170,14 @@ def reading(backend) -> bool:
     return _reading is not None and _reading.backend is backend
 
 
+async def stop() -> None:
+    """For a load or unload, which would wait until the model has gone quiet."""
+    current = _reading
+    if current is not None and current.task is not None:
+        current.task.cancel()
+        await asyncio.wait({current.task})
+
+
 async def settle(backend, body: dict) -> None:
     """Let a request that needs the same start have all of it, and stop for any other.
 

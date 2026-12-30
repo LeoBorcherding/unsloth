@@ -167,6 +167,37 @@ async def test_a_restored_conversation_is_not_replaced(backend, server):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("by", ["load", "load elsewhere", "unload"])
+async def test_a_load_or_unload_stops_the_read_first(monkeypatch, backend, server, by):
+    """It would otherwise wait for all of it."""
+
+    def go_on(*_, **__):
+        assert not prompt_start.reading(backend)
+        raise LookupError
+
+    async def request_for(*_, **__):
+        go_on()
+
+    monkeypatch.setattr("core.coding_local_models.local_load_request", request_for)
+    monkeypatch.setattr(inference, "_loads_shutting_down", False)
+    monkeypatch.setattr(inference, "_raise_if_sidecar_swap_in_progress", go_on)
+    await prompt_start.remember(backend, body())
+    await prompt_start.read_ahead(backend)
+    await asyncio.wait_for(server.started.wait(), 5)
+    load = inference.LoadRequest(model_path = "org/b", max_seq_length = 0)
+    call = {
+        "load": lambda: coding.browser_load_model(
+            "local-b", coding.LocalModelLoad(load_request_id = "one"), None
+        ),
+        "load elsewhere": lambda: inference.load_model_gated(load, None, "unsloth"),
+        "unload": lambda: coding.browser_unload_model("local-a"),
+    }[by]
+    with pytest.raises(LookupError):
+        await asyncio.wait_for(call(), 5)
+    assert server.read == 0 and not prompt_start.reading(backend)
+
+
+@pytest.mark.asyncio
 async def test_only_a_chats_own_start_is_kept(backend, tmp_path):
     await prompt_start.remember(backend, body(tools = []))
     await prompt_start.remember(

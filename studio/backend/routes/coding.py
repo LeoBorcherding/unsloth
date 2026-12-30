@@ -731,8 +731,11 @@ async def _then_read_ahead(answer, load):
 
 @_interactive.post("/models/{model_id}/load")
 async def browser_load_model(model_id: str, body: LocalModelLoad, request: Request):
+    from core import coding_prompt_start
     from core.coding_local_models import local_load_request
     from routes.inference import load_model
+
+    await coding_prompt_start.stop()
     try:
         load = await local_load_request(
             model_id,
@@ -757,9 +760,11 @@ async def browser_load_model(model_id: str, body: LocalModelLoad, request: Reque
 @_interactive.post("/models/{model_id}/unload")
 async def browser_unload_model(model_id: str, load_request_id: Optional[str] = None):
     from core.coding_local_models import local_load_request
+    from core import coding_prompt_start
     from models.inference import UnloadRequest
     from routes.inference import _model_key, unload_model
 
+    await coding_prompt_start.stop()
     try:
         load = await local_load_request(model_id)
         target = load.model_path if load_request_id else _model_key(load)

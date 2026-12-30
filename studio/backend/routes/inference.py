@@ -22340,6 +22340,9 @@ async def load_model_gated(
         _shutting_down_now = _loads_shutting_down
         loads_in_flight = len(_pending_load_attempts)
     _log_model_loads_in_flight(loads_in_flight)
+    from core import coding_prompt_start
+
+    await coding_prompt_start.stop()
     if _shutting_down_now:
         _cancel_for_shutdown(attempt)
     try:
