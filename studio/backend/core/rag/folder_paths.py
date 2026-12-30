@@ -42,7 +42,6 @@ def validate_folder_path(path: str) -> str:
     """Apply the existing model scan-folder policy without persisting there."""
     if not current_account().is_owner:
         from core.training.account_jobs import account_path
-
         account_path(path)
     if not path or not path.strip() or "\x00" in path:
         raise ValueError("Path cannot be empty")

@@ -110,7 +110,6 @@ def server_folder_pick_permitted() -> bool:
 # FastAPI is imported where it's used: the launcher of each sandboxed Code command imports this module.
 def _forbid(detail: str) -> HTTPException:
     from fastapi import HTTPException, status
-
     return HTTPException(status_code = status.HTTP_403_FORBIDDEN, detail = detail)
 
 
@@ -168,7 +167,6 @@ def require_account_scope(resource_account_id: Optional[str]) -> None:
     owner_of = resource_account_id or OWNER_ACCOUNT_ID
     if owner_of != current_account_id():
         from fastapi import HTTPException, status
-
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "Not found")
 
 
