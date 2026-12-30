@@ -8208,7 +8208,7 @@ export const tr = {
     setupCodeHint:
       "İlk kez mi oturum açıyorsunuz? Yöneticinizin size verdiği kurulum kodunu parola olarak yapıştırın.",
     ownerHint:
-      "Kurulum sahibi misiniz? unsloth olarak veya Ayarlar > Hesaplar bölümünde gösterilen oturum açma adıyla oturum açın.",
+      "Kurulum sahibi misiniz? Ayarlar > Hesaplar bölümünde gösterilen oturum açma adını kullanın. Unuttunuz mu? Bu sayfayı Unsloth’un çalıştığı bilgisayarda açın.",
     currentSetupCodeHint:
       "Az önce oturum açtığınız kurulum kodunu geçerli parola olarak yapıştırın.",
     minLength: "En az 8 karakter olmalıdır.",

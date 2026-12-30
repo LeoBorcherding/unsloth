@@ -8060,7 +8060,7 @@ export const sv = {
     setupCodeHint:
       "Första inloggningen? Klistra in konfigurationskoden du fick av administratören som lösenord.",
     ownerHint:
-      "Äger du installationen? Logga in som unsloth eller med inloggningsnamnet som visas under Inställningar > Konton.",
+      "Äger du installationen? Använd inloggningsnamnet som visas under Inställningar > Konton. Glömt det? Öppna den här sidan på datorn där Unsloth körs.",
     currentSetupCodeHint:
       "Klistra in konfigurationskoden du just loggade in med som nuvarande lösenord.",
     minLength: "Måste vara minst 8 tecken.",

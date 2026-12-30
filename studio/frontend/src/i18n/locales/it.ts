@@ -7897,7 +7897,7 @@ export const it = {
     setupCodeHint:
       "Primo accesso? Incolla come password il codice di configurazione che ti ha dato l’amministratore.",
     ownerHint:
-      "Proprietario dell’installazione? Accedi come unsloth o con il nome di accesso mostrato in Impostazioni > Account.",
+      "Proprietario dell’installazione? Usa il nome di accesso mostrato in Impostazioni > Account. L’hai dimenticato? Apri questa pagina sul computer su cui è in esecuzione Unsloth.",
     currentSetupCodeHint:
       "Incolla come password attuale il codice di configurazione con cui hai appena effettuato l’accesso.",
     minLength: "Deve contenere almeno 8 caratteri.",

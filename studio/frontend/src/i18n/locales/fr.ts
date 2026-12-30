@@ -7918,7 +7918,7 @@ export const fr = {
     setupCodeHint:
       "Première connexion ? Collez comme mot de passe le code de configuration fourni par votre administrateur.",
     ownerHint:
-      "Propriétaire de l'installation ? Connectez-vous en tant que unsloth, ou avec le nom de connexion indiqué dans Paramètres > Comptes.",
+      "Propriétaire de l'installation ? Utilisez le nom de connexion indiqué dans Paramètres > Comptes. Oublié ? Ouvrez cette page sur l'ordinateur où Unsloth s'exécute.",
     currentSetupCodeHint:
       "Collez comme mot de passe actuel le code de configuration avec lequel vous venez de vous connecter.",
     minLength: "Doit contenir au moins 8 caractères.",

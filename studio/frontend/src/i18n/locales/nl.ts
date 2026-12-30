@@ -8268,7 +8268,7 @@ export const nl = {
     setupCodeHint:
       "Log je voor het eerst in? Plak de installatiecode die je van je beheerder hebt gekregen als wachtwoord.",
     ownerHint:
-      "Eigenaar van de installatie? Log in als unsloth of met de inlognaam die wordt getoond in Instellingen > Accounts.",
+      "Eigenaar van de installatie? Gebruik de inlognaam uit Instellingen > Accounts. Vergeten? Open deze pagina op de computer waarop Unsloth draait.",
     currentSetupCodeHint:
       "Plak de installatiecode waarmee je net bent ingelogd als huidig wachtwoord.",
     minLength: "Moet minimaal 8 tekens bevatten.",

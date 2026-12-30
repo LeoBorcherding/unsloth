@@ -8216,7 +8216,7 @@ export const id = {
     setupCodeHint:
       "Pertama kali masuk? Tempel kode penyiapan dari administrator Anda sebagai kata sandi.",
     ownerHint:
-      "Pemilik instalasi? Masuk sebagai unsloth, atau nama masuk yang ditampilkan di Pengaturan > Akun.",
+      "Pemilik instalasi? Gunakan nama masuk yang ditampilkan di Pengaturan > Akun. Lupa? Buka halaman ini di komputer tempat Unsloth berjalan.",
     currentSetupCodeHint:
       "Tempel kode penyiapan yang baru saja Anda gunakan untuk masuk sebagai kata sandi saat ini.",
     minLength: "Minimal 8 karakter.",

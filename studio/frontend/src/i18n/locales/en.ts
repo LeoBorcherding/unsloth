@@ -7884,7 +7884,7 @@ export const en = {
     setupCodeHint:
       "First sign in? Paste the setup code your administrator gave you as the password.",
     ownerHint:
-      "Installation owner? Sign in as unsloth, or the sign-in name shown in Settings > Accounts.",
+      "Installation owner? Use the sign-in name from Settings > Accounts. Forgot it? Open this page on the computer Unsloth runs on.",
     currentSetupCodeHint:
       "Paste the setup code you just signed in with as the current password.",
     minLength: "Must be at least 8 characters.",

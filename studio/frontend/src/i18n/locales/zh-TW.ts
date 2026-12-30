@@ -7870,7 +7870,7 @@ export const zhTW = {
     confirmPassword: "確認密碼",
     setupCodeHint: "第一次登入？請將管理員提供的設定碼貼上作為密碼。",
     ownerHint:
-      "安裝擁有者？請以 unsloth 或「設定 > 帳號」中顯示的登入名稱登入。",
+      "安裝擁有者？請使用「設定 > 帳號」中顯示的登入名稱。忘記了？請在執行 Unsloth 的電腦上開啟此頁面。",
     currentSetupCodeHint: "請將剛才用來登入的設定碼貼上作為目前的密碼。",
     minLength: "至少須有 8 個字元。",
     ensureMatch: "請確認兩次輸入的密碼相符。",

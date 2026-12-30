@@ -7857,7 +7857,7 @@ export const ptBR = {
     setupCodeHint:
       "Primeiro acesso? Cole como senha o código de configuração que o administrador passou para você.",
     ownerHint:
-      "Proprietário da instalação? Entre como unsloth ou com o nome de login exibido em Configurações > Contas.",
+      "Proprietário da instalação? Use o nome de login exibido em Configurações > Contas. Esqueceu? Abra esta página no computador em que o Unsloth está em execução.",
     currentSetupCodeHint:
       "Cole como senha atual o código de configuração que você acabou de usar para entrar.",
     minLength: "Deve ter pelo menos 8 caracteres.",

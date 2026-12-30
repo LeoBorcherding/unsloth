@@ -8305,7 +8305,7 @@ export const es419 = {
     setupCodeHint:
       "¿Primer inicio de sesión? Pega como contraseña el código de configuración que te dio tu administrador.",
     ownerHint:
-      "¿Eres el propietario de la instalación? Inicia sesión como unsloth o con el nombre de inicio de sesión que aparece en Configuración > Cuentas.",
+      "¿Eres el propietario de la instalación? Usa el nombre de inicio de sesión que aparece en Configuración > Cuentas. ¿Lo olvidaste? Abre esta página en la computadora donde se ejecuta Unsloth.",
     currentSetupCodeHint:
       "Pega como contraseña actual el código de configuración con el que acabas de iniciar sesión.",
     minLength: "Debe tener al menos 8 caracteres.",

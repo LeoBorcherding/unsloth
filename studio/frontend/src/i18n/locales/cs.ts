@@ -8236,7 +8236,7 @@ export const cs = {
     setupCodeHint:
       "Přihlašujete se poprvé? Jako heslo vložte kód nastavení, který vám dal správce.",
     ownerHint:
-      "Jste vlastník instalace? Přihlaste se jako unsloth nebo pod přihlašovacím jménem uvedeným v Nastavení > Účty.",
+      "Jste vlastník instalace? Použijte přihlašovací jméno z Nastavení > Účty. Zapomněli jste ho? Otevřete tuto stránku na počítači, na kterém běží Unsloth.",
     currentSetupCodeHint:
       "Jako aktuální heslo vložte kód nastavení, kterým jste se právě přihlásili.",
     minLength: "Musí mít alespoň 8 znaků.",

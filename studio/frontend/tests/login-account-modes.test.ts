@@ -766,7 +766,8 @@ test("multi mode asks for credentials, names the owner's sign-in name and offers
   for (const desktop of [null, { continued: true, calls: [] as string[] }]) {
     const form = mountForm(client(), { access: null, change: false }, false, false, desktop);
     const tree = await form.initialize();
-    assert.match(textContent(tree), /Installation owner\? Sign in as unsloth, or the sign-in name/);
+    assert.doesNotMatch(textContent(tree), /sign in as unsloth/i);
+    assert.match(textContent(tree), /Installation owner\? Use the sign-in name from Settings > Accounts/);
     assert.doesNotMatch(textContent(tree), /Continue as owner/);
     assert.deepEqual(form.routes, []);
   }

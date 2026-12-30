@@ -8267,7 +8267,7 @@ export const pl = {
     setupCodeHint:
       "Pierwsze logowanie? Wklej jako hasło kod konfiguracji otrzymany od administratora.",
     ownerHint:
-      "Właściciel instalacji? Zaloguj się jako unsloth lub nazwą logowania pokazaną w Ustawienia > Konta.",
+      "Właściciel instalacji? Użyj nazwy logowania pokazanej w Ustawienia > Konta. Nie pamiętasz jej? Otwórz tę stronę na komputerze, na którym działa Unsloth.",
     currentSetupCodeHint:
       "Wklej jako bieżące hasło kod konfiguracji, którym właśnie się zalogowano.",
     minLength: "Musi mieć co najmniej 8 znaków.",

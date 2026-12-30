@@ -7690,7 +7690,7 @@ export const zhCN = {
     setupCodeHint:
       "首次登录？请将管理员提供的设置码粘贴为密码。",
     ownerHint:
-      "你是安装所有者？请以 unsloth 或 设置 > 账户 中显示的登录名登录。",
+      "你是安装所有者？请使用 设置 > 账户 中显示的登录名。忘记了？请在运行 Unsloth 的电脑上打开此页面。",
     currentSetupCodeHint:
       "请将你刚才用于登录的设置码粘贴为当前密码。",
     minLength: "至少需要 8 个字符。",

@@ -7906,7 +7906,7 @@ export const de = {
     setupCodeHint:
       "Erste Anmeldung? Fügen Sie den Einrichtungscode, den Sie von Ihrem Administrator erhalten haben, als Passwort ein.",
     ownerHint:
-      "Installationsinhaber? Melden Sie sich als unsloth an oder mit dem Anmeldenamen, der unter Einstellungen > Konten angezeigt wird.",
+      "Installationsinhaber? Verwenden Sie den Anmeldenamen aus Einstellungen > Konten. Vergessen? Öffnen Sie diese Seite auf dem Computer, auf dem Unsloth läuft.",
     currentSetupCodeHint:
       "Fügen Sie den Einrichtungscode, mit dem Sie sich gerade angemeldet haben, als aktuelles Passwort ein.",
     minLength: "Muss mindestens 8 Zeichen lang sein.",

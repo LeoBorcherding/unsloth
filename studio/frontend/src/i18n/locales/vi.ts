@@ -8212,7 +8212,7 @@ export const vi = {
     setupCodeHint:
       "Đăng nhập lần đầu? Hãy dán mã thiết lập mà quản trị viên đã cung cấp vào ô mật khẩu.",
     ownerHint:
-      "Bạn là chủ sở hữu bản cài đặt? Hãy đăng nhập bằng unsloth, hoặc tên đăng nhập hiển thị trong Cài đặt > Tài khoản.",
+      "Bạn là chủ sở hữu bản cài đặt? Hãy dùng tên đăng nhập hiển thị trong Cài đặt > Tài khoản. Quên tên? Hãy mở trang này trên máy tính đang chạy Unsloth.",
     currentSetupCodeHint:
       "Dán mã thiết lập bạn vừa dùng để đăng nhập vào ô mật khẩu hiện tại.",
     minLength: "Phải có ít nhất 8 ký tự.",
