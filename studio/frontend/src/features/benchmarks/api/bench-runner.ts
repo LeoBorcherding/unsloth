@@ -68,6 +68,7 @@ import {
   repRate,
   replySpeeds,
   spilled,
+  tooSlowReason,
   heldFromChat,
   heldMismatch,
   pinFromServed,
@@ -939,7 +940,7 @@ export async function runBenchmark(
           // Nothing was reloaded, so a slow model is just slow: an NPU or a CPU can run under the floor.
           // Other engines fail a load that doesn't fit, they don't spill.
           if (!asLoaded && !otherEngine && !rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
-            rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+            rowFailure = tooSlowReason(rate, variant.load);
             rowFailureLimited = true;
             rowFloorStop = true;
           }

@@ -220,6 +220,7 @@ export function loadedSettings(st: InferenceStatusResponse, chat: BaseSetting[])
       ["engine_precision", "Precision", st.engine_precision],
       ["engine_kv_cache_dtype", "KV Cache Dtype", st.engine_kv_cache_dtype],
       ["engine_gpu_memory_utilization", "GPU Memory Limit", st.engine_gpu_memory_utilization],
+      ["engine_seed", "Seed", st.engine_seed],
     );
   else if (st.engine === "strata")
     rows.push(
