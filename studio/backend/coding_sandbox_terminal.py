@@ -84,6 +84,8 @@ def launch(
             env = safe_env,
             preexec_fn = tools._sandbox_preexec,
             requested_mode = "required",
+            # Studio scanned the checkout when it admitted the command, and asked about what it found.
+            workdir_scanned = True,
             execution_kind = "terminal",
             share_model_storage = False,
             approved_write_paths = writable + (git_dirs if session == "build" else ()),
