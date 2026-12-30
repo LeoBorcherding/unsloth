@@ -220,22 +220,12 @@ pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
     }
 }
 
-/// POSIX shells also record the starting environment in `.start`, since a launcher may have its own.
-/// They first drop the `removed` variables, which the launcher still has.
+/// First drops the `removed` variables, which the launcher still has.
+/// POSIX shells then record the starting environment in `.start`, since a launcher may have its own.
 #[must_use]
 pub fn wrap_launched_state_command(shell: ShellKind, command: &str, removed: &[String]) -> String {
+    let unset = unset_variables(shell, removed);
     let wrapped = wrap_state_command(shell, command);
-    // Studio's sandbox always sets its own PATH, and without one the wrapper can't find `env`.
-    // A shell can exit on a name it can't unset.
-    let unset = removed
-        .iter()
-        .filter(|name| {
-            *name != "PATH"
-                && !name.starts_with(|first: char| first.is_ascii_digit())
-                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        })
-        .map(|name| format!("unset {name}\n"))
-        .collect::<String>();
     match shell {
         ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!(
             r#"{unset}{{
@@ -247,8 +237,28 @@ env
 }} > "${{{STATE_FILE_ENV}}}.start"
 {wrapped}"#
         ),
-        ShellKind::PowerShell | ShellKind::Cmd => wrapped,
+        ShellKind::PowerShell | ShellKind::Cmd => format!("{unset}{wrapped}"),
     }
+}
+
+/// `PATH` stays: the sandbox always sets its own, and the wrapper needs it to find `env`.
+fn unset_variables(shell: ShellKind, names: &[String]) -> String {
+    names
+        .iter()
+        // A POSIX shell can exit on a name it can't unset.
+        .filter(|name| {
+            !name.eq_ignore_ascii_case("PATH")
+                && !name.starts_with(|first: char| first.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|name| match shell {
+            ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!("unset {name}\n"),
+            ShellKind::PowerShell => {
+                format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue\n")
+            }
+            ShellKind::Cmd => format!("set \"{name}=\"\n"),
+        })
+        .collect()
 }
 
 #[must_use]

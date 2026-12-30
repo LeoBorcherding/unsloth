@@ -6,6 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::{ShellLaunch, ShellLaunchPolicy, ShellLauncher, ShellTool};
+use crate::tool_primitives::shell::{
+    DetectedShell, STATE_FILE_ENV, ShellKind, wrap_launched_state_command,
+};
 use crate::{Tool, ToolContext, ToolResult, ToolRetryPolicy};
 
 struct Policy {
@@ -94,9 +97,7 @@ async fn a_launched_server_yields_streams_and_dies_on_terminate() {
 
     let request: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
-    let state_file = request["env"][crate::tool_primitives::shell::STATE_FILE_ENV]
-        .as_str()
-        .unwrap();
+    let state_file = request["env"][STATE_FILE_ENV].as_str().unwrap();
     assert_eq!(request["env"]["NO_COLOR"], "1");
     assert_eq!(
         request["writable"],
@@ -133,6 +134,41 @@ async fn a_launched_server_yields_streams_and_dies_on_terminate() {
         !Path::new(state_file).parent().unwrap().exists(),
         "the private state directory ends with the launch"
     );
+}
+
+#[test]
+fn every_launched_shell_drops_removed_variables() {
+    let removed = ["PATH", "GONE", "1BAD", "BAD;NAME"].map(String::from);
+    for (kind, command, unset) in [
+        (ShellKind::Sh, "echo \"[$GONE]\"", "unset GONE\n"),
+        (
+            ShellKind::PowerShell,
+            "\"[$env:GONE]\"",
+            "Remove-Item Env:GONE -ErrorAction SilentlyContinue\n",
+        ),
+        (ShellKind::Cmd, "echo [%GONE%]", "set \"GONE=\"\n"),
+    ] {
+        let script = wrap_launched_state_command(kind, command, &removed);
+        assert_eq!(script.matches(unset).count(), 1, "{script}");
+        assert!(script.starts_with(unset), "{script}");
+        assert!(!script.contains("BAD"), "{script}");
+        let program = match kind {
+            ShellKind::Sh => "sh",
+            ShellKind::PowerShell => "pwsh",
+            _ => continue,
+        };
+        let state = tempfile::tempdir().unwrap();
+        let Ok(output) = std::process::Command::new(program)
+            .args(DetectedShell::new(kind, program).command_args(&script))
+            .env(STATE_FILE_ENV, state.path().join("state"))
+            .env("GONE", "still here")
+            .output()
+        else {
+            continue; // PowerShell 7 is optional locally.
+        };
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(shown.trim(), "[]", "{output:?}");
+    }
 }
 
 #[tokio::test]
