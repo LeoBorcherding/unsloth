@@ -72,7 +72,10 @@ def asks(
         if not command_policy.allows(command, root, prefixes):
             return True
         mode = "auto"
-    if command_policy.reads_only_inside(command, root):
+    # The reader below follows POSIX rules, but in PowerShell a backslash separates folders.
+    if command_policy.reads_only_inside(
+        command.replace("\\", "/") if powershell else command, root
+    ):
         return False
     # The classifier knows Chat's working folder, not this checkout, so hand it relative paths.
     relative = re.sub(re.escape(root) + r"(?=$|[/\\\s'\";|&)])", ".", command)

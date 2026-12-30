@@ -485,17 +485,22 @@ _PS_WRITES = set(
 )
 _PS_RISKY = set(
     "bitsadmin certutil clc cmd cscript del diskpart erase format format-volume icacls icm iex kill "
-    "mshta net netsh powershell pwsh rd reg regsvr32 ri rm rmdir rundll32 runas saps sc.exe schtasks "
-    "shutdown spps spsv start sudo takeown taskkill winget wmic wscript".split()
+    "mshta nal net netsh powershell pwsh rd reg regsvr32 ri rm rmdir rundll32 runas sal saps sc.exe "
+    "schtasks shutdown spps spsv start sudo takeown taskkill winget wmic wscript".split()
 )
 # A drive, a parent, the home folder, a registry or environment path, or a value only known when it runs.
 _PS_ELSEWHERE = re.compile(r"(?:^|[\s'\"=,(])(?:[a-z]+:|[\\/~]|\.\.)|\$", re.IGNORECASE)
-# A call through a string or variable and a .NET member hide what runs.
-_PS_HIDDEN = re.compile(r"(?:^|[\s;|&({])[&.]\s*['\"$(]|::")
+# A call through a string or variable, a .NET member and a Delete method hide what runs.
+_PS_HIDDEN = re.compile(
+    r"(?:^|[\s;|&({])[&.]\s*['\"$(]|::|(?:\.|%\s+|foreach(?:-object)?\s+(?:-m\w*\s+)?)['\"]?delete\b",
+    re.IGNORECASE,
+)
 
 
 def powershell_is_risky(command: str) -> bool:
     """Whether PowerShell may delete, run something hidden, write outside the project or change the system."""
+    # PowerShell drops a backtick inside a name.
+    command = command.replace("`", "")
     if _PS_HIDDEN.search(command):
         return True
     for word in _PS_COMMAND.findall(command):

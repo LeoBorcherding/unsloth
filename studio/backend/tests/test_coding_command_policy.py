@@ -442,6 +442,11 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         "Set-ExecutionPolicy Bypass",
         "Start-Process setup.exe -Verb RunAs",
         "Stop-Process -Name node",
+        "(gi old.txt).Delete()",
+        "gi old.txt | % Delete",
+        "gi old.txt | ForEach-Object -MemberName Delete",
+        "R`emove-Item old.txt",
+        "sal zap Remove-Item; zap old.txt",
     ],
 )
 def test_risky_powershell_asks(command):
@@ -457,6 +462,8 @@ def test_risky_powershell_asks(command):
         "node -e 'console.log(1)'",
         "git status --short",
         "Select-String -Path *.py -Pattern Remove-Item",
+        "Get-ChildItem | % Name",
+        "(Get-Date).ToString()",
     ],
 )
 def test_everyday_powershell_runs(command):

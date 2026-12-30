@@ -48,6 +48,25 @@ def test_powershell_commands_are_judged_as_powershell():
         )
 
 
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cat src\\main.py", False),
+        ("ls .\\src | head -5", False),
+        ("cat ..\\notes.txt", True),
+        ("cd ..\\other", True),
+        ("echo done\\; Remove-Item old.txt", True),
+        ("echo done\\> ..\\out.txt", True),
+    ],
+)
+def test_a_powershell_backslash_is_a_folder_separator(command, expected):
+    for mode in ("auto", "off"):
+        assert (
+            coding_terminal.asks(mode, command, "/work/project", sandboxed = False, powershell = True)
+            is expected
+        )
+
+
 def test_absolute_paths_are_judged_against_the_checkout(owner_only, tmp_path):
     checkout = tmp_path / "checkout"
     checkout.mkdir()
