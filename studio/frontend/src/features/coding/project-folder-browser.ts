@@ -41,6 +41,9 @@ export function folderCrumbs(path: string | undefined) {
   return collapseCrumbs(crumbs);
 }
 
+/** The host lists the other Windows drives inside a drive's root. */
+export const isDriveRoot = (path: string) => /^[A-Za-z]:[\\/]?$/.test(path);
+
 /** A picker owns its draft, debounce and requests; conversations own none of them. */
 export function createProjectFolderBrowser(
   browse: CodingApi["browseProjects"],

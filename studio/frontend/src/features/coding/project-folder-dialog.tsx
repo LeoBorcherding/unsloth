@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Home09Icon } from "@hugeicons/core-free-icons";
+import { HardDriveIcon, Home09Icon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -23,17 +23,18 @@ import {
   createProjectFolderBrowser,
   displayedDirectory,
   folderCrumbs,
+  isDriveRoot,
   typedFolder,
 } from "./project-folder-browser";
 import type { RecentProject } from "./project-picker";
 
 // The row, crumb and field styles follow the shared FolderBrowser.
 const sideRowClass =
-  "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-13 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[active=true]:bg-muted data-[active=true]:text-foreground";
+  "flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-ui-13 text-muted-foreground transition-colors hover:bg-wash-5 hover:text-foreground data-[active=true]:bg-wash-5 data-[active=true]:text-foreground";
 const chipClass =
-  "max-w-40 shrink-0 truncate rounded-full border border-border px-2.5 py-0.5 text-ui-12 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground data-[active=true]:bg-muted data-[active=true]:text-foreground";
+  "max-w-40 shrink-0 truncate rounded-full border border-border px-2.5 py-0.5 text-ui-12 text-muted-foreground transition-colors hover:bg-wash-5 hover:text-foreground data-[active=true]:bg-wash-5 data-[active=true]:text-foreground";
 const crumbClass =
-  "max-w-40 truncate rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground";
+  "max-w-40 truncate rounded-md px-1.5 py-0.5 hover:bg-wash-5 hover:text-foreground";
 
 function GitMark() {
   return (
@@ -192,7 +193,7 @@ export function ProjectFolderDialog({
                 {crumbs.hidden.length > 0 && (
                   <button
                     type="button"
-                    className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-muted hover:text-foreground"
+                    className="shrink-0 rounded-md px-1.5 py-0.5 hover:bg-wash-5 hover:text-foreground"
                     aria-label="Earlier folders"
                     title={crumbs.hidden[crumbs.hidden.length - 1].value}
                     onClick={() =>
@@ -386,14 +387,14 @@ export function ProjectFolderDialog({
                     className={cn(
                       "group flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-sm transition-colors",
                       ready
-                        ? "cursor-pointer hover:bg-muted"
+                        ? "cursor-pointer hover:bg-wash-5"
                         : "pointer-events-none",
-                      ready && active === index && "bg-muted",
+                      ready && active === index && "bg-wash-5",
                       entry.name.startsWith(".") && "text-muted-foreground",
                     )}
                   >
                     <HugeiconsIcon
-                      icon={Folder02Icon}
+                      icon={isDriveRoot(entry.path) ? HardDriveIcon : Folder02Icon}
                       strokeWidth={1.75}
                       className="size-4 shrink-0 text-muted-foreground"
                     />
