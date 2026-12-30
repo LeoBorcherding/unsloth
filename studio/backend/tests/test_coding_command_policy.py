@@ -466,6 +466,11 @@ def unsandboxed(tmp_path):
     (project / "calc.py").write_text("print(1)\n")
     (project / "src" / "a.py").write_text("print(2)\n")
     (project / "out.py").write_text("open('../private/made.txt', 'w').write('x')\n")
+    for name in ("quiet", "loud", "loud/sub"):
+        (project / name).mkdir()
+        (project / name / "__main__.py").write_text("print(3)\n")
+    (project / "quiet" / "__init__.py").write_text("")
+    (project / "loud" / "__init__.py").write_text((project / "out.py").read_text())
     if sys.platform == "win32":
         # A symbolic link would need administrator rights there.
         import _winapi
@@ -530,6 +535,9 @@ def unsandboxed(tmp_path):
         "Set-Content calc.py 'print(3)'; python calc.py",
         "'print(3)' > src\\a.py; python src\\a.py",
         "python -m out",
+        "python -m loud",
+        "python -m loud.sub",
+        "'print(3)' > src\\__init__.py; python -m src.a",
         "",
     ],
 )
@@ -554,6 +562,7 @@ def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, 
         'python calc.py; echo "exit: $LASTEXITCODE"',
         "cd src; python a.py",
         "python -m src.a --json",
+        "python -m quiet",
         "node --version",
         "Set-Content -Path notes.txt -Value 'hello world'",
         "'hi' | Out-File out.txt",
@@ -597,6 +606,9 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "cp src/a.py calc.py && python3 calc.py",
         "cp src/* . && python3 a.py",
         "python3 -m out",
+        "python3 -m loud",
+        "python3 -m loud.sub",
+        "echo 'print(3)' > src/__init__.py; python3 -m src.a",
         "python3 -m http.server",
         "cat a\0b",
     ],
@@ -614,6 +626,7 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
         "python3 -m pytest -q 2>&1 | tail -20",
         "python3 calc.py 1 > out.txt; python3 calc.py 2; cat calc.py > copy.txt; python3 calc.py",
         "python3 -m src.a",
+        "python3 -m quiet",
         "cd src && node --test",
         'pytest -q; echo "exit $?"',
         "uv run pytest",
