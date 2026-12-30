@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Backend-authored @skill loads before generation; contract in studio/SKILL_MENTIONS.md."""
+"""Contract in studio/SKILL_MENTIONS.md."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from collections import OrderedDict
 from markdown_it import MarkdownIt
 from markdown_it.rules_inline.backticks import backtick
 
+from core.inference.context_window import _without_named_lines
 from core.inference.skills import SkillError, list_skills, read_skill_instructions, skill_in_scope
 from state.tool_approvals import (
     DECISION_UNATTENDED,
@@ -24,6 +25,7 @@ from state.tool_approvals import (
     new_approval_id,
     wait_tool_decision,
 )
+from state.tool_hooks import asking_rule, denial
 from state.tool_policy import normalize_tool_permissions
 
 _TOKEN = re.compile(r"(?<!\S)@([a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?)(?=$|\s|[.,;:!?)](?:$|\s))")
@@ -49,7 +51,7 @@ _MENTION_MARKDOWN = MarkdownIt("commonmark").disable("inline")
 _MENTION_MARKDOWN.inline.ruler.at("backticks", _record_inline_code)
 
 
-# Each kind runs to the end of the text when unclosed, naming itself through its group.
+# An unclosed quote runs to the end of the text and sets its named group.
 _QUOTE_KINDS = {
     "double": r'"(?:\\.|[^"])*(?:"|(?P<double>\Z))',
     "curly_double": r"“(?:\\.|[^”])*(?:”|(?P<curly_double>\Z))",
@@ -76,7 +78,7 @@ def _mask_quoted(text: str) -> str:
 
 
 def mentioned_skill_names(text: str) -> list[str]:
-    """Only prose outside code, Markdown blockquotes, and balanced quotation spans."""
+    """Only prose outside code, blockquotes and balanced quotation spans counts."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     tokens = _MENTION_MARKDOWN.parse(text)
     lines = text.split("\n")
@@ -87,8 +89,7 @@ def mentioned_skill_names(text: str) -> list[str]:
         if token.type in ("blockquote_open", "fence", "code_block"):
             masked_lines.update(range(*token.map))
         elif token.type == "paragraph_open":
-            # User text is shown unrendered, so a reply typed right under a quote reads as its
-            # own line even though CommonMark folds it into the quote as a lazy continuation.
+            # User text is unrendered: a line typed under a quote is not quoted, though CommonMark folds it in.
             masked_lines.difference_update(
                 number
                 for number in range(token.map[0] + 1, token.map[1])
@@ -171,18 +172,15 @@ def load_mentioned_skills(
     protected_message_ids = None,
     permission_upgrade = None,
 ):
-    """Inject complete manifests before generation; never a partial one. Caller gates on read_skill.
-
-    Every user @mention is rebuilt into the system message on each request, oldest first, so later
-    turns resend the same system prompt until a skill is newly mentioned, edited or disabled.
-    """
+    """Rebuilds all user @mentions oldest first; the system prompt holds until a skill is newly mentioned/edited/disabled."""
     if not messages or not any(
         tool.get("function", {}).get("name") == "read_skill" for tool in (tools or [])
     ):
         return
     mention_turns = []
     for index, message in enumerate(messages):
-        text = _text(message) if message.get("role") == "user" else ""
+        # A line of an attached file is not a mention the user typed.
+        text = _without_named_lines(_text(message)) if message.get("role") == "user" else ""
         names = _cached_mentioned_skill_names(text) if "@" in text else []
         if names:
             mention_turns.append((index, names))
@@ -202,7 +200,7 @@ def load_mentioned_skills(
             " never claim to have run one, and tell the user a script needs Unsloth Studio's"
             " local Tools."
         )
-    # @john is a person, not a skill: no card or approval. Known-but-unusable skills report unavailable.
+    # @john is a person, not a skill: no card or approval.
     try:
         known = list_skills()
     except (SkillError, OSError):
@@ -226,7 +224,7 @@ def load_mentioned_skills(
     reads: dict[str, str | SkillError] = {}
     for index, names in mention_turns:
         is_latest = index == latest_index
-        # Only a result the caller keeps through fitting; otherwise the manifest goes in the system prompt.
+        # Reuse only a result the caller keeps through fitting.
         reuse_tool_result = is_latest and protected_message_ids is not None
         for name in names:
             if name not in known_names:
@@ -238,7 +236,12 @@ def load_mentioned_skills(
             mode, bypass = request_permissions
             if is_latest and permission_upgrade is not None:
                 mode, bypass = permission_upgrade.apply(mode, bypass)
-            asks = confirm_tool_calls and not bypass and mode not in ("auto", "off")
+            # The preload stands in for this read_skill call, so its tool rules apply here too.
+            call = ("read_skill", {"name": name, "resource": "SKILL.md"})
+            rule = asking_rule(*call, session_id = session_id)
+            asks = rule is not None or (
+                confirm_tool_calls and not bypass and mode not in ("auto", "off")
+            )
             # An earlier @mention is no proof its Ask approval was granted, so it is not rebuilt.
             if asks and not is_latest:
                 continue
@@ -248,26 +251,38 @@ def load_mentioned_skills(
                 "name": name,
                 "resource": "SKILL.md",
             }
-            if asks and name in loadable:
+            refusal = denial(*call, confirm_tool_calls = confirm_tool_calls, session_id = session_id)
+            if refusal is None and asks and name in loadable:
                 approval_id = new_approval_id()
                 slot = begin_tool_decision(session_id, approval_id)
                 from state.tool_approvals import bind_permission_upgrade
 
                 bind_permission_upgrade(slot, permission_upgrade)
                 try:
-                    yield {**event, "status": "awaiting_approval", "approval_id": approval_id}
+                    yield {
+                        **event,
+                        "status": "awaiting_approval",
+                        "approval_id": approval_id,
+                        **({"tool_rule": rule} if rule is not None else {}),
+                    }
                     verdict = wait_tool_decision(slot, approval_id, cancel_event = cancel_event)
                 finally:
                     abort_tool_decision(slot, approval_id)
-                if verdict != "allow":
-                    detail = (
-                        f"Skill @{name} not loaded: {TOOL_UNATTENDED_MESSAGE}"
-                        if decision_reason(slot) == DECISION_UNATTENDED
-                        else f"Skill @{name} not loaded: approval was denied, expired, or cancelled."
+                if verdict == "allow":
+                    # Again after the wait: a Block saved while the card was open still holds.
+                    refusal = denial(
+                        *call, confirm_tool_calls = confirm_tool_calls, session_id = session_id
                     )
-                    _append_system(messages, detail)
+                elif decision_reason(slot) == DECISION_UNATTENDED:
+                    refusal = TOOL_UNATTENDED_MESSAGE
+                else:
+                    refusal = "approval was denied, expired, or cancelled."
+            if refusal is not None:
+                detail = f"Skill @{name} not loaded: {refusal}"
+                _append_system(messages, detail)
+                if is_latest:
                     yield {**event, "status": "unavailable", "detail": detail}
-                    continue
+                continue
             if is_latest:
                 yield {**event, "status": "loading"}
             result = reads.get(name)

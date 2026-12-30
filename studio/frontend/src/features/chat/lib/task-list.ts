@@ -18,6 +18,7 @@ type PartLike = {
   toolName?: string;
   args?: unknown;
   result?: unknown;
+  provenance?: { approval_outcome?: unknown };
 };
 type MessageLike = { content: readonly unknown[] };
 
@@ -41,8 +42,11 @@ export function parseTaskList(args: unknown): TaskItem[] | null {
   return items.length > 0 ? items : null;
 }
 
-function rejected(result: unknown): boolean {
-  return typeof result === "string" && result.startsWith("Error:");
+function rejected(part: PartLike): boolean {
+  // Only a refused call carries an outcome (a tool rule or the user), so its list was never accepted.
+  if (typeof part.provenance?.approval_outcome === "string") return true;
+  const text = (part.result as { text?: unknown } | null)?.text ?? part.result;
+  return typeof text === "string" && text.startsWith("Error:");
 }
 
 const settledLists = new WeakMap<object, TaskItem[] | null>();
@@ -53,13 +57,17 @@ function messageTaskList(message: MessageLike): TaskItem[] | null {
     if (
       part?.type !== "tool-call" ||
       part.toolName !== TASK_LIST_TOOL ||
-      rejected(part.result)
+      rejected(part)
     )
       continue;
     const items = parseTaskList(part.args);
     if (items) return items;
   }
   return null;
+}
+
+export function updatesTaskList(message: MessageLike | undefined): boolean {
+  return message !== undefined && messageTaskList(message) !== null;
 }
 
 export function latestTaskList(

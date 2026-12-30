@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { latestTaskList, parseTaskList, taskListMarkdown, taskProgress } from "../src/features/chat/lib/task-list.ts";
+import { latestTaskList, parseTaskList, taskListMarkdown, taskProgress, updatesTaskList } from "../src/features/chat/lib/task-list.ts";
 
 const message = (...calls: [unknown, string?][]) => ({
   content: calls.map(([todos, result]) => ({ type: "tool-call", toolName: "update_todos", args: { todos }, result })),
@@ -17,6 +17,20 @@ test("the chat shows the latest accepted list, and only the finished steps of a 
   assert.deepEqual(latestTaskList([message([[step("Plan")], "ok"]), message([latest, "ok"], rejected)]), latest);
   const live = message([[step("Read", "in_progress"), { step: "Wri" }]]);
   assert.deepEqual(latestTaskList([live], live), [step("Read", "in_progress")]);
+});
+
+test("a list a tool rule or the user refused never replaces the accepted one", () => {
+  const accepted = message([[step("Plan", "in_progress")], "ok"]);
+  for (const outcome of ["blocked", "denied"]) {
+    const refused = message([[step("Plan")], "nothing ran"]);
+    Object.assign(refused.content[0], { provenance: { approval_outcome: outcome } });
+    assert.deepEqual(latestTaskList([accepted, refused]), [step("Plan", "in_progress")]);
+    assert.equal(updatesTaskList(refused), false);
+  }
+});
+
+test("only the reply that sent the list is working on it", () => {
+  assert.deepEqual([message([[step("a")]]), message(), undefined].map(updatesTaskList), [true, false, false]);
 });
 
 test("progress names the step in progress, and the list saves as Markdown", () => {

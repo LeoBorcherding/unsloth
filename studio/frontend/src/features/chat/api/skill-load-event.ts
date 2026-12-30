@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** UI-only card for a backend skill load; excluded from model history, provider frames sanitized. */
 export function skillLoadCardEvent(
   event: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -17,7 +16,11 @@ export function skillLoadCardEvent(
       _studio_skill_load: true,
     },
     ...(event.status === "awaiting_approval"
-      ? { awaiting_confirmation: true, approval_id: event.approval_id }
+      ? {
+          awaiting_confirmation: true,
+          approval_id: event.approval_id,
+          ...(event.tool_rule === undefined ? {} : { tool_rule: event.tool_rule }),
+        }
       : {}),
     ...(pending
       ? {}
