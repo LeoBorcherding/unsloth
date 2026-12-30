@@ -100,6 +100,7 @@ class TestFamiliesAreBounded:
             "diffusion-server",
             "lemonade",
             "sglang",
+            "stable-diffusion.cpp",
             "vllm",
             "maya",
             "strata",

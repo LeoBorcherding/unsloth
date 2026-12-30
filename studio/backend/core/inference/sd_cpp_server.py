@@ -362,11 +362,15 @@ class SdCppServer:
                     spawned.set()
                     return
                 spawned.set()
+                engine_log = self._engine_log
+                engine_log.open_file(_sd_cpp_command_for_log(cmd))
                 self._drain_stdout(proc)
                 try:
                     proc.wait(timeout = 5)
                 except Exception:  # noqa: BLE001
                     pass
+                how = "was stopped" if self._abort.is_set() else "exited"
+                engine_log.close_file(f"sd-server {how} (code {proc.poll()})")
                 self.lora_copies.close()
 
             self._stdout_thread = threading.Thread(

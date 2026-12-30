@@ -840,6 +840,7 @@ class SdCppEngine:
         tail: deque[str] = deque(maxlen = 200)
         engine_log = EngineLog("sd-cli")
         engine_log.hide(_private_texts(cmd))
+        engine_log.open_file(_sd_cpp_command_for_log(cmd))
         line_q: "queue.Queue[Optional[str]]" = queue.Queue()
 
         def _drain() -> None:
@@ -886,6 +887,7 @@ class SdCppEngine:
             end_work(proc.pid)
             if proc.poll() is not None:
                 forget_pid(proc.pid)
+            engine_log.close_file(f"sd-cli exited (code {proc.poll()})")
 
         if ret != 0:
             raise RuntimeError(f"sd-cli exited {ret}. Last output:\n" + _diagnostic_tail(tail))
