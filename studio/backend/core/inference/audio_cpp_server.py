@@ -559,7 +559,7 @@ class _SlimRuntimeFailedError(Exception):
 class AudioCppServer:
     """Not thread-safe; owners serialise."""
 
-    # None when it could not be opened: the output then goes to a file in _config_dir.
+    # None when it could not be written: the output then goes to a file in _config_dir.
     _log: Optional[ManagedEngineLog] = None
 
     def __init__(
@@ -719,8 +719,9 @@ class AudioCppServer:
         # Released as late as possible: the server binds the port moments after this close.
         reservation.close()
         log = ManagedEngineLog.open("audio.cpp")
-        if log is not None:
-            log.write_redacted(f"{model.id} ({model.family}) on {backend}: {' '.join(command)}")
+        started = f"{model.id} ({model.family}) on {backend}: {' '.join(command)}"
+        if log is not None and not log.write_redacted(started):
+            log = None
         try:
             with (
                 nullcontext(log.hand_over())

@@ -421,12 +421,15 @@ def test_the_error_quotes_the_servers_words_only(slim, studio_home, monkeypatch)
     assert "Last output" not in str(failed.value)
 
 
-def test_a_server_starts_without_a_log(slim, studio_home, monkeypatch):
-    monkeypatch.setattr(srv.ManagedEngineLog, "open", lambda *args: None)
+@pytest.mark.parametrize(
+    "log", [None, types.SimpleNamespace(write_redacted = lambda _line: False)], ids = ["open", "write"]
+)
+def test_a_server_starts_without_a_log(slim, studio_home, monkeypatch, log):
+    monkeypatch.setattr(srv.ManagedEngineLog, "open", lambda *args: log)
     slim.does("refuse at start")
     server = srv.AudioCppServer.start(_model(), "/models/fake.gguf")
     try:
-        assert _ask(server)["by"] == "full" and server.log_tail() is not None
+        assert _ask(server)["by"] == "full" and server._log is None
     finally:
         server.stop()
     assert _listed_logs() == []
