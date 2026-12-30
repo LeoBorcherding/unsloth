@@ -8804,6 +8804,13 @@ export const it = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "La prossima risposta può tardare: circa {tokens} token da rielaborare",
+      restore: "Ripristina «{effort}»",
+      restoreOn: "Riattiva il ragionamento",
+      restoreOff: "Disattiva di nuovo il ragionamento",
+      restorePreserve: "Annulla la modifica",
+    },
     newChat: "Nuova chat",
     projectLocation: "Posizione del progetto",
     projectFallback: "Progetto",

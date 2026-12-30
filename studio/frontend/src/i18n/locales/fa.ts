@@ -9086,6 +9086,13 @@ export const fa = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "پاسخ بعدی ممکن است کند باشد: پردازش دوبارهٔ حدود {tokens} توکن",
+      restore: "بازگشت به «{effort}»",
+      restoreOn: "روشن کردن دوبارهٔ تفکر",
+      restoreOff: "خاموش کردن دوبارهٔ تفکر",
+      restorePreserve: "واگرد تغییر",
+    },
     newChat: "گفتگوی جدید",
     projectLocation: "محل پروژه",
     projectFallback: "پروژه",

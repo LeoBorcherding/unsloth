@@ -8708,6 +8708,13 @@ export const ar = {
     },
   },
   chatPage: {
+    reasoningPrefix: {
+      message: "قد يتأخر الرد التالي: نحو {tokens} رمز لإعادة المعالجة",
+      restore: "استعادة «{effort}»",
+      restoreOn: "إعادة تشغيل التفكير",
+      restoreOff: "إيقاف التفكير مجددًا",
+      restorePreserve: "التراجع عن التغيير",
+    },
     newChat: "محادثة جديدة",
     projectLocation: "موقع المشروع",
     projectFallback: "مشروع",

@@ -299,6 +299,9 @@ export function recoveredGenerationFinalMetadata(options: {
         : markers),
     };
   }
+  if (next.contextUsage === undefined && !isExternalModelId(modelId)) {
+    next.reasoningKey ??= contextUsageReasoningKey(run.requestPayload);
+  }
   if (next.responseDetails === undefined) {
     next.responseDetails = {
       modelId,
