@@ -156,7 +156,7 @@ fn native_error(error: api::SessionError) -> Error {
         ),
         api::SessionError::Busy(message)
             if message
-                == "this conversation is open in another Mimir process; close it there first" =>
+                == "this conversation is already open somewhere else; close it there first" =>
         {
             (
                 "busy",

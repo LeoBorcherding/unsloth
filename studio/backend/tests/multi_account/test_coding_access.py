@@ -61,6 +61,7 @@ def _check_denied(
         },
         "/local-models/inspect": lease,
         "/local-models/release": lease,
+        "/terminal/check": {"mode": "auto", "command": "ls", "cwd": str(root)},
     }
     queries = {
         "/command-allowlist": {"project": str(root), "prefix": "git status"},
@@ -75,7 +76,8 @@ def _check_denied(
         if case.module not in ("routes.coding", "routes.coding_connections"):
             continue
         provider = case.module == "routes.coding_connections"
-        callback = provider or case.path.startswith("/local-models/")
+        agent_key = provider or case.path == "/terminal/check"
+        callback = agent_key or case.path.startswith("/local-models/")
         if callbacks_only and not callback:
             continue
         prefix = "/api/coding/connections" if provider else "/api/coding"
@@ -91,8 +93,8 @@ def _check_denied(
             params = queries.get(case.path),
             json = body,
         )
-        # The provider transport recognizes only a live runtime capability.
-        assert response.status_code in ((403,) if provider else expected), (case.key, response.text)
+        # These recognize only a live runtime's own capability.
+        assert response.status_code in ((403,) if agent_key else expected), (case.key, response.text)
         assert SENTINEL not in response.text
         if expected == (403,) and not callback:
             assert response.headers["X-Mimir-Access-Revoked"] == "true"

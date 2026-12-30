@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Check a Mimir terminal command, or launch one in the selected Linux checkout."""
+"""Start a command Studio admitted, inside the sandbox of the selected Linux checkout."""
 
 import json
 import os
 from pathlib import Path
 import signal
-import sqlite3
 import subprocess
 import sys
 
@@ -16,46 +15,9 @@ sys.stdout = open(os.devnull, "w", encoding = "utf-8")
 
 from fastapi import HTTPException
 
-from auth.policy import installation_has_managed_accounts
+from core.coding_terminal import MODES, checkout
 from core.coding_worktree import worktree_repository
 from core.inference import os_sandbox
-from state import tool_policy
-
-
-def checkout(mode: str, path: str) -> str:
-    if sys.platform != "linux":
-        raise ValueError("The Studio coding terminal requires Linux.")
-    if installation_has_managed_accounts():
-        raise ValueError("The Studio coding terminal requires a single-owner Studio installation.")
-
-    tool_policy.require_tool_access(mode)
-    from core.inference import sandbox_linux
-    from core.rag.folder_sync import validate_folder_path
-
-    root = validate_folder_path(path)
-    if sandbox_linux._holds_studio_state(root):
-        raise ValueError("Select a project checkout outside Studio storage.")
-    return root
-
-
-def check(mode: str, command: str, cwd: str) -> int:
-    # Checkout eligibility still applies to every mode. Only Ask and Auto
-    # need the command classifier and its tool dependencies.
-    if mode in {"off", "full"}:
-        return 0
-    from core import coding_command_policy as command_policy
-
-    if mode == "auto" and command_policy.reads_only_inside(command, cwd):
-        return 0
-    ask = tool_policy.needs_tool_confirmation(
-        confirm_tool_calls = True,
-        bypass_permissions = False,
-        permission_mode = mode,
-        name = "terminal",
-        arguments = {"command": command},
-        sandbox_level = "high",
-    )
-    return 10 if ask else 0
 
 
 def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
@@ -88,16 +50,12 @@ def launch(
     writable: tuple[str, ...],
     command: list[str],
 ) -> int:
-    """Run the shell argv Mimir appended, confined to the checkout unless Full access builds."""
+    """Run the shell argv Mimir appended, confined to the checkout."""
     from core.inference import tools
 
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
-    if mode == "full" and session == "build":
-        # In place, so the command stays in the process group Mimir owns.
-        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-        os.execvpe(command[0], command, safe_env | env)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -158,40 +116,13 @@ def launch(
 
 def main() -> int:
     try:
-        mode, operation, *rest = sys.argv[1:] if len(sys.argv) >= 3 else ("", "")
-        if mode not in {"ask", "auto", "off", "full"}:
-            raise ValueError("Unknown terminal permission mode.")
-        if operation == "exec" and len(rest) >= 3 and rest[0] in {"build", "plan"}:
-            session, root, *command = rest
-            env, writable = launch_request(sys.stdin.read())
-            return launch(mode, session, root, env, writable, command)
-        if operation != "check" or rest:
-            raise ValueError(
-                "Expected check, or exec with a session mode, a checkout and a command."
-            )
-        request = json.load(sys.stdin)
-        if (
-            not isinstance(request, dict)
-            or set(request) != {"command"}
-            or not isinstance(request["command"], str)
-            or not request["command"].strip()
-            or "\x00" in request["command"]
-        ):
-            raise ValueError('Expected a nonempty terminal "command".')
-        cwd = checkout(mode, os.getcwd())
-        if mode == "ask":
-            from core import coding_command_policy as command_policy
-            try:
-                prefixes = command_policy.allowlists().get(cwd, [])
-            except sqlite3.Error:
-                prefixes = []
-            # An always-allowed command still asks whenever Auto would ask.
-            if command_policy.allows(request["command"], cwd, prefixes):
-                mode = "auto"
-        # This short-lived policy process classifies absolute checkout paths
-        # against the same root the separate launch process will mount.
-        os.environ["UNSLOTH_STUDIO_SANDBOX_HOME"] = cwd
-        return check(mode, request["command"], cwd)
+        if sys.platform != "linux":
+            raise ValueError("The Studio coding sandbox requires Linux.")
+        mode, session, root, *command = sys.argv[1:] if len(sys.argv) >= 5 else ("", "", "")
+        if mode not in MODES or session not in {"build", "plan"}:
+            raise ValueError("Expected a permission mode, a session mode, a checkout and a command.")
+        env, writable = launch_request(sys.stdin.read())
+        return launch(mode, session, root, env, writable, command)
     except HTTPException as exc:
         print(f"Studio terminal: {exc.detail}", file = sys.stderr)
         return 125

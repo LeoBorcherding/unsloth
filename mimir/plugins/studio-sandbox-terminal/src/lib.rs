@@ -10,19 +10,21 @@ use mimir_plugin_sdk::{
     raw::{
         agent_handlers, agent_interception, agent_types as ai, host_paths, human_commands,
         plugin_state::{self, StateScope},
-        process, session_control,
+        session_control,
     },
-    wit_bindgen::StreamResult,
-    wit_stream,
 };
 use serde::{Deserialize, Serialize};
+use studio::{Decision, Studio};
+
+mod studio;
 
 const SHELL: &str = "shell";
 const PERMISSIONS: &str = "permissions";
 const EDIT_TOOLS: [&str; 2] = ["edit_file", "write_file"];
 const EDIT_REASON: &str = "Ask before edits is on.";
 const DENY_REASON: &str = "Studio did not allow this command to run.";
-const ASK_REASON: &str = "It runs in Studio's sandbox.";
+const SANDBOX_REASON: &str = "It runs in Studio's sandbox.";
+const DIRECT_REASON: &str = "It runs directly on this computer.";
 const UNREADABLE: &str =
     "This conversation's saved permissions could not be read, so the defaults are in use.";
 const UNSAVED: &str =
@@ -44,22 +46,6 @@ impl Mode {
             Ok(serde_json::Value::String(name)) => name,
             _ => unreachable!("a mode serializes as its name"),
         }
-    }
-}
-
-/// Only a successful check admits a run. A failed check cannot be approved.
-#[derive(Debug, PartialEq, Eq)]
-enum Verdict {
-    Run,
-    Ask,
-    Deny,
-}
-
-fn verdict(mode: Mode, check: Option<i32>) -> Verdict {
-    match (mode, check) {
-        (_, Some(0)) => Verdict::Run,
-        (Mode::Ask | Mode::Auto, Some(10)) => Verdict::Ask,
-        _ => Verdict::Deny,
     }
 }
 
@@ -85,7 +71,7 @@ impl Change {
             serde_json::from_str(tail).map_err(|e| format!("Invalid permissions change: {e}"))?;
         if !can_run && change.terminal.is_some() {
             return Err(
-                "This host has no Studio terminal runner. File approvals are still available."
+                "Studio does not run commands for this session. File approvals are still available."
                     .into(),
             );
         }
@@ -108,12 +94,13 @@ impl ShellInput {
     }
 }
 
-struct Runner {
+/// Starts commands inside Studio's sandbox, on computers that have one.
+struct Sandbox {
     python: String,
     script: String,
 }
 
-impl Runner {
+impl Sandbox {
     fn from_host() -> Option<Self> {
         Some(Self {
             python: std::env::var("UNSLOTH_CODING_SANDBOX_PYTHON").ok()?,
@@ -121,60 +108,8 @@ impl Runner {
         })
     }
 
-    /// The runner's exit code for a command, `None` when it exited without one
-    /// or could not be started, and the start of what it wrote to stderr.
-    async fn check(
-        &self,
-        context: &CallContext,
-        command: &str,
-        mode: Mode,
-    ) -> (Option<i32>, String) {
-        let Some(working_directory) = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| host_paths::to_host(cwd.to_str()?).ok())
-        else {
-            return (None, String::new());
-        };
-        let request = serde_json::json!({ "command": command }).to_string();
-        let (mut input, reader) = wit_stream::new();
-        let running = process::start(
-            context,
-            &process::StartOptions {
-                program: self.python.clone(),
-                arguments: vec![
-                    "-I".into(),
-                    self.script.clone(),
-                    mode.argument(),
-                    "check".into(),
-                ],
-                working_directory: Some(working_directory),
-                environment: Vec::new(),
-            },
-            Some(reader),
-        );
-        let Ok(running) = running else {
-            return (None, String::new());
-        };
-        let (unsent, _, stderr, status, stdin_status) = futures::join!(
-            async {
-                let remaining = input.write_all(request.into_bytes()).await;
-                drop(input);
-                remaining
-            },
-            drain(running.stdout, 0),
-            drain(running.stderr, 1024),
-            async { running.completion.await },
-            async { running.stdin_completion.await }
-        );
-        let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
-        if !unsent.is_empty() || stdin_status.is_err() {
-            return (None, stderr);
-        }
-        (status.ok().and_then(|status| status.code), stderr)
-    }
-
-    /// Wraps a launch in `python -I RUNNER MODE exec SESSION ROOT`, followed by
-    /// the shell's own argv.
+    /// Wraps a launch in `python -I SCRIPT MODE SESSION ROOT`, followed by the
+    /// shell's own argv.
     fn launcher(&self, mode: Mode, session: ai::Mode, root: String) -> ai::ShellLauncher {
         let session = match session {
             ai::Mode::Build => "build",
@@ -186,7 +121,6 @@ impl Runner {
                 "-I".into(),
                 self.script.clone(),
                 mode.argument(),
-                "exec".into(),
                 session.into(),
                 root,
             ],
@@ -194,26 +128,10 @@ impl Runner {
     }
 }
 
-/// Reads `output` to its end and keeps its first `limit` bytes.
-async fn drain(mut output: process::Output, limit: usize) -> Vec<u8> {
-    let mut kept = Vec::new();
-    loop {
-        let (state, chunk) = output.data.read(Vec::with_capacity(1024)).await;
-        let room = limit - kept.len();
-        kept.extend_from_slice(&chunk[..chunk.len().min(room)]);
-        if matches!(state, StreamResult::Dropped) {
-            return kept;
-        }
-    }
-}
-
-/// `reason`, followed by what Studio's check printed, if anything.
-fn with_check_output(reason: &str, said: &str) -> String {
-    if said.is_empty() {
-        reason.into()
-    } else {
-        format!("{reason} Studio's check said: {said}")
-    }
+/// The conversation's folder, as Studio and the shell name it.
+fn project() -> Result<String, String> {
+    let root = std::env::current_dir().map_err(|e| e.to_string())?;
+    host_paths::to_host(root.to_str().ok_or("Project path must be UTF-8")?)
 }
 
 /// What the user chose for this session. Stored under the session's ID in the
@@ -232,13 +150,22 @@ struct Saved {
     save: fn(&[u8], &Settings) -> Result<(), String>,
 }
 
+/// One checked call that may launch once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Admission {
+    call: String,
+    command: String,
+    mode: Mode,
+    sandbox: bool,
+}
+
 #[derive(Default)]
 struct Permissions {
     settings: RefCell<Settings>,
     // A check can finish after a switch away from its mode and back again.
     terminal_revision: Cell<u64>,
     // Declined and cancelled calls never launch. Bound these one-use admissions.
-    admissions: RefCell<VecDeque<(String, String, Mode)>>,
+    admissions: RefCell<VecDeque<Admission>>,
     saved: Option<Saved>,
     /// A sentence for the person, shown once with the next permissions reply.
     notice: Cell<Option<&'static str>>,
@@ -293,25 +220,32 @@ impl Permissions {
         }
     }
 
-    fn admit(&self, id: String, command: String, revision: u64) -> bool {
+    fn admit(&self, call: String, command: String, sandbox: bool, revision: u64) -> bool {
         if self.terminal_revision.get() != revision {
             return false;
         }
         let mode = self.mode();
         let mut admissions = self.admissions.borrow_mut();
-        admissions.retain(|(previous, _, _)| *previous != id);
+        admissions.retain(|admitted| admitted.call != call);
         if admissions.len() == 64 {
             admissions.pop_front();
         }
-        admissions.push_back((id, command, mode));
+        admissions.push_back(Admission {
+            call,
+            command,
+            mode,
+            sandbox,
+        });
         true
     }
 
-    fn take(&self, id: &str, command: &str) -> Option<Mode> {
+    fn take(&self, call: &str, command: &str) -> Option<Admission> {
         let mut admissions = self.admissions.borrow_mut();
-        let index = admissions.iter().position(|(call, _, _)| call == id)?;
-        let (_, admitted, mode) = admissions.remove(index)?;
-        (admitted == command && self.mode() == mode).then_some(mode)
+        let index = admissions
+            .iter()
+            .position(|admitted| admitted.call == call)?;
+        let admitted = admissions.remove(index)?;
+        (admitted.command == command && admitted.mode == self.mode()).then_some(admitted)
     }
 
     fn change(&self, change: Change, active_goal: Option<String>) {
@@ -398,14 +332,14 @@ fn store(key: &[u8], settings: &Settings) -> Result<(), String> {
 }
 
 struct Terminal {
-    runner: Option<Runner>,
+    studio: Option<Studio>,
+    sandbox: Option<Sandbox>,
     permissions: Permissions,
     _command: Option<human_commands::Registration>,
 }
 
 impl Plugin for Terminal {
     async fn activate(context: &CallContext) -> Result<Self, String> {
-        let runner = Runner::from_host();
         let intercepts = has(Capability::AgentRuntime);
         if intercepts {
             for (id, point) in [
@@ -452,7 +386,8 @@ impl Plugin for Terminal {
             None => Ok(None),
         };
         Ok(Self {
-            runner,
+            studio: Studio::from_host(),
+            sandbox: Sandbox::from_host(),
             permissions: Permissions::restore(saved, stored),
             _command: command,
         })
@@ -476,7 +411,7 @@ impl Commands for Terminal {
         request: CommandRequest,
     ) -> Result<CommandOutcome, String> {
         if !request.tail.trim().is_empty() {
-            let change = Change::parse(&request.tail, self.runner.is_some())?;
+            let change = Change::parse(&request.tail, self.studio.is_some())?;
             let goal = match change.allow_edits_until_goal_ends {
                 Some(true) => Some(active_goal(context).await?.ok_or(
                     "Edits can be allowed until the goal ends only while a goal is active.",
@@ -508,12 +443,8 @@ async fn active_goal(context: &CallContext) -> Result<Option<String>, String> {
 
 impl Terminal {
     /// Admits a native shell run under the current terminal mode, asking first
-    /// when the mode or the runner's check says so.
-    async fn review_shell(
-        &self,
-        context: &CallContext,
-        input: ai::ToolPreExecution,
-    ) -> ai::ToolPreExecutionOutcome {
+    /// when Studio says so.
+    async fn review_shell(&self, input: ai::ToolPreExecution) -> ai::ToolPreExecutionOutcome {
         let Some(command) = json::from_wire(input.input.clone())
             .ok()
             .and_then(ShellInput::run)
@@ -522,40 +453,50 @@ impl Terminal {
         };
         let mode = self.permissions.mode();
         let revision = self.permissions.terminal_revision.get();
-        // Native Plan mode may ask even in Off or Full. Reject unavailable
-        // launches here, before any approval, but leave inspect/terminate alone.
-        let Some(runner) = &self.runner else {
-            return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
-                value: input,
-                reason: "Studio's terminal runner is unavailable.".into(),
-            });
+        // Native Plan mode may ask even in Off or Full. Refuse here, before any
+        // approval, but leave inspect/terminate alone.
+        let checked = match (&self.studio, project()) {
+            (Some(studio), Ok(cwd)) => studio.check(&mode.argument(), &command, &cwd).await,
+            (None, _) => Err("Studio does not run commands for this session.".into()),
+            (_, Err(error)) => Err(error),
         };
-        let (check, said) = runner.check(context, &command, mode).await;
-        let verdict = verdict(mode, check);
-        if verdict == Verdict::Deny {
-            return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
-                value: input,
-                reason: with_check_output(DENY_REASON, &said),
-            });
-        }
-        if !self
-            .permissions
-            .admit(input.tool_call_id.clone(), command, revision)
-        {
+        let answer = match checked {
+            Ok(answer) if answer.decision != Decision::Refuse => answer,
+            refused => {
+                let said = refused.map_or_else(Some, |answer| answer.reason);
+                return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
+                    value: input,
+                    reason: said.map_or_else(
+                        || DENY_REASON.into(),
+                        |said| format!("{DENY_REASON} {said}"),
+                    ),
+                });
+            }
+        };
+        if !self.permissions.admit(
+            input.tool_call_id.clone(),
+            command,
+            answer.sandbox,
+            revision,
+        ) {
             return ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
                 value: input,
                 reason: "Terminal permissions changed during the check. Run the command again."
                     .into(),
             });
         }
-        if verdict == Verdict::Ask {
-            ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
-                value: input,
-                reason: with_check_output(ASK_REASON, &said),
-            })
-        } else {
-            ai::ToolPreExecutionOutcome::Continue(input)
+        if answer.decision == Decision::Run {
+            return ai::ToolPreExecutionOutcome::Continue(input);
         }
+        ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
+            value: input,
+            reason: if answer.sandbox {
+                SANDBOX_REASON
+            } else {
+                DIRECT_REASON
+            }
+            .into(),
+        })
     }
 }
 
@@ -571,7 +512,7 @@ impl ToolPreExecution for Terminal {
             return Ok(self.permissions.review_edit(input));
         }
         if input.tool_name == SHELL {
-            return Ok(self.review_shell(context, input).await);
+            return Ok(self.review_shell(input).await);
         }
         Ok(ai::ToolPreExecutionOutcome::Continue(input))
     }
@@ -584,17 +525,24 @@ impl ShellLaunch for Terminal {
         _: &str,
         launch: ai::ShellLaunch,
     ) -> Result<Option<ai::ShellLauncher>, String> {
-        let runner = self
-            .runner
-            .as_ref()
-            .ok_or("Studio's terminal runner is unavailable, so no shell command can run in this conversation.")?;
-        let mode = self
+        let admitted = self
             .permissions
             .take(&launch.tool_call_id, &launch.command)
             .ok_or("Studio did not admit this exact command for this call, or its terminal permissions changed. Run it again.")?;
-        let root = std::env::current_dir().map_err(|e| e.to_string())?;
-        let root = host_paths::to_host(root.to_str().ok_or("Project path must be UTF-8")?)?;
-        Ok(Some(runner.launcher(mode, launch.mode, root)))
+        // Plan keeps the project read-only, even under Full access.
+        let unconfined = admitted.mode == Mode::Full && matches!(launch.mode, ai::Mode::Build);
+        if !admitted.sandbox || unconfined {
+            return Ok(None);
+        }
+        let sandbox = self
+            .sandbox
+            .as_ref()
+            .ok_or("Studio's sandbox is unavailable, so this command cannot run.")?;
+        Ok(Some(sandbox.launcher(
+            admitted.mode,
+            launch.mode,
+            project()?,
+        )))
     }
 }
 
@@ -624,13 +572,18 @@ mod tests {
     fn mode_changes_and_admissions_are_scoped_to_one_activation() {
         let first = Permissions::default();
         let second = Permissions::default();
-        assert!(first.admit("1".into(), "ls".into(), first.terminal_revision.get()));
+        assert!(first.admit("1".into(), "ls".into(), true, first.terminal_revision.get()));
         first.change(change(serde_json::json!({"terminal":"full"})), None);
         assert_eq!(first.take("1", "ls"), None);
         assert_eq!(second.mode(), Mode::Auto);
-        assert!(first.admit("2".into(), "pwd".into(), first.terminal_revision.get()));
+        assert!(first.admit(
+            "2".into(),
+            "pwd".into(),
+            true,
+            first.terminal_revision.get()
+        ));
         assert_eq!(second.take("2", "pwd"), None);
-        assert_eq!(first.take("2", "pwd"), Some(Mode::Full));
+        assert_eq!(first.take("2", "pwd").unwrap().mode, Mode::Full);
         assert_eq!(first.take("2", "pwd"), None);
     }
 
@@ -640,13 +593,13 @@ mod tests {
         let pending = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);
         permissions.change(change(serde_json::json!({"terminal":"auto"})), None);
-        assert!(!permissions.admit("1".into(), "ls".into(), pending));
+        assert!(!permissions.admit("1".into(), "ls".into(), true, pending));
         assert_eq!(permissions.take("1", "ls"), None);
 
         let next = permissions.terminal_revision.get();
         permissions.change(change(serde_json::json!({"edits":"ask"})), None);
-        assert!(permissions.admit("2".into(), "pwd".into(), next));
-        assert_eq!(permissions.take("2", "pwd"), Some(Mode::Auto));
+        assert!(permissions.admit("2".into(), "pwd".into(), true, next));
+        assert_eq!(permissions.take("2", "pwd").unwrap().mode, Mode::Auto);
     }
 
     fn edit(tool_name: &str) -> ai::ToolPreExecution {
@@ -753,45 +706,19 @@ mod tests {
     #[test]
     fn changing_the_checked_command_consumes_its_admission() {
         let permissions = Permissions::default();
-        assert!(permissions.admit("1".into(), "ls".into(), permissions.terminal_revision.get()));
+        assert!(permissions.admit(
+            "1".into(),
+            "ls".into(),
+            true,
+            permissions.terminal_revision.get()
+        ));
         assert_eq!(permissions.take("1", "pwd"), None);
         assert_eq!(permissions.take("1", "ls"), None);
     }
 
     #[test]
-    fn the_terminal_mode_and_the_check_decide_each_run() {
-        use Verdict::{Ask, Deny, Run};
-        for (mode, outcomes) in [
-            (Mode::Ask, [Run, Ask, Deny, Deny]),
-            (Mode::Auto, [Run, Ask, Deny, Deny]),
-            (Mode::Off, [Run, Deny, Deny, Deny]),
-            (Mode::Full, [Run, Deny, Deny, Deny]),
-        ] {
-            for (check, outcome) in [Some(0), Some(10), Some(125), None]
-                .into_iter()
-                .zip(outcomes)
-            {
-                assert_eq!(
-                    verdict(mode, check),
-                    outcome,
-                    "{mode:?} with check {check:?}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn a_check_refusal_reaches_the_reason() {
-        assert_eq!(with_check_output(ASK_REASON, ""), ASK_REASON);
-        assert_eq!(
-            with_check_output(DENY_REASON, "Studio terminal: requires Linux."),
-            format!("{DENY_REASON} Studio's check said: Studio terminal: requires Linux.")
-        );
-    }
-
-    #[test]
     fn launches_name_the_mode_the_session_mode_and_the_checkout() {
-        let runner = Runner {
+        let sandbox = Sandbox {
             python: "/studio/python".into(),
             script: "/studio/runner.py".into(),
         };
@@ -799,7 +726,7 @@ mod tests {
             (Mode::Auto, ai::Mode::Build, ["auto", "build"]),
             (Mode::Full, ai::Mode::Plan, ["full", "plan"]),
         ] {
-            let launcher = runner.launcher(mode, session, "/work/project".into());
+            let launcher = sandbox.launcher(mode, session, "/work/project".into());
             assert_eq!(launcher.program, "/studio/python");
             assert_eq!(
                 launcher.arguments,
@@ -807,7 +734,6 @@ mod tests {
                     "-I",
                     "/studio/runner.py",
                     expected[0],
-                    "exec",
                     expected[1],
                     "/work/project"
                 ]
@@ -853,7 +779,12 @@ mod tests {
             }),
             Ok(None),
         );
-        assert!(permissions.admit("1".into(), "ls".into(), permissions.terminal_revision.get()));
+        assert!(permissions.admit(
+            "1".into(),
+            "ls".into(),
+            true,
+            permissions.terminal_revision.get()
+        ));
         permissions.change(change(serde_json::json!({"terminal":"ask"})), None);
         assert_eq!(permissions.mode(), Mode::Ask);
         assert_eq!(permissions.take("1", "ls"), None);

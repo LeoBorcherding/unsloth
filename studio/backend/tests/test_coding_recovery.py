@@ -314,17 +314,6 @@ async def test_local_provider_is_fresh_and_authenticated_after_explicit_restart(
 
 
 @pytest.mark.asyncio
-async def test_non_posix_listener_can_start_coding_without_local_serving(coding_app, monkeypatch):
-    import core.coding_runtime as module
-
-    app, _ = coding_app
-    monkeypatch.setattr(module, "os", SimpleNamespace(name = "nt", environ = {}))
-    runtime = CodingRuntime()
-    await configure_local(runtime, app)
-    assert runtime.local_serving is None
-
-
-@pytest.mark.asyncio
 async def test_cold_restart_sets_up_local_provider_before_native_launch(
     coding_app, monkeypatch, tmp_path
 ):

@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+"""Studio's answer to the terminal plugin, and where Studio finds the agent."""
+
+from dataclasses import replace
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from core import coding_install, coding_terminal
+from utils.account_context import AccountContext, OWNER, run_as
+from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
+
+
+@pytest.fixture
+def owner_only(monkeypatch):
+    monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: False)
+
+
+@pytest.mark.parametrize(
+    ("mode", "command", "sandboxed", "asks"),
+    [
+        ("ask", "ls -1", True, True),
+        ("auto", "ls -1", True, False),
+        ("auto", "rm -rf testing-only", True, True),
+        ("off", "rm -rf testing-only", True, False),
+        ("full", "rm -rf testing-only", True, False),
+        # As in Chat, Run automatically still asks about a risky command that no sandbox contains.
+        ("off", "ls -1", False, False),
+        ("off", "rm -rf testing-only", False, True),
+        ("full", "rm -rf testing-only", False, False),
+    ],
+)
+def test_decisions_use_studio_terminal_policy(mode, command, sandboxed, asks):
+    decision = coding_terminal.asks(
+        mode, command, "/work/project", sandboxed = sandboxed, powershell = False
+    )
+    assert decision is asks
+
+
+def test_powershell_commands_are_judged_as_powershell():
+    for powershell in (True, False):
+        assert (
+            coding_terminal.asks(
+                "auto", "Remove-Item -Recurse old", "/work/project", powershell = powershell
+            )
+            is powershell
+        )
+
+
+def test_absolute_paths_are_judged_against_the_checkout(owner_only, tmp_path):
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    for path, expected in ((checkout / "file", "run"), (tmp_path / "outside", "ask")):
+        answer = run_as(OWNER, coding_terminal.decide, "auto", f'cat "{path}"', str(checkout))
+        assert answer == {
+            "decision": expected,
+            "reason": None,
+            "sandbox": coding_terminal.SANDBOXED,
+        }
+
+
+def test_full_access_rechecks_the_owner(monkeypatch, owner_only, tmp_path):
+    monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS", raising = False)
+    for account, reason in (
+        (AccountContext("other", "other"), "installation owner"),
+        (replace(OWNER, via_api_key = True), "API keys"),
+    ):
+        answer = run_as(account, coding_terminal.decide, "full", "ls", str(tmp_path))
+        assert answer["decision"] == "refuse" and reason in answer["reason"]
+
+
+def test_managed_accounts_stop_the_terminal(monkeypatch, tmp_path):
+    monkeypatch.setattr(coding_terminal, "installation_has_managed_accounts", lambda: True)
+    for mode in coding_terminal.MODES:
+        answer = run_as(OWNER, coding_terminal.decide, mode, "ls", str(tmp_path))
+        assert answer["decision"] == "refuse" and "single-owner" in answer["reason"]
+
+
+@pytest.mark.asyncio
+async def test_only_the_running_agents_key_reaches_the_check(coding_app, owner_only, tmp_path):
+    app, headers = coding_app
+    runtime = SimpleNamespace(terminal_key = "agent-key", _closing = False, _account = OWNER)
+    command = {"mode": "auto", "command": "ls", "cwd": str(tmp_path)}
+    key = {"Authorization": "Bearer agent-key"}
+    async with httpx.AsyncClient(
+        transport = httpx.ASGITransport(app = app), base_url = "http://test"
+    ) as client:
+
+        async def status(credential, body = command):
+            url = "/api/coding/terminal/check"
+            return (await client.post(url, headers = credential, json = body)).status_code
+
+        assert await status(key) == 403, "nothing is running"
+        app.state.coding_runtime = runtime
+        assert await status(key) == 200
+        assert await status(headers) == await status({}) == 403
+        assert (await client.get("/api/coding/conversations", headers = key)).status_code == 401
+        for change in ({"mode": "root"}, {"command": " "}, {"command": "a\0b"}, {"extra": 1}):
+            assert await status(key, {**command, **change}) == 422
+        runtime._closing = True
+        assert await status(key) == 403
+
+
+def test_the_agent_is_the_build_the_desktop_app_installed(monkeypatch, tmp_path):
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path)
+    for name in ("UNSLOTH_MIMIR_EXECUTABLE", "UNSLOTH_MIMIR_PLUGINS", "MIMIR_CODING_AGENT_DIR"):
+        monkeypatch.delenv(name, raising = False)
+    assert coding_install.locate() is None
+    assert coding_install.profile_dir() == tmp_path / "coding" / "agent"
+
+    root = tmp_path / "mimir"
+    (root / "2").mkdir(parents = True)
+    for unusable in ("2", "../2", ""):
+        (root / "current").write_text(unusable)
+        assert coding_install.locate() is None
+    (root / "current").write_text("2\n")
+    (root / "2" / coding_install.AGENT).write_text("agent")
+    assert coding_install.locate() == (
+        str(root / "2" / coding_install.AGENT),
+        str(root / "2" / "plugins"),
+    )
+
+    monkeypatch.setenv("UNSLOTH_MIMIR_EXECUTABLE", "/dev/mimir")
+    assert coding_install.locate() == ("/dev/mimir", None)

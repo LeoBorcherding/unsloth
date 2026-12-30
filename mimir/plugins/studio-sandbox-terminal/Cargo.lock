@@ -203,12 +203,13 @@ dependencies = [
 
 [[package]]
 name = "mimir-studio-sandbox-terminal"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "futures",
  "mimir-plugin-sdk",
  "serde",
  "serde_json",
+ "wasip3",
 ]
 
 [[package]]

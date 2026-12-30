@@ -22,21 +22,24 @@ def test_edit_policy_is_required_for_every_session_even_with_other_host_requirem
         monkeypatch.setenv("MIMIR_REQUIRED_SESSION_PLUGINS", extra)
     else:
         monkeypatch.delenv("MIMIR_REQUIRED_SESSION_PLUGINS", raising = False)
-    runtime = CodingRuntime()
-    monkeypatch.setattr(runtime, "_terminal_runner_supported", lambda: False)
-    environment = runtime._environment()
+    environment = CodingRuntime()._environment()
     assert environment["MIMIR_REQUIRED_SESSION_PLUGINS"].split(",") == [components.TERMINAL] + (
         [extra] if extra else []
     )
-    assert "UNSLOTH_CODING_SANDBOX_RUNNER" not in environment
 
 
 def test_studio_passwords_stay_out_of_the_native_host(monkeypatch):
-    for name in ("UNSLOTH_STUDIO_PASSWORD", "MIMIR_WATCH_PASSWORD"):
+    names = (
+        "UNSLOTH_STUDIO_PASSWORD",
+        "MIMIR_WATCH_PASSWORD",
+        # Without a sandbox, the agent's commands would inherit these from the desktop app.
+        "UNSLOTH_STUDIO_DESKTOP_OWNER_KIND",
+        "UNSLOTH_ANYTHING_SECRET",
+        "UNSLOTH_ANYTHING_TOKEN",
+    )
+    for name in names:
         monkeypatch.setenv(name, "owner-only")
-    environment = CodingRuntime()._environment()
-    assert "UNSLOTH_STUDIO_PASSWORD" not in environment
-    assert "MIMIR_WATCH_PASSWORD" not in environment
+    assert not set(names) & set(CodingRuntime()._environment())
 
 
 def test_bundled_components_pass_the_same_checks_as_a_separate_install():

@@ -221,7 +221,9 @@ const { permissionsLabel, TerminalPermissionMenu } = loadWithStubs<typeof import
     "@/components/ui/alert-dialog": {}, "@/components/ui/dropdown-menu": {},
     "@/features/auth": { useFullAccessAllowed: () => true }, "@/features/chat": {}, "./run-session": {},
     "@/features/chat/permission-mode-select": {
-      PERMISSION_MODE_OPTIONS: [{ value: "full", labelKey: "Full access" }],
+      PERMISSION_MODE_OPTIONS: ["ask", "auto", "off", "full"].map((value) => ({
+        value, labelKey: value === "full" ? "Full access" : `mode:${value}`,
+      })),
     },
   },
 );
@@ -233,6 +235,17 @@ test("without terminal commands the permissions menu still offers edit approval"
   assert.match(menu("auto"), /Commands/);
   assert.doesNotMatch(menu(null), /Commands|Run commands/);
   assert.match(menu(null), /Ask before edits/);
+});
+
+test("without a sandbox the menu offers no mode that depends on one", () => {
+  const menu = (mode: PermissionMode, sandboxed?: boolean) => JSON.stringify(
+    TerminalPermissionMenu({ mode, sandboxed, onChange() {} }),
+  );
+  assert.match(menu("auto"), /mode:off.*outside the sandbox/);
+  assert.doesNotMatch(menu("auto", false), /mode:off|sandbox/);
+  assert.match(menu("auto", false), /Run every command without asking/);
+  // A chat that already uses it still shows its own choice.
+  assert.match(menu("off", false), /mode:off/);
 });
 
 test("the permission label distinguishes goal-only grants from persistent approval", () => {
