@@ -4676,6 +4676,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const modelPickerShortcut = useShortcutLabel("openModelPicker");
   const effortTip = !ownModel && showEffort && !(modelLoading || pending);
   const chipTip = effortTip || chipDetail !== undefined;
+  // An unload can empty an open tooltip, and its trigger may miss the pointer leaving.
+  if (chipTipOpen && !chipTip) setChipTipOpen(false);
   const chipIconOnly = () => {
     const label = triggerRef.current?.querySelector(".composer-model-chip-name");
     return label instanceof HTMLElement && getComputedStyle(label).display === "none";
