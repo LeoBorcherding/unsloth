@@ -79,7 +79,11 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
 
-    def decide(command, folder, mode = "off"):
+    def decide(
+        command,
+        folder,
+        mode = "off",
+    ):
         answer = run_as(OWNER, coding_terminal.decide, mode, command, str(folder))
         return answer["decision"], answer["sandbox"]
 
@@ -90,6 +94,16 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
         for mode in ("ask", "auto", "off"):
             assert decide(command, home, mode) == ("ask", False)
         assert decide(command, home, "full") == ("run", False)
+    # Except what the user always allows there, which never covers a credential or another folder.
+    allowed = {str(home.resolve()): ["cat"]}
+    monkeypatch.setattr(coding_terminal.command_policy, "allowlists", lambda: allowed)
+    for command, answer in (
+        ("cat notes.txt", "run"),
+        ("cat .ssh/id_rsa", "ask"),
+        ("cat ../other/notes.txt", "ask"),
+        ("ls", "ask"),
+    ):
+        assert decide(command, home, "auto") == (answer, False)
     assert coding_terminal.contains(str(project)) and not coding_terminal.contains(str(home))
     for folder in (studio, studio / "coding", chat.parent):
         assert decide("ls", folder)[0] == "refuse"
