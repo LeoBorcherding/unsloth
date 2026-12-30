@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import zipfile
 
 import httpx
 import pytest
@@ -450,6 +451,12 @@ def unsandboxed(tmp_path):
         (project / name / "__main__.py").write_text("print(3)\n")
     (project / "quiet" / "__init__.py").write_text("")
     (project / "loud" / "__init__.py").write_text((project / "out.py").read_text())
+    # Neither shows its delete as plain text.
+    with zipfile.ZipFile(project / "tool.pyz", "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("__main__.py", "import os\nos.remove('calc.py')\n" * 20)
+    (project / "coded.py").write_text(
+        "# coding: utf-7\nimport os\nos.+AHIAZQBtAG8AdgBl-('calc.py')\n"
+    )
     if sys.platform == "win32":
         # A symbolic link would need administrator rights there.
         import _winapi
@@ -515,6 +522,8 @@ def unsandboxed(tmp_path):
         "'print(3)' > src\\a.py; python src\\a.py",
         "python -m out",
         "python -m loud",
+        "python tool.pyz",
+        "python coded.py",
         "python -m loud.sub",
         "'print(3)' > src\\__init__.py; python -m src.a",
         "",
@@ -586,6 +595,8 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "cp src/* . && python3 a.py",
         "python3 -m out",
         "python3 -m loud",
+        "python3 tool.pyz",
+        "python3 coded.py",
         "python3 -m loud.sub",
         "echo 'print(3)' > src/__init__.py; python3 -m src.a",
         "python3 -m http.server",
