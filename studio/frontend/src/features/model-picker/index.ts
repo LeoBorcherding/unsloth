@@ -22,18 +22,20 @@ export {
 export {
   hfModelFitsDevice,
   loadScopedGpu,
+  withMediaLoadRam,
   searchRowFitsDevice,
 } from "./components/model-selector/recommended-fit";
 export {
   NumericValueInput,
   type NumericValueInputHandle,
+  snapSliderToStep,
   snapToStep,
 } from "./components/numeric-value-input";
 export { ModelConfigPage } from "./components/model-config-page";
-export {
-  SidebarFailedLoadConfig,
-  SidebarModelConfig,
-} from "./components/sidebar-model-config";
+export { ModelDefaultsPanel } from "./components/model-defaults-panel";
+export { fetchTemplateReasoningSupport } from "./api/templates";
+export type { RunSettingsEditor } from "./model-config/run-settings-editor";
+export { SidebarRunSettingsRow } from "./components/sidebar-model-config";
 export { ModelInfo } from "./components/model-info";
 export { hubRepoIdFor } from "./components/model-info-facts";
 export type { ModelPickTarget } from "./components/model-selector/types";
@@ -76,6 +78,8 @@ export {
   modelConfigTargetIsResident,
   modelConfigTargetMatchesSelection,
   requestModelConfigHandoff,
+  residentModelConfigTarget,
+  settingsKeyedPick,
   useModelConfigHandoffStore,
   type ModelConfigFocus,
   type ModelConfigHandoffRequest,
@@ -106,6 +110,7 @@ export {
   presetLoadSettingNames,
   resolveInitialConfig,
   resolveResidentInitialConfig,
+  failedLoadInitialConfig,
 } from "./model-config/per-model-config";
 export {
   SharedRunConfigLinkHandler,
@@ -113,7 +118,10 @@ export {
 } from "./sharing";
 export { useChatPickerInventory } from "./inventory/use-chat-picker-inventory";
 export { modelDisplayName } from "./model-config/model-identity";
-export { loraOptionLabel } from "./components/model-selector/row-meta";
+export {
+  exportVariantLabels,
+  loraOptionLabel,
+} from "./components/model-selector/row-meta";
 export { PillTabs } from "./components/model-selector/pill-tabs";
 export { usePinnedConnectedModelsStore } from "./components/model-selector/pinned-connected-models";
 export { isMediaCatalogRepo } from "./components/model-selector/model-catalog";
@@ -134,8 +142,8 @@ export {
   paramsFromId,
 } from "./components/model-selector/recommended-fit";
 export {
+  fitVerdict,
   isOverBudget,
-  VRAM_VERDICT,
 } from "./components/model-selector/fit-verdict";
 export type { PickerFitStatus } from "./components/model-selector/media-picker-fit";
 export { pinDropAnchor } from "./components/model-selector/pinned-models";

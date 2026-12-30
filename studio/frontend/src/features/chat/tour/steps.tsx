@@ -63,11 +63,11 @@ export function buildChatTourSteps({
     {
       id: "settings",
       target: "chat-settings",
-      title: "Run settings",
+      title: "Chat settings",
       body: (
         <>
-          Temperature, top-p, top-k, system prompt and the chat template. Lower
-          temperature first when you want steadier answers.
+          Temperature, top-p, top-k and the system prompt. Lower temperature
+          first when you want steadier answers.
         </>
       ),
       onEnter: openSettings,
