@@ -152,6 +152,7 @@ fn every_launched_shell_drops_removed_variables() {
         assert_eq!(script.matches(unset).count(), 1, "{script}");
         assert!(script.starts_with(unset), "{script}");
         assert!(!script.contains("BAD"), "{script}");
+        assert!(!script.contains("PATH"), "the wrapper needs it: {script}");
         let program = match kind {
             ShellKind::Sh => "sh",
             ShellKind::PowerShell => "pwsh",
