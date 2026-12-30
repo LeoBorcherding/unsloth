@@ -240,9 +240,7 @@ def test_the_running_model_stays_up_while_the_next_one_is_checked(cache, backend
     _hub_lists(monkeypatch, MAIN)
     steps = []
     read, kill = snapshot_reuse.file_digest, backend._kill_process
-    monkeypatch.setattr(
-        snapshot_reuse, "file_digest", lambda *a: steps.append("check") or read(*a)
-    )
+    monkeypatch.setattr(snapshot_reuse, "file_digest", lambda *a: steps.append("check") or read(*a))
     backend._kill_process = lambda *a, **k: steps.append("unload") or kill(*a, **k)
     _load(backend, monkeypatch, speculative_type = "off")
     assert steps[:2] == ["check", "unload"]
