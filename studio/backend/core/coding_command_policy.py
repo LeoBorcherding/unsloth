@@ -3,8 +3,10 @@
 
 from __future__ import annotations
 
+import ast
 import fnmatch
 import glob
+from importlib.util import decode_source
 import os
 import re
 import shlex
@@ -567,10 +569,19 @@ def _files(names: list[str], folders: list[str]) -> list[str]:
     return list(filter(os.path.isfile, paths))
 
 
+def _code_is_known(source: str | bytes) -> bool:
+    from core.inference.tools import _python_is_high_risk
+    try:
+        source = source if isinstance(source, str) else decode_source(source)
+        # The risk check passes what it cannot parse, such as a zipped program or compiled code.
+        ast.parse(source)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    return not _python_is_high_risk(source)
+
+
 def _python_is_known(words: list[str], folders: list[str], written: list[str]) -> bool:
     """Whether Studio's Python check finds nothing risky in the code this runs. It cannot see into imports."""
-    from core.inference.tools import _python_is_high_risk
-
     while words and words[0] in _PYTHON_FLAGS:
         words = words[1:]
     if not words:
@@ -578,7 +589,7 @@ def _python_is_known(words: list[str], folders: list[str], written: list[str]) -
     if words[0] in ("--version", "-V"):
         return True
     if words[0] == "-c":
-        return len(words) > 1 and not _python_is_high_risk(words[1])
+        return len(words) > 1 and _code_is_known(words[1])
     names, packages = words[:1], []
     if words[0] == "-m":
         if len(words) < 2 or words[1] in _PYTHON_MODULES:
@@ -596,9 +607,7 @@ def _python_is_known(words: list[str], folders: list[str], written: list[str]) -
     for path in scripts + _files(packages, folders):
         with open(path, "rb") as stream:
             source = stream.read(_MAX_SCRIPT_BYTES + 1)
-        if len(source) > _MAX_SCRIPT_BYTES or _python_is_high_risk(
-            source.decode("utf-8", "replace")
-        ):
+        if len(source) > _MAX_SCRIPT_BYTES or not _code_is_known(source):
             return False
     return True
 
