@@ -472,6 +472,7 @@ def unsandboxed(tmp_path):
         (project / name / "__main__.py").write_text("print(3)\n")
     (project / "quiet" / "__init__.py").write_text("")
     (project / "loud" / "__init__.py").write_text((project / "out.py").read_text())
+    (project / "mypy.py").write_text((project / "out.py").read_text())
     # Neither shows its delete as plain text.
     with zipfile.ZipFile(project / "tool.pyz", "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("__main__.py", "import os\nos.remove('calc.py')\n" * 20)
@@ -543,6 +544,9 @@ def unsandboxed(tmp_path):
         "'print(3)' > src\\a.py; python src\\a.py",
         "python -m out",
         "python -m loud",
+        "python -m mypy src",
+        "git pull; python calc.py",
+        "Copy-Item -Recurse loud\\sub .; python calc.py",
         "python tool.pyz",
         "python coded.py",
         "python -m loud.sub",
@@ -572,6 +576,7 @@ def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, 
         "cd src; python a.py",
         "python -m src.a --json",
         "python -m quiet",
+        "python -m json.tool data.json",
         "node --version",
         "Set-Content -Path notes.txt -Value 'hello world'",
         "'hi' | Out-File out.txt",
@@ -616,6 +621,11 @@ def test_everyday_powershell_runs(unsandboxed, command):
         "cp src/* . && python3 a.py",
         "python3 -m out",
         "python3 -m loud",
+        "python3 -m mypy src",
+        "echo 'print(3)' > isort.py; python3 -m isort .",
+        "git pull && python3 calc.py",
+        "git checkout topic; python3 calc.py",
+        "cp -r src/. . && python3 calc.py",
         "python3 tool.pyz",
         "python3 coded.py",
         "python3 -m loud.sub",
@@ -638,6 +648,9 @@ def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
         "python3 calc.py 1 > out.txt; python3 calc.py 2; cat calc.py > copy.txt; python3 calc.py",
         "python3 -m src.a",
         "python3 -m quiet",
+        "python3 -m json.tool data.json",
+        "git pull && pytest -q",
+        "cp src/a.py src/b.py && python3 calc.py",
         "cd src && node --test",
         'pytest -q; echo "exit $?"',
         "uv run pytest",

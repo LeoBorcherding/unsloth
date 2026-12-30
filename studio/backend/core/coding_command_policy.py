@@ -560,6 +560,8 @@ _PYTHON_FLAGS = {"-u", "-B", "-I", "-s", "-S", "-E", "-O", "-OO", "-q"}
 _PYTHON_MODULES = set(
     "pytest unittest compileall py_compile json.tool ruff mypy black isort flake8 build".split()
 )
+# Any file may be another one after these.
+_GIT_REPLACES = {"pull", "merge", "checkout", "switch", "stash"}
 _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 _MAX_SCRIPT_BYTES = 512 * 1024
 
@@ -592,8 +594,8 @@ def _python_is_known(words: list[str], folders: list[str], written: list[str]) -
         return len(words) > 1 and _code_is_known(words[1])
     names, packages = words[:1], []
     if words[0] == "-m":
-        if len(words) < 2 or words[1] in _PYTHON_MODULES:
-            return len(words) > 1
+        if len(words) < 2:
+            return False
         parts = words[1].split(".")
         module = "/".join(parts)
         names = [f"{module}.py", f"{module}/__main__.py"]
@@ -602,9 +604,11 @@ def _python_is_known(words: list[str], folders: list[str], written: list[str]) -
     # The file on disk isn't what runs if this command changes it first.
     if any(fnmatch.fnmatch(_name(n), _name(word)) for n in names + packages for word in written):
         return False
-    if not (scripts := _files(names, folders)):
-        return False
-    for path in scripts + _files(packages, folders):
+    scripts, setup = _files(names, folders), _files(packages, folders)
+    if not scripts:
+        # A file of that name in the project would run instead of the known module.
+        return words[0] == "-m" and words[1] in _PYTHON_MODULES and not setup
+    for path in scripts + setup:
         with open(path, "rb") as stream:
             source = stream.read(_MAX_SCRIPT_BYTES + 1)
         if len(source) > _MAX_SCRIPT_BYTES or not _code_is_known(source):
@@ -634,6 +638,22 @@ def _is_known(part: _Part, folders: list[str], written: list[str]) -> bool:
     )
 
 
+def _written(part: _Part, folders: list[str]) -> list[str]:
+    """The names of the files this may write, as patterns."""
+    program, *rest = part.words
+    if program == "git" and rest[:1] and rest[0] in _GIT_REPLACES:
+        return ["*"]
+    written = list(part.paths) if part.writes else []
+    if _EFFECTS.get(_key(part.words)) == "writes":
+        written += rest
+        # A folder brings files that aren't named here. The last one is usually where they go.
+        if program in ("cp", "mv") and any(
+            os.path.isdir(os.path.join(folder, word)) for folder in folders for word in rest[:-1]
+        ):
+            written.append("*")
+    return written
+
+
 def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     """The command as POSIX for Studio's risk check, or None unless every part is known and stays in the project."""
     try:
@@ -648,10 +668,7 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
         for part, folders in _with_folders(parts, cwd):
             if not _is_known(part, folders, written):
                 return None
-            if part.writes:
-                written += part.paths
-            if _EFFECTS.get(_key(part.words)) == "writes":
-                written += part.words[1:]
+            written += _written(part, folders)
     except (OSError, RecursionError):
         return None
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
