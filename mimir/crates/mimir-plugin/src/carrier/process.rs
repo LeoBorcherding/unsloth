@@ -159,10 +159,7 @@ async fn terminate_group(
 ) -> ProcessResult<()> {
     let pid = *group.lock().map_err(failed)?;
     let graceful = match pid {
-        Some(pid) => match nix::sys::signal::killpg(pid, nix::sys::signal::Signal::SIGTERM) {
-            Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
-            Err(error) => Err(failed(error)),
-        },
+        Some(pid) => signal_group(pid, nix::sys::signal::Signal::SIGTERM),
         None => Ok(()),
     };
     if graceful.is_ok() {
@@ -179,10 +176,39 @@ fn stop_group(group: &std::sync::Mutex<Option<nix::unistd::Pid>>) -> ProcessResu
         return Ok(());
     };
 
-    match nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL) {
+    signal_group(group, nix::sys::signal::Signal::SIGKILL)
+}
+
+#[cfg(unix)]
+fn signal_group(group: nix::unistd::Pid, signal: nix::sys::signal::Signal) -> ProcessResult<()> {
+    match nix::sys::signal::killpg(group, signal) {
         Ok(()) | Err(nix::errno::Errno::ESRCH) => Ok(()),
+        #[cfg(target_os = "macos")]
+        Err(nix::errno::Errno::EPERM) if !has_protected_member(group) => Ok(()),
         Err(error) => Err(failed(error)),
     }
+}
+
+/// macOS answers EPERM for a group whose processes have all exited but aren't reaped yet.
+/// Signalled alone, such a process succeeds; one that isn't ours to stop still answers EPERM.
+#[cfg(target_os = "macos")]
+fn has_protected_member(group: nix::unistd::Pid) -> bool {
+    let mut members: [nix::libc::pid_t; 256] = [0; 256];
+    let Ok(size) = nix::libc::c_int::try_from(std::mem::size_of_val(&members)) else {
+        return true;
+    };
+    // SAFETY: the kernel writes at most `size` bytes, the size of `members`.
+    let count =
+        unsafe { nix::libc::proc_listpgrppids(group.as_raw(), members.as_mut_ptr().cast(), size) };
+    // An unreadable or overfull list can't rule a protected process out.
+    let Ok(count) = usize::try_from(count) else {
+        return true;
+    };
+    count >= members.len()
+        || members.iter().take(count).any(|pid| {
+            nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid), None)
+                == Err(nix::errno::Errno::EPERM)
+        })
 }
 
 fn spawn_process(
@@ -485,5 +511,44 @@ impl super::bindings::mimir::host::host_paths::Host for GuestStore {
     }
     fn to_host(&mut self, path: String) -> Result<String, String> {
         self.host_system.to_host(&path)
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::{has_protected_member, stop_group};
+    use nix::{
+        errno::Errno,
+        sys::signal::{kill, killpg},
+        unistd::Pid,
+    };
+    use std::{os::unix::process::CommandExt as _, sync::Mutex, time::Duration};
+
+    #[test]
+    fn stopping_a_group_that_exited_but_is_not_reaped_succeeds() {
+        let mut child = std::process::Command::new("/usr/bin/true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = Pid::from_raw(i32::try_from(child.id()).unwrap());
+        for _ in 0..500 {
+            if killpg(group, None) == Err(Errno::EPERM) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(killpg(group, None), Err(Errno::EPERM));
+        let stopped = stop_group(&Mutex::new(Some(group)));
+        child.wait().unwrap();
+        assert!(stopped.is_ok());
+    }
+
+    #[test]
+    fn a_running_process_of_another_user_is_still_reported() {
+        let launchd = Pid::from_raw(1);
+        // Root may signal launchd, so there is nothing to refuse.
+        if kill(launchd, None) == Err(Errno::EPERM) {
+            assert!(has_protected_member(launchd));
+        }
     }
 }
