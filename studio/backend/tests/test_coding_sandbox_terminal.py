@@ -50,11 +50,11 @@ def test_sandbox_runner_is_scoped_to_the_interactive_owner(
 HELPER = Path(__file__).resolve().parents[1] / "coding_sandbox_terminal.py"
 
 
-def helper(tmp_path, cwd, *args, stdin):
+def helper(tmp_path, cwd, *args, stdin, **environment):
     return subprocess.run(
         [sys.executable, "-I", str(HELPER), *map(str, args)],
         cwd = cwd,
-        env = {**os.environ, "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio")},
+        env = {**os.environ, "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio"), **environment},
         input = stdin,
         capture_output = True,
         text = True,
@@ -209,6 +209,26 @@ def test_sandboxed_launch_keeps_the_shell_contract(tmp_path):
     assert planned.stdout == "1\n" and "Read-only file system" in planned.stderr
     assert not (root / "planned").exists()
     assert (state / "state").read_text().splitlines()[0] == str(root)
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_a_commit_carries_the_owners_git_name(tmp_path):
+    home, root = tmp_path / "home", tmp_path / "project"
+    home.mkdir(), root.mkdir()
+    (home / ".gitconfig").write_text("[user]\nname = Maria\nemail = maria@example.com\n")
+    done = helper(
+        tmp_path,
+        root,
+        "auto",
+        "build",
+        root,
+        "/bin/sh",
+        "-c",
+        "git init -q && git commit -q --allow-empty -m x && git log --format='%an <%ae>'",
+        stdin = json.dumps({"env": {}, "writable": []}),
+        HOME = str(home),
+    )
+    assert (done.returncode, done.stdout) == (0, "Maria <maria@example.com>\n"), done.stderr
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
