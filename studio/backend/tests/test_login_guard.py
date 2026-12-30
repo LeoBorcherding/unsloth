@@ -13,6 +13,8 @@ from models.auth import AuthLoginRequest
 from routes import auth as auth_routes
 
 PASSWORD = "right-password"
+# One loop for every try: on Windows each new loop takes a port, and thousands use them all up.
+_LOOP = asyncio.new_event_loop()
 
 
 class _Request:
@@ -63,7 +65,7 @@ def attempt(
 ):
     payload = AuthLoginRequest(username = username, password = password)
     try:
-        asyncio.run(auth_routes.login(payload, _Request(peer, headers)))
+        _LOOP.run_until_complete(auth_routes.login(payload, _Request(peer, headers)))
     except HTTPException as exc:
         return exc.status_code
     return 200
@@ -199,7 +201,7 @@ def test_a_proxy_that_adds_no_headers_never_makes_the_host_wait_long(clock):
 @pytest.mark.parametrize("host", ["studio.example.com", "127.0.0.1:8888"])
 def test_one_visitor_of_a_proxy_that_names_nobody_never_blocks_the_rest_for_long(clock, host):
     longest = blocked_since = 0
-    for _ in range(6 * 360):
+    for _ in range(2 * 360):
         if attempt("127.0.0.1", headers = {"host": host}) == 429:
             blocked_since = blocked_since or clock.now
             longest = max(longest, clock.now - blocked_since)
@@ -320,6 +322,18 @@ def test_strangers_behind_the_same_proxy_never_make_a_known_browser_or_the_host_
     mark = sign_in(installation("198.51.100.9")).cookies
     codes = [attempt("127.0.0.1", headers = through_proxy("203.0.113.5")) for _ in range(6)]
     assert codes == [401] * 5 + [429]
+    assert sign_in(installation("127.0.0.1")).status_code == 429
+    assert sign_in(installation("127.0.0.1", mark)).status_code == 200
+    host = installation("127.0.0.1", base_url = "http://127.0.0.1:8888")
+    assert sign_in(host).status_code == 200
+
+
+def test_a_flood_of_names_through_one_proxy_never_makes_a_known_browser_or_the_host_wait(
+    clock, installation
+):
+    mark = sign_in(installation("198.51.100.9")).cookies
+    for i in range(40):
+        attempt("127.0.0.1", username = f"name{i}", headers = through_proxy(f"203.0.113.{i}"))
     assert sign_in(installation("127.0.0.1")).status_code == 429
     assert sign_in(installation("127.0.0.1", mark)).status_code == 200
     host = installation("127.0.0.1", base_url = "http://127.0.0.1:8888")

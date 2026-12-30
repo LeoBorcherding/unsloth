@@ -544,6 +544,8 @@ async def login(
         guard_key = (login_guard.UNNAMED_PROXY, key[1])
     else:
         guard_key = key
+    # Nor can a flood of names, which fills the limit of the shared address itself.
+    unknown_key = (key[0], unknown_key[1])
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key)) or login_guard.take(
         guard_key
     )
