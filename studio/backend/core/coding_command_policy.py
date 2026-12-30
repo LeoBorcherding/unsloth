@@ -462,13 +462,21 @@ def _with_folders(parts: list[_Part], cwd: str) -> Iterator[tuple[_Part, list[st
             folders = folders + [os.path.join(old, new) for old in folders for new in targets]
 
 
-# These open files the command doesn't name: links found in a folder can lead anywhere, and so can a list of files.
+# These reach files the command doesn't name: links found in a folder can lead anywhere, and so can a list of files.
 _OPENS_UNNAMED = {
-    "cp": re.compile(r"-\w*[RrLH]|--([rR]|der)"),
+    "cp": re.compile(r"-\w*[RrLH]|--((?i:r)|der)"),
     "diff": re.compile(r"-\w*r|--rec"),
+    "du": re.compile(r"-\w*L|--(der|fil)"),
+    "file": re.compile(r"-\w*f|--fil"),
+    "find": re.compile("-L|-follow"),
     "grep": re.compile(r"-\w*[RS]|--der"),
+    "ls": re.compile(r"-\w*L|--der|--(?i:fol)"),
+    "md5sum": re.compile(r"-\w*c|--c"),
     "rg": re.compile(r"-\w*L|--follow"),
-    "sort": re.compile("--fil"),
+    "sha256sum": re.compile(r"-\w*c|--c"),
+    "shasum": re.compile(r"-\w*c|--c"),
+    "sort": re.compile("--(fil|com)"),
+    "tree": re.compile(r"-\w*l"),
     "wc": re.compile("--f"),
 }
 
