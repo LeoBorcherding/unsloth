@@ -120,7 +120,9 @@ def main() -> int:
             raise ValueError("The Studio coding sandbox requires Linux.")
         mode, session, root, *command = sys.argv[1:] if len(sys.argv) >= 5 else ("", "", "")
         if mode not in MODES or session not in {"build", "plan"}:
-            raise ValueError("Expected a permission mode, a session mode, a checkout and a command.")
+            raise ValueError(
+                "Expected a permission mode, a session mode, a checkout and a command."
+            )
         env, writable = launch_request(sys.stdin.read())
         return launch(mode, session, root, env, writable, command)
     except HTTPException as exc:

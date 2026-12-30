@@ -34,6 +34,7 @@ def installed():
     """The agent the desktop app installed, or None."""
     ensure_studio_backend_path(seed_cache_env = False)
     from core import coding_install
+
     return coding_install.locate()
 
 
@@ -45,7 +46,9 @@ def open_agent(agent, arguments: list) -> int:
     if started:
         base = _start_studio()
     elif not (is_loopback_url(base) and verify_studio_identity(base)):
-        _fail(f"The Unsloth at {base} belongs to another computer or user, so the agent can't use it.")
+        _fail(
+            f"The Unsloth at {base} belongs to another computer or user, so the agent can't use it."
+        )
     with _attach(base) as studio:
         grant = json.loads(studio.readline())
         environment = {
@@ -117,4 +120,6 @@ def _start_studio() -> str:
         if base is not None and verify_studio_identity(base):
             return base
         time.sleep(0.2)
-    _fail(f"Unsloth didn't start. See {log.name}.")
+    lines = Path(log.name).read_text(encoding = "utf-8", errors = "replace").split("\n")
+    reason = next((line.strip() for line in reversed(lines) if line.strip()), "It gave no reason.")
+    _fail(f"Unsloth didn't start: {reason}\nThe full log is {log.name}.")

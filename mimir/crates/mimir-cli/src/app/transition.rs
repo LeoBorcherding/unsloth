@@ -15,8 +15,8 @@ use super::{
     events::{AppEvent, Event},
 };
 use crate::{
-    llm::connection::{self, Connection},
-    runtime::{config::SessionConfigChange, session_registry::SessionAttachment},
+    llm::connection,
+    runtime::{config::SessionConfigChange, session_registry::SessionAttachment, studio_local},
     state::Overlay,
 };
 
@@ -82,51 +82,55 @@ impl std::fmt::Debug for TransitionResult {
     }
 }
 
-pub(crate) async fn resolve_and_configure_connection(
+/// Connects the saved default model, or the first one available. Without any, the session stays without a model.
+pub(crate) async fn connect_default_model(
     controller: Arc<crate::runtime::controller::SessionController>,
     store: crate::config::ConfigStore,
     mut config: crate::session::SessionConfig,
-    connection: Option<Connection>,
-) -> Result<Option<Connection>, String> {
-    let (mut credentials, _) = store.load_auth();
-    let connection = if let Some(connection) = connection {
-        Some(connection)
-    } else {
-        let (saved, _) = connection::saved_default_connection_with_discovery(
-            &store,
-            &mut config,
-            &credentials,
-            &tokio_util::sync::CancellationToken::new(),
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-        saved.or_else(|| connection::first_available_connection(&config, &credentials))
-    };
-    let Some(connection) = connection else {
-        return Ok(None);
-    };
-    super::model_flow::refresh_connection_credentials(
+) -> Result<(), String> {
+    // Connecting asks Studio for its models; the saved settings do not hold them.
+    if config.default_provider.as_deref() == Some(studio_local::PROVIDER)
+        && let Some(model) = config.default_model.clone()
+    {
+        return connect_model(&controller, &store, config, studio_local::PROVIDER, &model).await;
+    }
+    let (credentials, _) = store.load_auth();
+    let (saved, _) = connection::saved_default_connection_with_discovery(
         &store,
-        connection.provider_id(),
-        &mut credentials,
-    )
-    .await?;
-    let connection = connection::connection_for_saved_model(
-        connection.provider_id(),
-        connection.model(),
-        &config,
+        &mut config,
         &credentials,
+        &tokio_util::sync::CancellationToken::new(),
     )
+    .await
     .map_err(|error| error.to_string())?;
+    let Some(connection) =
+        saved.or_else(|| connection::first_available_connection(&config, &credentials))
+    else {
+        return Ok(());
+    };
+    let (provider, model) = (connection.provider_id(), connection.model());
+    connect_model(&controller, &store, config, provider, model).await
+}
+
+async fn connect_model(
+    controller: &crate::runtime::controller::SessionController,
+    store: &crate::config::ConfigStore,
+    config: crate::session::SessionConfig,
+    provider: &str,
+    model: &str,
+) -> Result<(), String> {
+    let (mut credentials, _) = store.load_auth();
+    super::model_flow::refresh_connection_credentials(store, provider, &mut credentials).await?;
+    super::model_flow::check_selection(provider, model, &config, &credentials)?;
     controller
         .configure(SessionConfigChange {
-            provider: Some(connection.provider_id().into()),
-            model: Some(connection.model().into()),
+            provider: Some(provider.into()),
+            model: Some(model.into()),
             settings: Some(config),
             ..Default::default()
         })
         .await?;
-    Ok(Some(connection))
+    Ok(())
 }
 
 async fn prepare_session_view(
@@ -276,8 +280,7 @@ impl App {
     /// A failed save of the global default keeps the active connection and is reported, never rolled back.
     pub(super) fn connect_in_background(
         &mut self,
-        connection: Option<Connection>,
-        save: bool,
+        (provider, model): (String, String),
     ) -> Option<u64> {
         if self.transition_pending() {
             return None;
@@ -286,29 +289,11 @@ impl App {
         let store = self.config_store.config_store().clone();
         let config = self.session.config.clone();
         self.start_transition(async move {
-            let connection =
-                resolve_and_configure_connection(controller, store.clone(), config, connection)
-                    .await?;
-            let Some(connection) = connection else {
-                return Ok(TransitionResult::Configured {
-                    message: "Select a model with /model".into(),
-                    warnings: Vec::new(),
-                    model: false,
-                    feedback: false,
-                });
-            };
-            let (message, feedback) = match save
-                .then(|| {
-                    store.save_global_default_model(connection.provider_id(), connection.model())
-                })
-                .transpose()
-            {
-                Ok(_) => ("Ready".to_string(), false),
+            connect_model(&controller, &store, config, &provider, &model).await?;
+            let (message, feedback) = match store.save_global_default_model(&provider, &model) {
+                Ok(()) => ("Ready".to_string(), false),
                 Err(error) => (
-                    format!(
-                        "Using {}; default could not be saved: {error}",
-                        connection.display_label()
-                    ),
+                    format!("Using {provider}/{model}; default could not be saved: {error}"),
                     true,
                 ),
             };

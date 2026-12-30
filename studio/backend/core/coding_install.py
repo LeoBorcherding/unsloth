@@ -46,6 +46,7 @@ def profile_dir() -> Path:
     if configured:
         return Path(configured)
     from utils.paths import studio_root
+
     return studio_root() / "coding" / "agent"
 
 

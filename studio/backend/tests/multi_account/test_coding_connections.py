@@ -65,6 +65,31 @@ def test_snapshot_uses_saved_connection_visibility_and_hides_credentials(account
     assert snapshot(as_api_caller(alice)) == []
 
 
+def test_the_agent_can_list_the_models_of_its_own_connections(accounts, monkeypatch):
+    alice = _login(accounts["alice"])
+    _create(alice, "gateway", context_windows = {"my-model": 32768})
+    _create(accounts["bob"], "private")
+    monkeypatch.setattr(
+        coding_runtime,
+        "connection_account_for",
+        lambda app, token: alice if token == "session" else None,
+    )
+    app = FastAPI()
+    app.include_router(coding_connections.router)
+    with TestClient(app) as client:
+
+        def listed(connection, token = "session"):
+            return client.get(
+                f"/{connection}/v1/models", headers = {"Authorization": f"Bearer {token}"}
+            )
+
+        assert listed("gateway").json()["data"] == [
+            {"id": "my-model", "context_length": 32768, "max_output_tokens": None}
+        ]
+        assert listed("private").status_code == 404
+        assert listed("gateway", "stale").status_code == 403
+
+
 def test_peer_only_tools_hide_the_connection_and_block_a_previous_coding_selection(
     accounts, monkeypatch
 ):

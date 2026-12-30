@@ -155,6 +155,18 @@ impl Connection {
         }
     }
 
+    /// What to call the model on screen. Studio's IDs for its local models are hashes.
+    pub fn model_name(&self) -> &str {
+        match &self.model {
+            ConnectionModel::Contributed { descriptor }
+                if self.provider_id() == crate::runtime::studio_local::PROVIDER =>
+            {
+                descriptor.model.name.as_deref().unwrap_or(self.model())
+            }
+            _ => self.model(),
+        }
+    }
+
     #[cfg(test)]
     pub fn resolved(&self) -> Option<&ResolvedModel> {
         match &self.model {

@@ -55,7 +55,11 @@ def build_host(output: Path) -> None:
         )
 
 
-def stage(agent: Path, plugins: Path, staged: Path = STAGED) -> str:
+def stage(
+    agent: Path,
+    plugins: Path,
+    staged: Path = STAGED,
+) -> str:
     shutil.rmtree(staged, ignore_errors = True)
     staged.mkdir(parents = True)
     # Named by what was built, not by this machine: Windows ARM64 is packaged on x64.

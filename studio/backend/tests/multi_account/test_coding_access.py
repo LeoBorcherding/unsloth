@@ -94,7 +94,10 @@ def _check_denied(
             json = body,
         )
         # These recognize only a live runtime's own capability.
-        assert response.status_code in ((403,) if agent_key else expected), (case.key, response.text)
+        assert response.status_code in ((403,) if agent_key else expected), (
+            case.key,
+            response.text,
+        )
         assert SENTINEL not in response.text
         if expected == (403,) and not callback:
             assert response.headers["X-Mimir-Access-Revoked"] == "true"

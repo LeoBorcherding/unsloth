@@ -171,7 +171,11 @@ impl ConfigStore {
     }
 
     pub(crate) fn context_window_is_configured(&self, provider_id: &str, model_id: &str) -> bool {
-        read_optional_json(&self.models_path(), &mut Vec::new())
+        // Whoever lends a provider also sets its limits.
+        let lent = mimir_tools::host_config::path()
+            .and_then(|host| read_optional_json(&host, &mut Vec::new()))
+            .is_some_and(|host| host["providers"].get(provider_id).is_some());
+        lent || read_optional_json(&self.models_path(), &mut Vec::new())
             .as_ref()
             .and_then(|root| {
                 root.get("providers")?

@@ -43,3 +43,57 @@ async fn stale_chatgpt_oauth_completion_is_ignored() {
     assert_eq!(login.stage, crate::state::LoginStage::OAuthDeviceCode);
     assert!(!app.provider_credentials.contains_key("chatgpt"));
 }
+
+#[tokio::test]
+async fn under_studio_the_picker_lists_what_studio_offers() {
+    use crate::runtime::studio_local;
+
+    let provider = |id: &str| mimir_provider::registry::ProviderSpec {
+        id: id.into(),
+        name: id.into(),
+        ..mimir_provider::registry::ProviderRegistry::builtin()
+            .provider("ollama")
+            .cloned()
+            .expect("Ollama is built in")
+    };
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let studio = studio_local::StudioLocal::new(
+        "http://127.0.0.1:1",
+        "key".into(),
+        uuid::Uuid::nil().to_string(),
+    )
+    .unwrap();
+    app.config_store.studio_local = Some(studio);
+    app.session.config.custom_providers =
+        HashMap::from([("connection".into(), provider("connection"))]);
+    app.state.view.overlay = Overlay::Model(Box::new(crate::state::ModelOverlay::new(
+        crate::state::ModelInventory::default(),
+        1,
+    )));
+    let listed = |app: &App| {
+        let Overlay::Model(model) = &app.state.view.overlay else {
+            panic!("model overlay should remain open");
+        };
+        let rows = model.provider_rows();
+        rows.iter()
+            .filter(|row| row.key != crate::state::ProviderKey::Custom)
+            .map(|row| row.id.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    app.handle_studio_models_refreshed(Ok(provider(studio_local::PROVIDER)));
+    assert_eq!(listed(&app), ["connection", studio_local::PROVIDER]);
+
+    // Reading the settings files again keeps Studio's models, which are never saved there.
+    app.session
+        .config
+        .apply_settings(crate::config::MimirSettings {
+            custom_providers: HashMap::from([("connection".into(), provider("connection"))]),
+            ..Default::default()
+        });
+    let offered = &app.session.config.custom_providers;
+    assert!(offered.contains_key(studio_local::PROVIDER));
+
+    app.handle_studio_models_refreshed(Err("Studio stopped".into()));
+    assert_eq!(listed(&app), ["connection"]);
+}

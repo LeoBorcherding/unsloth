@@ -110,6 +110,7 @@ These routes need the running process's private key. The browser does not call t
 
 These routes live in `routes/coding_connections.py` and are left out of the API schema. They accept the Mimir process's connection token instead of a browser sign-in, then check that the account's sign-in is still current.
 
+- `GET /connections/{connection_id}/v1/models` lists the models a saved connection offers and their limits. The terminal agent asks for it.
 - `POST /connections/{connection_id}/v1/chat/completions` forwards a Chat Completions request to a saved connection.
 - `POST /connections/{connection_id}/v1/responses` forwards a Responses request to a saved connection.
 

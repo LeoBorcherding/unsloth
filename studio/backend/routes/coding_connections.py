@@ -14,7 +14,11 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from auth import storage
-from core.coding_connections import codex_connection_request, connection_request
+from core.coding_connections import (
+    codex_connection_request,
+    connection_request,
+    provider_snapshot,
+)
 from core.inference import usage_cap
 from core.inference.openai_codex_auth import CodexAuthError
 from core.inference.openai_codex_client import CodexQuotaError, CodexTransportError
@@ -168,7 +172,24 @@ async def responses(connection_id: str, request: Request):
     return await _provider_response(connection_id, request, codex_connection_request)
 
 
-async def _provider_response(connection_id: str, request: Request, resolve):
+@router.get("/{connection_id}/v1/models")
+async def models(connection_id: str, request: Request):
+    binding = bind_account(await _session_account(request))
+    try:
+        snapshot = await asyncio.to_thread(provider_snapshot, "", "")
+    finally:
+        reset_account(binding)
+    for provider in snapshot:
+        if provider["id"] == f"studio-connection-{connection_id}":
+            fields = ("id", "context_length", "max_output_tokens")
+            return {
+                "object": "list",
+                "data": [{name: model[name] for name in fields} for model in provider["models"]],
+            }
+    raise HTTPException(404, "This connection is no longer available.")
+
+
+async def _session_account(request: Request) -> AccountContext:
     from core.coding_runtime import connection_account_for
 
     scheme, _, bearer = request.headers.get("Authorization", "").partition(" ")
@@ -179,6 +200,11 @@ async def _provider_response(connection_id: str, request: Request, resolve):
     )
     if account is None or not await asyncio.to_thread(_current_login, account):
         raise HTTPException(403, "A current Coding session is required.")
+    return account
+
+
+async def _provider_response(connection_id: str, request: Request, resolve):
+    account = await _session_account(request)
     try:
         payload = await request.json()
     except ValueError:

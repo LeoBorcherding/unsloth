@@ -247,11 +247,10 @@ async fn run_tui(
     let startup_config = attachment.controller.presentation().config.clone();
 
     let connect_result = {
-        let connecting = crate::app::resolve_and_configure_connection(
+        let connecting = crate::app::connect_default_model(
             attachment.controller.clone(),
             config_store,
             startup_config,
-            None,
         );
         tokio::pin!(connecting);
         tokio::select! {

@@ -670,7 +670,9 @@ async def attach_terminal(request: Request):
 
     origin = _studio_origin(request)
     if not origin:
-        raise HTTPException(503, "Studio's address is unknown, so it can't be used from a terminal.")
+        raise HTTPException(
+            503, "Studio's address is unknown, so it can't be used from a terminal."
+        )
     return StreamingResponse(
         coding_attach.attached(request.app, origin),
         media_type = "application/x-ndjson",

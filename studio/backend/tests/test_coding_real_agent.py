@@ -159,9 +159,7 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio):
         studio.base + "/api/auth/login", json = {"username": "unsloth", "password": PASSWORD}
     )
     headers = {"Authorization": "Bearer " + login.json()["access_token"]}
-    with httpx.Client(
-        base_url = studio.base + "/api/coding", headers = headers, timeout = 180
-    ) as client:
+    with httpx.Client(base_url = studio.base + "/api/coding", headers = headers, timeout = 180) as client:
 
         def ok(response):
             assert response.is_success, response.text
@@ -176,7 +174,7 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio):
         assert status["terminal_sandbox"] == (sys.platform == "linux")
 
         # The agent got Studio's local model key through its private pipe.
-        providers = {entry["id"] for entry in ok(client.get("/catalog"))["providers"]}
+        providers = {entry["id"] for entry in ok(client.get("/catalog"))}
         assert {"studio-local", "studio-connection-lab"} <= providers
 
         chat = ok(
@@ -189,7 +187,7 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio):
             )
         )
         client.headers["X-Mimir-Runtime-Generation"] = str(chat["runtime_generation"])
-        url = f"/conversations/{chat['conversation_id']}"
+        url = f"/conversations/{chat['id']}"
         with client.stream("GET", url + "/events") as events:
             assert events.status_code == 200
             views = (json.loads(line[6:]) for line in events.iter_lines() if line[:6] == "data: ")
@@ -206,7 +204,8 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio):
             pending = next(
                 asked
                 for view in views
-                for asked in ((view.get("event") or {}).get("state") or {}).get("user_requests") or []
+                for asked in ((view.get("event") or {}).get("state") or {}).get("user_requests")
+                or []
                 if asked.get("approval")
             )
             assert pending["approval"]["tool"] == "shell", pending

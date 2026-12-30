@@ -125,6 +125,8 @@ pub enum AppEvent {
         )>,
     },
 
+    StudioModelsRefreshed(Result<mimir_provider::registry::ProviderSpec, String>),
+
     ModelsDevCatalogRefreshed {
         result: Result<Option<crate::config::ModelsDevCatalogSnapshot>, String>,
     },

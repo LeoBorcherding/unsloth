@@ -267,7 +267,9 @@ def _open_agent(ctx, arguments):
     agent = installed()
     if agent is None:
         typer.echo(ctx.get_help())
-        typer.echo("The coding agent comes with the Unsloth desktop app: https://unsloth.ai/download")
+        typer.echo(
+            "The coding agent comes with the Unsloth desktop app: https://unsloth.ai/download"
+        )
         raise typer.Exit(code = 2)
     raise typer.Exit(code = open_agent(agent, arguments))
 
