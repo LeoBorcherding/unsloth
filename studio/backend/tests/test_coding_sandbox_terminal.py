@@ -310,6 +310,19 @@ def test_only_a_recent_pass_for_this_sandbox_is_taken_over(monkeypatch, tmp_path
     assert load() == (False, None)
 
 
+def test_checking_the_sandbox_again_forgets_the_saved_pass(monkeypatch, tmp_path):
+    from core.inference import sandbox_probe
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    saved.write_text("{}")
+    sandbox_probe.reset_probe_cache()
+    assert not saved.exists()
+    sandbox_probe.reset_probe_cache()
+
+
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
 def test_the_next_command_takes_the_last_ones_self_test_and_cannot_write_it(tmp_path):
     saved, root = _checks(tmp_path), tmp_path / "checkout"

@@ -112,6 +112,10 @@ def reset_probe_cache() -> None:
         _cache.clear()
         _published.clear()
         _generation += 1
+    try:
+        os.unlink(saved_pass_path())
+    except OSError:
+        pass
     if sys.platform == "linux":
         try:
             from .sandbox_linux import forget_proc_layout
@@ -149,6 +153,12 @@ def _cache_put(
 SAVED_PASS_SECONDS = 600.0
 
 
+def saved_pass_path() -> str:
+    """Where Code's commands share a pass. No sandboxed command can write there."""
+    from utils.paths import studio_root
+    return str(studio_root() / "coding" / ".sandbox-check.json")
+
+
 def _pass_key() -> str:
     """The runtime a pass was for, and the code that builds the sandbox and checks it."""
     from . import os_sandbox, sandbox_landlock, sandbox_linux, sandbox_seccomp
@@ -166,7 +176,7 @@ def _pass_key() -> str:
 
 
 def load_pass(path: str) -> bool:
-    """Take over another process's recent pass. Only a file no sandboxed command can write may hold it."""
+    """Take over another process's recent pass."""
     from .os_sandbox import _runtime_identity
     from .sandbox_linux import BACKEND_NAME
 

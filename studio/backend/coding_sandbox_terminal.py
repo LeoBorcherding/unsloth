@@ -45,9 +45,8 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
 def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunch:
     """Prepare a launch, with the sandbox's self-test shared by the commands of a few minutes."""
     from core.inference import sandbox_probe, tools
-    from utils.paths import studio_root
 
-    saved = str(studio_root() / "coding" / ".sandbox-check.json")
+    saved = sandbox_probe.saved_pass_path()
     known = sandbox_probe.load_pass(saved)
     try:
         prepared = tools._prepare_tool_launch(plan)
