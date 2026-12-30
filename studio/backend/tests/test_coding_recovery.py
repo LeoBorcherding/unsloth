@@ -19,7 +19,7 @@ from auth.authentication import create_access_token
 from core.coding_runtime import CodingRuntime, CodingRuntimeError
 from routes.coding import router
 from .coding_transport_faults import CodingTransportFaults
-from .coding_component_fixtures import catalog_script
+from .coding_component_fixtures import catalog_script, program
 from .test_coding import coding_app
 from .test_coding_local_transport import configure_local
 from .test_coding_maintenance import child_runtime
@@ -217,41 +217,53 @@ async def test_admitted_view_keeps_its_observation_epoch_after_runtime_restart(c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["conversations/saved/events", "summaries"])
-async def test_a_keepalive_soon_follows_the_last_update(coding_app, path):
+async def test_a_keepalive_soon_follows_the_last_update(coding_app, monkeypatch, path):
     """WebKit can hold the end of a stopped run until more bytes arrive, keeping Send disabled."""
     app, headers = coding_app
     runtime = CodingRuntime()
     queue = asyncio.Queue()
     queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "completed"}})
+    queue.put_nowait(CodingRuntimeError("closed", "done"))
     runtime.subscribe = AsyncMock(return_value = ("view", queue))
     runtime.unsubscribe = AsyncMock()
     runtime.watch_summaries = AsyncMock()
     runtime.summaries = SimpleNamespace(watch = lambda: queue, unwatch = lambda _: None)
     app.state.coding_runtime = runtime
-    loop = asyncio.get_running_loop()
-    loop.call_later(1, queue.put_nowait, CodingRuntimeError("closed", "done"))
+    waits = []
+
+    async def wait_for(item, timeout):
+        waits.append(timeout)
+        # Nothing arrives between the update and the end.
+        if 1 < len(waits) < 11:
+            item.close()
+            raise asyncio.TimeoutError
+        return await item
+
+    monkeypatch.setattr(asyncio, "wait_for", wait_for)
     async with httpx.AsyncClient(
         transport = httpx.ASGITransport(app = app), base_url = "http://test"
     ) as client:
         response = await client.get(f"/api/coding/{path}", headers = headers)
     update, *keepalives, _ = response.text.strip().split("\n\n")
     assert "completed" in update
-    assert set(keepalives) == {": keepalive"}
+    assert keepalives == [": keepalive"] * 9
     # The gaps grow, so a quiet chat isn't sent one every 0.1 s.
-    assert len(keepalives) <= 4
+    assert waits == [0.1, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10, 10]
 
 
 def replacement_frontend(tmp_path, runtime):
     """Real owned framed child consuming the private provider bootstrap, no model."""
     bootstrap = tmp_path / "replacement-bootstrap.json"
     trace = tmp_path / "replacement-commands.jsonl"
-    executable = tmp_path / "replacement-frontend"
-    executable.write_text(f"""#!{sys.executable}
-import sys,os,struct,json
+    executable = program(
+        tmp_path / "replacement-frontend",
+        f"""import sys,os,struct,json
 {catalog_script()}
 fd=os.environ.get('MIMIR_STUDIO_LOCAL_FD')
-provider=json.loads(os.read(int(fd),4096)) if fd else None
-if fd: os.close(int(fd))
+fd=int(fd) if fd else None
+if fd and os.name=='nt': import msvcrt; fd=msvcrt.open_osfhandle(fd,os.O_RDONLY)
+provider=json.loads(os.read(fd,4096)) if fd else None
+if fd: os.close(fd)
 with open({str(bootstrap)!r}, 'w') as output: json.dump(provider,output)
 while True:
     header=sys.stdin.buffer.read(4)
@@ -261,9 +273,9 @@ while True:
     result={{'protocol':1,'plugin':'studio.frontend'}} if command['method']=='ping' else {{'cleanup_confirmed':True}}
     payload=json.dumps({{'id':command['id'],'result':result}}).encode()
     sys.stdout.buffer.write(struct.pack('>I',len(payload))+payload);sys.stdout.buffer.flush()
-""")
-    executable.chmod(0o700)
-    runtime.executable, runtime.bundle = str(executable), None
+""",
+    )
+    runtime.executable, runtime.bundle = executable, None
     return bootstrap, trace
 
 
@@ -337,6 +349,15 @@ async def test_local_provider_is_fresh_and_authenticated_after_explicit_restart(
     finally:
         await runtime.close()
     assert storage.validate_api_key(runtime.local_serving.key) is None
+
+
+@pytest.mark.asyncio
+async def test_coding_can_start_without_local_serving(coding_app, monkeypatch):
+    app, _ = coding_app
+    monkeypatch.setenv("UNSLOTH_MIMIR_LOCAL_SERVING", "0")
+    runtime = CodingRuntime()
+    await configure_local(runtime, app)
+    assert runtime.local_serving is None
 
 
 @pytest.mark.asyncio
