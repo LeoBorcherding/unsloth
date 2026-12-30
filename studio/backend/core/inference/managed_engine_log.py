@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import threading
 import time
@@ -95,10 +96,11 @@ class ManagedEngineLog:
         except OSError:
             pass
 
-    def hand_over(self) -> TextIO:
+    def hand_over(self) -> TextIO | int:
         """The stdout of a child that prints no user text: it writes here itself, so finish() trims it."""
         self._output_start = self._bytes
-        return self._stream
+        # Closed by a failed write, such as on a full disk: the child must start all the same.
+        return subprocess.DEVNULL if self._stream.closed else self._stream
 
     def output(self) -> bytes:
         """The end of what the child printed after hand_over."""
@@ -119,7 +121,8 @@ class ManagedEngineLog:
 
     def _trim(self) -> None:
         """Cuts the middle out of a log past the size limit."""
-        half = _LOG_LIMIT_BYTES // 2
+        # Room for the marker, so a second finish() leaves the file alone.
+        half = (_LOG_LIMIT_BYTES - 200) // 2
         try:
             with open(self.path, "r+b") as file:
                 if file.seek(0, os.SEEK_END) <= _LOG_LIMIT_BYTES:
