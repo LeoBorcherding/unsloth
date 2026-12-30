@@ -44,7 +44,7 @@ from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
-from utils.client_ip import is_direct_local_request, reported_client
+from utils.client_ip import is_direct_local_request
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -531,6 +531,8 @@ async def login(
         username = storage.resolve_login_username(username.casefold())
     key = _bucket_key(request, username)
     unknown_key = _unknown_user_key(request)
+    from utils.client_ip import reported_client
+
     # Their own counts, so strangers behind the same address cannot use up these tries.
     if browser := known_browser.recognise(request, username):
         guard_key = login_guard.browser_key(browser, key[1])
