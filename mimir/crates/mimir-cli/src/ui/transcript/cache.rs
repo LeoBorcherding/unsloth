@@ -22,7 +22,10 @@ use crate::{
         SelectionSnapshot, TranscriptExpansion, TranscriptSelectionSection,
         TranscriptSelectionSegment, Turn, TurnRole,
     },
-    ui::{splash::startup_splash_transcript_lines, theme},
+    ui::{
+        splash::{splash_height_limit, startup_splash_transcript_lines},
+        theme,
+    },
 };
 
 use super::{
@@ -1013,8 +1016,12 @@ impl TranscriptRenderCache {
     }
 
     fn startup_splash_segment(&mut self, app: &App, width: u16) -> RenderedSegment {
-        let signature =
-            startup_splash_signature(app.startup_splash_info(), app.footer_model_name());
+        let height_limit = app_splash_height_limit(app, width);
+        let signature = startup_splash_signature(
+            app.startup_splash_info(),
+            app.footer_model_name(),
+            height_limit,
+        );
         self.cached_segment(
             TranscriptSegmentKey::StartupSplash {
                 width,
@@ -1026,6 +1033,7 @@ impl TranscriptRenderCache {
                     app.startup_splash_info(),
                     app.footer_model_name(),
                     width,
+                    height_limit,
                 )
             },
         )
@@ -1504,6 +1512,7 @@ fn layout_key(app: &App, width: u16, view: TranscriptLayoutView) -> TranscriptLa
         splash_signature: startup_splash_signature(
             app.startup_splash_info(),
             app.footer_model_name(),
+            app_splash_height_limit(app, width),
         ),
         workflow_signature: (view == TranscriptLayoutView::LatestAssistant)
             .then(|| workflow_signature(&app.state.status)),
@@ -1540,7 +1549,16 @@ fn session_scope(session_id: &str) -> u64 {
     session_id.hash(&mut hasher);
     hasher.finish()
 }
-fn startup_splash_signature(info: &crate::app::StartupSplashInfo, model: Option<&str>) -> u64 {
+
+fn app_splash_height_limit(app: &App, width: u16) -> Option<u16> {
+    splash_height_limit(width, app.state.view.root_area.map(|area| area.height))
+}
+
+fn startup_splash_signature(
+    info: &crate::app::StartupSplashInfo,
+    model: Option<&str>,
+    height_limit: Option<u16>,
+) -> u64 {
     let mut hasher = DefaultHasher::new();
     info.cwd().hash(&mut hasher);
     info.context_labels().hash(&mut hasher);
@@ -1548,5 +1566,6 @@ fn startup_splash_signature(info: &crate::app::StartupSplashInfo, model: Option<
     info.mcp_server_names().hash(&mut hasher);
     info.plugin_names().hash(&mut hasher);
     model.hash(&mut hasher);
+    height_limit.hash(&mut hasher);
     hasher.finish()
 }

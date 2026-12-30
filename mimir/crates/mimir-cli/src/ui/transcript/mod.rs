@@ -141,6 +141,9 @@ pub(crate) fn prepare_transcript_viewport(
         &viewport.pending_headers,
         elapsed,
     );
+    if app.sloth_eyes_closed() {
+        crate::ui::splash::close_sloth_eyes(&mut viewport.visible_lines);
+    }
     viewport
 }
 

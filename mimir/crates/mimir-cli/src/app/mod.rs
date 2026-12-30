@@ -233,6 +233,7 @@ pub(crate) struct App {
     goal_view: Option<crate::goal::GoalViewState>,
 
     resize_redraw: frame_schedule::ResizeRedraw,
+    sloth_blink: frame_schedule::SlothBlink,
     wheel: wheel::WheelScroll,
 
     stream_cancellation_tasks: HashMap<u64, stream_cancellation::StreamCancellationTask>,
@@ -385,6 +386,7 @@ impl App {
             subagent_animation_active: false,
             goal_view: None,
             resize_redraw: frame_schedule::ResizeRedraw::default(),
+            sloth_blink: frame_schedule::SlothBlink::default(),
             wheel: wheel::WheelScroll::default(),
             stream_cancellation_tasks: HashMap::new(),
             events,
@@ -507,6 +509,10 @@ impl App {
         &self.startup_splash
     }
 
+    pub(crate) fn sloth_eyes_closed(&self) -> bool {
+        self.sloth_blink.eyes_closed() && self.state.transcript.turns.is_empty()
+    }
+
     pub(crate) fn session_id(&self) -> &str {
         &self.session.config.id
     }
@@ -605,6 +611,9 @@ impl App {
         let mut tui_changes = self.tui_broker().subscribe();
         let mut last_render_at = None;
         self.refresh_git_branch_if_due();
+        if self.startup_placeholder.is_none() && self.state.transcript.turns.is_empty() {
+            self.sloth_blink.start(Instant::now());
+        }
         while !self.state.view.should_quit {
             self.cancel_closed_overlay_queries();
             rebind_tui_changes(self.tui_broker(), &mut tui_changes);
@@ -670,6 +679,9 @@ impl App {
         } else if self.subagents.has_active_work() {
             schedule.request(now + HIDDEN_SUBAGENT_POLL_INTERVAL);
         }
+        if let Some(deadline) = self.sloth_blink.next_change(now) {
+            schedule.request(deadline);
+        }
         if let Some(deadline) = self.resize_redraw.deadline() {
             schedule.request(deadline);
         }
@@ -694,10 +706,12 @@ impl App {
             // Input and app events redraw by default, so a handler never has to remember to.
             Event::Terminal(event, received_at) => match event {
                 ratatui::termina::Event::Key(key_event) if should_handle_key_event(key_event) => {
+                    self.sloth_blink.stop();
                     self.handle_key_events(key_event).await?;
                     self.state.request_redraw();
                 }
                 ratatui::termina::Event::Paste(text) => {
+                    self.sloth_blink.stop();
                     self.handle_paste(&text).await;
                     self.state.request_redraw();
                 }
@@ -708,6 +722,7 @@ impl App {
                     );
                     self.handle_mouse_event(mouse_event, received_at).await;
                     if !moved {
+                        self.sloth_blink.stop();
                         self.state.request_redraw();
                     }
                 }
@@ -1066,6 +1081,9 @@ impl App {
         self.refresh_agents_overlay();
         self.tick_streaming_status();
         self.tick_selection_autoscroll();
+        if self.sloth_blink.tick(Instant::now()) {
+            self.state.request_redraw();
+        }
         if self.state.view.pending_tool_animation_visible
             || self.tui_broker().has_visible_progress()
         {
