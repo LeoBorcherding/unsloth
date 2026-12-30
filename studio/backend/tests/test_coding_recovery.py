@@ -217,28 +217,38 @@ async def test_admitted_view_keeps_its_observation_epoch_after_runtime_restart(c
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["conversations/saved/events", "summaries"])
-async def test_a_keepalive_soon_follows_the_last_update(coding_app, path):
+async def test_a_keepalive_soon_follows_the_last_update(coding_app, monkeypatch, path):
     """WebKit can hold the end of a stopped run until more bytes arrive, keeping Send disabled."""
     app, headers = coding_app
     runtime = CodingRuntime()
     queue = asyncio.Queue()
     queue.put_nowait({"subscription": "view", "position": 1, "event": {"type": "completed"}})
+    queue.put_nowait(CodingRuntimeError("closed", "done"))
     runtime.subscribe = AsyncMock(return_value = ("view", queue))
     runtime.unsubscribe = AsyncMock()
     runtime.watch_summaries = AsyncMock()
     runtime.summaries = SimpleNamespace(watch = lambda: queue, unwatch = lambda _: None)
     app.state.coding_runtime = runtime
-    loop = asyncio.get_running_loop()
-    loop.call_later(1, queue.put_nowait, CodingRuntimeError("closed", "done"))
+    waits = []
+
+    async def wait_for(item, timeout):
+        waits.append(timeout)
+        # Nothing arrives between the update and the end.
+        if 1 < len(waits) < 11:
+            item.close()
+            raise asyncio.TimeoutError
+        return await item
+
+    monkeypatch.setattr(asyncio, "wait_for", wait_for)
     async with httpx.AsyncClient(
         transport = httpx.ASGITransport(app = app), base_url = "http://test"
     ) as client:
         response = await client.get(f"/api/coding/{path}", headers = headers)
     update, *keepalives, _ = response.text.strip().split("\n\n")
     assert "completed" in update
-    assert set(keepalives) == {": keepalive"}
+    assert keepalives == [": keepalive"] * 9
     # The gaps grow, so a quiet chat isn't sent one every 0.1 s.
-    assert len(keepalives) <= 4
+    assert waits == [0.1, 0.1, 0.2, 0.4, 0.8, 1.6, 3.2, 6.4, 10, 10, 10]
 
 
 def replacement_frontend(tmp_path, runtime):
