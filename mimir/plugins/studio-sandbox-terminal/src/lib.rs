@@ -695,6 +695,7 @@ mod tests {
             command: "ls".into(),
             mode: Mode::Auto,
             sandbox: false,
+            outside: Vec::new(),
             asked,
         };
         let check = |asked, folder| permissions.check_folder(&admitted(asked), folder, "/work/app");
