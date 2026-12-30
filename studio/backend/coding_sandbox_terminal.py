@@ -4,6 +4,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -42,6 +43,42 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
     return env, tuple(writable)
 
 
+def _home() -> str:
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def toolchains(home: str) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
+    """The user's own Rust, Node and uv Pythons: folders to mount, PATH entries and variables.
+
+    Only fixed places under the account's home. The launcher's environment holds the agent's
+    exports, so a variable like RUSTUP_HOME must not choose what is mounted.
+    """
+    mounts, path, env = [], [], {}
+    rustup = os.path.join(home, ".rustup")
+    if os.path.isdir(rustup):
+        mounts.append(rustup)
+        env["RUSTUP_HOME"] = rustup
+    # Not ~/.cargo itself, which holds registry credentials.
+    cargo = os.path.join(home, ".cargo", "bin")
+    if os.path.isdir(cargo):
+        mounts.append(cargo)
+        path.append(cargo)
+    versions = Path(home, ".nvm", "versions", "node").glob("v[0-9]*/bin/node")
+    newest = max(
+        versions, key = lambda node: [int(n) for n in re.findall(r"\d+", node.parts[-3])], default = None
+    )
+    for node in (newest and str(newest.parents[1]), os.path.join(home, ".unsloth", "node")):
+        if node and os.path.isdir(node):
+            mounts.append(node)
+            path.append(os.path.join(node, "bin"))
+    # A uv virtual environment links to its interpreter here.
+    pythons = os.path.join(home, ".local", "share", "uv", "python")
+    if os.path.isdir(pythons):
+        mounts.append(pythons)
+    return tuple(mounts), tuple(path), env
+
+
 def launch(
     mode: str,
     session: str,
@@ -56,6 +93,9 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    mounts, path, variables = toolchains(_home())
+    # After the system's folders, so nothing there shadows a system command.
+    safe_env.update(variables, PATH = os.pathsep.join((safe_env["PATH"], *path)))
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -86,6 +126,7 @@ def launch(
             requested_mode = "required",
             execution_kind = "terminal",
             share_model_storage = False,
+            toolchain_paths = mounts,
             approved_write_paths = writable + (git_dirs if session == "build" else ()),
             approved_read_paths = git_dirs if session == "plan" else (),
         )

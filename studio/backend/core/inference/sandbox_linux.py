@@ -647,10 +647,12 @@ def _runtime_read_paths(
     workdir: str,
     system_roots: tuple[str, ...],
     alias: str | None = None,
+    toolchains: tuple[str, ...] = (),
 ) -> tuple[str, ...]:
     prefixes = runtime_prefixes(workdir)
     candidates: list[str] = [
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "sandbox_site"),
+        *toolchains,
     ]
     # Never the prefix itself: ``python -m venv .`` makes sys.prefix the project root.
     for prefix in prefixes:
@@ -973,7 +975,9 @@ def prepare(plan: ToolLaunchPlan) -> PreparedSandboxLaunch:
     ):
         system_roots += (_NIX_STORE,)
         current_system = _nixos_current_system()
-    runtime_paths = _without_state_inside(_runtime_read_paths(workdir, system_roots, inner))
+    runtime_paths = _without_state_inside(
+        _runtime_read_paths(workdir, system_roots, inner, plan.toolchain_paths)
+    )
     if current_system:
         # Binding these would make /run/current-system a directory.
         runtime_paths = tuple(p for p in runtime_paths if not _within(p, _NIXOS_CURRENT_SYSTEM))

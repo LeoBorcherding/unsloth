@@ -203,6 +203,8 @@ class ToolLaunchPlan:
     egress_gate: Any = None
     # Coding commands need the checkout, whereas inference tools also use model storage.
     share_model_storage: bool = True
+    # Toolchain folders outside the workdir, mounted read-only like Studio's own runtime.
+    toolchain_paths: tuple[str, ...] = ()
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
