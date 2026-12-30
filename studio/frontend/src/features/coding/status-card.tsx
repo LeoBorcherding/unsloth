@@ -1181,6 +1181,7 @@ export function StatusCardView({
   run,
   pinned,
   onPinnedChange,
+  covers = false,
   agentsPopover,
   background = null,
 }: {
@@ -1189,6 +1190,8 @@ export function StatusCardView({
   run: CodingRun | null;
   pinned: boolean;
   onPinnedChange: (pinned: boolean) => void;
+  /** The open card lies over the transcript, so Escape closes it. */
+  covers?: boolean;
   /** The chat's running background commands, read while the card is open. */
   background?: BackgroundView | null;
   /** Opens the agents popover on mount, for fixtures. */
@@ -1267,6 +1270,17 @@ export function StatusCardView({
       ref={(node) => focusToggle(node?.querySelector<HTMLButtonElement>("[data-status-toggle]") ?? null)}
       data-testid="coding-status-card"
       data-status={pill.kind}
+      onKeyDown={(event) => {
+        // The Commit menu is a portal: its Escape bubbles here too.
+        if (
+          covers &&
+          event.key === "Escape" &&
+          event.currentTarget.contains(event.target as Node)
+        ) {
+          event.stopPropagation();
+          collapse();
+        }
+      }}
       className={cn(
         SURFACE,
         "flex max-h-[min(90cqh,70dvh,640px)] w-75 max-w-full shrink-0 flex-col overflow-y-auto rounded-2xl border-coding-border bg-card",
@@ -1313,6 +1327,17 @@ export function StatusCard({
     if (shown) setPeek(false);
   }
   const open = roomy ? pinned : peek;
+  // Over the transcript the card hides text, so a press on the transcript puts it away.
+  const covers = open && !roomy;
+  useEffect(() => {
+    if (!covers) return;
+    const press = ({ target }: PointerEvent) => {
+      if (target instanceof Element && target.closest("[data-coding-transcript]"))
+        setPeek(false);
+    };
+    document.addEventListener("pointerdown", press);
+    return () => document.removeEventListener("pointerdown", press);
+  }, [covers]);
   const background = useBackgroundTerminals(
     run,
     open,
@@ -1331,6 +1356,7 @@ export function StatusCard({
       run={run}
       pinned={open}
       onPinnedChange={roomy ? setPinned : setPeek}
+      covers={covers}
       background={background}
     />
   );

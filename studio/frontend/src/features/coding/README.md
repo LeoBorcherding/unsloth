@@ -989,7 +989,8 @@ hover, the tasks count and the chevron pin the card open. Waiting and a blocked 
 turn the pill amber and name the request; a goal the harness paused (its turn limit,
 a question for the person, a restart) waits on the person too, one they paused does
 not; a finished turn shows a green check.
-Pinned open (remembered per browser) it is a 300px card: branch with file count,
+Where it doesn't fit beside the chat it opens over it; a click on the chat or Escape
+closes it. Pinned open (remembered per browser) it is a 300px card: branch with file count,
 line totals, worktree and Review; the agent's task list (native `state.todos`, the
 model's own `update_status` list: progress it reports, not verified work, shown with
 the present-tense form while in progress); subagents worded as the agents card words
