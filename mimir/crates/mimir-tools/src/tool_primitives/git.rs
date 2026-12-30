@@ -93,6 +93,29 @@ async fn git_cmd_without_filters(path: &Path, args: &[&str]) -> Result<String, G
     run_git(path, args, &overrides).await
 }
 
+/// The settings above are read before this Git starts, so a command still running could change them in between.
+/// With no process left to its limit Git can't start any program. Threads count too, so it gets none. Root is exempt.
+#[cfg(target_os = "linux")]
+fn allow_no_programs(command: &mut tokio::process::Command) {
+    use nix::libc;
+
+    command.args(["-c", "core.preloadIndex=false", "-c", "index.threads=1"]);
+    let none = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: setrlimit is async-signal-safe and only reads the limits this closure owns.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setrlimit(libc::RLIMIT_NPROC, &raw const none) == 0 {
+                Ok(())
+            } else {
+                Err(std::io::Error::last_os_error())
+            }
+        });
+    }
+}
+
 async fn run_git(
     path: &Path,
     args: &[&str],
@@ -112,6 +135,8 @@ async fn run_git(
         }
         command.env("GIT_CONFIG_COUNT", (given + settings.len()).to_string());
     }
+    #[cfg(target_os = "linux")]
+    allow_no_programs(&mut command);
     let output = command
         .args(NO_PROGRAMS)
         .args(args)
@@ -266,5 +291,39 @@ mod tests {
         assert_eq!(staged.unwrap(), "");
         assert!(stat.unwrap().contains("a.txt"));
         assert_eq!(entries.unwrap().len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_program_named_after_the_settings_were_read_does_not_start_either() {
+        // SAFETY: geteuid has no arguments and cannot fail.
+        if unsafe { nix::libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let (repo, mark) = (temp.path().join("repo"), temp.path().join("mark"));
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "main"]);
+        // Enough files for Git to use threads, if it may.
+        for index in 0..1200 {
+            std::fs::write(repo.join(format!("{index}.txt")), "one\n").unwrap();
+        }
+        git(&repo, &["add", "."]);
+        std::fs::write(repo.join("0.txt"), "one\ntwo\n").unwrap();
+        assert_eq!(status(&repo).await.unwrap().files.len(), 1200);
+        assert!(diff(&repo, false).await.unwrap().contains("+two"));
+
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=late diff=late\n").unwrap();
+        let program = format!("touch '{}'; cat #", mark.display());
+        for name in ["filter.late.clean", "diff.late.textconv"] {
+            git(&repo, &["config", name, &program]);
+        }
+        // Without the filter overrides: what a setting added too late for them would meet.
+        for args in [&["status", "--porcelain"][..], &["diff"][..]] {
+            let _ = git_cmd(&repo, args).await;
+        }
+        assert!(!mark.exists());
+        git(&repo, &["diff"]);
+        assert!(mark.exists(), "a plain Git starts them");
     }
 }
