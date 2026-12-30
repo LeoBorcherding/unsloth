@@ -415,3 +415,14 @@ async def test_browser_state_checks_model_access_before_residency(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await coding_local_models.local_model_state("exact-id", "other-account")
     assert error.value.status_code == 403
+
+
+def test_listing_models_never_builds_the_backend_that_waits_for_hardware(monkeypatch):
+    from core.inference import orchestrator
+    from routes import inference
+
+    monkeypatch.setattr(orchestrator, "_inference_backend", None)
+    monkeypatch.setattr(
+        orchestrator, "InferenceOrchestrator", lambda: pytest.fail("the backend was built")
+    )
+    assert inference._loaded_satisfies("unsloth/a-GGUF:Q4_K_M") is False
