@@ -32,8 +32,10 @@ also use providers configured on the Mimir host.
 
 ## Project folder picker
 
-The composer folder button opens the shared Studio dialog directly. Recent projects
-and Home sit beside the folder listing. Typing is debounced for 120 ms; the host
+The composer folder button opens the dialog directly. Recent projects and Home sit
+beside the folder listing, or above it on a narrow window. Breadcrumbs show the open
+folder. A typed name is looked up inside it, a typed path stands alone, and Backspace
+in the empty field or Alt+Up opens the parent. Typing is debounced for 120 ms; the host
 resolves an exact directory or completes the final path segment. Arrow keys move
 through results, Tab opens a highlighted or unique completion, Enter opens the
 highlighted folder (or confirms a valid current directory), and Ctrl/Cmd+Enter
@@ -50,9 +52,11 @@ the conversation session.
 unresolved final `filter` (empty for an exact directory), and up to 200 matching
 subfolders. The host filters names before applying the result limit, so typing can
 find a folder beyond the original unfiltered listing. Truncation stays visible.
-Hidden folders require the toggle or a dot-prefixed completion. `is_git` detects a
+Hidden folders require the toggle or a dot-prefixed completion; `__pycache__` and
+`node_modules` require the toggle or a typed name. `is_git` detects a
 `.git` directory or worktree file without launching Git or reading project config.
-The dialog reuses Studio surface, typography, input and button styles in every theme.
+The dialog follows the layout and styles of the shared `FolderBrowser`. It keeps its own
+listing because `FolderBrowser` only opens folders under the home and model roots.
 
 ## Installed assistant-ui contract
 
