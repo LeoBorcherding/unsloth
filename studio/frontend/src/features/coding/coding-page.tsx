@@ -106,6 +106,8 @@ export function CodingPage() {
     useState<HTMLDivElement | null>(null);
   const [settingsTriggerHost, setSettingsTriggerHost] =
     useState<HTMLDivElement | null>(null);
+  const [modelNoticeHost, setModelNoticeHost] =
+    useState<HTMLDivElement | null>(null);
   const folderInvoker = useRef<HTMLElement | null>(null);
   const projectTrigger = useRef<HTMLButtonElement | null>(null);
   const signalReady = useAppShellReadySignal();
@@ -148,6 +150,7 @@ export function CodingPage() {
       value={{
         settingsPanel: settingsPanelHost,
         settingsTrigger: settingsTriggerHost,
+        modelNotice: modelNoticeHost,
       }}
     >
       <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
@@ -197,6 +200,12 @@ export function CodingPage() {
                     : "New conversation"}
                 </span>
               </h2>
+              {state.active && (
+                <div
+                  ref={setModelNoticeHost}
+                  className="ml-1.5 flex min-w-0 items-center empty:hidden"
+                />
+              )}
               {state.pending && (
                 <LoaderCircle
                   className="size-4 shrink-0 animate-spin text-muted-foreground"

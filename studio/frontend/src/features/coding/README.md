@@ -804,6 +804,9 @@ can cancel it. A completed load or eject tells Chat to refresh the loaded model
 without replacing a deliberate selection. Escape closes the picker or Model info
 and returns focus to the trigger.
 
+When an open chat's local model is downloaded but not loaded, the header shows
+Chat's **Last used model** label, and **Switch back** loads that model again.
+
 Before a conversation exists the same picker reads `GET /catalog` — the chosen
 folder's effective settings via `?cwd=`, or the host home's when no folder is chosen
 — and keeps the choice (provider/model/effort identities only, never content) in

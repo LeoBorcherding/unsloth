@@ -28,6 +28,7 @@ import {
 } from "@/components/assistant-ui/composer-model-picker/context";
 import { getInventoryVersion, subscribeInventory } from "@/features/hub";
 import {
+  LastUsedModelNotice,
   listModels,
   useExternalProvidersStore,
   wantsDownloadManagerStaging,
@@ -268,6 +269,14 @@ export function CodingModelSelector({
     configuration?.provider === "studio-local" && !localLoaded && !localLoading
       ? undefined
       : selected;
+  // Loading names the model in the picker, so only an idle, unloaded one needs this.
+  const lastUsedModel =
+    localChoice &&
+    local.residency.state === "unloaded" &&
+    !localLoading &&
+    !local.unloading
+      ? selected?.model.name
+      : undefined;
   const preserveDefault = pickerSelected?.model.preserve_thinking;
   const identity =
     configuration?.provider === "studio-local"
@@ -489,6 +498,14 @@ export function CodingModelSelector({
     }
   }
 
+  function switchBack() {
+    if (blocked || !localChoice) return;
+    ++intent.current;
+    setResolving(null);
+    setPendingDownload(null);
+    void apply({ provider: "studio-local", model: localChoice.id });
+  }
+
   useLoadAfterDownload(
     pendingDownload,
     setPendingDownload,
@@ -674,6 +691,16 @@ export function CodingModelSelector({
     <>
       {!source.open && feedback && !problem?.catalog && feedbackHost &&
         createPortal(feedback, feedbackHost)}
+      {hosts.modelNotice && lastUsedModel &&
+        createPortal(
+          <LastUsedModelNotice
+            label={lastUsedModel}
+            disabled={blocked}
+            onSwitch={switchBack}
+            className="max-w-none"
+          />,
+          hosts.modelNotice,
+        )}
       {hosts.settingsTrigger && (!settingsOpen || dockSlot) &&
         createPortal(
           <RunSettingsToggle

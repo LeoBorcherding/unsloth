@@ -71,6 +71,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
   let inventoryChanged: (() => void) | undefined;
   let disabledProviders: { id: string }[] = [];
   let settingsHosts = false;
+  let modelNoticeHost = false;
   const memoryReads: unknown[] = [];
   let runSettings: "unopened" | "open" | "closed" = "unopened";
   let managedConnection: string | undefined;
@@ -146,13 +147,13 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
         useRunSettingsHost: () => {},
       },
       "@/features/chat/stores/run-settings-dock": { useRunSettingsDock: <T,>(select: (state: { slot: null }) => T) => select({ slot: null }) },
-      "./coding-layout-context": { ComposerFeedbackHost: { initial: {} }, CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, contextUsage: null }; } } },
+      "./coding-layout-context": { ComposerFeedbackHost: { initial: {} }, CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, modelNotice: modelNoticeHost, contextUsage: null }; } } },
       "./model-selection": selection,
       "./use-local-model": { useLocalModel: (_id: unknown, _loaded: unknown, reported: typeof feedback) => {
         feedback = reported;
         return { loadedModels: [], unloading: false, unloadAll: async () => {}, ...local, refresh: local.refresh ?? (async () => local.models) };
       } },
-      "@/features/chat": { ...downloadStaging,
+      "@/features/chat": { ...downloadStaging, LastUsedModelNotice: "last-used-model",
         useExternalProvidersStore: Object.assign((select: (s: { disabledProviders: { id: string }[]; providers: { id: string; providerType: string; sharedByOwner?: boolean }[] }) => unknown) => select({ disabledProviders, providers: [{id: "saved", providerType: "ollama"}, {id: "shared", providerType: "openrouter", sharedByOwner: true}] }), {
           getState: () => ({ disabledProviders }),
           subscribe(callback: (state: { providers: unknown[] }, previous: { providers: unknown[] }) => void) {
@@ -180,6 +181,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
     },
     download: () => download,
     enableSettingsHosts() { settingsHosts = true; },
+    openChatHeader() { modelNoticeHost = true; },
     setSettings(open: boolean) { runSettings = open ? "open" : "closed"; },
     memoryReads,
     managedConnection: () => managedConnection,
@@ -615,6 +617,48 @@ test("Run settings checks free memory after an unload without polling a hidden p
   cleanup();
 });
 const localMeta = { source: "hub" as const, isLora: false, isDownloaded: true, ggufVariant: "Q8" };
+
+test("an open chat names its unloaded model in the header and switches back to it", async () => {
+  const changes: selection.CodingConfigurationChange[] = [];
+  const preloads: string[] = [];
+  const local: LocalStub = {
+    models: downloadedModels,
+    // Another quant of the same repo is loaded, so the match must be exact.
+    loadedModels: [{ id: "repo", checkpoint: "repo", quant: "Q8" }],
+    residency: { state: "checking" },
+    preload: (id) => { preloads.push(id); },
+    unload: async () => {},
+  };
+  const view = mount(0, local);
+  const props = { ...localProps(async (change) => { changes.push(change); }), adoptResident: false };
+  const label = (next: Parameters<typeof view.render>[0] = props) =>
+    view.render(next).notice?.find((child) => child.type === "last-used-model");
+  view.render(props);
+  const cleanup = view.start();
+  await tick();
+  local.residency.state = "unloaded";
+  assert.equal(label(), undefined, "a new conversation has no header slot");
+  view.openChatHeader();
+  local.residency.state = "checking";
+  assert.equal(label(), undefined, "nothing shows until the model's state is known");
+  local.residency.state = "unloaded";
+  assert.equal(label()?.props.label, "Q4");
+  assert.equal(view.render(props).source.selection?.placeholder, "Select model");
+  assert.equal(label({ ...props, disabled: true })?.props.disabled, true);
+  (label()!.props.onSwitch as () => void)();
+  await tick();
+  assert.deepEqual(changes, [{ provider: "studio-local", model: "exact-Q4" }]);
+  assert.deepEqual(preloads, ["exact-Q4"]);
+  for (const state of ["loading", "loaded"]) {
+    local.residency.state = state;
+    assert.equal(label(), undefined, state);
+  }
+  local.residency.state = "unloaded";
+  assert.equal(label({ ...props, preparing: props.configuration }), undefined, "Send is loading it");
+  assert.equal(label({ ...props, configuration: { ...props.configuration, model: "deleted" } }), undefined);
+  assert.equal(label({ ...props, configuration: { ...props.configuration, provider: "remote" } }), undefined);
+  cleanup();
+});
 
 test("local picker clears unloaded selections and restores controls only while loading or loaded", async () => {
   const preloads: string[] = [];
