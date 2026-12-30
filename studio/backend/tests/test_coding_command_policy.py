@@ -126,6 +126,7 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
     }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
 @pytest.mark.parametrize(
     ("command", "expected"),
     [
