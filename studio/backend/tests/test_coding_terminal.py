@@ -60,6 +60,37 @@ def test_absolute_paths_are_judged_against_the_checkout(owner_only, tmp_path):
         }
 
 
+def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):
+    from pathlib import Path
+
+    from core.inference import os_sandbox
+    from core.rag import folder_sync
+    from utils import paths
+
+    home = tmp_path / "home"
+    studio, project = home / ".unsloth" / "studio", home / "project"
+    chat = studio / "coding" / "chats" / "chat-1"
+    for folder in (project, chat):
+        folder.mkdir(parents = True)
+    monkeypatch.setattr(Path, "home", lambda: home)
+    monkeypatch.setattr(paths, "studio_root", lambda: studio)
+    monkeypatch.setattr(os_sandbox, "studio_state_roots", lambda: (str(studio.resolve()),))
+    monkeypatch.setattr("hub.storage.scan_folders.is_denied_system_path", lambda _: False)
+    monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+
+    def decide(command, folder):
+        answer = run_as(OWNER, coding_terminal.decide, "off", command, str(folder))
+        return answer["decision"], answer["sandbox"]
+
+    for folder in (project, chat):
+        assert decide("rm -rf old", folder) == ("run", True)
+    assert decide("ls", home) == ("run", False)
+    assert decide("rm -rf old", home) == ("ask", False)
+    for folder in (studio, studio / "coding", chat.parent):
+        assert decide("ls", folder)[0] == "refuse"
+
+
 def test_full_access_rechecks_the_owner(monkeypatch, owner_only, tmp_path):
     monkeypatch.delenv("UNSLOTH_STUDIO_ALLOW_API_FULL_ACCESS", raising = False)
     for account, reason in (
