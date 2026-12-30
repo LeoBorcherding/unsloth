@@ -4439,6 +4439,30 @@ def _cudnn_serves_pipe(
     return not missing
 
 
+def _chunk_math_only_card(target: Any, logger: Any) -> bool:
+    try:
+        if not sdpa_math_only(target):
+            return False
+        from .rocm_math_sdpa import install
+
+        device, ordinal = _target_device(target), getattr(target, "ordinal", None)
+        if device == "cuda":
+            device = _indexed_cuda_device(device) if ordinal is None else f"cuda:{ordinal}"
+        if not install(device):
+            return False
+    except Exception as exc:  # noqa: BLE001 - torch's own math path still runs
+        _warn(logger, "chunked math attention", exc)
+        return False
+    if logger is not None:
+        logger.warning(
+            "diffusion.attention.math_chunked: %s (%s) has no fused attention kernel in this PyTorch, so long "
+            "attention runs in chunks: memory stays bounded, but renders are slower than on a GPU with one.",
+            device,
+            _rocm_device_arch(device) or "unknown arch",
+        )
+    return True
+
+
 def _configure_native_attention(pipe: Any, target: Any, logger: Any) -> None:
     rocm = _is_cuda_rocm(target)
     if rocm:
@@ -4459,6 +4483,8 @@ def _configure_native_attention(pipe: Any, target: Any, logger: Any) -> None:
                 return
         except Exception as exc:
             _warn(logger, "bounded Qwen-Image-2.1 math attention", exc)
+    if rocm and _chunk_math_only_card(target, logger):
+        return
     warn_if_sdpa_math_only(target, logger, _dit_head_dims(pipe))
 
 

@@ -189,16 +189,31 @@ def chunked_sdpa(
     v: Any,
     budget: int,
     scale: Optional[float] = None,
+    attn_mask: Any = None,
+    is_causal: bool = False,
+    **kw: Any,
 ) -> Any:
     import torch
 
     length = int(q.shape[-2])
     per_row = max(1, _score_bytes(q, k) // max(1, length))
     rows = max(1, min(length, budget // per_row))
-    kw = {} if scale is None else {"scale": scale}
-    out = torch.empty((*q.shape[:-1], v.shape[-1]), dtype = q.dtype, device = q.device)
+    if scale is not None:
+        kw["scale"] = scale
+    per_row_mask = attn_mask is not None and attn_mask.dim() >= 2 and attn_mask.shape[-2] != 1
+    out = None
     for i in range(0, length, rows):
-        out[..., i : i + rows, :] = sdpa(q[..., i : i + rows, :], k, v, **kw)
+        part = q[..., i : i + rows, :]
+        if is_causal:
+            shape = (part.shape[-2], k.shape[-2])
+            kw["attn_mask"] = torch.ones(shape, dtype = torch.bool, device = q.device).tril(i)
+        elif attn_mask is not None:
+            kw["attn_mask"] = attn_mask[..., i : i + rows, :] if per_row_mask else attn_mask
+        part = sdpa(part, k, v, **kw)
+        if out is None:
+            # Autocast picks the output dtype.
+            out = part.new_empty((*q.shape[:-1], v.shape[-1]))
+        out[..., i : i + rows, :] = part
     return out
 
 
