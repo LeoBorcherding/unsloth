@@ -241,7 +241,8 @@ env
     }
 }
 
-/// `PATH` stays: the sandbox always sets its own, and the wrapper needs it to find `env`.
+/// `PATH` stays: the sandbox always sets its own, and without one the wrapper can't run `env` to record the state,
+/// so every other export would be lost too.
 fn unset_variables(shell: ShellKind, names: &[String]) -> String {
     names
         .iter()
