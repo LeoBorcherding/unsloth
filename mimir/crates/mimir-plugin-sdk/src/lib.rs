@@ -11,6 +11,12 @@ pub mod bindings {
     include!(concat!(env!("OUT_DIR"), "/sdk_bindings.rs"));
 }
 
+/// See `split_lifts` in build.rs.
+#[inline(never)]
+fn in_own_function<T>(part: impl FnOnce() -> T) -> T {
+    part()
+}
+
 #[doc(hidden)]
 #[allow(
     clippy::all,

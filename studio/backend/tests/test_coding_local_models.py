@@ -83,6 +83,7 @@ async def test_catalog_lists_each_downloaded_quant_like_on_device(monkeypatch):
         [
             repo("org/Split-27B-GGUF", capabilities = {"can_chat": True, "supports_vision": True}),
             repo("org/Speech-GGUF", capabilities = {"can_chat": False}),
+            repo("org/Pictures-GGUF", task = "text-to-image"),
         ],
         {
             "org/Split-27B-GGUF": [

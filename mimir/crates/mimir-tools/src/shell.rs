@@ -62,7 +62,9 @@ const FINISHED_OUTPUT_HEAD_BYTES: usize = 4 * 1024;
 const FINISHED_OUTPUT_TAIL_BYTES: usize = 12 * 1024;
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINAL_LOG_TRUNCATION_MARKER: &[u8] = b"\n...[terminal output truncated]...\n";
-const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
+/// The call returns after its yield time anyway, so a shorter lifetime would only end work that is still wanted.
+const MIN_TIMEOUT_SECONDS: u64 = if cfg!(test) { 1 } else { 600 };
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 const OUTPUT_SETTLE_GRACE: Duration = Duration::from_secs(1);
 const DEFAULT_RUN_YIELD_MS: u64 = 10_000;
@@ -169,7 +171,7 @@ impl Tool for ShellTool {
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "Lifetime of the whole command, including after it returns a session_id (default 120, max 86400). The process is stopped when it expires."
+                    "description": "Longest lifetime of the command, also after it returned a session_id (default 3600, 600 to 86400). It is not how long this call waits: that is yield_time_ms."
                 },
                 "session_id": {
                     "type": "integer",
@@ -179,7 +181,7 @@ impl Tool for ShellTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 300_000,
-                    "description": "How long to wait for output before returning: run 250-30000 (default 10000); inspect 5000-300000 (default 10000), returning early when the process exits."
+                    "description": "How long to wait for output before returning: run 250-30000 (default 10000); inspect 5000-300000 (default: as long as the command has run so far), returning early when the process exits."
                 }
             }
         })
@@ -192,7 +194,7 @@ impl Tool for ShellTool {
             "Run a non-interactive shell command in the project and return its status and output.",
             usage,
             &[
-                r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
+                r#"{"command":"cargo test --workspace","yield_time_ms":30000}"#,
                 r#"{"action":"inspect","session_id":1234,"yield_time_ms":30000}"#,
             ],
             "",
@@ -200,15 +202,39 @@ impl Tool for ShellTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: ShellInput = match serde_json::from_value(input) {
+        let mut input: ShellInput = match serde_json::from_value(input) {
             Ok(input) => input,
             Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
         };
+        read_session_command(&mut input, ctx);
         match input.action {
             ShellAction::Run => run_command(&input, ctx).await,
             ShellAction::Inspect => inspect_session(&input, ctx).await,
             ShellAction::Terminate => terminate_session(&input, ctx).await,
         }
+    }
+}
+
+/// `inspect 1234`, or `inspect` beside a `session_id`, means the action: no program could do it.
+fn read_session_command(input: &mut ShellInput, ctx: &ToolContext) {
+    if !matches!(input.action, ShellAction::Run) {
+        return;
+    }
+    let words: Vec<&str> = input.command.split_whitespace().collect();
+    let session_id = match words[..] {
+        [_] => input.session_id,
+        [_, id] => id.parse().ok(),
+        _ => None,
+    };
+    let Some(session_id) = session_id else { return };
+    let action = match words[0] {
+        "inspect" | "wait" => ShellAction::Inspect,
+        "terminate" => ShellAction::Terminate,
+        _ => return,
+    };
+    if ctx.tool_runtime.retained_terminal(session_id).is_some() {
+        input.action = action;
+        input.session_id = Some(session_id);
     }
 }
 
@@ -525,7 +551,10 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         return ToolResult::error("action=run requires a non-empty command");
     }
     crate::file_access::wait_for_call_turn(ctx).await;
-    let requested_seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    let requested_seconds = input
+        .timeout_seconds
+        .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+        .max(MIN_TIMEOUT_SECONDS);
     if requested_seconds > MAX_TIMEOUT_SECONDS {
         return ToolResult::error(format!(
             "timeout_seconds must be at most {MAX_TIMEOUT_SECONDS}"
@@ -921,7 +950,18 @@ async fn inspect_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    let requested_ms = input.yield_time_ms.unwrap_or(DEFAULT_INSPECT_YIELD_MS);
+    // As long again as the command has run: few looks at long work, short ones at a new command.
+    // A lifetime means nothing here, so a time given as one is how long to wait.
+    let requested_ms = input
+        .yield_time_ms
+        .or(input
+            .timeout_seconds
+            .map(|seconds| seconds.saturating_mul(1000)))
+        .unwrap_or_else(|| {
+            unix_time_millis()
+                .saturating_sub(terminal.started_at_ms)
+                .max(DEFAULT_INSPECT_YIELD_MS)
+        });
     let bounded_wait =
         Duration::from_millis(requested_ms.clamp(MIN_INSPECT_YIELD_MS, MAX_INSPECT_YIELD_MS));
     let wait = ctx.invocation_deadline.map_or(bounded_wait, |deadline| {
@@ -2366,18 +2406,18 @@ mod tests {
             .await;
         let server = ShellTool
             .execute(
-                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 3600, "yield_time_ms": 250}),
+                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 7200, "yield_time_ms": 250}),
                 &ctx,
             )
             .await;
         let (defaulted, server) = (metadata(&defaulted), metadata(&server));
-        assert_eq!(defaulted["requestedTimeoutSeconds"], 120);
-        assert_eq!(defaulted["grantedTimeoutSeconds"], 120.0);
+        assert_eq!(defaulted["requestedTimeoutSeconds"], 3600);
+        assert_eq!(defaulted["grantedTimeoutSeconds"], 3600.0);
         assert_eq!(server["status"], "running", "{server}");
-        assert_eq!(server["requestedTimeoutSeconds"], 3600);
-        assert_eq!(server["grantedTimeoutSeconds"], 3600.0);
+        assert_eq!(server["requestedTimeoutSeconds"], 7200);
+        assert_eq!(server["grantedTimeoutSeconds"], 7200.0);
 
-        tokio::time::advance(Duration::from_mins(50)).await;
+        tokio::time::advance(Duration::from_mins(100)).await;
         let inspected = ShellTool
             .execute(
                 serde_json::json!({"action": "inspect", "session_id": server["sessionId"], "yield_time_ms": 5000}),
@@ -3185,6 +3225,38 @@ mod tests {
             "cancelled"
         );
         ctx.tool_runtime.terminate_shell_processes().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_typed_as_a_command_and_a_wait_given_as_a_lifetime_both_count() {
+        let ctx = test_ctx("typed-session-command");
+        let run = async |input: serde_json::Value| ShellTool.execute(input, &ctx).await;
+        let started =
+            run(serde_json::json!({"command": "exec sleep 60", "yield_time_ms": 250})).await;
+        let id = started.metadata.as_ref().unwrap()["sessionId"].clone();
+        for look in [
+            serde_json::json!({"command": format!("inspect {id}"), "yield_time_ms": 5000}),
+            serde_json::json!({"command": "inspect", "session_id": id, "yield_time_ms": 5000}),
+            serde_json::json!({"action": "inspect", "session_id": id, "timeout_seconds": 5}),
+        ] {
+            let seen = run(look.clone()).await.metadata.unwrap();
+            assert_eq!(seen["sessionId"], id, "{look}");
+            assert_eq!(seen["requestedYieldTimeMs"], 5000, "{look}");
+        }
+        let unknown = run(serde_json::json!({"command": "inspect 999999"})).await;
+        assert_eq!(unknown.metadata.unwrap()["exitCode"], 127);
+        let ended = run(serde_json::json!({"command": format!("terminate {id}")})).await;
+        assert_eq!(ended.metadata.unwrap()["status"], "terminated");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_is_the_first_to_end_when_memory_runs_out() {
+        let ctx = test_ctx("memory-mark");
+        let input = serde_json::json!({"command": "cat /proc/self/oom_score_adj"});
+        let result = ShellTool.execute(input, &ctx).await;
+        assert!(result.content.contains("\n1000\n"), "{}", result.content);
     }
 
     #[cfg(unix)]
