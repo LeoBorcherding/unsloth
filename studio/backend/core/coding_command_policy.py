@@ -3,10 +3,8 @@
 
 from __future__ import annotations
 
-import ast
 import fnmatch
 import glob
-from importlib.util import decode_source
 import os
 import re
 import shlex
@@ -556,78 +554,22 @@ _PROJECT_ARGUMENT = re.compile(r"[\w@%+=:,./-]+")
 _RUN_PREFIXES = {("uv", "run"), ("poetry", "run"), ("pipenv", "run")}
 _PROJECT_PROGRAM = re.compile(r"(?:\./)?(?:\.?venv/(?:bin|scripts)|node_modules/\.bin)/([\w.-]+)")
 _PYTHON = re.compile(r"python(\d(\.\d+)?)?|py")
-_PYTHON_FLAGS = {"-u", "-B", "-I", "-s", "-S", "-E", "-O", "-OO", "-q"}
-_PYTHON_MODULES = set(
-    "pytest unittest compileall py_compile json.tool ruff mypy black isort flake8 build".split()
-)
-# Any file may be another one after these.
-_GIT_REPLACES = {"pull", "merge", "checkout", "switch", "stash"}
 _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
-_MAX_SCRIPT_BYTES = 512 * 1024
 
 
-def _files(names: list[str], folders: list[str]) -> list[str]:
-    paths = [os.path.join(folder, name) for folder in folders for name in names]
-    return list(filter(os.path.isfile, paths))
-
-
-def _code_is_known(source: str | bytes) -> bool:
-    from core.inference.tools import _python_is_high_risk
-    try:
-        source = source if isinstance(source, str) else decode_source(source)
-        # The risk check passes what it cannot parse, such as a zipped program or compiled code.
-        ast.parse(source)
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return False
-    return not _python_is_high_risk(source)
-
-
-def _python_is_known(words: list[str], folders: list[str], written: list[str]) -> bool:
-    """Whether Studio's Python check finds nothing risky in the code this runs. It cannot see into imports."""
-    while words and words[0] in _PYTHON_FLAGS:
-        words = words[1:]
-    if not words:
-        return False
-    if words[0] in ("--version", "-V"):
-        return True
-    if words[0] == "-c":
-        return len(words) > 1 and _code_is_known(words[1])
-    names, packages = words[:1], []
-    if words[0] == "-m":
-        if len(words) < 2:
-            return False
-        parts = words[1].split(".")
-        module = "/".join(parts)
-        names = [f"{module}.py", f"{module}/__main__.py"]
-        # Python runs these first.
-        packages = [f"{'/'.join(parts[:n])}/__init__.py" for n in range(1, len(parts) + 1)]
-    # The file on disk isn't what runs if this command changes it first.
-    if any(fnmatch.fnmatch(_name(n), _name(word)) for n in names + packages for word in written):
-        return False
-    scripts, setup = _files(names, folders), _files(packages, folders)
-    if not scripts:
-        # A file of that name in the project would run instead of the known module.
-        return words[0] == "-m" and words[1] in _PYTHON_MODULES and not setup
-    for path in scripts + setup:
-        with open(path, "rb") as stream:
-            source = stream.read(_MAX_SCRIPT_BYTES + 1)
-        if len(source) > _MAX_SCRIPT_BYTES or not _code_is_known(source):
-            return False
-    return True
-
-
-def _is_known(part: _Part, folders: list[str], written: list[str]) -> bool:
+def _is_known(part: _Part) -> bool:
     if part.assigns or None in part.words:
         return False
     if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
     program, *rest = part.words
     if found := _PROJECT_PROGRAM.fullmatch(program):
-        return _is_known(part._replace(words = [found[1], *rest]), folders, written)
+        return _is_known(part._replace(words = [found[1], *rest]))
     if (program, *rest[:1]) in _RUN_PREFIXES and len(rest) > 1:
-        return _is_known(part._replace(words = rest[1:]), folders, written)
+        return _is_known(part._replace(words = rest[1:]))
     if _PYTHON.fullmatch(program):
-        return _python_is_known(rest, folders, written)
+        # Any other run can load a project file, whose name may even be that of a built-in module.
+        return rest[:2] in (["-m", "pytest"], ["-m", "unittest"]) or rest == ["--version"]
     if program == "sed":
         options = [word for word in rest if word[:1] == "-"]
         return options == ["-n"] == rest[:1] and bool(_SED_PRINT.fullmatch("".join(rest[1:2])))
@@ -638,22 +580,6 @@ def _is_known(part: _Part, folders: list[str], written: list[str]) -> bool:
     )
 
 
-def _written(part: _Part, folders: list[str]) -> list[str]:
-    """The names of the files this may write, as patterns."""
-    program, *rest = part.words
-    if program == "git" and rest[:1] and rest[0] in _GIT_REPLACES:
-        return ["*"]
-    written = list(part.paths) if part.writes else []
-    if _EFFECTS.get(_key(part.words)) == "writes":
-        written += rest
-        # A folder brings files that aren't named here. The last one is usually where they go.
-        if program in ("cp", "mv") and any(
-            os.path.isdir(os.path.join(folder, word)) for folder in folders for word in rest[:-1]
-        ):
-            written.append("*")
-    return written
-
-
 def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     """The command as POSIX for Studio's risk check, or None unless every part is known and stays in the project."""
     try:
@@ -662,13 +588,9 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
             not parts
             or _outside(parts, os.path.normpath(cwd)) is not False
             or any(map(_reads_credentials, parts))
+            or not all(map(_is_known, parts))
         ):
             return None
-        written: list[str] = []
-        for part, folders in _with_folders(parts, cwd):
-            if not _is_known(part, folders, written):
-                return None
-            written += _written(part, folders)
     except (OSError, RecursionError):
         return None
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
