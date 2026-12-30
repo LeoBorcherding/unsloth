@@ -51,7 +51,7 @@ export function reconnectWire(
     // A wire between recipe columns is the reference in the target's prompt: take it out there,
     // or the reference sync draws the old wire again.
     if (!disconnectColumns([old.id]).length) {
-      useDocStore.setState({ graph, past, future });
+      useDocStore.setState({ graph, meta, past, future });
       return ""; // disconnectColumns already said why
     }
   }
@@ -64,7 +64,7 @@ export function reconnectWire(
     targetHandle: connection.targetHandle ?? "",
   });
   if (error) {
-    useDocStore.setState({ graph, past, future });
+    useDocStore.setState({ graph, meta, past, future });
     return error;
   }
   // One undo step, even if the bounded stack dropped entries in between.

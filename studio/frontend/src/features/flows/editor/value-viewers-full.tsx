@@ -36,6 +36,7 @@ import {
   tableToMarkdown,
   tensorAsHeatmap,
 } from "./value-kinds";
+import { copyToClipboard } from "@/lib/copy-to-clipboard";
 
 const SERIES_COLORS = [
   "var(--chart-1)",
@@ -48,12 +49,8 @@ const SERIES_COLORS = [
 const MAX_TABLE_ROWS = 500;
 
 async function copyText(text: string, what: string): Promise<void> {
-  try {
-    await navigator.clipboard.writeText(text);
-    toast.success(`Copied ${what}`);
-  } catch {
-    toast.error("Could not copy to the clipboard");
-  }
+  if (await copyToClipboard(text)) toast.success(`Copied ${what}`);
+  else toast.error("Could not copy to the clipboard");
 }
 
 async function fullTable(table: TableValue): Promise<TableValue | null> {

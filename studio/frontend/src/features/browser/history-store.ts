@@ -40,7 +40,6 @@ const MAX_ICONS = 300;
 const PERSIST_DELAY_MS = 1000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Visits before this are past the kept period; 0 keeps them all. */
 /** Icons of hosts with a kept visit; the rest are history too. */
 function iconsFor(history: HistoryItem[], icons: Record<string, string>): Record<string, string> {
   const hosts = new Set(history.map((visit) => hostOf(visit.url)));
@@ -103,6 +102,8 @@ interface BrowserHistoryState {
   downloads: DownloadItem[];
   icons: Record<string, string>;
   recordVisit: (url: string, title: string, temporary?: boolean) => void;
+  retitleVisit: (url: string, title: string, temporary?: boolean) => boolean;
+  importVisits: (items: { url: string; title: string; visitedAt: number }[]) => { added: number; leftOut: number };
   recordIcon: (host: string, icon: string, temporary?: boolean) => void;
   /** The new row's id; undefined when download history is off or a temporary chat is shown. */
   recordDownload: (item: Omit<DownloadItem, "id" | "downloadedAt">, temporary?: boolean) => string | undefined;
@@ -149,6 +150,39 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
           return { history, icons };
         });
       },
+      retitleVisit: (url, fullTitle, temporary = false) => {
+        const title = fullTitle.slice(0, MAX_TITLE_CHARS);
+        const { history } = get();
+        const page = url.split("#")[0];
+        const at = history.findIndex((visit) => visit.url.split("#")[0] === page);
+        if (at >= 0 && title && history[at].title !== title && savesHistory(temporary)) {
+          set({ history: history.map((visit, index) => (index === at ? { ...visit, title } : visit)) });
+        }
+        return at >= 0;
+      },
+      // Not gated on the history setting: an import is asked for.
+      importVisits: (items) => {
+        const state = get();
+        const cutoff = retentionCutoff();
+        const kept = cutoff ? state.history.filter((visit) => visit.visitedAt >= cutoff) : state.history;
+        const visitKey = (visit: { url: string; visitedAt: number }) => `${visit.visitedAt} ${visit.url}`;
+        const seen = new Set(kept.map(visitKey));
+        const fresh: HistoryItem[] = [];
+        let leftOut = 0;
+        for (const item of items) {
+          if (item.url.length > MAX_URL_CHARS || seen.has(visitKey(item))) continue;
+          seen.add(visitKey(item));
+          if (item.visitedAt < cutoff) leftOut++;
+          else fresh.push({ id: newId(), url: item.url, title: item.title.slice(0, MAX_TITLE_CHARS), visitedAt: item.visitedAt });
+        }
+        const history = [...kept, ...fresh].sort((a, b) => b.visitedAt - a.visitedAt).slice(0, MAX_HISTORY);
+        const ids = new Set(history.map((visit) => visit.id));
+        const added = fresh.filter((visit) => ids.has(visit.id)).length;
+        if (added > 0) {
+          set({ history, icons: history.length < state.history.length + added ? iconsFor(history, state.icons) : state.icons });
+        }
+        return { added, leftOut: leftOut + fresh.length - added };
+      },
       recordDownload: (item, temporary) => {
         // Callers that took the state when the download began pass it; the rest go by the chat shown now.
         if (!useBrowserPrefsStore.getState().saveDownloadHistory || (temporary ?? useChatRuntimeStore.getState().incognito)) {
@@ -174,12 +208,12 @@ export const useBrowserHistoryStore = create<BrowserHistoryState>()(
         historyStorage.flush();
         return id;
       },
-      removeVisit: (id) => {
-        set((state) => ({ history: state.history.filter((item) => item.id !== id) }));
-        historyStorage.flush();
-      },
+      removeVisit: (id) => get().removeVisits(new Set([id])),
       removeVisits: (ids) => {
-        set((state) => ({ history: state.history.filter((item) => !ids.has(item.id)) }));
+        set((state) => {
+          const history = state.history.filter((item) => !ids.has(item.id));
+          return { history, icons: iconsFor(history, state.icons) };
+        });
         historyStorage.flush();
       },
       removeDownload: (id) => {

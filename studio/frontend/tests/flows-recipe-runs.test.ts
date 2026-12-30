@@ -165,6 +165,9 @@ function loadDownloadRun() {
       downloadFile: async (body: unknown, name: string, type: string) => {
         calls.push(["file", body, name, type]);
       },
+      downloadBlobStreaming: async (body: unknown, name: string) => {
+        calls.push(["stream", body, name]);
+      },
     },
     "../api": {
       datasetExport: async (value: { ref: string }) => `export of ${value.ref}`,
@@ -188,7 +191,7 @@ const downloadCases: { name: string; record: () => Record<string, unknown>; outc
     name: "a schema transform's full run downloads its own saved output, not the job's",
     record: () => ({ ...record("t", 1, "completed"), output_ref: TRANSFORM_REF, run_name: "my run" }),
     outcome: "saved",
-    calls: [["file", `export of ${TRANSFORM_REF}`, "my-run.jsonl", "application/x-ndjson"]],
+    calls: [["stream", `export of ${TRANSFORM_REF}`, "my-run.jsonl"]],
   },
   {
     name: "a schema transform's preview downloads the transformed rows it holds",

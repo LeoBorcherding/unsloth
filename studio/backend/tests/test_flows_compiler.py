@@ -74,6 +74,20 @@ def test_json_ports_accept_text_and_lists_but_media_needs_media():
         )
     )
     assert plan.order == ["l", "g"]
+    plan = _compile(
+        doc(
+            [node("t", "input.text", value = "{}"), node("g", "json.get", path = "0")],
+            [edge("t", "text", "g", "json")],
+        )
+    )
+    assert plan.order == ["t", "g"]
+    issues = _issues(
+        doc(
+            [node("i", "input.image"), node("g", "json.get", path = "0")],
+            [edge("i", "image", "g", "json")],
+        )
+    )
+    assert "cannot connect" in issues[0]["message"]
 
 
 def test_cycle_is_refused():
@@ -411,3 +425,8 @@ def test_the_heap_topological_order_matches_the_sorted_list_one():
             if picks:
                 inputs[n] = {"a": [(p, "o") for p in picks]}
         assert _topo(nodes, inputs, {n: None for n in names}, {}) == reference(nodes, inputs)
+
+
+def test_json_nested_past_the_parser_limit_is_a_validation_error():
+    parsed, errors = parse_document("[" * 200_000)
+    assert parsed is None and "nested too deeply" in errors[0]["message"]

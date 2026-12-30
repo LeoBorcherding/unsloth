@@ -86,12 +86,18 @@ test("Download .ipynb saves the file from a blob instead of navigating Studio aw
   const opened: string[] = [];
   g.fetch = async () => new Response("{}", { status: 200 });
   g.document = {
+    body: { appendChild: () => undefined },
     createElement: () => {
-      const a = { href: "", download: "", click: () => clicked.push({ href: a.href, download: a.download }) };
+      const a = {
+        href: "",
+        download: "",
+        click: () => clicked.push({ href: a.href, download: a.download }),
+        remove: () => undefined,
+      };
       return a;
     },
   };
-  g.window = { open: (url: string) => opened.push(url) };
+  g.window = { open: (url: string) => opened.push(url), setTimeout: () => 0 };
   try {
     await downloadNotebook("https://raw.githubusercontent.com/x/y.ipynb", "y.ipynb");
     assert.equal(clicked.length, 1);

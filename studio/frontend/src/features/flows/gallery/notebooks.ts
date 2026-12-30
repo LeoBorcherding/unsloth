@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import type { NotebookEntry } from "../api";
 
 export const NOTEBOOK_TEMPLATES: Record<string, string> = {
@@ -68,13 +69,8 @@ export async function downloadNotebook(url: string, filename: string): Promise<v
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(String(res.status));
-    const href = URL.createObjectURL(await res.blob());
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = filename;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(href), 1000);
-  } catch {
-    window.open(url, "_blank", "noopener,noreferrer");
+    await downloadBlobStreaming(await res.blob(), filename);
+  } catch (error) {
+    if (!isDownloadCancelled(error)) window.open(url, "_blank", "noopener,noreferrer");
   }
 }

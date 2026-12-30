@@ -38,6 +38,16 @@ function getWorker(): Worker {
     if (event.data.error) entry.reject(new Error(event.data.error));
     else entry.resolve(event.data.result ?? {});
   };
+  // A worker that fails to load or crashes never answers: fail what waits so Tidy does not hang.
+  const fail = () => {
+    worker?.terminate();
+    worker = null;
+    const waiting = [...pending.values()];
+    pending.clear();
+    for (const entry of waiting) entry.reject(new Error("Layout failed"));
+  };
+  worker.onerror = fail;
+  worker.onmessageerror = fail;
   return worker;
 }
 

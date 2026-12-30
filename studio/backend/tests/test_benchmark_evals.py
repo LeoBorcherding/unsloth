@@ -136,6 +136,13 @@ def test_run_targets_the_bound_studio_address():
     assert benchmark_routes._studio_base_url(req) == "http://127.0.0.1:40123"
 
 
+def _wait_active(backend, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not backend.is_active():
+        assert time.monotonic() < deadline, "the benchmark worker never started"
+        time.sleep(0.001)
+
+
 def _orchestrator(monkeypatch, task):
     monkeypatch.setattr(orch, "_run_benchmark_task", task)
     return orch.BenchmarkOrchestrator()
@@ -168,8 +175,7 @@ def test_failed_and_cancelled_runs_report_their_outcome(monkeypatch):
     result = {}
     worker = threading.Thread(target = lambda: result.setdefault("r", backend.run({})))
     worker.start()
-    while not backend.is_active():
-        pass
+    _wait_active(backend)
     assert backend.cancel()
     worker.join(5)
     release.set()
@@ -398,8 +404,7 @@ def test_a_stopped_run_holds_the_slot_until_its_worker_exits(monkeypatch):
     backend = _orchestrator(monkeypatch, lambda params: (release.wait(5), {"results": {}})[1])
     worker = threading.Thread(target = lambda: backend.run({}))
     worker.start()
-    while not backend.is_active():
-        pass
+    _wait_active(backend)
     assert backend.cancel()
     worker.join(5)
     assert not backend.is_active() and backend.is_draining()
@@ -441,8 +446,7 @@ def test_stop_wins_over_a_run_that_finishes_in_the_same_poll(monkeypatch):
     result = {}
     worker = threading.Thread(target = lambda: result.setdefault("r", backend.run({})))
     worker.start()
-    while not backend.is_active():
-        pass
+    _wait_active(backend)
     time.sleep(0.1)  # the run loop is now blocked waiting on the result
     assert backend.cancel()
     release.set()  # lm_eval finishes before the run loop polls again
@@ -592,7 +596,10 @@ def test_a_hub_run_is_named_with_its_loaded_quant(monkeypatch):
 
 def test_two_runs_in_one_second_get_their_own_folder_and_id(monkeypatch, tmp_path):
     monkeypatch.setattr(benchmark_routes, "outputs_root", lambda: tmp_path)
-    monkeypatch.setattr(benchmark_routes.time, "strftime", lambda fmt: "20261103_081500")
+    # Replace the module's own name: patching time.strftime itself would reach every module.
+    monkeypatch.setattr(
+        benchmark_routes, "time", SimpleNamespace(strftime = lambda fmt: "20261103_081500")
+    )
     first, second = (benchmark_routes._run_output_path("gsm8k") for _ in range(2))
     assert first != second
     assert os.path.basename(first).startswith("benchmark_gsm8k_20261103_081500_")

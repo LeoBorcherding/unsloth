@@ -80,7 +80,7 @@ import {
 import { FlowEdgeView } from "./flow-edge";
 import { snapToWire, wireUnder } from "./wire-snap";
 import { FlowNodeView } from "./flow-node";
-import { GroupFrame, NoteFrame } from "./frame-nodes";
+import { CanvasReadOnly, GroupFrame, NoteFrame } from "./frame-nodes";
 import { NODE_DRAG_MIME, addNodeConnected, tryConnect } from "./node-factory";
 import {
   recipeConnectionError,
@@ -883,13 +883,16 @@ export function FlowCanvas({ readOnly = false }: { readOnly?: boolean }) {
     if (node.type === "flowNode") useUiStore.getState().openInspector(node.id);
   }, []);
 
-  const onNodeClick = useCallback((_: ReactMouseEvent, node: RfNode) => {
-    const card = parseSetupId(node.id);
-    if (!card) return;
-    const ui = useUiStore.getState();
-    ui.setSelection([], []);
-    ui.setRecipeSetup(card);
-  }, []);
+  const onNodeClick = useCallback(
+    (_: ReactMouseEvent, node: RfNode) => {
+      const card = parseSetupId(node.id);
+      if (!card || readOnly) return;
+      const ui = useUiStore.getState();
+      ui.setSelection([], []);
+      ui.setRecipeSetup(card);
+    },
+    [readOnly],
+  );
   const onEdgeDoubleClick = useCallback(
     (event: ReactMouseEvent, edge: RfEdge) => {
       if (readOnly || edge.data?.kind !== "data") return;
@@ -962,74 +965,76 @@ export function FlowCanvas({ readOnly = false }: { readOnly?: boolean }) {
       }}
       data-testid="flows-canvas"
     >
-      <ReactFlow<RfNode, RfEdge>
-        nodes={view.nodes}
-        edges={view.edges}
-        nodeTypes={NODE_TYPES}
-        edgeTypes={EDGE_TYPES}
-        onNodesChange={onNodesChange}
-        onEdgesChange={onEdgesChange}
-        onNodeDragStart={onNodeDragStart}
-        onNodeDragStop={onNodeDragStop}
-        onConnect={onConnect}
-        onConnectStart={onConnectStart}
-        onConnectEnd={onConnectEnd}
-        isValidConnection={isValidConnection}
-        onDelete={onDelete}
-        {...wireReconnect}
-        onNodeDoubleClick={onNodeDoubleClick}
-        onNodeClick={onNodeClick}
-        onEdgeDoubleClick={onEdgeDoubleClick}
-        onNodeMouseEnter={bus ? onNodeMouseEnter : undefined}
-        onNodeMouseLeave={bus ? onNodeMouseLeave : undefined}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        connectionMode={ConnectionMode.Strict}
-        deleteKeyCode={readOnly ? null : DELETE_KEYS}
-        multiSelectionKeyCode={MULTI_SELECT_KEYS}
-        selectionKeyCode={MULTI_SELECT_KEYS}
-        onSelectionEnd={onSelectionEnd}
-        onNodeContextMenu={(event, node) => {
-          if (!APPLE || !event.ctrlKey) return;
-          event.preventDefault();
-          const ui = useUiStore.getState();
-          ui.setSelection(toggledSelection(ui.selectedNodes, node.id), ui.selectedEdges);
-        }}
-        selectionMode={SelectionMode.Partial}
-        selectionOnDrag={false}
-        panOnDrag={true}
-        panActivationKeyCode="Space"
-        zoomOnDoubleClick={false}
-        // `nowheel` boxes would block zoom even with nothing to scroll; onWheelCapture decides.
-        noWheelClassName="flows-wheel-unused"
-        snapToGrid={snapToGrid}
-        snapGrid={SNAP_GRID}
-        minZoom={0.08}
-        maxZoom={2.5}
-        onlyRenderVisibleElements={nodes.length > VISIBLE_ONLY_THRESHOLD}
-        nodesDraggable={!readOnly}
-        nodesConnectable={!readOnly}
-        colorMode={colorMode}
-        proOptions={PRO_OPTIONS}
-        fitView={true}
-        fitViewOptions={FIT_VIEW_OPTIONS}
-        className="flows-canvas bg-background"
-      >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={GRID}
-          size={DOT_SIZE}
-          offset={DOT_SIZE / 2}
-          color="color-mix(in oklab, var(--foreground) 14%, transparent)"
-        />
-        <SuperCardCombineToolbar readOnly={readOnly} />
-        <OpenSuperCards readOnly={readOnly} />
-        <CanvasControls readOnly={readOnly} />
-        <SelectedNodeToolbar readOnly={readOnly} />
-        {(bus || pinnedBus) && (
-          <WireRouterController scope={flowId ?? ""} moving={moving} />
-        )}
-      </ReactFlow>
+      <CanvasReadOnly.Provider value={readOnly}>
+        <ReactFlow<RfNode, RfEdge>
+          nodes={view.nodes}
+          edges={view.edges}
+          nodeTypes={NODE_TYPES}
+          edgeTypes={EDGE_TYPES}
+          onNodesChange={onNodesChange}
+          onEdgesChange={onEdgesChange}
+          onNodeDragStart={onNodeDragStart}
+          onNodeDragStop={onNodeDragStop}
+          onConnect={onConnect}
+          onConnectStart={onConnectStart}
+          onConnectEnd={onConnectEnd}
+          isValidConnection={isValidConnection}
+          onDelete={onDelete}
+          {...wireReconnect}
+          onNodeDoubleClick={onNodeDoubleClick}
+          onNodeClick={onNodeClick}
+          onEdgeDoubleClick={onEdgeDoubleClick}
+          onNodeMouseEnter={bus ? onNodeMouseEnter : undefined}
+          onNodeMouseLeave={bus ? onNodeMouseLeave : undefined}
+          onDragOver={onDragOver}
+          onDrop={onDrop}
+          connectionMode={ConnectionMode.Strict}
+          deleteKeyCode={readOnly ? null : DELETE_KEYS}
+          multiSelectionKeyCode={MULTI_SELECT_KEYS}
+          selectionKeyCode={MULTI_SELECT_KEYS}
+          onSelectionEnd={onSelectionEnd}
+          onNodeContextMenu={(event, node) => {
+            if (!APPLE || !event.ctrlKey) return;
+            event.preventDefault();
+            const ui = useUiStore.getState();
+            ui.setSelection(toggledSelection(ui.selectedNodes, node.id), ui.selectedEdges);
+          }}
+          selectionMode={SelectionMode.Partial}
+          selectionOnDrag={false}
+          panOnDrag={true}
+          panActivationKeyCode="Space"
+          zoomOnDoubleClick={false}
+          // `nowheel` boxes would block zoom even with nothing to scroll; onWheelCapture decides.
+          noWheelClassName="flows-wheel-unused"
+          snapToGrid={snapToGrid}
+          snapGrid={SNAP_GRID}
+          minZoom={0.08}
+          maxZoom={2.5}
+          onlyRenderVisibleElements={nodes.length > VISIBLE_ONLY_THRESHOLD}
+          nodesDraggable={!readOnly}
+          nodesConnectable={!readOnly}
+          colorMode={colorMode}
+          proOptions={PRO_OPTIONS}
+          fitView={true}
+          fitViewOptions={FIT_VIEW_OPTIONS}
+          className="flows-canvas bg-background"
+        >
+          <Background
+            variant={BackgroundVariant.Dots}
+            gap={GRID}
+            size={DOT_SIZE}
+            offset={DOT_SIZE / 2}
+            color="color-mix(in oklab, var(--foreground) 14%, transparent)"
+          />
+          <SuperCardCombineToolbar readOnly={readOnly} />
+          <OpenSuperCards readOnly={readOnly} />
+          <CanvasControls readOnly={readOnly} />
+          <SelectedNodeToolbar readOnly={readOnly} />
+          {(bus || pinnedBus) && (
+            <WireRouterController scope={flowId ?? ""} moving={moving} />
+          )}
+        </ReactFlow>
+      </CanvasReadOnly.Provider>
     </div>
   );
 }

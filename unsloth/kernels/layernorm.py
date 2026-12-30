@@ -194,8 +194,8 @@ def _layernorm_sum_partials(
     out1,
     n_programs,
     n_cols,
-    BLOCK_ROWS: tl.constexpr,
-    BLOCK_COLS: tl.constexpr,  # BLOCK_ROWS partial rows per program, BLOCK_COLS columns per program
+    BLOCK_ROWS: tl.constexpr,  # partial rows per program
+    BLOCK_COLS: tl.constexpr,  # columns per program
 ):
     # Not torch.sum: Inductor reorders it, so eager and compiled bytes would differ.
     which = tl.program_id(1)
@@ -412,6 +412,10 @@ def fast_layernorm(layernorm, X):
     W = layernorm.weight
     bias = layernorm.bias
     eps = layernorm.variance_epsilon if hasattr(layernorm, "variance_epsilon") else layernorm.eps
+    if X.is_cpu:
+        return torch.nn.functional.layer_norm(
+            X.float(), W.shape, W.float(), None if bias is None else bias.float(), eps
+        ).to(X.dtype)
     out = Fast_Layernorm.apply(X, W, bias, eps)
     return out
 

@@ -53,12 +53,36 @@ def as_stream(value: Any) -> dict:
             r["id"] = f"m{next_id}"
             next_id += 1
         seen.add(r["id"])
+        # An imported record may carry anything; scoring and the cap need numbers and id lists.
+        for key in ("t_created", "t_access", "importance"):
+            field = r.get(key)
+            if field is None or (_finite(field) is not None and not isinstance(field, str)):
+                continue
+            if key == "importance":
+                r[key] = clamp_importance(field)
+            elif _finite(field) is None:
+                del r[key]
+            else:
+                r[key] = _finite(field)
+        if "cites" in r:
+            cites = r["cites"] if isinstance(r["cites"], list) else []
+            r["cites"] = [c for c in cites if isinstance(c, (str, int)) and not isinstance(c, bool)]
     return {
         "kind": STREAM_KIND,
         "records": records,
-        "since_reflection": float(value.get("since_reflection") or 0.0),
+        "since_reflection": _finite(value.get("since_reflection")) or 0.0,
         "next_id": next_id,
     }
+
+
+def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _id_number(record_id: Any) -> int:
@@ -69,7 +93,7 @@ def _id_number(record_id: Any) -> int:
 def clamp_importance(value: Any, default: int = 5) -> int:
     try:
         return max(1, min(10, int(round(float(value)))))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
 
 
@@ -120,7 +144,7 @@ _sumprod = getattr(math, "sumprod", None)
 
 
 def _dot(a: list[float], b: list[float]) -> float:
-    # math.sumprod (3.12+) is a C loop but needs equal lengths; zip semantics otherwise, as before.
+    # math.sumprod (3.12+) is a C loop but needs equal lengths; zip semantics otherwise.
     if _sumprod is not None and len(a) == len(b):
         return _sumprod(a, b)
     return sum(map(operator.mul, a, b))

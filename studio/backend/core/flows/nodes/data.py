@@ -478,13 +478,13 @@ async def run_recipe(
             if isinstance(made, list):
                 reshaped = [row for row in made if isinstance(row, dict)]
                 preview = reshaped[:20]
-        # Every row the job made, up to the most a Recipe Dataset step can ask for.
+        # Every row the job made, up to the most a Recipe Dataset step can ask for (recipe_rows warns past it).
         kept = (
             None
             if saved
             else reshaped
             if isinstance(reshaped, list)
-            else await recipe_rows(ctx, job_id, limit = max(MAX_RECIPE_ROWS, rows or 0))
+            else await recipe_rows(ctx, job_id, limit = MAX_RECIPE_ROWS)
         )
         made_columns = transform[1] if reshaped is not None else generated_columns(body)
         if saved:

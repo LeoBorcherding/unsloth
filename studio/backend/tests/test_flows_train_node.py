@@ -1524,6 +1524,52 @@ def test_poll_job_raises_the_job_error_and_reports_a_stop_as_cancelled():
         )
 
 
+def _flaky(errors, *payloads):
+    queue = [*errors, *payloads]
+
+    async def status():
+        item = queue.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return status
+
+
+def test_poll_job_rides_out_a_failed_status_read():
+    stopped = []
+
+    async def stop():
+        stopped.append(True)
+
+    final = asyncio.run(
+        _common.poll_job(
+            _PollCtx(),
+            status = _flaky([FlowNodeError("busy")], {"state": "completed", "n": 1}),
+            parse = _parse,
+            cancel = stop,
+            interval = 0,
+        )
+    )
+    assert final == {"state": "completed", "n": 1} and stopped == []
+
+
+def test_poll_job_stops_the_job_when_status_stays_unreadable():
+    stopped = []
+
+    async def stop():
+        stopped.append(True)
+
+    errors = [FlowNodeError("down")] * _common.STATUS_READ_TRIES
+    with pytest.raises(FlowNodeError, match = "down"):
+        asyncio.run(
+            _common.poll_job(
+                _PollCtx(), status = _flaky(errors), parse = _parse, cancel = stop, interval = 0
+            )
+        )
+    assert stopped == [True]
+
+
 @pytest.mark.parametrize("settle, waited", [(False, [0.0]), (True, [5.0])])
 def test_poll_job_polls_at_once_unless_told_to_settle(monkeypatch, settle, waited):
     slept = []

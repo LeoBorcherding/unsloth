@@ -25,7 +25,7 @@ import {
   normalizeDatasetRows,
   toErrorMessage,
 } from "@/features/recipe-studio/executions/execution-helpers";
-import { downloadFile } from "@/lib/native-files";
+import { downloadBlobStreaming, downloadFile } from "@/lib/native-files";
 import { toastError } from "@/shared/toast";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { datasetExport, datasetRows, recipeRun, recipeRuns } from "../api";
@@ -35,6 +35,7 @@ import { useRuntimeStore } from "../stores/runtime-store";
 import { type RecipeRunsTarget, useUiStore } from "../stores/ui-store";
 import { groupGenerate } from "./recipe-columns";
 import {
+  pollGuard,
   readRunPage,
   runsAreLive,
   savedRunDataset,
@@ -66,24 +67,32 @@ function useRecipeRuns(
     (s) => s.runStatus === "running" || s.runStatus === "queued",
   );
   const warned = useRef(false);
-  const load = useCallback(async () => {
-    if (!flowId || !nodeId) return;
-    try {
-      const { executions } = await recipeRuns(flowId, nodeId, RUNS_LIMIT);
-      setRecords(toRunRecords(executions));
-      warned.current = false;
-    } catch (error) {
-      setRecords((current) => current ?? []);
-      if (!warned.current)
-        toastError("Could not load the runs", toErrorMessage(error, ""));
-      warned.current = true;
-    }
-  }, [flowId, nodeId]);
+  const [guard] = useState(pollGuard);
+  const load = useCallback(
+    async (poll = false) => {
+      if (!flowId || !nodeId) return;
+      const ticket = guard.start(poll);
+      if (ticket === null) return;
+      try {
+        const { executions } = await recipeRuns(flowId, nodeId, RUNS_LIMIT);
+        if (!guard.finish(ticket)) return;
+        setRecords(toRunRecords(executions));
+        warned.current = false;
+      } catch (error) {
+        if (!guard.finish(ticket)) return;
+        setRecords((current) => current ?? []);
+        if (!warned.current)
+          toastError("Could not load the runs", toErrorMessage(error, ""));
+        warned.current = true;
+      }
+    },
+    [flowId, nodeId, guard],
+  );
   const live = runsAreLive(records ?? [], flowRunning);
   useEffect(() => {
     void load();
     if (!live) return;
-    const timer = setInterval(() => void load(), POLL_MS);
+    const timer = setInterval(() => void load(true), POLL_MS);
     return () => clearInterval(timer);
   }, [load, live]);
   const merged = useMemo(
@@ -289,7 +298,8 @@ export async function downloadRun(
     return "saved";
   }
   const saved = savedRunDataset(record);
-  await downloadFile(await datasetExport(saved), name, "application/x-ndjson");
+  // A full run can be large: chunked, not one Unsloth Desktop IPC call.
+  await downloadBlobStreaming(await datasetExport(saved), name);
   return "saved";
 }
 

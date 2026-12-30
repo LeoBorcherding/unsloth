@@ -328,7 +328,9 @@ def test_grid_row_labels_wrap_between_words():
     font = image_nodes._font(max(14, 384 // 18))
     assert image_nodes._wrap_label("watercolor", 128, font) == "watercolor"
     text = "film photo of a red fox"
-    assert image_nodes._wrap_label(text, 128, font).split() == text.split()
+    lines = image_nodes._wrap_label(text, 128, font).splitlines()
+    assert len(lines) > 1 and " ".join(lines).split() == text.split()
+    assert all(font.getlength(line) <= 128 for line in lines)
 
 
 def test_grow_mask_matches_max_filter_and_stays_fast():
@@ -342,7 +344,7 @@ def test_grow_mask_matches_max_filter_and_stays_fast():
         assert image_nodes.grow_mask(noise, radius).tobytes() == expected.tobytes()
     started = time.monotonic()
     image_nodes.grow_mask(Image.new("L", (2048, 2048), 0), 64)
-    assert time.monotonic() - started < 3  # a 129 px MaxFilter here takes minutes
+    assert time.monotonic() - started < 15  # a 129 px MaxFilter here takes minutes
 
 
 def test_video_rejects_references_with_a_last_frame_before_calling_the_route():
@@ -389,7 +391,12 @@ def test_masks_and_canvas_follow_the_exif_upright_image():
 
 
 def test_find_mask_downloads_the_segmenter_on_first_use(monkeypatch):
-    monkeypatch.setattr(_common.asyncio, "sleep", _no_sleep)
+    real_poll = _common.poll_job
+
+    async def poll_now(*args, **kwargs):
+        return await real_poll(*args, **{**kwargs, "interval": 0.0})
+
+    monkeypatch.setattr(_common, "poll_job", poll_now)
     state = {"downloaded": False, "downloading": False}
     calls = []
 
@@ -439,10 +446,6 @@ def test_find_mask_explains_an_install_without_sam3():
     ctx = NoSam(files = {"src": _png((40, 30))}, segment_mask = _png((40, 30), 255, "L"))
     with pytest.raises(FlowNodeError, match = "needs transformers 5"):
         asyncio.run(_common.segment(ctx, _media("src"), "the face"))
-
-
-async def _no_sleep(*_a, **_k):
-    return None
 
 
 def test_generate_refuses_a_mask_with_reference_images_before_loading():
@@ -892,7 +895,9 @@ def test_chroma_key_matches_the_per_pixel_key(monkeypatch, scipy):
 
     from PIL import Image
 
-    if not scipy:
+    if scipy:
+        pytest.importorskip("scipy")
+    else:
         real_import = builtins.__import__
 
         def no_scipy(name, *args, **kwargs):

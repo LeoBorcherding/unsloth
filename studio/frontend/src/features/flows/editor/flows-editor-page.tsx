@@ -150,7 +150,7 @@ function EditorBody({
         <Alert className="rounded-none border-x-0 border-t-0 py-2">
           <AlertDescription className="text-xs text-amber-700 dark:text-amber-300">
             This flow uses blocks this version of Unsloth does not know,
-            so it opens read-only. Update Studio to edit or run it.
+            so it opens read-only. Update Unsloth Studio to edit or run it.
           </AlertDescription>
         </Alert>
       )}
@@ -182,12 +182,13 @@ function EditorBody({
             }
           >
             <Suspense fallback={null}>
-              <Inspector />
+              <Inspector readOnly={readOnly} />
             </Suspense>
           </LazyImportBoundary>
         )}
         {/* Over the whole editor body, not the canvas, so it stays put as panels open. */}
         <RunBar
+          readOnly={readOnly}
           onPlay={() =>
             void navigate({ to: "/flows/$flowId/play", params: { flowId } })
           }
