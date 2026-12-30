@@ -723,6 +723,12 @@ async def _read_prompt_ahead(load) -> None:
         logger.debug("Code's prompt start wasn't read ahead", exc_info = True)
 
 
+async def _then_read_ahead(answer, load):
+    async for chunk in answer:
+        yield chunk
+    await _read_prompt_ahead(load)
+
+
 @_interactive.post("/models/{model_id}/load")
 async def browser_load_model(model_id: str, body: LocalModelLoad, request: Request):
     from core.coding_local_models import local_load_request
@@ -738,7 +744,11 @@ async def browser_load_model(model_id: str, body: LocalModelLoad, request: Reque
         loaded = await load_model(
             load.model_copy(update = {"alongside": True}), request, current_account().username
         )
-        await _read_prompt_ahead(load)
+        if isinstance(loaded, StreamingResponse):
+            # Past 15 s the answer comes early and is padded until the model has loaded.
+            loaded.body_iterator = _then_read_ahead(loaded.body_iterator, load)
+        else:
+            await _read_prompt_ahead(load)
         return loaded
     except CodingRuntimeError as exc:
         raise _http_error(exc) from exc

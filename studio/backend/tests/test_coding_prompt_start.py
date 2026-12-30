@@ -176,14 +176,21 @@ async def test_only_a_chats_own_start_is_kept(backend, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_loading_from_the_code_page_reads_ahead_and_never_fails_the_load(monkeypatch):
-    read = []
+@pytest.mark.parametrize("slow", [False, True])
+async def test_loading_from_the_code_page_reads_ahead_and_never_fails_the_load(monkeypatch, slow):
+    read, ready = [], asyncio.Event()
 
     async def request_for(*_, **__):
         return SimpleNamespace(model_copy = lambda update: None)
 
-    async def load(*_):
+    async def finish():
+        await ready.wait()
         return "loaded"
+
+    async def load(*_):
+        if not slow:
+            ready.set()
+        return await inference._tunnel_safe_json(finish(), label = "Model load")
 
     async def read_ahead(backend):
         read.append(backend)
@@ -192,13 +199,18 @@ async def test_loading_from_the_code_page_reads_ahead_and_never_fails_the_load(m
     monkeypatch.setattr("core.coding_local_models.local_load_request", request_for)
     monkeypatch.setattr(inference, "load_model", load)
     monkeypatch.setattr(inference, "_model_key", lambda _: "org/a")
-    monkeypatch.setattr(inference, "_loaded_satisfies", lambda _: True)
+    monkeypatch.setattr(inference, "_TUNNEL_KEEPALIVE_AFTER_S", 0.05)
+    monkeypatch.setattr(inference, "_loaded_satisfies", lambda _: ready.is_set())
     monkeypatch.setattr(inference, "get_llama_cpp_backend", lambda: "backend")
     monkeypatch.setattr(prompt_start, "read_ahead", read_ahead)
     result = await coding.browser_load_model(
         "local-a", coding.LocalModelLoad(load_request_id = "one"), Request({"type": "http"})
     )
-    assert result == "loaded" and read == ["backend"]
+    if slow:
+        assert not read, "the answer comes before the model has loaded"
+        ready.set()
+        result = b"".join([chunk async for chunk in result.body_iterator]).decode()
+    assert result.strip('"') == "loaded" and read == ["backend"]
 
 
 @pytest.mark.asyncio
