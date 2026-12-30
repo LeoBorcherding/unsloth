@@ -374,6 +374,34 @@ def test_loading_state_matches_exact_quant_and_account_across_observers(monkeypa
     assert not inference.model_load_pending("org/repo:Q4_K_M", "account-a")
 
 
+def test_a_custom_folder_model_lists_its_thinking_before_it_loads(monkeypatch, tmp_path):
+    from core import coding_local_models
+    from utils.models import gguf_metadata
+
+    one, two = tmp_path / "one", tmp_path / "two"
+    for path in (one / "model-Q8_0.gguf", two / "model-Q8_0.gguf", two / "model-Q4_K_M.gguf"):
+        path.parent.mkdir(exist_ok = True)
+        path.write_bytes(b"GGUF")
+    coding_local_models._template_reasoning.cache_clear()
+    monkeypatch.setattr(
+        gguf_metadata,
+        "read_gguf_chat_template",
+        lambda read: "{% if enable_thinking %}<think>{% endif %}" if "Q8_0" in read else None,
+    )
+    # A folder with one GGUF has no quant on its row.
+    for folder, quant, thinking in ((one, None, True), (two, "Q8_0", True), (two, "Q4_K_M", False)):
+        choice = local_choice(row(load_id = str(folder), format_variant = quant))
+        assert choice["reasoning"]["thinking"] is thinking
+        assert choice["reasoning"]["toggle"] is thinking
+
+    def unreadable(_folder):
+        raise PermissionError("no access")
+
+    # One folder that cannot be read must not take down the whole list.
+    monkeypatch.setattr("utils.models.model_config.detect_gguf_model", unreadable)
+    assert local_choice(row(load_id = str(one)))["reasoning"]["thinking"] is False
+
+
 @pytest.mark.parametrize("default", [True, False])
 def test_preserve_capability_retains_model_template_default(monkeypatch, tmp_path, default):
     from core import coding_local_models
