@@ -262,7 +262,9 @@ def _script(path, text):
 def test_toolchains_are_the_users_own_and_leave_credentials_out(monkeypatch, tmp_path):
     from coding_sandbox_terminal import toolchains
 
-    assert toolchains(str(tmp_path)) == ((), (), {})
+    root = tmp_path / "project"
+    root.mkdir()
+    assert toolchains(str(tmp_path), str(root)) == ((), (), {})
     _script(tmp_path / ".cargo/bin/cargo", "cargo")
     (tmp_path / ".cargo/credentials.toml").write_text("secret")
     (tmp_path / ".rustup/toolchains").mkdir(parents = True)
@@ -273,11 +275,38 @@ def test_toolchains_are_the_users_own_and_leave_credentials_out(monkeypatch, tmp
         monkeypatch.setenv(name, str(tmp_path / ".ssh"))
     node = str(tmp_path / ".nvm/versions/node/v22.3.0")
     cargo, rustup = str(tmp_path / ".cargo/bin"), str(tmp_path / ".rustup")
-    assert toolchains(str(tmp_path)) == (
+    assert toolchains(str(tmp_path), str(root)) == (
         (rustup, cargo, node),
         (cargo, f"{node}/bin"),
         {"RUSTUP_HOME": rustup},
     )
+
+    shims = tmp_path / ".pyenv/shims"
+    shims.mkdir(parents = True)
+    mounts, path, env = toolchains(str(tmp_path), str(root))
+    assert mounts[-1] == env["PYENV_ROOT"] == str(tmp_path / ".pyenv")
+    assert path[-1] == str(shims)
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "version"),
+    [
+        (".nvmrc", "v20\n", "v20.11.0"),
+        (".nvmrc", "20.1", "v20.1.0"),
+        (".node-version", "9.11.2\n", "v9.11.2"),
+        (".nvmrc", "18", "v22.3.0"),
+        (".nvmrc", "lts/*", "v22.3.0"),
+        (".nvmrc", "../../.ssh", "v22.3.0"),
+    ],
+)
+def test_the_projects_version_file_picks_an_installed_node(tmp_path, name, text, version):
+    from coding_sandbox_terminal import _nvm_node
+
+    versions = tmp_path / ".nvm/versions/node"
+    for installed in ("v9.11.2", "v22.3.0", "v20.1.0", "v20.11.0"):
+        _script(versions / installed / "bin/node", installed)
+    (tmp_path / name).write_text(text)
+    assert _nvm_node(str(tmp_path), str(tmp_path)) == str(versions / version)
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")

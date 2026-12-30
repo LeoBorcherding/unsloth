@@ -263,7 +263,7 @@ The command runs in the OS sandbox with the checkout as its root:
 - `env` applies after the sandbox sets `HOME`, `PATH` and `TMPDIR`, so the session's exports win.
 - Each `writable` path is writable at the same path. Mimir records the shell's `cd` and `export` state there.
 - Studio's model folders are not mounted.
-- The user's rustup toolchains, `~/.cargo/bin`, newest nvm Node, Studio's Node and uv-managed Pythons are mounted read-only from their default places. Their commands come after the system's on `PATH`.
+- The user's rustup toolchains, `~/.cargo/bin`, an nvm Node, Studio's Node, uv-managed Pythons and `~/.pyenv` are mounted read-only from their default places. The Node is the one that `.nvmrc` or `.node-version` names, or the newest. Their commands come after the system's on `PATH`.
 - Stdin is `/dev/null`. Stdout and stderr belong to the command. Backend log lines never reach them.
 - In a linked worktree, the repository the worktree belongs to (its common Git directory, which holds the worktree's own Git directory) is mounted too, so Git works as in the repository's main checkout. The launcher mounts it only when the checkout's `.git` file names an entry `<repository>/worktrees/<name>` whose `gitdir` file names this checkout and whose `commondir` names a repository. Otherwise nothing extra is mounted and Git fails inside the sandbox.
 - In Plan mode the checkout is read-only, even under `full`, and so is a linked worktree's repository. The `writable` paths stay writable.
