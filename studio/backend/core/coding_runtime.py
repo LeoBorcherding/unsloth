@@ -996,7 +996,7 @@ class CodingRuntime:
             self._summaries_generation = generation
 
     async def working_chats(self) -> int:
-        """How many chats a stop would interrupt: at work, or with a background command still running.
+        """How many chats a stop would interrupt: at work, waiting for an answer, or running a command.
 
         Never starts the agent, and answers within two seconds."""
         if self.process is None or self.process.returncode is not None or self._failure:

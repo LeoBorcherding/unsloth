@@ -1290,16 +1290,37 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
 pub(crate) fn working_code_chats_blocking(port: u16) -> Result<u32, String> {
     let secret =
         read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
-    working_code_chats_with(port, &secret)
+    working_code_chats_via(&secret, |method, path, headers, body| {
+        http_request_blocking(port, method, path, headers, body)
+    })
 }
 
-fn working_code_chats_with(port: u16, secret: &str) -> Result<u32, String> {
+/// The same for a server this app only connected to, which an update stops too.
+pub(crate) fn verified_port_working_code_chats_blocking(port: u16) -> Result<u32, String> {
+    let (expected, secret) = attached_backend_credentials()?;
+    verified_port_working_code_chats_with(port, &expected, &secret)
+}
+
+fn verified_port_working_code_chats_with(
+    port: u16,
+    expected_studio_root_id: &str,
+    secret: &str,
+) -> Result<u32, String> {
+    let mut stream = verified_attached_stream(port, expected_studio_root_id)?;
+    working_code_chats_via(secret, |method, path, headers, body| {
+        http_exchange_on(&mut stream, port, method, path, headers, body)
+    })
+}
+
+fn working_code_chats_via(
+    secret: &str,
+    mut send: impl FnMut(&str, &str, &[String], &[u8]) -> Result<SimpleHttpResponse, String>,
+) -> Result<u32, String> {
     #[derive(Deserialize)]
     struct CodeActivity {
         working_chats: u32,
     }
-    let answer = http_request_blocking(
-        port,
+    let answer = send(
         "GET",
         "/api/desktop/code-activity",
         &[format!("X-Desktop-Secret: {secret}")],
@@ -1313,13 +1334,17 @@ fn working_code_chats_with(port: u16, secret: &str) -> Result<u32, String> {
         .map_err(|e| e.to_string())
 }
 
-/// Send the secret only over the connection whose liveness was verified; the port can change hands.
 pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
+    let (expected, secret) = attached_backend_credentials()?;
+    verified_port_http_shutdown_with(port, &expected, &secret)
+}
+
+fn attached_backend_credentials() -> Result<(String, String), String> {
     let expected = read_expected_studio_root_id()
         .ok_or_else(|| "this install's studio root id is unavailable".to_string())?;
     let secret =
         read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
-    verified_port_http_shutdown_with(port, &expected, &secret)
+    Ok((expected, secret))
 }
 
 fn verified_port_http_shutdown_with(
@@ -1327,6 +1352,14 @@ fn verified_port_http_shutdown_with(
     expected_studio_root_id: &str,
     secret: &str,
 ) -> Result<(), String> {
+    let mut stream = verified_attached_stream(port, expected_studio_root_id)?;
+    desktop_shutdown_via(secret, |method, path, headers, body| {
+        http_exchange_on(&mut stream, port, method, path, headers, body)
+    })
+}
+
+/// Send the secret only over the connection whose liveness was verified; the port can change hands.
+fn verified_attached_stream(port: u16, expected_studio_root_id: &str) -> Result<TcpStream, String> {
     let mut stream = local_http_stream(port)?;
     let liveness = http_exchange_on(&mut stream, port, "GET", "/api/liveness", &[], &[])?;
     let liveness: Option<DesktopLiveness> = ((200..300).contains(&liveness.status))
@@ -1342,9 +1375,7 @@ fn verified_port_http_shutdown_with(
     if liveness.is_some_and(|liveness| liveness.desktop_owner.is_some()) {
         return Err(format!("port {port} serves a desktop-owned backend"));
     }
-    desktop_shutdown_via(secret, |method, path, headers, body| {
-        http_exchange_on(&mut stream, port, method, path, headers, body)
-    })
+    Ok(stream)
 }
 
 fn desktop_shutdown_via(
@@ -1719,7 +1750,11 @@ mod tests {
             ("404 Not Found", r#"{"detail":"Not Found"}"#),
         ])
         .await;
-        let ask = move || working_code_chats_with(port, "desktop-test-secret");
+        let ask = move || {
+            working_code_chats_via("desktop-test-secret", |method, path, headers, body| {
+                http_request_blocking(port, method, path, headers, body)
+            })
+        };
 
         assert_eq!(tokio::task::spawn_blocking(ask).await.unwrap(), Ok(2));
         // A server from before this route can't tell.
@@ -2730,6 +2765,43 @@ mod tests {
             ]
         );
         assert_eq!(connections, 1);
+    }
+
+    #[test]
+    fn an_attached_server_is_asked_about_code_only_once_it_proves_the_install() {
+        let alive = |root: &str, owner: &str| -> &'static str {
+            Box::leak(
+                format!(
+                    r#"{{"status":"alive","service":"Unsloth UI Backend","studio_root_id":"{root}"{owner}}}"#
+                )
+                .into_boxed_str(),
+            )
+        };
+        let (port, server) = keep_alive_server(vec![alive(ROOT_ID, ""), r#"{"working_chats":2}"#]);
+        assert_eq!(
+            verified_port_working_code_chats_with(port, ROOT_ID, "desktop-secret"),
+            Ok(2)
+        );
+        let (seen, connections) = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "GET /api/liveness HTTP/1.1",
+                "GET /api/desktop/code-activity HTTP/1.1",
+            ]
+        );
+        assert_eq!(connections, 1);
+
+        let other_install = "b".repeat(64);
+        let owned = r#","desktop_owner":{"kind":"tauri","token_sha256":"abc"}"#;
+        for stranger in [alive(&other_install, ""), alive(ROOT_ID, owned)] {
+            let (port, server) = keep_alive_server(vec![stranger, r#"{"working_chats":2}"#]);
+            assert!(
+                verified_port_working_code_chats_with(port, ROOT_ID, "desktop-secret").is_err()
+            );
+            let (seen, _) = server.join().unwrap();
+            assert_eq!(seen, vec!["GET /api/liveness HTTP/1.1"]);
+        }
     }
 
     #[test]
