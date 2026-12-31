@@ -335,16 +335,19 @@ async def test_a_plugin_list_that_cannot_be_read_is_logged_without_it(monkeypatc
         (
             "/Users/jo smith",
             "/Users/jo smith/.unsloth/settings.json · settings: bad",
-            "~/.unsloth/settings.json · settings: bad",
+            "…/settings.json · settings: bad",
         ),
-        ("/Users/jo", "/Users/jo/a; /Users/joan/b/c.json", "~/a; …/c.json"),
-        ("/Users/jo", "/private/tmp/My Project/x.toml and /opt/mimir", "…/x.toml and …/mimir"),
+        ("/Users/jo", "/Users/jo/a; /Users/joan/b/c.json", "…/c.json"),
+        ("/Users/jo", "/private/tmp/My Project/x.toml and /opt/mimir", "…/mimir"),
         (
             "C:\\Users\\Jo Smith",
             "\\\\?\\C:\\Users\\Jo Smith\\x.json: c:/users/jo smith/y",
-            "…/x.json: ~/y",
+            "…/y",
         ),
-        ("C:\\Users\\Jo", "D:\\Work\\Secret Client\\x.json, \\\\nas\\jo\\y", "…/x.json, …/y"),
+        ("C:\\Users\\Jo", "D:\\Work\\Secret Client\\x.json, \\\\nas\\jo\\y", "…/y"),
+        ("/Users/jo", "Error: /tmp/O'Connor `a\" b:  c/work/x.toml: bad", "Error: …/x.toml: bad"),
+        ("/Users/jo", "file:///srv/Secret Client/x.toml", "…/x.toml"),
+        ("/Users/jo", "Error: can't read /Users/jo", "Error: can't read ~"),
         (
             "/",
             "crates/mimir-cli/src/ui.rs:12:5 https://example.com/a/b",
@@ -355,6 +358,29 @@ async def test_a_plugin_list_that_cannot_be_read_is_logged_without_it(monkeypatc
 def test_a_path_keeps_its_file_but_not_its_folders(monkeypatch, home, line, shown):
     monkeypatch.setattr(coding_log.os.path, "expanduser", lambda _path: home)
     assert coding_log._without_folders(line) == shown
+
+
+@pytest.mark.parametrize(
+    "line, shown",
+    [
+        ('/srv/Secret"Client/x.toml: bad', "…/<not shown>"),
+        ('/srv/Secret "Client" Work/x.toml: bad', "…/x.toml: bad"),
+        ('/home/me/Secret"Client/x.toml: bad', "…/<not shown>"),
+        (
+            '/srv/a/x.toml: found "Secret a/b Client", expected 1',
+            "…/x.toml: found <not shown>, expected 1",
+        ),
+        ("/srv/a/x.toml: api_key=aB3dE5fG7hJ9/kL1mN3pQ5rS7", "…/x.toml: api_key=<redacted>"),
+        ("/srv/a/x.toml: refused Secret/Client", "…/x.toml: refused <redacted>"),
+    ],
+)
+def test_a_path_next_to_a_quote_or_a_key_leaves_no_half_of_it(monkeypatch, line, shown):
+    monkeypatch.setattr(coding_log.os.path, "expanduser", lambda _path: "/home/me")
+    log = coding_log.CodingLog.open("mimir", ["Secret/Client"])
+    log.feed(f"Error: {line}\n".encode())
+    log.finish("Exited with code 1.")
+    (text,) = logs()
+    assert messages(text)[2] == f"Error: {shown}"
 
 
 @pytest.mark.asyncio

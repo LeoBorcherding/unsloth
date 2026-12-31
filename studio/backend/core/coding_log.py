@@ -32,10 +32,10 @@ _PANIC = re.compile(r"thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$")
 _KEY_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)$", re.IGNORECASE)
 # Rust quotes the value it failed on, which can be part of a prompt, a file or a setting.
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|(?<=\bof )`.*|(?<=\bvariant )`[^`]*(?:`|$)')
-# The folders of a full path: they name the user and their projects. A name may hold single spaces.
+# From the start of the first full path to the last slash: a folder's name can hold anything, and
+# it names the user or their project. A quote mark in it has already hidden the rest of the path.
 _FOLDERS = re.compile(
-    r"(?<![\w.~/\\-])(?:\\\\[?.]\\)?(?:[A-Za-z]:[\\/]+|\\\\|/(?!/))"
-    r"(?:[^\\/\s:\"'`]+(?: [^\\/\s:\"'`]+)*[\\/]+)+"
+    r"(?<![\w.~/\\-])(?:~[\\/]|file:/|[A-Za-z]:[\\/]|\\\\|/(?![/\s]))(?:.*[\\/])?(?:[^:]*(?=<not shown>))?"
 )
 
 _failures: set[tuple] = set()
@@ -127,7 +127,8 @@ class CodingLog:
         for text in self._hidden:
             line = line.replace(text, REDACTED)
         try:
-            line = redact_log_text(_without_folders(line))
+            # Folders last: cutting one could leave half a key behind.
+            line = _without_folders(redact_log_text(line))
         except Exception:  # noqa: BLE001 -- never the raw line, and never stop reading Mimir
             return
         self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
