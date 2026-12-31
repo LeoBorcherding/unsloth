@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
+from core import coding_prompt_start
 from core.inference import hub_replay
 from core.inference import llama_server_preempt as _preempt
 from core.inference import pc_restart_guard
@@ -73062,6 +73063,7 @@ class LlamaCppBackend:
             self._planned_vram_mib = {}
             pc_restart_guard.note_unload(self)
             return
+        coding_prompt_start.stop(self)
         # _process may be a test stand-in lacking terminate().
         terminable = hasattr(self._process, "terminate")
         if not terminable:
@@ -74292,6 +74294,9 @@ class LlamaCppBackend:
             or not self._gguf_path
             or self._prompt_cache_off()
         ):
+            return None
+        # llama-server would only save once it has read all of it.
+        if coding_prompt_start.holds_only_the_start(self):
             return None
         compact_swa = self._compact_swa()
         if compact_swa and not self._slot_file_keeps_checkpoints():
