@@ -10,7 +10,6 @@ import wave
 
 def wav_bytes(samples, sample_rate: int) -> bytes:
     import numpy as np
-
     pcm = (np.clip(np.asarray(samples).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
     return pcm16_wav_bytes(pcm.tobytes(), sample_rate)
 
