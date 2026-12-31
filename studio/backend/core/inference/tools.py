@@ -183,7 +183,6 @@ from integrations.blender import hosted as hosted_blender
 from core.research.redaction import _sanitize_public_query
 from integrations.unreal import CALL_GUIDE as UNREAL_CALL_GUIDE
 from integrations.unreal import mcp_adapter as unreal_mcp_adapter
-from integrations.editors import hosted_runtime
 from pathlib import Path
 from utils.paths.storage_roots import RetiredAccountError, ensure_dir, shared_tmp_root, tmp_root
 from utils.windows_power import full_speed_without_window
@@ -10348,6 +10347,12 @@ def _is_trusted_windows_program_dir(path: str) -> bool:
         if norm == root_norm or norm.startswith(root_norm + os.sep):
             return True
     return False
+
+
+def hosted_runtime(server: dict):
+    # Imported here: it loads every request model, and each sandboxed Code command imports this module.
+    from integrations import editors
+    return editors.hosted_runtime(server)
 
 
 # os_sandbox shares this name (drift disables its exemption); avoid dot-dirs (walks skip them) and tmp.
