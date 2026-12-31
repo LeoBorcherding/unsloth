@@ -433,7 +433,7 @@ function HandoffDialog({
               </Button>
               <Button
                 type="button"
-                variant="dark"
+                variant="primary"
                 className="min-w-0 max-w-72"
                 disabled={Boolean(blocked) || sending}
                 title={blocked ?? undefined}
