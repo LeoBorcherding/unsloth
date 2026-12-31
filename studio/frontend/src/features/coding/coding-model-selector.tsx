@@ -27,6 +27,7 @@ import {
   type ComposerModelPickerSource,
 } from "@/components/assistant-ui/composer-model-picker/context";
 import { getInventoryVersion, subscribeInventory } from "@/features/hub";
+import { useNpuCatalogStore } from "@/features/npu";
 import {
   listModels,
   useExternalProvidersStore,
@@ -45,6 +46,7 @@ import {
   findCodingModel,
   findLocalPickerChoice,
   findResidentLocalChoice,
+  missingLocalChoiceMessage,
   modelIdentity,
   studioConnectionBlockedReason,
 } from "./model-selection";
@@ -436,7 +438,9 @@ export function CodingModelSelector({
       }
       if (!choice)
         throw new Error(
-          "This model is not yet available in the local inventory. Refresh models once its download finishes.",
+          missingLocalChoiceMessage(
+            useNpuCatalogStore.getState().models?.find((model) => model.model_path === id),
+          ),
         );
       if (signal.aborted || !isCurrent()) return;
       if (

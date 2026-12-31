@@ -114,6 +114,15 @@ export function findLocalPickerChoice<
   );
 }
 
+/** `npu`: the picked row's NPU catalog entry, when it is one. */
+export function missingLocalChoiceMessage(
+  npu: { supports_tools: boolean } | undefined,
+): string {
+  return npu && !npu.supports_tools
+    ? "This NPU model can't use tools, and Code needs them. Choose another model."
+    : "This model is not yet available in the local inventory. Refresh models once its download finishes.";
+}
+
 /** Match a resident by its checkpoint and exact quant, never its display name. */
 export function findResidentLocalChoice<T extends { id: string; group: string; quant: string | null }>(
   inventory: readonly T[],

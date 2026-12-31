@@ -2359,3 +2359,29 @@ def test_an_endpoint_that_cannot_serve_the_npu_never_starts_the_runtime(monkeypa
             routes._npu_path_for_display_name("Qwen3-0.6B-NPU2", _request(), serves_npu = False)
         )
     assert npu.catalog_reads == 0
+
+
+@pytest.mark.parametrize("thinking", [True, False])
+def test_a_code_agent_request_is_served_with_its_tools(flm, thinking):
+    # The body Mimir sends: a wide answer limit, several calls allowed, thinking set twice.
+    recorded = flm(tools = True, reasoning = True)
+    status, lines = _call(
+        messages = [{"role": "system", "content": "code"}, {"role": "user", "content": "TOOL"}],
+        tools = [_TOOL],
+        parallel_tool_calls = True,
+        stream = True,
+        stream_options = {"include_usage": True},
+        max_tokens = 4096,
+        enable_thinking = thinking,
+        chat_template_kwargs = {"enable_thinking": thinking},
+    )
+    assert status == 200
+    sent = recorded[-1]["body"]
+    assert [tool["function"]["name"] for tool in sent["tools"]] == ["f"]
+    calls = [
+        call
+        for chunk in _data(lines)
+        for choice in chunk["choices"]
+        for call in choice["delta"].get("tool_calls") or ()
+    ]
+    assert [call["function"]["name"] for call in calls] == ["get_weather"]

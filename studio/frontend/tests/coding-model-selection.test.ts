@@ -7,6 +7,7 @@ import {
   findCodingModel,
   findLocalPickerChoice,
   findResidentLocalChoice,
+  missingLocalChoiceMessage,
   modelIdentity,
 } from "../src/features/coding/model-selection.ts";
 import type { CodingProviderChoice } from "../src/features/coding/model-selection.ts";
@@ -105,6 +106,25 @@ test("Studio picker identities map by exact load target and quant, never labels"
   assert.equal(findLocalPickerChoice(inventory, "/models/folder", { ggufVariant: "Q4" })?.id, "folder-q4");
   assert.equal(findLocalPickerChoice(inventory, "/models/folder", { ggufVariant: "Q8" }), undefined);
   assert.equal(findLocalPickerChoice(inventory, "/models/folder", {}), undefined);
+});
+
+test("a picked or loaded NPU model maps to its Code entry", () => {
+  const models = [
+    { id: "gguf", group: "org/repo", quant: "Q4" },
+    { id: "npu", group: "lemonade:qwen3.8-mtp-27b-FLM", quant: null },
+  ];
+  const path = "lemonade:qwen3.8-mtp-27b-FLM";
+  assert.equal(findLocalPickerChoice(models, path, {})?.id, "npu");
+  // Both shapes the status answer gives for a model with no quant.
+  for (const quant of [null, undefined])
+    assert.equal(findResidentLocalChoice(models, [{ id: "qwen3.8-mtp-27b-FLM", checkpoint: path, quant }])?.id, "npu");
+  assert.equal(findLocalPickerChoice(models, "lemonade:other-FLM", {}), undefined);
+});
+
+test("an NPU model without tools says why Code can't use it", () => {
+  assert.match(missingLocalChoiceMessage({ supports_tools: false }), /can't use tools/);
+  assert.match(missingLocalChoiceMessage({ supports_tools: true }), /not yet available/);
+  assert.match(missingLocalChoiceMessage(undefined), /not yet available/);
 });
 
 test("resident adoption uses the exact checkpoint and quant, including loose files", () => {

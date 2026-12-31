@@ -204,6 +204,38 @@ async def _folder_gguf_rows(rows) -> list:
     return [quant for row in rows for quant in quants.get(id(row)) or [row]]
 
 
+async def _npu_rows(wait_first: bool = False) -> list:
+    """The NPU models Code can use. The NPU is the installation owner's, and a model that takes no
+    tools would fail every request the agent sends."""
+    from core.inference.npu_backend import get_npu_backend
+    from hub.services.models import account_access
+
+    if account_access.managed_account():
+        return []
+    models = await asyncio.to_thread(get_npu_backend().ready_models, wait_first = wait_first)
+    return [
+        SimpleNamespace(
+            inventory_id = model.model_path,
+            id = model.model_path,
+            load_id = model.model_path,
+            model_format = "npu",
+            display_name = model.label,
+            format_variant = None,
+            partial = False,
+            capabilities = SimpleNamespace(can_chat = True, supports_vision = model.vision),
+            reasoning = {
+                "thinking": model.reasoning,
+                # The ONNX server reads no thinking switch.
+                "toggle": model.reasoning and model.uses_flm,
+                "levels": [],
+                "preserve": None,
+            },
+        )
+        for model in models
+        if model.tools
+    ]
+
+
 async def downloaded_rows():
     from hub.services.models.local_inventory import list_local_models_response
 
@@ -219,7 +251,7 @@ async def downloaded_rows():
         and row.id not in gguf_repos
         and not (row.source == "hf_cache" and row.model_format in ("gguf", "unknown"))
     ]
-    return gguf_rows + await _folder_gguf_rows(others)
+    return gguf_rows + await _folder_gguf_rows(others) + await _npu_rows()
 
 
 async def local_catalog(subject: str | None = None) -> dict:
@@ -257,6 +289,10 @@ async def local_catalog(subject: str | None = None) -> dict:
 
 async def resolve_local_choice(identifier: str):
     for row in await downloaded_rows():
+        if local_choice(row)["id"] == identifier:
+            return row
+    # A slow first NPU list is not in yet, which is no reason to call its model gone.
+    for row in await _npu_rows(wait_first = True):
         if local_choice(row)["id"] == identifier:
             return row
     raise CodingRuntimeError(
