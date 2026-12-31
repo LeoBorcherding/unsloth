@@ -256,17 +256,37 @@ def _word(text: str, i: int, nested: list) -> tuple[str | None, int]:
     return ("".join(chars) if known else None), i
 
 
+def _heredoc(text: str, i: int, nested: list, end: str, tabs: bool, expands: bool) -> int:
+    """Skip the text a `<<` gives a command, which runs only the substitutions in it."""
+    start = i
+    while i < len(text):
+        line = text[i : (text.find("\n", i) + 1) or len(text)]
+        after = i + len(line)
+        if (line.lstrip("\t") if tabs else line).removesuffix("\n") == end:
+            break
+        i = after
+    else:
+        raise _Unreadable
+    while expands and start < i:
+        if text[start] in "$`":
+            start = _expansion(text, start, nested, True)
+        else:
+            start += 2 if text[start] == "\\" else 1
+    return after
+
+
 def _scan(
     text: str, i: int, nested: list, closes: bool
 ) -> tuple[list[tuple[bool, str | None]], int]:
     """(is_operator, text) tokens up to the end, or past the `)` that closes a substitution."""
     tokens: list[tuple[bool, str | None]] = []
+    heredocs: list[tuple[str, bool, bool]] = []
     depth = 0
     while True:
         while i < len(text) and text[i] in " \t":
             i += 1
         if i == len(text):
-            if closes:
+            if closes or heredocs:
                 raise _Unreadable
             return tokens, i
         if text[i] == "#":
@@ -280,12 +300,24 @@ def _scan(
             if text.startswith(("<(", ">("), i)
             else next((op for op in _OPERATORS if text.startswith(op, i)), None)
         )
-        if op == "<<":
-            raise _Unreadable
         if op:
             depth += (op == "(") - (op == ")")
             tokens.append((True, op))
             i += len(op)
+            if op == "\n":
+                for heredoc in heredocs:
+                    i = _heredoc(text, i, nested, *heredoc)
+                heredocs = []
+            elif op == "<<":
+                tabs = text.startswith("-", i)
+                start = i + tabs
+                while text[start : start + 1] in (" ", "\t"):
+                    start += 1
+                end, i = _word(text, start, nested)
+                if not end:
+                    raise _Unreadable
+                tokens.append((False, end))
+                heredocs.append((end, tabs, end == text[start:i]))
             continue
         word, i = _word(text, i, nested)
         # The digits of `2>file` name a descriptor, not an argument.
@@ -293,7 +325,7 @@ def _scan(
             tokens.append((False, word))
 
 
-def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
+def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]:
     parts = []
     part = _Part([], [], False, False)
     stream = iter(tokens)
@@ -306,11 +338,11 @@ def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
                 part.words.append(value)
         elif value in _REDIRECTIONS:
             is_operator, target = next(stream, (True, None))
-            if is_operator:
+            if is_operator or (value == "<<" and not heredocs):
                 raise _Unreadable
             if value in (">&", "<&") and target is not None and (target.isdigit() or target == "-"):
                 continue
-            if value != "<<<":
+            if value not in ("<<", "<<<"):
                 part.paths.append(target)
                 if ">" in value and target != "/dev/null":
                     part = part._replace(writes = True)
@@ -323,11 +355,11 @@ def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
     return parts
 
 
-def _parse(command: str) -> list[_Part] | None:
+def _parse(command: str, heredocs: bool = False) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
-        return [part for found in (tokens, *nested) for part in _group(found)]
+        return [part for found in (tokens, *nested) for part in _group(found, heredocs)]
     except _Unreadable:
         return None
 
@@ -657,7 +689,8 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
 
 
-_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1")
+# For a command that can't be parsed.
+_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
 # These write the files they name, besides those _TABLE lists.
 _ALSO_WRITE = {"chmod", "install", "truncate", "uniq"}
 # These do only with such an option.
@@ -670,19 +703,6 @@ _WRITE_OPTION = {
 }
 # Options of `cp` that take no value, so the last word is where the copy goes.
 _COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
-
-
-def _without_heredocs(command: str) -> str:
-    """The command without the text it is given as `<<EOF`, which _parse can't read."""
-    kept, ends = [], []
-    for line in command.split("\n"):
-        if not ends:
-            ends = [found[2] for found in _HEREDOC.finditer(line)]
-            kept.append(_HEREDOC.sub("", line))
-        elif line.strip(" \t") == ends[0]:
-            del ends[0]
-    # Without its end it was no such text, but perhaps a quoted `<<`.
-    return command if ends else "\n".join(kept)
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -714,11 +734,10 @@ def _may_write(words: list[str | None]) -> list[str]:
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
     """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
     try:
-        if powershell:
-            parts = _parse_powershell(command, cwd)
-        else:
-            parts = _parse(_without_heredocs(command))
-        for part, folders in _with_folders(parts or [], cwd):
+        parts = _parse_powershell(command, cwd) if powershell else _parse(command, heredocs = True)
+        if parts is None:
+            return bool(_WRITES_GIT_FOLDER.search(command))
+        for part, folders in _with_folders(parts, cwd):
             named = _may_write(part.words)
             if named or part.writes:
                 named = named + part.paths
