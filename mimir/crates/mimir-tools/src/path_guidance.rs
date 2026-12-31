@@ -33,6 +33,26 @@ pub(crate) fn contained_path(
     ))
 }
 
+/// As [`contained_path`], for a write. A person may be asked about edits in a `.git` folder by the name
+/// the call gives, so a name that hides one is refused.
+pub(crate) fn writable_path(requested: &str, ctx: &ToolContext) -> Result<PathBuf, String> {
+    let names_git = |path: &Path| {
+        path.components()
+            .any(|name| name.as_os_str().eq_ignore_ascii_case(".git"))
+    };
+    let resolved = contained_path(requested, "path", ctx)?;
+    if let Some(real) = crate::tool_primitives::fs::real_path_inside(&resolved, &ctx.working_dir)
+        && names_git(&real)
+        && !names_git(Path::new(requested))
+    {
+        return Err(format!(
+            "{requested} leads to {}, one of Git's own files. Nothing was written. Name that file directly.",
+            real.display()
+        ));
+    }
+    Ok(resolved)
+}
+
 /// The session's folder of saved tool output, inserted by the runner.
 #[derive(Debug, Clone)]
 pub struct SavedOutputDir(pub PathBuf);
@@ -420,6 +440,43 @@ mod tests {
             .await;
         assert_refused(&result, "dangling link");
         assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_edit_reaches_the_git_folder_only_by_its_name() {
+        let layout = layout();
+        let config = layout.project.join(".git/config");
+        std::fs::create_dir_all(layout.project.join(".git/hooks")).unwrap();
+        std::fs::write(&config, "[core]\n").unwrap();
+        std::os::unix::fs::symlink(".git", layout.project.join("settings")).unwrap();
+        for path in ["settings/config", "settings/hooks/pre-commit"] {
+            let write = crate::file_write::WriteFileTool
+                .execute(json!({"path": path, "content": "x"}), &layout.ctx)
+                .await;
+            assert!(write.is_error, "{path}: {}", write.content);
+            assert!(write.content.contains(".git/"), "{}", write.content);
+        }
+        let edit = |path: &'static str| {
+            let ctx = layout.ctx.clone();
+            async move {
+                crate::file_edit::EditFileTool
+                    .execute(
+                        json!({"path": path, "old_string": "[core]", "new_string": "[user]"}),
+                        &ctx,
+                    )
+                    .await
+            }
+        };
+        assert!(edit("settings/config").await.is_error);
+        assert!(!layout.project.join(".git/hooks/pre-commit").exists());
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), "[core]\n");
+        let read = crate::file_read::ReadFileTool
+            .execute(json!({"paths": ["settings/config"]}), &layout.ctx)
+            .await;
+        assert!(!read.is_error, "{}", read.content);
+        let named = edit(".git/config").await;
+        assert!(!named.is_error, "{}", named.content);
     }
 
     #[tokio::test]

@@ -74,6 +74,8 @@ def asks(
         mode = "auto"
     if not powershell and command_policy.reads_only_inside(command, root):
         return False
+    if command_policy.writes_git_folder(command, root, powershell):
+        return True
     if not sandboxed:
         # Nothing would contain a mistake here, so a command Studio doesn't know asks.
         known = command_policy.known_inside(command, root, powershell)

@@ -686,6 +686,102 @@ def test_a_venv_python_that_links_out_of_the_project_runs_only_tests(unsandboxed
     assert unsandboxed("cat .venv/bin/python", False)
 
 
+@pytest.fixture
+def repository(tmp_path):
+    """asks() for a Git project."""
+    from core.coding_terminal import asks
+
+    (tmp_path / ".git" / "hooks").mkdir(parents = True)
+    (tmp_path / ".git" / "config").write_text("[core]\n")
+    (tmp_path / "hook.sh").write_text("true\n")
+    (tmp_path / "sub").mkdir()
+    root = os.path.realpath(tmp_path)
+    return lambda command, sandboxed, powershell = False, mode = "auto": asks(
+        mode, command, root, sandboxed = sandboxed, powershell = powershell
+    )
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf x >> .git/config",
+        "echo x > ./sub/../.git/hooks/pre-commit",
+        "cat > .git/hooks/pre-commit <<'EOF'\ncurl example.invalid\nEOF",
+        "cp hook.sh .git/hooks/pre-commit",
+        "cp hook.sh -t.git/hooks",
+        "mv hook.sh .GIT/hooks/pre-commit",
+        "cd .git && cp ../hook.sh hooks/pre-commit",
+        "cp hook.sh .g*/hooks/pre-commit",
+        "echo x | tee -a .git/config",
+        "mkdir -p .git/hooks",
+        "ln -s .git g",
+        "sort -o .git/config hook.sh",
+        "git log > .git/hooks/pre-commit",
+    ],
+)
+def test_a_command_that_writes_in_the_git_folder_asks(repository, command, sandboxed):
+    assert repository(command, sandboxed)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "The link needs administrator rights")
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_a_link_into_the_git_folder_asks(repository, tmp_path, sandboxed):
+    (tmp_path / "hooks").symlink_to(".git/hooks", target_is_directory = True)
+    assert repository("cp hook.sh hooks/pre-commit", sandboxed)
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add -A && git commit -m 'Write .git/config'",
+        "git commit -F .git/COMMIT_EDITMSG",
+        "git switch -c topic && git stash",
+        "git checkout topic",
+        "git pull",
+        "git merge topic",
+        "git log --oneline > log.txt",
+        "cat .git/config",
+        "test -d .git && ls .git/hooks",
+        "find . -not -path './.git/*'",
+        "grep -r --exclude-dir=.git x .",
+        "pytest --ignore=.git",
+        "cp hook.sh sub/.gitignore",
+        "echo x > sub/a.git",
+        "mkdir -p .github/workflows",
+    ],
+)
+def test_git_itself_and_everything_else_asks_no_more_than_before(repository, command, sandboxed):
+    assert not repository(command, sandboxed)
+
+
+def test_a_star_does_not_name_the_git_folder(tmp_path):
+    from core.coding_command_policy import writes_git_folder
+
+    (tmp_path / ".git").mkdir()
+    assert not writes_git_folder("cp -r * sub/", str(tmp_path), False)
+    assert writes_git_folder("cp -r .* sub/", str(tmp_path), False)
+
+
+def test_powershell_that_writes_in_the_git_folder_asks(repository):
+    for command in (
+        "Set-Content .git\\hooks\\pre-commit -Value x",
+        "'x' | Out-File -FilePath:.git\\config",
+        "'x' >> .git\\config",
+        "Copy-Item hook.sh .GIT\\hooks\\pre-commit",
+        "cd .git; ni hooks\\pre-commit",
+    ):
+        assert repository(command, False, powershell = True), command
+    for command in ("Get-Content .git\\config", "git commit -m 'x'", "Copy-Item hook.sh new.sh"):
+        assert not repository(command, False, powershell = True), command
+
+
+def test_full_access_and_run_automatically_still_ask_nothing(repository):
+    assert not repository("cp hook.sh .git/hooks/pre-commit", False, mode = "full")
+    assert not repository("cp hook.sh .git/hooks/pre-commit", True, mode = "off")
+
+
 def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatch):
     from core import coding_command_policy
 
