@@ -78,6 +78,20 @@ def _summary(value: Any) -> dict[str, Any] | None:
         return None
 
 
+def _working(summary: dict[str, Any]) -> bool:
+    """Its agent or a subagent is at work; one waiting for the person's answer isn't.
+
+    Only an approval or question holds a turn open. A plan review or a stopped goal stays listed
+    while the agent answers a new message, so `running` beside one is real work."""
+    asking = [
+        wait["source"] for wait in summary["waiting"] if wait["kind"] in ("approval", "question")
+    ]
+    waiting = {(source.get("handle"), source.get("attempt")) for source in asking}
+    return (summary["running"] and all(source["kind"] == "child" for source in asking)) or any(
+        (child["handle"], child["attempt"]) not in waiting for child in summary["children"]
+    )
+
+
 class SummaryBoard:
     def __init__(self) -> None:
         self._summaries: dict[str, dict[str, Any]] = {}
@@ -118,6 +132,10 @@ class SummaryBoard:
         else:
             return
         self._send(event)
+
+    def working(self) -> dict[str, bool]:
+        """Every open chat by ID, and whether it is working."""
+        return {chat: _working(summary) for chat, summary in self._summaries.items()}
 
     def watch(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue()

@@ -995,6 +995,31 @@ class CodingRuntime:
                 raise CodingRuntimeError("protocol", "Coding sent an invalid response.")
             self._summaries_generation = generation
 
+    async def working_chats(self) -> int:
+        """How many chats a stop would interrupt: at work, or with a background command still running.
+
+        Never starts the agent, and answers within two seconds."""
+        if self.process is None or self.process.returncode is not None or self._failure:
+            return 0
+        if self._summaries_generation != self._generation:
+            # No chat list has asked yet, and the first summaries follow the reply.
+            await asyncio.wait_for(self.watch_summaries(), timeout = 0.75)
+            await asyncio.sleep(0.25)
+        chats = self.summaries.working()
+
+        async def runs_command(conversation_id: str) -> bool:
+            try:
+                listing = await asyncio.wait_for(
+                    self.command("terminals", {"conversation_id": conversation_id}), timeout = 0.5
+                )
+                return any(row["status"] == "running" for row in listing["terminals"])
+            except (CodingRuntimeError, asyncio.TimeoutError, KeyError, TypeError):
+                return False  # Its chat closed meanwhile, or the agent doesn't answer.
+
+        idle = [chat for chat, working in chats.items() if not working]
+        commands = await asyncio.gather(*(runs_command(chat) for chat in idle))
+        return sum(chats.values()) + sum(commands)
+
     async def unsubscribe(self, subscription: str) -> None:
         queue = self._subscriptions.get(subscription)
         if queue is not None:
@@ -1368,6 +1393,16 @@ def connection_account_for(app, bearer: str) -> AccountContext | None:
     ):
         return runtime._connection_account
     return coding_attach.connection_account(app, bearer)
+
+
+async def working_chats(app) -> int:
+    runtime = getattr(app.state, "coding_runtime", None)
+    if runtime is None:
+        return 0
+    try:
+        return await runtime.working_chats()
+    except (CodingRuntimeError, asyncio.TimeoutError):
+        return 0
 
 
 async def close_coding_runtime(app) -> None:

@@ -465,3 +465,26 @@ def test_desktop_secret_stops_the_backend_it_owns(monkeypatch):
         while not fired and time.monotonic() < deadline:
             time.sleep(0.05)
     assert fired
+
+
+def test_desktop_secret_reads_whether_code_is_working():
+    import main
+
+    raw = storage.create_desktop_secret()
+    add_managed()
+
+    async def working_chats():
+        return 2
+
+    app = FastAPI()
+    app.add_api_route("/api/desktop/code-activity", main.desktop_code_activity, methods = ["GET"])
+    with TestClient(app) as http:
+        assert http.get("/api/desktop/code-activity").status_code == 401
+        headers = {"X-Desktop-Secret": raw}
+        assert http.get("/api/desktop/code-activity", headers = headers).json() == {
+            "working_chats": 0
+        }
+        app.state.coding_runtime = SimpleNamespace(working_chats = working_chats)
+        assert http.get("/api/desktop/code-activity", headers = headers).json() == {
+            "working_chats": 2
+        }
