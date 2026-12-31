@@ -41,6 +41,20 @@ impl GuidanceQueue {
         self.push(RequestGuidance::BareThought);
     }
 
+    pub(super) fn push_running_command(
+        &mut self,
+        session_id: u32,
+        command: &str,
+        waited_in_vain: bool,
+    ) {
+        let first_line = command.trim().lines().next().unwrap_or_default();
+        self.push(RequestGuidance::RunningCommand {
+            session_id,
+            command: first_line.chars().take(200).collect(),
+            waited_in_vain,
+        });
+    }
+
     pub(super) fn push_status_reminder(&mut self) {
         self.push(RequestGuidance::StatusReminder);
     }

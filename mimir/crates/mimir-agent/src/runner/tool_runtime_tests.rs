@@ -760,7 +760,7 @@ mod tests {
         let calls = vec![(
             "shell-call".to_string(),
             mimir_tools::tool_names::SHELL.to_string(),
-            json!({ "command": "sleep 10", "timeout_seconds": 30 }),
+            json!({ "command": "sleep 10", "timeout_seconds": 900 }),
         )];
         let mut metadata = tool_batch_metadata(&state, ToolInvocationOrigin::Model);
         metadata.invocation_deadline = Some(deadline);
@@ -771,7 +771,7 @@ mod tests {
 
         assert_eq!(shell["status"], "terminated");
         assert_eq!(shell["terminationReason"], "timeout");
-        assert_eq!(shell["requestedTimeoutSeconds"], 30);
+        assert_eq!(shell["requestedTimeoutSeconds"], 900);
         // The budget starts before dispatch, so the shell gets the time left.
         let granted = shell["grantedTimeoutSeconds"].as_f64().unwrap();
         assert!(granted > 0.0 && granted <= 2.0, "{granted}");

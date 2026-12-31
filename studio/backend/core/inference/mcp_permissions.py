@@ -115,7 +115,7 @@ def needs_approval(
         return False
     if choice == ASK or permission_mode != "auto":
         return True
-    if (_asks_by_itself(row) and not for_agent) or raw_name == MCP_RESOURCE_TOOL:
+    if (not for_agent and _asks_by_itself(row)) or raw_name == MCP_RESOURCE_TOOL:
         return risky()
     tool = next(
         (

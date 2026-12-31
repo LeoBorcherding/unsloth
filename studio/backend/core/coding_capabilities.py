@@ -42,10 +42,10 @@ def write_catalog(path: Path, providers: dict | None = None) -> None:
     servers = {
         "studio-" + row["id"]: {
             "command": sys.executable,
-            "args": ["-I", str(bridge), str(studio_root()), row["id"], row["updated_at"]],
+            "args": ["-I", str(bridge), str(studio_root()), row["id"], config],
         }
         for row in mcp_servers_db.list_servers()
-        if shared_http_server(row)
+        if shared_http_server(row) and (config := mcp_servers_db.config_digest(row))
     }
     content = json.dumps(
         {

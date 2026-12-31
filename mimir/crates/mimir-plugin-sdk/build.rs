@@ -53,7 +53,9 @@ fn main() {
         .generate(&mut resolve, world, &mut files)
         .expect("SDK bindings generate");
     for (name, contents) in files.iter() {
-        fs::write(output.join(name), contents).expect("write SDK bindings");
+        let bindings = std::str::from_utf8(contents).expect("SDK bindings are text");
+        fs::write(output.join(name), split_lifts(&read_only_views(bindings)))
+            .expect("write SDK bindings");
     }
 
     let mut import_aliases = String::new();
@@ -144,6 +146,60 @@ fn main() {
     fs::write(output.join("export-aliases.rs"), aliases).expect("write callback aliases");
     fs::write(output.join("exports.rs"), modules).expect("write export modules");
     fs::write(output.join("export-macro.rs"), rules).expect("write export macro");
+}
+
+/// The generator reads everything a call returns in one function. A plugin's first start then waits
+/// for the compiler, whose time grows much faster than a function, and Windows on ARM allows 1 MB
+/// per function. So every part is read in a function of its own.
+fn split_lifts(bindings: &str) -> String {
+    let mut split = String::with_capacity(bindings.len() + bindings.len() / 16);
+    let mut open = Vec::new();
+    let mut start = 0;
+    for (at, _) in bindings.match_indices(['{', '}']) {
+        let end = at + 1;
+        if bindings.as_bytes()[at] == b'}' {
+            split.push_str(&bindings[start..end]);
+            if open.pop() == Some(true) {
+                split.push(')');
+            }
+        } else {
+            let part = bindings[start..at]
+                .rsplit_once("let e")
+                .and_then(|(_, name)| name.strip_suffix(" = "))
+                .is_some_and(|name| !name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()));
+            split.push_str(&bindings[start..at]);
+            if part {
+                split.push_str("crate::in_own_function(|| ");
+            }
+            split.push('{');
+            open.push(part);
+        }
+        start = end;
+    }
+    split.push_str(&bindings[start..]);
+    split
+}
+
+/// Plugins only read view events. The code to write one would be the largest function of a frontend.
+fn read_only_views(bindings: &str) -> String {
+    let table = bindings
+        .find("StreamVtable::<super::super::mimir::sessions::session_control::ViewEvent>")
+        .expect("the SDK reads view events");
+    let (before, after) = bindings.split_at(table);
+    let mut after = after.to_owned();
+    for (written, unused) in [
+        (
+            "dealloc_lists: Some(dealloc_lists)",
+            "dealloc_lists: Some(|_| unreachable!())",
+        ),
+        ("lower: Some(lower)", "lower: Some(|_, _| unreachable!())"),
+    ] {
+        let at = after
+            .find(written)
+            .expect("the stream table names its writers");
+        after.replace_range(at..at + written.len(), unused);
+    }
+    format!("{before}{after}")
 }
 
 // Each interface follows its owning WIT package, not the authoring world's package.

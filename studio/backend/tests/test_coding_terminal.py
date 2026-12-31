@@ -2,6 +2,8 @@
 """Studio's answer to the terminal plugin, and where Studio finds the agent."""
 
 from dataclasses import replace
+import os
+import sys
 from types import SimpleNamespace
 
 import httpx
@@ -83,16 +85,77 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
 
-    def decide(command, folder):
-        answer = run_as(OWNER, coding_terminal.decide, "off", command, str(folder))
+    def decide(
+        command,
+        folder,
+        mode = "off",
+    ):
+        answer = run_as(OWNER, coding_terminal.decide, mode, command, str(folder))
         return answer["decision"], answer["sandbox"]
 
     for folder in (project, chat):
         assert decide("rm -rf old", folder) == ("run", True)
-    assert decide("ls", home) == ("run", False)
-    assert decide("rm -rf old", home) == ("ask", False)
+    for command in ("ls", "pwd"):
+        assert decide(command, home, "ask") == ("ask", False)
+        for mode in ("auto", "off"):
+            assert decide(command, home, mode) == ("run", False)
+    for command in ("ls -l private", "pwd > log", "ls && pwd", "python3 t.py", "rm -rf old"):
+        for mode in ("ask", "auto", "off"):
+            assert decide(command, home, mode) == ("ask", False)
+        assert decide(command, home, "full") == ("run", False)
+    # Also a command always allowed there before, which could follow a link out of the folder.
+    allowed = {str(folder.resolve()): ["cat"] for folder in (home, project)}
+    monkeypatch.setattr(coding_terminal.command_policy, "allowlists", lambda: allowed)
+    assert decide("cat notes.txt", project, "ask") == ("run", True)
+    for mode in ("ask", "auto", "off"):
+        assert decide("cat notes.txt", home, mode) == ("ask", False)
+    assert coding_terminal.contains(str(project)) and not coding_terminal.contains(str(home))
     for folder in (studio, studio / "coding", chat.parent):
         assert decide("ls", folder)[0] == "refuse"
+
+
+@pytest.fixture
+def sandboxed_project(monkeypatch, owner_only, tmp_path):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    project = tmp_path / "project"
+    project.mkdir()
+    return project
+
+
+def _decision(mode, command, project):
+    answer = run_as(OWNER, coding_terminal.decide, mode, command, str(project))
+    assert answer["sandbox"] is True
+    return answer["decision"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "POSIX links and pipes")
+@pytest.mark.parametrize("hazard", ["hard link", "pipe"])
+def test_a_project_with_a_way_out_of_the_sandbox_asks(sandboxed_project, tmp_path, hazard):
+    if hazard == "hard link":
+        (tmp_path / "outside").write_text("kept")
+        os.link(tmp_path / "outside", sandboxed_project / "linked")
+    else:
+        os.mkfifo(sandboxed_project / "pipe")
+    for mode in ("ask", "auto", "off"):
+        assert _decision(mode, "npm test", sandboxed_project) == "ask"
+    for mode in ("auto", "off"):
+        assert (
+            _decision(mode, "ls -1", sandboxed_project) == "run"
+        ), "reading changes nothing outside"
+    assert _decision("full", "npm test", sandboxed_project) == "run"
+
+
+def test_a_project_too_large_to_check_asks_about_risky_commands(monkeypatch, sandboxed_project):
+    from core.inference import os_sandbox
+
+    for index in range(8):
+        (sandboxed_project / f"f{index}").write_text("")
+    assert _decision("off", "rm -rf old", sandboxed_project) == "run"
+    monkeypatch.setattr(os_sandbox, "WORKDIR_SCAN_ENTRIES", 3)
+    for mode in ("auto", "off"):
+        assert _decision(mode, "npm test", sandboxed_project) == "run"
+        assert _decision(mode, "rm -rf old", sandboxed_project) == "ask"
 
 
 def test_full_access_rechecks_the_owner(monkeypatch, owner_only, tmp_path):

@@ -8,10 +8,16 @@ import sys
 import httpx
 import pytest
 
+from core import coding_terminal
 from core.coding_command_policy import allows, classify, set_allowed
 from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
 
 PROJECT = "/work/project"
+
+
+@pytest.fixture(autouse = True)
+def no_sandbox(monkeypatch):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", False)
 
 
 @pytest.mark.parametrize(
@@ -364,6 +370,30 @@ async def test_a_shell_approval_in_the_view_carries_its_command_policy(coding_ap
 
 
 @pytest.mark.asyncio
+async def test_a_folder_the_sandbox_cannot_hold_never_offers_always_allow(
+    monkeypatch, coding_app, tmp_path
+):
+    app, headers = coding_app
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    held = {str(tmp_path): False, PROJECT: True}
+    monkeypatch.setattr(coding_terminal, "contains", lambda path: held.get(path, False))
+    states = [
+        _approval("shell", {"command": "git status"}, cwd = str(tmp_path)),
+        _approval("shell", {"command": "git status"}),
+    ]
+    _, observed = await _stream(coding_app, states)
+    assert _policies(observed) == [[GIT_STATUS | {"always_allow": None}], [GIT_STATUS]]
+    async with httpx.AsyncClient(
+        transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers
+    ) as client:
+        refused = await client.post(
+            "/api/coding/command-allowlist",
+            json = {"project": str(tmp_path), "command": "git status"},
+        )
+    assert refused.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_a_shell_launch_carries_its_command_policy_whatever_else_it_sets(coding_app):
     states = [
         _approval(
@@ -396,6 +426,27 @@ async def test_a_shell_launch_names_its_folder_with_a_tilde_for_the_host_home(co
         home + "-other/project",
         "/work/project",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_shell_launch_says_whether_the_sandbox_holds_it(monkeypatch, coding_app):
+    from core import coding_terminal
+
+    def containable(path):
+        if path == "/home/someone":
+            raise ValueError("a home folder")
+
+    states = [
+        _approval("shell", {"command": "rm ../notes"}, cwd = cwd)
+        for cwd in ("/work/project", "/home/someone")
+    ]
+    monkeypatch.setattr(coding_terminal, "_containable", containable)
+    for sandboxed, expected in ((True, [True, False]), (False, [False, False])):
+        monkeypatch.setattr(coding_terminal, "SANDBOXED", sandboxed)
+        _, observed = await _stream(coding_app, states)
+        assert [
+            event["state"]["user_requests"][0]["approval"]["sandbox"] for event in observed[:2]
+        ] == expected
 
 
 @pytest.mark.asyncio

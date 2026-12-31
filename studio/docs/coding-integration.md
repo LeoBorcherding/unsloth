@@ -39,7 +39,7 @@ Studio only checks Code setup when the signed-in owner opens Code. Chat does no 
 | --- | --- | --- |
 | Mimir CLI | 0.2.55 | Runs sessions and enforces host-required plugins |
 | `studio.frontend` | 0.2.2 | Connects Studio to Mimir through the headless runtime protocol |
-| `studio.sandbox-terminal` | 0.6.0 | Applies shell and file approval policy, even on hosts without terminal execution |
+| `studio.sandbox-terminal` | 0.6.1 | Applies shell and file approval policy, even on hosts without terminal execution |
 | `dev.mimir.git-workspace` | 0.4.0 | Provides optional Git comparisons and actions |
 
 For these pre-1.0 contracts Studio accepts stable patch updates within the listed minor versions. `mimir plugin list --json` reports the host version, compatibility, lifetime and enabled frontends. Each plugin must be enabled for `headless`. The frontend has runtime lifetime and the other two have session lifetime. A missing or incompatible Git plugin only removes dependent actions. Folder selection, files, ordinary edits and the independent checkout list remain available.
@@ -57,7 +57,7 @@ The local inference bridge has two settings.
 - Studio passes `MIMIR_REQUIRED_SESSION_PLUGINS=studio.sandbox-terminal` to its child. This generic host setting accepts a comma-separated list. Mimir checks actual session activation, including project settings. If a required plugin becomes inactive, tool execution stops for the session and its children until the plugin returns. A standalone CLI without this setting has no such requirement.
 - Studio starts the process on the first command with `mimir plugin run studio.frontend`. It writes length-prefixed JSON frames to stdin and reads replies and view events from stdout. It discards stderr, which can carry credentials. Each command has 60 seconds.
 - For the owner, Studio writes a capability file and points `MIMIR_HOST_CONFIG` at it. The file lists Studio's enabled shared HTTP MCP servers, reached through `coding_mcp_bridge.py`, and Studio's enabled skill folders. Studio refreshes it before each create and open.
-- Studio passes Mimir a private key and its origin through an inherited pipe. Mimir's `studio-local` provider uses them to reach Studio's downloaded models.
+- Studio passes Mimir a private key and its origin through an inherited pipe, on Windows a handle that only this process inherits. Mimir's `studio-local` provider uses them to reach Studio's downloaded models.
 - For an interactive sign-in, Studio syncs the account's saved provider connections into Mimir before each catalog, model list, create, open and configure command. Mimir sends inference for those connections back through Studio, which checks the account and reads the current key on every request.
 - Closing a tab only detaches its view. Token refresh keeps the same session. Signing out one device ends that device's streams and leaves other signed-in devices working. The last sign-out or an owner password change retires the process and its model credentials. A subsequent login waits for cleanup before starting a replacement. A CLI password reset is detected at the next owner request. Studio never replays a command automatically.
 
@@ -78,6 +78,7 @@ Routes below are under `/api/coding`. Interactive routes require the signed-in o
 
 - `GET /projects/browse` lists up to 200 subfolders of a host folder and marks Git folders. With `complete=true` it completes a partly typed last name.
 - `GET /projects/checkouts` lists a repository's Git worktrees, the one holding the given path first.
+- `GET /projects/sandbox` says whether a folder's commands run in Studio's sandbox.
 - `GET /projects/branches` lists a repository's local branches.
 - `POST /projects/reveal` opens a project folder in the host file manager. Only the installation owner can call it.
 - `GET /project/directory` lists one folder of a project.
@@ -209,7 +210,7 @@ To answer, call `POST /conversations/{id}/user-requests/{user_request_id}/answer
 - `outside_project` is true when a path or a `cd` leaves the folder. It is `null` when an expansion hides a path.
 - `always_allow` is the prefix to store, such as `npm test` or `git status`, or `null`.
 
-A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
+A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. On a computer with a sandbox, the sandbox can hold that folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
 
 ## Shell commands
 
@@ -233,7 +234,9 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a command asks first unless Studio knows it stays in the project or it runs the project's tests, builds or everyday Git commands, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the launcher must sandbox the command. On macOS and Windows, automatic modes run recognized project commands, tests and builds and ask about other commands. In a Linux folder the sandbox cannot contain, such as Home, automatic modes only run bare `pwd` and `ls` without asking. Saved command grants do not apply there. Full access skips these prompts.
+
+For a Linux checkout with a hard link, named pipe, socket or unreadable directory, Code asks before anything beyond a recognized project read. For a checkout too large to finish scanning, risky commands still ask in Run automatically. Studio refuses its own data folder except for the folders it creates for chats without a project.
 
 ### Ask, Auto, Off and Full
 
@@ -263,6 +266,7 @@ The command runs in the OS sandbox with the checkout as its root:
 - `env` applies after the sandbox sets `HOME`, `PATH` and `TMPDIR`, so the session's exports win.
 - Each `writable` path is writable at the same path. Mimir records the shell's `cd` and `export` state there.
 - Studio's model folders are not mounted.
+- The user's rustup toolchains, `~/.cargo/bin`, an nvm Node, Studio's Node, uv-managed Pythons and `~/.pyenv` are mounted read-only from their default places. The Node is the one that `.nvmrc` or `.node-version` names, or the newest. Their commands come after the system's on `PATH`.
 - Stdin is `/dev/null`. Stdout and stderr belong to the command. Backend log lines never reach them.
 - In a linked worktree, the repository the worktree belongs to (its common Git directory, which holds the worktree's own Git directory) is mounted too, so Git works as in the repository's main checkout. The launcher mounts it only when the checkout's `.git` file names an entry `<repository>/worktrees/<name>` whose `gitdir` file names this checkout and whose `commondir` names a repository. Otherwise nothing extra is mounted and Git fails inside the sandbox.
 - In Plan mode the checkout is read-only, even under `full`, and so is a linked worktree's repository. The `writable` paths stay writable.
@@ -284,7 +288,7 @@ The command runs in the OS sandbox with the checkout as its root:
 
 Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
-The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
+The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show, and `GET /projects/sandbox?path=` to say when the open folder can't be sandboxed. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
 
 ## Operator notes
 

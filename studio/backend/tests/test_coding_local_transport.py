@@ -344,8 +344,6 @@ async def test_private_bootstrap_pipe_never_exports_key_and_closes_on_every_spaw
     import stat
     from unittest.mock import AsyncMock
 
-    if os.name != "posix":
-        pytest.fail("This Unix inherited-pipe contract test requires the supported native platform")
     runtime = CodingRuntime("bounded-native-fixture")
     runtime.bundle = development_bundle(tmp_path) if package else None
     runtime._local_origin = "http://127.0.0.1:8800"
@@ -367,9 +365,17 @@ async def test_private_bootstrap_pipe_never_exports_key_and_closes_on_every_spaw
                 communicate = AsyncMock(return_value = (json.dumps(catalog()).encode(), None)),
                 returncode = 0,
             )
-        (descriptor,) = kwargs["pass_fds"]
+        number = int(environment["MIMIR_STUDIO_LOCAL_FD"])
+        if os.name == "nt":
+            import msvcrt
+
+            assert kwargs["startupinfo"].lpAttributeList == {"handle_list": [number]}
+            assert os.get_handle_inheritable(number)
+            descriptor = msvcrt.open_osfhandle(number, os.O_RDONLY)
+        else:
+            (descriptor,) = kwargs["pass_fds"]
+            assert descriptor == number
         descriptors.append(descriptor)
-        assert environment["MIMIR_STUDIO_LOCAL_FD"] == str(descriptor)
         assert stat.S_ISFIFO(os.fstat(descriptor).st_mode)
         payload = os.read(descriptor, 16385)
         assert os.read(descriptor, 1) == b"", "The writer must be closed before native startup"
@@ -406,6 +412,38 @@ async def test_private_bootstrap_pipe_never_exports_key_and_closes_on_every_spaw
             os.fstat(descriptors[0])
     finally:
         await runtime.close()
+
+
+@pytest.mark.asyncio
+async def test_a_child_reads_the_lent_key_and_its_own_child_does_not():
+    import json
+    import sys
+
+    from core.coding_install import lend_local_models
+
+    read = """
+import os, subprocess, sys
+number = int(sys.argv[1])
+if os.name == "nt":
+    import msvcrt
+    try: number = msvcrt.open_osfhandle(number, os.O_RDONLY)
+    except OSError: sys.exit("closed")
+try: print(os.read(number, 4096).decode())
+except OSError: sys.exit("closed")
+if len(sys.argv) > 2: sys.exit(subprocess.run([sys.executable, "-c", sys.argv[2], sys.argv[1]], stdout = subprocess.DEVNULL).returncode + 40)
+"""
+    with lend_local_models("http://127.0.0.1:1", "the key", "one") as (variables, options):
+        number = variables["MIMIR_STUDIO_LOCAL_FD"]
+        child = await asyncio.create_subprocess_exec(
+            sys.executable, "-c", read, number, read, stdout = asyncio.subprocess.PIPE, **options
+        )
+        output, _ = await child.communicate()
+    assert json.loads(output) == {
+        "origin": "http://127.0.0.1:1",
+        "key": "the key",
+        "incarnation": "one",
+    }
+    assert child.returncode == 41
 
 
 @pytest.mark.asyncio

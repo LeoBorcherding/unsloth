@@ -563,6 +563,7 @@ fn terminal_failure_is_truthful_and_diagnostics_are_static() {
         ("quota_exceeded", Some("PRIVATE_PROVIDER_ERROR"), true),
         ("quota_exceeded", None, true),
         ("error", Some("PRIVATE_token_limit_reached"), true),
+        ("image_unsupported", Some("PRIVATE_MODEL_DETAIL"), true),
     ] {
         let event = api::ViewEvent {
             position: 1,
@@ -588,6 +589,12 @@ fn terminal_failure_is_truthful_and_diagnostics_are_static() {
                 .as_str()
                 .is_some_and(|message| message.contains("usage limit")),
             reason == "quota_exceeded",
+        );
+        assert_eq!(
+            public["error"]
+                .as_str()
+                .is_some_and(|message| message.contains("does not accept image input")),
+            reason == "image_unsupported",
         );
     }
 }

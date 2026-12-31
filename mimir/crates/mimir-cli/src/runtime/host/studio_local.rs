@@ -30,14 +30,26 @@ struct Inner {
     incarnation: String,
     client: reqwest::Client,
     operations: Mutex<HashMap<String, Protection>>,
-    /// Thinking controls from the last catalog, the only ones native transport may use.
-    thinking: Mutex<HashMap<String, NativeThinking>>,
+    /// Thinking controls the catalog has declared per model, the only ones native transport may use.
+    /// Loading a model can change them, and another chat may still hold the earlier ones.
+    thinking: Mutex<HashMap<String, Vec<NativeThinking>>>,
 }
 
+#[derive(Default, PartialEq)]
 struct NativeThinking {
     toggle: bool,
     levels: Option<ThinkingLevelMap>,
     preserve: Option<bool>,
+}
+
+impl NativeThinking {
+    fn of(model: &ModelSpec) -> Self {
+        Self {
+            toggle: model.thinking_toggle,
+            levels: model.thinking_level_map.clone(),
+            preserve: model.preserve_thinking_default,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,17 +202,15 @@ impl StudioLocal {
             return Err("Studio local catalog identity is invalid.".into());
         }
         let models = native_models(catalog.models)?;
-        *self.0.thinking.lock().expect("Studio thinking poisoned") = models
-            .iter()
-            .map(|model| {
-                let controls = NativeThinking {
-                    toggle: model.thinking_toggle,
-                    levels: model.thinking_level_map.clone(),
-                    preserve: model.preserve_thinking_default,
-                };
-                (model.id.clone(), controls)
-            })
-            .collect();
+        let mut thinking = self.0.thinking.lock().expect("Studio thinking poisoned");
+        for model in &models {
+            let controls = NativeThinking::of(model);
+            let declared = thinking.entry(model.id.clone()).or_default();
+            if !declared.contains(&controls) {
+                declared.push(controls);
+            }
+        }
+        drop(thinking);
         Ok(ProviderSpec {
             id: PROVIDER.into(),
             name: "Studio local".into(),
@@ -229,21 +239,18 @@ impl StudioLocal {
             || provider.auth != AuthRequirement::Required
             || !provider.headers.is_empty()
             || provider.models.iter().any(|model| {
+                let controls = NativeThinking::of(model);
                 model.api_format.is_some()
                     || !model.headers.is_empty()
                     || model.body_params.iter().any(|(key, value)| {
                         key != "preserve_thinking"
                             || !value.is_boolean()
-                            || thinking.get(&model.id).is_none_or(|controls| controls.preserve.is_none())
+                            || controls.preserve.is_none()
                     })
                     // Only the thinking controls Studio's catalog declared for this model.
                     || thinking.get(&model.id).map_or(
-                        model.thinking_toggle || model.thinking_level_map.is_some() || model.preserve_thinking_default.is_some(),
-                        |controls| {
-                            model.preserve_thinking_default != controls.preserve
-                                || model.thinking_toggle != controls.toggle
-                                || model.thinking_level_map != controls.levels
-                        },
+                        controls != NativeThinking::default(),
+                        |declared| !declared.contains(&controls),
                     )
             })
         {

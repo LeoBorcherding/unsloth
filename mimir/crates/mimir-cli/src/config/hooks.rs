@@ -130,6 +130,8 @@ fn load_hooks_file(path: &Path, trusted: bool, catalog: &mut HookCatalog) {
 
 #[derive(Clone, Debug)]
 pub(crate) struct HookEdit {
+    /// As the project or agent folder spells it: trust is decided by the folder it starts with.
+    path: PathBuf,
     document: super::DocumentSnapshot,
     event: String,
     index: Option<usize>,
@@ -137,7 +139,7 @@ pub(crate) struct HookEdit {
 
 impl HookEdit {
     pub(crate) fn path(&self) -> &Path {
-        self.document.path()
+        &self.path
     }
 
     pub(crate) fn existing(
@@ -169,13 +171,14 @@ impl HookEdit {
         index: Option<usize>,
     ) -> Result<Self, String> {
         let document = super::DocumentSnapshot::read(path).map_err(|error| error.to_string())?;
-        let global = std::path::absolute(store.hooks_path()).map_err(|error| error.to_string())?;
-        let project = std::path::absolute(ProjectResource::Hooks.path(cwd))
-            .map_err(|error| error.to_string())?;
-        if document.path() != global && (!trusted || document.path() != project) {
+        let is_at = |path: &Path| document.is_at(path).map_err(|error| error.to_string());
+        let known =
+            is_at(&store.hooks_path())? || (trusted && is_at(&ProjectResource::Hooks.path(cwd))?);
+        if !known {
             return Err("hook target is not a trusted configuration source".into());
         }
         Ok(Self {
+            path: path.to_path_buf(),
             document,
             event: event.into(),
             index,

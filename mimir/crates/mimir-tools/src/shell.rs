@@ -43,6 +43,7 @@ pub struct ShellLaunch {
 }
 
 /// The shell runs `program arguments... <shell> <shell arguments...>` with JSON `env` and `writable` on stdin.
+/// What earlier commands exported or unset reaches only the shell, never the launcher's own environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLauncher {
     pub program: String,
@@ -62,7 +63,9 @@ const FINISHED_OUTPUT_HEAD_BYTES: usize = 4 * 1024;
 const FINISHED_OUTPUT_TAIL_BYTES: usize = 12 * 1024;
 const MAX_TERMINAL_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const TERMINAL_LOG_TRUNCATION_MARKER: &[u8] = b"\n...[terminal output truncated]...\n";
-const DEFAULT_TIMEOUT_SECONDS: u64 = 120;
+const DEFAULT_TIMEOUT_SECONDS: u64 = 3600;
+/// The call returns after its yield time anyway, so a shorter lifetime would only end work that is still wanted.
+const MIN_TIMEOUT_SECONDS: u64 = if cfg!(test) { 1 } else { 600 };
 const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 const OUTPUT_SETTLE_GRACE: Duration = Duration::from_secs(1);
 const DEFAULT_RUN_YIELD_MS: u64 = 10_000;
@@ -169,7 +172,7 @@ impl Tool for ShellTool {
                 },
                 "timeout_seconds": {
                     "type": "integer",
-                    "description": "Lifetime of the whole command, including after it returns a session_id (default 120, max 86400). The process is stopped when it expires."
+                    "description": "Longest lifetime of the command, also after it returned a session_id (default 3600, 600 to 86400). It is not how long this call waits: that is yield_time_ms."
                 },
                 "session_id": {
                     "type": "integer",
@@ -179,7 +182,7 @@ impl Tool for ShellTool {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 300_000,
-                    "description": "How long to wait for output before returning: run 250-30000 (default 10000); inspect 5000-300000 (default 10000), returning early when the process exits."
+                    "description": "How long to wait for output before returning: run 250-30000 (default 10000); inspect 5000-300000 (default: as long as the command has run so far), returning early when the process exits."
                 }
             }
         })
@@ -192,7 +195,7 @@ impl Tool for ShellTool {
             "Run a non-interactive shell command in the project and return its status and output.",
             usage,
             &[
-                r#"{"command":"cargo test --workspace","timeout_seconds":600,"yield_time_ms":30000}"#,
+                r#"{"command":"cargo test --workspace","yield_time_ms":30000}"#,
                 r#"{"action":"inspect","session_id":1234,"yield_time_ms":30000}"#,
             ],
             "",
@@ -200,15 +203,39 @@ impl Tool for ShellTool {
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let input: ShellInput = match serde_json::from_value(input) {
+        let mut input: ShellInput = match serde_json::from_value(input) {
             Ok(input) => input,
             Err(error) => return ToolResult::error(format!("Invalid input: {error}")),
         };
+        read_session_command(&mut input, ctx);
         match input.action {
             ShellAction::Run => run_command(&input, ctx).await,
             ShellAction::Inspect => inspect_session(&input, ctx).await,
             ShellAction::Terminate => terminate_session(&input, ctx).await,
         }
+    }
+}
+
+/// `inspect 1234`, or `inspect` beside a `session_id`, means the action: no program could do it.
+fn read_session_command(input: &mut ShellInput, ctx: &ToolContext) {
+    if !matches!(input.action, ShellAction::Run) {
+        return;
+    }
+    let words: Vec<&str> = input.command.split_whitespace().collect();
+    let session_id = match words[..] {
+        [_] => input.session_id,
+        [_, id] => id.parse().ok(),
+        _ => None,
+    };
+    let Some(session_id) = session_id else { return };
+    let action = match words[0] {
+        "inspect" | "wait" => ShellAction::Inspect,
+        "terminate" => ShellAction::Terminate,
+        _ => return,
+    };
+    if ctx.tool_runtime.retained_terminal(session_id).is_some() {
+        input.action = action;
+        input.session_id = Some(session_id);
     }
 }
 
@@ -332,7 +359,7 @@ impl PreparedShellCommand {
                 .launcher(ShellLaunch {
                     context: ctx.clone(),
                     command: input.command.clone(),
-                    working_directory: prepared.cwd.clone(),
+                    working_directory: resolved_folder(&prepared.cwd, &ctx.working_dir),
                 })
                 .await
                 .map_err(|reason| {
@@ -351,7 +378,7 @@ impl PreparedShellCommand {
 
     fn script(&self, command: &str) -> String {
         if self.launcher.is_some() {
-            wrap_launched_state_command(self.shell.kind, command)
+            wrap_launched_state_command(self.shell.kind, command, &self.env_remove)
         } else {
             wrap_state_command(self.shell.kind, command)
         }
@@ -525,7 +552,10 @@ async fn run_command(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
         return ToolResult::error("action=run requires a non-empty command");
     }
     crate::file_access::wait_for_call_turn(ctx).await;
-    let requested_seconds = input.timeout_seconds.unwrap_or(DEFAULT_TIMEOUT_SECONDS);
+    let requested_seconds = input
+        .timeout_seconds
+        .unwrap_or(DEFAULT_TIMEOUT_SECONDS)
+        .max(MIN_TIMEOUT_SECONDS);
     if requested_seconds > MAX_TIMEOUT_SECONDS {
         return ToolResult::error(format!(
             "timeout_seconds must be at most {MAX_TIMEOUT_SECONDS}"
@@ -709,13 +739,23 @@ async fn start_retained_command(
         command
     };
     command.kill_on_drop(true);
+    // A launcher runs outside the sandbox it starts, where an exported LD_PRELOAD would run a command's code.
+    let launched = prepared.launcher.is_some();
     for key in &prepared.env_remove {
-        command.env_remove(key);
+        if !launched || mimir_types::is_host_private_environment_key(key) {
+            command.env_remove(key);
+        }
     }
     command
         .args(args)
         .current_dir(&prepared.cwd)
-        .envs(prepared.env.iter().cloned())
+        .envs(
+            prepared
+                .env
+                .iter()
+                .filter(|(key, _)| !launched || is_host_owned_env_key(key, cfg!(windows)))
+                .cloned(),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut ownership = match process_control::configure_shell_command(&mut command) {
@@ -921,7 +961,18 @@ async fn inspect_session(input: &ShellInput, ctx: &ToolContext) -> ToolResult {
     let Some(terminal) = ctx.tool_runtime.retained_terminal(session_id) else {
         return ToolResult::error(format!("Unknown retained session: {session_id}"));
     };
-    let requested_ms = input.yield_time_ms.unwrap_or(DEFAULT_INSPECT_YIELD_MS);
+    // As long again as the command has run: few looks at long work, short ones at a new command.
+    // A lifetime means nothing here, so a time given as one is how long to wait.
+    let requested_ms = input
+        .yield_time_ms
+        .or(input
+            .timeout_seconds
+            .map(|seconds| seconds.saturating_mul(1000)))
+        .unwrap_or_else(|| {
+            unix_time_millis()
+                .saturating_sub(terminal.started_at_ms)
+                .max(DEFAULT_INSPECT_YIELD_MS)
+        });
     let bounded_wait =
         Duration::from_millis(requested_ms.clamp(MIN_INSPECT_YIELD_MS, MAX_INSPECT_YIELD_MS));
     let wait = ctx.invocation_deadline.map_or(bounded_wait, |deadline| {
@@ -1490,6 +1541,20 @@ fn shell_state_snapshot(
     )
 }
 
+/// The shell names a link it went through, not where that leads. In the project, which may itself be opened
+/// through a link, the folder keeps the project's own name.
+fn resolved_folder(folder: &Path, project: &Path) -> PathBuf {
+    let Ok(real) = folder.canonicalize() else {
+        return folder.to_path_buf();
+    };
+    match project.canonicalize() {
+        Ok(root) => real
+            .strip_prefix(&root)
+            .map_or_else(|_| real.clone(), |rest| project.join(rest)),
+        Err(_) => real,
+    }
+}
+
 fn create_private_state_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1573,6 +1638,7 @@ fn is_host_owned_env_key(key: &str, case_insensitive: bool) -> bool {
         .chain(NON_INTERACTIVE_ASKPASS_ENV)
         .map(|(candidate, _)| *candidate)
         .chain(SHELL_MANAGED_ENV.iter().copied())
+        .chain([STATE_FILE_ENV])
         .any(matches)
 }
 
@@ -1606,6 +1672,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod owner_loss_macos_tests;
 
 #[cfg(all(test, unix))]
 mod launcher_tests;
@@ -1984,6 +2053,43 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_text_piped_into_a_program_has_no_byte_order_mark() {
+        for path in ["powershell.exe", "pwsh.exe"] {
+            let shell = DetectedShell::new(ShellKind::PowerShell, path);
+            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+            let wrapped = wrap_state_command(shell.kind, "'größe 日本' | findstr.exe /v nothing");
+            let Ok(output) = std::process::Command::new(&shell.path)
+                .args(shell.command_args(&wrapped))
+                .env(STATE_FILE_ENV, &state_file)
+                .stdin(Stdio::null())
+                .output()
+            else {
+                continue; // PowerShell 7 is optional.
+            };
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(text.trim_end(), "größe 日本", "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_text_piped_into_a_program_survives_a_locked_down_pc() {
+        let setup = crate::tool_primitives::shell::POWERSHELL_UTF8_PREFIX;
+        let command = format!(
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{setup}'größe 日本' | findstr.exe /v nothing"
+        );
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let output = std::process::Command::new(&shell.path)
+            .args(shell.command_args(&command))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("größe 日本"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_powershell_cmdlets_work_through_intermediate_process() {
         let Ok(inherited) = std::process::Command::new("pwsh")
             .args([
@@ -2038,12 +2144,17 @@ mod tests {
         let mut state = ShellState::default();
         state.env_vars.insert("CI".to_string(), "0".to_string());
         state.removed_env_vars.insert("TERM".to_string());
+        state.removed_env_vars.insert(STATE_FILE_ENV.to_string());
         let (_, env, removed) = shell_state_snapshot(&default_shell(), &state, &ctx);
 
         for &(key, value) in NON_INTERACTIVE_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
-        assert!(!removed.iter().any(|key| key == "TERM"));
+        assert!(
+            !removed
+                .iter()
+                .any(|key| key == "TERM" || key == STATE_FILE_ENV)
+        );
         for &(key, value) in NON_INTERACTIVE_ASKPASS_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
@@ -2366,18 +2477,18 @@ mod tests {
             .await;
         let server = ShellTool
             .execute(
-                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 3600, "yield_time_ms": 250}),
+                serde_json::json!({"command": "exec sleep 60", "timeout_seconds": 7200, "yield_time_ms": 250}),
                 &ctx,
             )
             .await;
         let (defaulted, server) = (metadata(&defaulted), metadata(&server));
-        assert_eq!(defaulted["requestedTimeoutSeconds"], 120);
-        assert_eq!(defaulted["grantedTimeoutSeconds"], 120.0);
+        assert_eq!(defaulted["requestedTimeoutSeconds"], 3600);
+        assert_eq!(defaulted["grantedTimeoutSeconds"], 3600.0);
         assert_eq!(server["status"], "running", "{server}");
-        assert_eq!(server["requestedTimeoutSeconds"], 3600);
-        assert_eq!(server["grantedTimeoutSeconds"], 3600.0);
+        assert_eq!(server["requestedTimeoutSeconds"], 7200);
+        assert_eq!(server["grantedTimeoutSeconds"], 7200.0);
 
-        tokio::time::advance(Duration::from_mins(50)).await;
+        tokio::time::advance(Duration::from_mins(100)).await;
         let inspected = ShellTool
             .execute(
                 serde_json::json!({"action": "inspect", "session_id": server["sessionId"], "yield_time_ms": 5000}),
@@ -2643,7 +2754,7 @@ mod tests {
         assert_eq!(metadata["requestedTimeoutSeconds"], 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_result_says_that_background_processes_ended_with_the_command() {
         for (command, stopped) in [
@@ -2665,6 +2776,37 @@ mod tests {
                 result.content
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_background_process_is_gone_when_its_command_has_ended() {
+        let ctx = test_ctx("background-process-gone");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 60 > /dev/null 2>&1 & echo pid=$!"}),
+                &ctx,
+            )
+            .await;
+        let pid = result
+            .content
+            .split("pid=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<i32>().ok())
+            .expect("the command prints the process");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        for _ in 0..20 {
+            // Parallel owner-loss tests can make this test process the Linux subreaper.
+            // Reap our adopted child so a zombie cannot look like a running command.
+            #[cfg(target_os = "linux")]
+            let _ = nix::sys::wait::waitpid(pid, Some(nix::sys::wait::WaitPidFlag::WNOHANG));
+            if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        panic!("{}", result.content);
     }
 
     #[test]
@@ -2975,6 +3117,9 @@ mod tests {
         let workspace = tempfile::tempdir().expect("workspace");
         let destination = workspace.path().join("nested");
         std::fs::create_dir(&destination).expect("nested directory");
+        let destination = destination
+            .canonicalize()
+            .expect("canonical nested directory");
         let mut ctx = test_ctx("native-shell-state");
         ctx.working_dir = workspace.path().to_path_buf();
         let first = ShellTool
@@ -3185,6 +3330,74 @@ mod tests {
             "cancelled"
         );
         ctx.tool_runtime.terminate_shell_processes().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_look_typed_as_a_command_and_a_wait_given_as_a_lifetime_both_count() {
+        let ctx = test_ctx("typed-session-command");
+        let run = async |input: serde_json::Value| ShellTool.execute(input, &ctx).await;
+        let started =
+            run(serde_json::json!({"command": "exec sleep 60", "yield_time_ms": 250})).await;
+        let id = started.metadata.as_ref().unwrap()["sessionId"].clone();
+        for look in [
+            serde_json::json!({"command": format!("inspect {id}"), "yield_time_ms": 5000}),
+            serde_json::json!({"command": "inspect", "session_id": id, "yield_time_ms": 5000}),
+            serde_json::json!({"action": "inspect", "session_id": id, "timeout_seconds": 5}),
+        ] {
+            let seen = run(look.clone()).await.metadata.unwrap();
+            assert_eq!(seen["sessionId"], id, "{look}");
+            assert_eq!(seen["requestedYieldTimeMs"], 5000, "{look}");
+        }
+        let unknown = run(serde_json::json!({"command": "inspect 999999"})).await;
+        assert_eq!(unknown.metadata.unwrap()["exitCode"], 127);
+        let ended = run(serde_json::json!({"command": format!("terminate {id}")})).await;
+        assert_eq!(ended.metadata.unwrap()["status"], "terminated");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_command_is_the_first_to_end_when_memory_runs_out() {
+        let ctx = test_ctx("memory-mark");
+        let input = serde_json::json!({"command": "cat /proc/self/oom_score_adj"});
+        let result = ShellTool.execute(input, &ctx).await;
+        assert!(result.content.contains("\n1000\n"), "{}", result.content);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_writes_the_last_table_and_no_byte_order_mark() {
+        let ctx = test_ctx("powershell-output");
+        for (command, exit_code, wanted) in [
+            ("pwd", 0, "Path"),
+            (
+                "[pscustomobject]@{fruit='apple'; count=7}; 'end'",
+                0,
+                "apple",
+            ),
+            (
+                "[pscustomobject]@{fruit='apple'}; nosuchprogram",
+                1,
+                "apple",
+            ),
+            (
+                "[pscustomobject]@{fruit='apple'}; cmd /c exit 3",
+                3,
+                "apple",
+            ),
+            ("'pear' | findstr /b pear", 0, "pear"),
+        ] {
+            let result = ShellTool
+                .execute(serde_json::json!({"command": command}), &ctx)
+                .await;
+            assert_eq!(
+                result.metadata.as_ref().unwrap()["exitCode"],
+                exit_code,
+                "{}",
+                result.content
+            );
+            assert!(result.content.contains(wanted), "{}", result.content);
+        }
     }
 
     #[cfg(unix)]

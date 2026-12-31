@@ -76,6 +76,27 @@ fn lists_renames_deletions_and_untracked_files() {
 }
 
 #[test]
+fn line_endings_and_modes_count_as_the_repositorys_own_settings_say() {
+    let dir = repo();
+    run(dir.path(), &["config", "core.autocrlf", "true"]);
+    run(dir.path(), &["config", "core.fileMode", "false"]);
+    let write = |name: &str, text: &str| fs::write(dir.path().join(name), text).unwrap();
+    write("edited", "one\r\ntwo\r\n");
+    write("saved again", "same\r\n");
+    write("script", "exit\r\n");
+    run(dir.path(), &["add", "."]);
+    run(dir.path(), &["update-index", "--chmod=+x", "script"]);
+    run(dir.path(), &["commit", "-qm", "base"]);
+    write("edited", "one\r\nTWO\r\n");
+    write("saved again", "same\r\n");
+    let changes = request(&dir, json!({"op":"changes","comparison":"uncommitted"}));
+    assert_eq!(
+        changes["files"],
+        json!([{"path":"edited","status":"modified","additions":1,"deletions":1}])
+    );
+}
+
+#[test]
 fn binary_and_oversized_files_keep_their_rows_and_return_explicit_status() {
     let dir = repo();
     fs::write(dir.path().join("bin"), [0, 255, 0]).unwrap();

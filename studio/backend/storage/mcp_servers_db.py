@@ -302,7 +302,7 @@ def delete_server(id: str) -> bool:
         conn.close()
 
 
-def _config_digest(row: dict) -> str:
+def config_digest(row: dict) -> str:
     return hashlib.sha256(json.dumps([row["url"], row.get("headers_json")]).encode()).hexdigest()
 
 
@@ -314,7 +314,7 @@ def save_tools(row: dict, tools_json: Optional[str]) -> None:
             if tools_json is not None:
                 conn.execute(
                     "INSERT INTO mcp_saved_tools VALUES (?, ?, ?)",
-                    (row["id"], _config_digest(row), tools_json),
+                    (row["id"], config_digest(row), tools_json),
                 )
     finally:
         conn.close()
@@ -325,7 +325,7 @@ def saved_tools(row: dict) -> Optional[str]:
     try:
         found = conn.execute(
             "SELECT tools_json FROM mcp_saved_tools WHERE server_id = ? AND config = ?",
-            (row["id"], _config_digest(row)),
+            (row["id"], config_digest(row)),
         ).fetchone()
         return found["tools_json"] if found else None
     finally:

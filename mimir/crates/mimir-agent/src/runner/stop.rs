@@ -24,6 +24,8 @@ const WAITING_CALL: Duration = Duration::from_secs(1);
 const MAX_SIGNATURE_STRING_CHARS: usize = 256;
 const MAX_SIGNATURE_ARRAY_ITEMS: usize = 16;
 const MAX_SIGNATURE_OBJECT_FIELDS: usize = 32;
+/// A shorter look says little about whether a command hangs.
+const VAIN_WAIT_MS: u64 = 60_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum StopDecision {
@@ -37,11 +39,54 @@ pub(super) struct StopPolicy {
     doom_loop_warned: bool,
     text_tool_call_nudged: bool,
     bare_thoughts: u32,
+    run_started_ms: u64,
+    told_running: Vec<String>,
+    told_in_vain: Vec<String>,
 }
 
 impl StopPolicy {
     pub(super) fn new() -> Self {
-        Self::default()
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Self {
+            run_started_ms: u64::try_from(now.as_millis()).unwrap_or(u64::MAX),
+            ..Self::default()
+        }
+    }
+
+    /// Once per command line: an answer given while the run's own command still runs cannot know its result.
+    pub(super) fn result_still_out<'a>(
+        &mut self,
+        terminals: &'a [mimir_tools::RetainedTerminalSnapshot],
+        calls: &[FinishedTool],
+    ) -> Option<&'a mimir_tools::RetainedTerminalSnapshot> {
+        let found = terminals.iter().find(|terminal| {
+            terminal.status == mimir_tools::RetainedTerminalStatus::Running
+                && terminal.started_at_ms >= self.run_started_ms
+                && !self.told_running.contains(&terminal.command)
+                && !worked_beside(terminal, calls)
+        })?;
+        self.told_running.push(found.command.clone());
+        Some(found)
+    }
+
+    /// Once per command line: the last call waited for a command that is still running and wrote nothing.
+    pub(super) fn waited_in_vain(&mut self, last: Option<&FinishedTool>) -> Option<(u32, String)> {
+        let details = &last?.details;
+        let vain = details["status"] == "running"
+            && details["waitOutcome"] == "wait_expired"
+            && details["outputEmpty"] == true
+            && details["effectiveYieldTimeMs"]
+                .as_u64()
+                .is_some_and(|waited| waited >= VAIN_WAIT_MS);
+        let command = details["command"].as_str().filter(|_| vain)?.to_string();
+        let session_id = u32::try_from(details["sessionId"].as_u64()?).ok()?;
+        if self.told_in_vain.contains(&command) {
+            return None;
+        }
+        self.told_in_vain.push(command.clone());
+        Some((session_id, command))
     }
 
     pub(super) fn tools_called(&mut self) {
@@ -269,6 +314,21 @@ fn append_canonical_object(map: &serde_json::Map<String, serde_json::Value>, out
     out.push('}');
 }
 
+/// Another command that was started and ended meanwhile shows that this one is meant to go on, as a server is.
+fn worked_beside(running: &mimir_tools::RetainedTerminalSnapshot, calls: &[FinishedTool]) -> bool {
+    calls
+        .iter()
+        .skip_while(|call| call.details["sessionId"] != running.session_id)
+        .any(|call| {
+            matches!(
+                call.details["status"].as_str(),
+                Some("completed" | "failed")
+            ) && call.details["command"]
+                .as_str()
+                .is_some_and(|command| command != running.command)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -292,24 +352,118 @@ mod tests {
     }
 
     #[test]
-    fn only_quick_calls_with_one_result_repeat() {
-        let call = |result: &str, duration: Duration| FinishedTool {
-            name: "shell".into(),
-            id: String::new(),
+    fn a_running_command_is_named_once_per_line_and_only_in_its_own_run() {
+        use mimir_tools::{RetainedTerminalSnapshot, RetainedTerminalStatus};
+        let mut policy = StopPolicy::new();
+        let terminal = |session_id, command: &str, status, after_ms| RetainedTerminalSnapshot {
+            session_id,
+            launch_id: uuid::Uuid::nil(),
+            started_at_ms: after_ms,
+            cwd: String::new(),
+            command: command.into(),
+            status,
+            exit_code: None,
+            duration_ms: 0,
+            termination_reason: None,
+            has_unread_output: false,
+        };
+        let now = policy.run_started_ms;
+        let mut all = vec![
+            terminal(1, "done", RetainedTerminalStatus::Completed, now),
+            terminal(2, "older", RetainedTerminalStatus::Running, now - 1),
+        ];
+        assert!(policy.result_still_out(&all, &[]).is_none());
+        all.push(terminal(3, "build", RetainedTerminalStatus::Running, now));
+        assert_eq!(policy.result_still_out(&all, &[]).unwrap().session_id, 3);
+        all.push(terminal(4, "build", RetainedTerminalStatus::Running, now));
+        assert!(policy.result_still_out(&all, &[]).is_none());
+        all.push(terminal(5, "test", RetainedTerminalStatus::Running, now));
+        assert_eq!(policy.result_still_out(&all, &[]).unwrap().session_id, 5);
+    }
+
+    fn shell_call(details: serde_json::Value) -> FinishedTool {
+        FinishedTool {
             invocation_id: String::new(),
             display_content: Vec::new(),
-            input: serde_json::json!({"command": "cat log"}),
-            result: result.into(),
-            model_result: result.into(),
+            name: "shell".into(),
+            id: String::new(),
+            input: serde_json::Value::Null,
+            result: String::new(),
+            model_result: String::new(),
             is_error: false,
             outcome: mimir_types::ToolOutcome::Completed,
-            details: serde_json::Value::Null,
+            details,
             output_profile: mimir_tools::ToolOutputProfile::default(),
             presentation: mimir_tools::ToolPresentation::new(
                 mimir_tools::ToolDisplayKind::Generic,
                 "",
             ),
+            duration: Duration::default(),
+        }
+    }
+
+    #[test]
+    fn a_command_that_others_ran_beside_is_meant_to_go_on() {
+        let mut policy = StopPolicy::new();
+        let server = mimir_tools::RetainedTerminalSnapshot {
+            session_id: 1,
+            launch_id: uuid::Uuid::nil(),
+            started_at_ms: policy.run_started_ms,
+            cwd: String::new(),
+            command: "serve".into(),
+            status: mimir_tools::RetainedTerminalStatus::Running,
+            exit_code: None,
+            duration_ms: 0,
+            termination_reason: None,
+            has_unread_output: false,
+        };
+        let call = |id: u32, command: &str, status: &str| {
+            shell_call(serde_json::json!({"sessionId": id, "command": command, "status": status}))
+        };
+        let mut calls = vec![call(9, "ls", "completed"), call(1, "serve", "running")];
+        let all = [server];
+        let other = [call(1, "serve", "running"), call(2, "serve", "failed")];
+        assert!(policy.result_still_out(&all, &calls).is_some());
+        policy.told_running.clear();
+        assert!(policy.result_still_out(&all, &other).is_some());
+        policy.told_running.clear();
+        calls.push(call(2, "curl localhost", "completed"));
+        assert!(policy.result_still_out(&all, &calls).is_none());
+    }
+
+    #[test]
+    fn a_vain_wait_is_named_once_per_line() {
+        let mut policy = StopPolicy::new();
+        let wait = |waited: u64, empty: bool| {
+            shell_call(serde_json::json!({
+                "sessionId": 1, "command": "make", "status": "running", "waitOutcome": "wait_expired",
+                "outputEmpty": empty, "effectiveYieldTimeMs": waited,
+            }))
+        };
+        assert!(policy.waited_in_vain(None).is_none());
+        assert!(
+            policy
+                .waited_in_vain(Some(&wait(VAIN_WAIT_MS - 1, true)))
+                .is_none()
+        );
+        assert!(
+            policy
+                .waited_in_vain(Some(&wait(VAIN_WAIT_MS, false)))
+                .is_none()
+        );
+        let vain = wait(VAIN_WAIT_MS, true);
+        assert_eq!(policy.waited_in_vain(Some(&vain)), Some((1, "make".into())));
+        assert!(policy.waited_in_vain(Some(&vain)).is_none());
+    }
+
+    #[test]
+    fn only_quick_calls_with_one_result_repeat() {
+        let call = |result: &str, duration: Duration| FinishedTool {
+            input: serde_json::json!({"command": "cat log"}),
+            result: result.into(),
+            model_result: result.into(),
             duration,
+            ..shell_call(serde_json::Value::Null)
         };
         let quick = Duration::from_millis(20);
         let mut calls = vec![call("empty", quick); SAME_CALL_LIMIT];
