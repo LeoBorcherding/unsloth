@@ -499,12 +499,14 @@ test("light glass outlines model buttons and the status chip, but not the sideba
 
 test("Code's picked options are an outlined glass pill, not a black button", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
-	assert.match(css, /html\[data-glass\] \.coding-glass-on:is\(\*, :hover\) \{\n  background-color: var\(--glass-control-pill, var\(--glass-hover\)\);\n  color: var\(--foreground\);/);
-	assert.match(css, /html\[data-glass\] \.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: var\(--coding-glass-edge\);/);
-	assert.match(css, /html\[data-glass-clear\] \.coding-glass-on:not\(:focus-visible\) \{\n  outline: 1px solid /);
+	assert.match(css, /html\[data-glass\] :is\(\.coding-glass-on, \.coding-glass-open\[data-state="open"\]\):is\(\*, :hover\) \{\n  background-color: var\(--glass-control-pill, var\(--glass-hover\)\);\n  color: var\(--foreground\);/);
+	assert.match(css, /html\[data-glass\] :is\(\.coding-glass-on, \.coding-glass-open\[data-state="open"\]\):not\(:focus-visible\) \{\n  box-shadow: var\(--coding-glass-edge\);/);
+	assert.match(css, /html\[data-glass-clear\] :is\(\.coding-glass-on, \.coding-glass-open\[data-state="open"\]\):not\(:focus-visible\) \{\n  outline: 1px solid /);
 	// Off chips keep a shape of their own, and both edges follow the Element outline setting.
 	assert.match(css, /\.coding-glass-chip:not\(\.coding-glass-on, :focus-visible\) \{\n  box-shadow: [^;]*calc\(var\(--element-outline, 14%\) \* \.5\)/);
 	assert.match(css, /\.coding-glass-chip\.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: [^;]*calc\(var\(--element-outline, 14%\) \* 1\.7\)/);
+	// The page's hover layer would grey these again.
+	assert.match(css, /\.coding-glass-on, \.coding-glass-open\):not\(\.coding-glass-chip\) \{\n  background-image: none;/);
 	for (const file of ["ui/numbered-option-card.tsx", "coding-sidebar/display-options.tsx"]) {
 		const source = readFileSync(new URL(`../src/features/coding/${file}`, import.meta.url), "utf8");
 		assert.doesNotMatch(source, /"bg-action/, file);

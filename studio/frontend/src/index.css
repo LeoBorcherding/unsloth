@@ -9856,7 +9856,7 @@ html[data-glass][data-glass-menus].webkit-no-compositing :is(.tooltip-compact, .
 }
 
 /* WebKitGTK re-renders the SVG grain tile on every paint, so Frosted is plain there. */
-html[data-glass="frosted"][data-glass-cpu] :is([data-slot="sidebar-inner"], .unsloth-composer-surface, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card),
+html[data-glass="frosted"][data-glass-cpu] :is([data-slot="sidebar-inner"], .unsloth-composer-surface, .coding-glass-panel, .unsloth-files-panel, .wallpaper-preview-composer, .toast-surface, .glass-card),
 html[data-glass="frosted"][data-glass-cpu] [data-windows-glass-frame]::before,
 html[data-glass="frosted"][data-glass-cpu] [data-windows-glass-frame]::after {
   background-image: none !important;

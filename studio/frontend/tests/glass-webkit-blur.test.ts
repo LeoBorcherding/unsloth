@@ -72,7 +72,7 @@ test("WebKitGTK Frosted drops only its grain tile", () => {
   assert.ok(grain, "the Frosted grain rule exists");
   for (const selector of grain.selectors) {
     const target = /\[data-windows-glass-frame\]::(?:before|after)/.exec(selector)?.[0]
-      ?? /(\[data-slot="sidebar-inner"\]|\.wallpaper-preview-composer|\.unsloth-composer-surface|\.toast-surface)/.exec(selector)?.[1];
+      ?? /(\[data-slot="sidebar-inner"\]|\.wallpaper-preview-composer|\.unsloth-composer-surface|\.toast-surface|\.coding-glass-panel)/.exec(selector)?.[1];
     assert.ok(target, `known grain surface: ${selector}`);
     assert.ok(rule.includes(target), `the WebKitGTK rule clears the grain on ${target}`);
   }
