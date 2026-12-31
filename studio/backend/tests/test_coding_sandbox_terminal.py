@@ -308,6 +308,8 @@ def test_studios_outside_paths_come_off_the_front_of_the_shell_command():
     command = ["--read=/a", "--write=/b c", "--read=/d", "--hidden=/e", "/bin/sh", "--read=/f"]
     assert outside_paths(command) == {"read": ("/a", "/d"), "write": ("/b c",), "hidden": ("/e",)}
     assert command == ["/bin/sh", "--read=/f"]
+    command = ["--unasked", "--read=/a", "/bin/sh"]
+    assert outside_paths(command) == {"unasked": (), "read": ("/a",)} and command == ["/bin/sh"]
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
@@ -334,6 +336,9 @@ def test_only_the_approved_outside_paths_open(tmp_path):
     assert launch(*named).stdout == "shared\nnote\n"
     planned = launch(f"--write={shared}", session = "plan")
     assert planned.stdout == "shared\nnote\n", "Plan opens it for reading only"
+    unasked = launch("--unasked", *named)
+    assert unasked.stdout == "\n" and f"does not open {shared} to" in unasked.stderr
+    assert launch("--unasked", *named, session = "plan").stdout == "shared\nnote\n"
     opened = launch(f"--write={shared}")
     assert opened.stdout == "shared\nmade\nnote\n", opened.stderr
     assert "private/note" in opened.stderr

@@ -147,6 +147,10 @@ def launch(
             file = sys.stderr,
             flush = True,
         )
+    if "unasked" in outside and session != "plan":
+        # Nobody approved this command. Mimir asks about every one in Plan mode, so there a person did.
+        named = (path for kind in ("hidden", "read", "write") for path in outside.get(kind, ()))
+        outside = {"from": outside.get("from", (start,)), "hidden": tuple(named)}
     if outside.get("from", (start,)) != (start,):
         # Studio judged paths such as ../file from another folder, so they mean something else here.
         outside = {}
@@ -252,6 +256,9 @@ _OUTSIDE = re.compile(r"--(from|read|write|hidden|link|home)=(/.*)", re.DOTALL)
 def outside_paths(command: list[str]) -> dict[str, tuple[str, ...]]:
     """Take Studio's answer about the paths outside the checkout off the front of the shell's argv."""
     found: dict[str, tuple[str, ...]] = {}
+    if command[:1] == ["--unasked"]:
+        found["unasked"] = ()
+        del command[0]
     while command and (path := _OUTSIDE.fullmatch(command[0])):
         found[path[1]] = (*found.get(path[1], ()), path[2])
         del command[0]

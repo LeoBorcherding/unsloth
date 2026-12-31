@@ -104,8 +104,9 @@ def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owne
     assert outside("cat ../missing") == [f"--hidden={base / 'missing'}"]
     assert outside("ls ../keys") == [f"--hidden={keys}"], "a folder that holds credentials"
     assert outside("ls /") == ["--hidden=/"]
-    # Without a question nobody approved anything.
-    assert outside("cat ../shared/a.csv", "off") == [f"--hidden={shared / 'a.csv'}"]
+    # Without a question nobody approved anything, except in Plan mode, where Mimir itself asks.
+    assert outside("cat ../shared/a.csv", "off") == ["--unasked", f"--read={shared / 'a.csv'}"]
+    assert outside("cat a.py", "off") == []
     written = outside("cp a.py ../shared/a.py")
     assert written == [f"--write={tools._vetted_host_grant(str(shared / 'a.py'), True)}"]
     # The command uses its own spelling, so the launcher has to know that one too.

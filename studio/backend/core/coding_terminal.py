@@ -131,7 +131,7 @@ _SHOWN = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/dev", "/proc", "/
 _MAX_OUTSIDE = 32
 
 
-def _outside(command: str, root: str, approvable: bool) -> list[str]:
+def _outside(command: str, root: str, asked: bool) -> list[str]:
     """What the launcher does with each path outside the project that the command names.
 
     An approval opens the paths the person read in the command, by Chat's rules for what may be
@@ -144,7 +144,7 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
     for path, written in named:
         if any(os_sandbox._is_within(path, shown) for shown in _SHOWN):
             continue
-        opened = tools._vetted_host_grant(path, written) if approvable else None
+        opened = tools._vetted_host_grant(path, written)
         if opened is None:
             found.append(f"--hidden={path}")
         else:
@@ -157,6 +157,9 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
     if found and relative:
         # The shell may have moved to another folder since, which only the launcher sees.
         found.insert(0, f"--from={root}")
+    if found and not asked:
+        # Mimir itself still asks in Plan mode, and only the launcher knows whether this is one.
+        found.insert(0, "--unasked")
     return list(dict.fromkeys(found))[:_MAX_OUTSIDE]
 
 
@@ -176,7 +179,7 @@ def decide(mode: str, command: str, cwd: str) -> dict:
             )
         decision, reason = ("ask" if ask else "run"), None
         if sandboxed:
-            outside = _outside(command, root, approvable = ask)
+            outside = _outside(command, root, asked = ask)
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:
