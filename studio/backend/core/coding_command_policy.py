@@ -464,30 +464,52 @@ def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
     except RecursionError:
         return []
     for part in parts:
-        program, operands = _name((_command(part.words) or [None])[0]), part.words[1:]
-        for i, word in enumerate(operands + part.paths):
-            redirected = i >= len(operands)
-            if word and word[:1] == "-" and not redirected:
-                word = word.partition("=")[2] or (word[2:] if "/" in word else "")
+        operands, writes = part.words[1:], part.writes + _targets(part.words)
+        named = [
+            word.partition("=")[2] or (word[2:] if "/" in word else "")
+            if word and word[0] == "-"
+            else word
+            for word in operands
+        ]
+        for word in named + part.paths + writes:
             if not word:
                 continue
             path = os.path.normpath(os.path.join(folder, os.path.expanduser(word)))
             if not (_escapes(path, cwd) or _escapes(os.path.realpath(path), os.path.realpath(cwd))):
                 continue
-            written = (
-                word in part.writes
-                if redirected
-                else program in _MAKES or program in _COPIES and i == len(operands) - 1
-            )
-            found[path] = found.get(path, False) or written
-        if program == "cd" and operands and operands[-1]:
+            found[path] = found.get(path, False) or word in writes
+        if _command(part.words)[:1] == ["cd"] and operands and operands[-1]:
             folder = os.path.join(folder, os.path.expanduser(operands[-1]))
     return list(found.items())
 
 
 # These write every path they name, and the others only the last.
 _MAKES = {"mv", "mkdir", "touch", "tee"}
-_COPIES = {"cp", "ln"}
+_COPIES = {"cp", "ln", "install", "rsync"}
+_TARGET_OPTION = re.compile(r"(?:-[A-Za-z]*?t|--target(?:-directory)?=?)(.*)")
+_IN_PLACE = re.compile(r"-[A-Za-z]*i.*|--in-place.*")
+
+
+def _targets(words: list[str | None]) -> list[str | None]:
+    """The paths this command writes to, as far as its words tell."""
+    words = _command(words)
+    program, operands = _name(words[0]) if words else None, words[1:]
+    named = [word for word in operands if not word or word[0] != "-"]
+    into = [
+        found[1] or after
+        for word, after in zip(operands, [*operands[1:], None])
+        if program in {"cp", "ln", "install", "mv"}
+        and (found := _TARGET_OPTION.fullmatch(word or ""))
+    ]
+    if program in _MAKES or program == "install" and {"-d", "--directory"} & set(operands):
+        return named + into
+    if (
+        program in _COPIES
+        or program == "sed"
+        and any(_IN_PLACE.fullmatch(w or "") for w in operands)
+    ):
+        return into or named[1:][-1:]
+    return []
 
 
 def classify(command: str, cwd: str) -> CommandPolicy:
