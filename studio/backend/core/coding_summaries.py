@@ -119,6 +119,15 @@ class SummaryBoard:
             return
         self._send(event)
 
+    def working(self) -> dict[str, bool]:
+        """Every open chat by ID, and whether its agent or a subagent is running.
+
+        A turn that waits for an answer is still running, and stopping it loses the request."""
+        return {
+            chat: summary["running"] or bool(summary["children"])
+            for chat, summary in self._summaries.items()
+        }
+
     def watch(self) -> asyncio.Queue:
         queue: asyncio.Queue = asyncio.Queue()
         queue.put_nowait(self._snapshot())

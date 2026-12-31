@@ -2906,6 +2906,16 @@ async def desktop_shutdown_server(request: Request):
     return _schedule_shutdown(request)
 
 
+@app.get("/api/desktop/code-activity")
+async def desktop_code_activity(request: Request):
+    """How many Code chats quitting the desktop app would interrupt, authenticated by its secret."""
+    if await _desktop_shell_subject(request) is None:
+        raise HTTPException(status_code = 401, detail = "Desktop authentication failed")
+    from core.coding_runtime import working_chats
+
+    return {"working_chats": await working_chats(request.app)}
+
+
 _shutdown_thread_lock = threading.Lock()
 
 
