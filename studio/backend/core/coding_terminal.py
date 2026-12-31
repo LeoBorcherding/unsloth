@@ -141,9 +141,12 @@ def _outside(command: str, root: str, asked: bool) -> list[str]:
 
     found, home = [], os.path.expanduser("~")
     named, relative = command_policy.outside_paths(command, root)
-    for path, written in named:
-        if any(os_sandbox._is_within(path, shown) for shown in _SHOWN):
-            continue
+    named = [
+        (path, written)
+        for path, written in named
+        if not any(os_sandbox._is_within(path, shown) for shown in _SHOWN)
+    ]
+    for path, written in named[:_MAX_OUTSIDE]:
         opened = tools._vetted_host_grant(path, written)
         if opened is None:
             found.append(f"--hidden={path}")
@@ -157,10 +160,12 @@ def _outside(command: str, root: str, asked: bool) -> list[str]:
     if found and relative:
         # The shell may have moved to another folder since, which only the launcher sees.
         found.insert(0, f"--from={root}")
+    if len(named) > _MAX_OUTSIDE:
+        found.insert(0, "--more")
     if found and not asked:
         # Mimir itself still asks in Plan mode, and only the launcher knows whether this is one.
         found.insert(0, "--unasked")
-    return list(dict.fromkeys(found))[:_MAX_OUTSIDE]
+    return list(dict.fromkeys(found))
 
 
 def decide(mode: str, command: str, cwd: str) -> dict:
