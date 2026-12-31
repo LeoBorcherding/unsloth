@@ -22340,6 +22340,9 @@ async def load_model_gated(
         _shutting_down_now = _loads_shutting_down
         loads_in_flight = len(_pending_load_attempts)
     _log_model_loads_in_flight(loads_in_flight)
+    from core import coding_prompt_start
+
+    await coding_prompt_start.stop()
     if _shutting_down_now:
         _cancel_for_shutdown(attempt)
     try:
@@ -58297,6 +58300,14 @@ async def _openai_passthrough_stream(
     )
 
 
+def _sent_by_code(request) -> bool:
+    from routes.coding import _local_serving
+    try:
+        return _local_serving(request) is not None
+    except (HTTPException, AttributeError):
+        return False
+
+
 async def _openai_passthrough_stream_admitted(
     request,
     cancel_event,
@@ -58313,6 +58324,7 @@ async def _openai_passthrough_stream_admitted(
     """llama-server splits reasoning and tool calls, so delta.content is not re-parsed."""
     _tracker = tracker
     upstream = _LlamaUpstream(llama_backend, "/v1/chat/completions")
+    from core import coding_prompt_start
     from core.inference.llama_keepwarm import mark_response_failed
 
     client = None
@@ -58325,6 +58337,8 @@ async def _openai_passthrough_stream_admitted(
             body = await _build_openai_passthrough_body_async(
                 payload, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
             )
+        if _sent_by_code(request):
+            await coding_prompt_start.remember(llama_backend, body)
         answer_stops = _take_answer_stops(body, llama_backend, payload.enable_thinking)
         # The body builder is allowlisted, so the caller's opt-in lives in the extra fields.
         client_wants_progress = bool((payload.model_extra or {}).get("return_progress"))
@@ -58359,9 +58373,19 @@ async def _openai_passthrough_stream_admitted(
         _context_was_truncated = _truncated_messages > 0
 
         def _dispatch():
-            return upstream.dispatch_stream(
-                client, body, cancel_event, request, mark_cancel_on_cancel = False
-            )
+            def send():
+                return upstream.dispatch_stream(
+                    client, body, cancel_event, request, mark_cancel_on_cancel = False
+                )
+
+            if not coding_prompt_start.reading(llama_backend):
+                return send()
+
+            async def send_after_reading():
+                await coding_prompt_start.settle(llama_backend, body)
+                return await send()
+
+            return asyncio.create_task(send_after_reading())
 
         def _apply_passthrough_truncation(err_text: str) -> bool:
             nonlocal _context_was_truncated, _truncated_messages

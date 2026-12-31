@@ -706,10 +706,38 @@ async def browser_model_state(model_id: str):
         raise _http_error(exc) from exc
 
 
+async def _read_prompt_ahead(load) -> None:
+    from core import coding_prompt_start
+    from core.inference import model_slots
+    from routes.inference import _loaded_satisfies, _model_key, get_llama_cpp_backend
+
+    wanted = _model_key(load)
+    try:
+        for slot in (None, *model_slots.visible()):
+            if await asyncio.to_thread(
+                model_slots.in_slot, slot, lambda: _loaded_satisfies(wanted)
+            ):
+                await coding_prompt_start.read_ahead(
+                    model_slots.in_slot(slot, get_llama_cpp_backend)
+                )
+                return
+    except Exception:  # noqa: BLE001 - the model is loaded, and this only saves time
+        logger.debug("Code's prompt start wasn't read ahead", exc_info = True)
+
+
+async def _then_read_ahead(answer, load):
+    async for chunk in answer:
+        yield chunk
+    await _read_prompt_ahead(load)
+
+
 @_interactive.post("/models/{model_id}/load")
 async def browser_load_model(model_id: str, body: LocalModelLoad, request: Request):
+    from core import coding_prompt_start
     from core.coding_local_models import local_load_request
     from routes.inference import load_model
+
+    await coding_prompt_start.stop()
     try:
         load = await local_load_request(
             model_id,
@@ -718,9 +746,15 @@ async def browser_load_model(model_id: str, body: LocalModelLoad, request: Reque
             force_reload = body.force_reload,
         )
         # The shared loader consults Keep models loaded and owns slot placement.
-        return await load_model(
+        loaded = await load_model(
             load.model_copy(update = {"alongside": True}), request, current_account().username
         )
+        if isinstance(loaded, StreamingResponse):
+            # Past 15 s the answer comes early and is padded until the model has loaded.
+            loaded.body_iterator = _then_read_ahead(loaded.body_iterator, load)
+        else:
+            await _read_prompt_ahead(load)
+        return loaded
     except CodingRuntimeError as exc:
         raise _http_error(exc) from exc
 
@@ -728,9 +762,11 @@ async def browser_load_model(model_id: str, body: LocalModelLoad, request: Reque
 @_interactive.post("/models/{model_id}/unload")
 async def browser_unload_model(model_id: str, load_request_id: Optional[str] = None):
     from core.coding_local_models import local_load_request
+    from core import coding_prompt_start
     from models.inference import UnloadRequest
     from routes.inference import _model_key, unload_model
 
+    await coding_prompt_start.stop()
     try:
         load = await local_load_request(model_id)
         target = load.model_path if load_request_id else _model_key(load)
