@@ -8,6 +8,7 @@ import {
   samePlanContent,
 } from "./plan-types.ts";
 import { linkGoalEvents } from "./goal-events.ts";
+import { type ReplyStats, messageEnd, replyStats, sameReplyStats } from "./reply-stats.ts";
 import type {
   CodingRow,
   NativeGoal,
@@ -100,6 +101,8 @@ export type TranscriptBlock =
       replyText?: string;
       /** The streaming tail of the active request. */
       live: boolean;
+      /** The turn's speed, on its finished reply only. */
+      stats: ReplyStats | null;
     }
   | { kind: "answer"; key: string; row: CodingRow }
   | {
@@ -400,6 +403,7 @@ function reusable(prior: TranscriptBlock | undefined, next: TranscriptBlock) {
         prior.text === next.text &&
         prior.replyText === next.replyText &&
         prior.turnEnd === next.turnEnd &&
+        sameReplyStats(prior.stats, next.stats) &&
         prior.live === next.live))
   );
 }
@@ -570,6 +574,7 @@ export function projectTranscript(
         text: row.text ?? "",
         turnEnd: false,
         live: tailLive && row === lastRow,
+        stats: null,
       });
     } else {
       blocks.push({ kind: "notice", key: readingRowKey(row), row });
@@ -582,6 +587,8 @@ export function projectTranscript(
   const active = latest ? window.activeRequest : null;
   let promptRequest: string | null = null;
   let lastProse = -1;
+  /** Last row of the reply before, so no reply counts another one's requests. */
+  let finishedRow = -1;
   const ownerOf = (index: number) => {
     const prose = blocks[index];
     return prose?.kind === "prose"
@@ -602,7 +609,11 @@ export function projectTranscript(
       if (part.row.entry_id !== prose.row.entry_id) break;
       replyText = `${part.text}\n\n${replyText}`;
     }
-    blocks[lastProse] = { ...prose, turnEnd: true, replyText };
+    const end = messageEnd(rows, rows.indexOf(prose.row));
+    const whole = window.kind === "latest" && !window.older;
+    const stats = replyStats(rows, end, whole, finishedRow);
+    finishedRow = end;
+    blocks[lastProse] = { ...prose, turnEnd: true, replyText, stats };
   };
   for (const [index, block] of blocks.entries()) {
     if (block.kind === "user") {

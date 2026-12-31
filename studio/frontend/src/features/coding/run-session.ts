@@ -527,6 +527,8 @@ export function createCodingRun(
             id: prior.id,
             entry_id: prior.entry_id ?? row.entry_id,
             request_id: row.request_id ?? prior.request_id,
+            // The call's row can carry its message's figures; the result has none.
+            ...(prior.reply ? { reply: prior.reply } : {}),
             // A saved result carries no input; keep its call's argument.
             ...(row.tool && !row.tool.argument && prior.tool?.argument
               ? { tool: { ...row.tool, argument: prior.tool.argument } }

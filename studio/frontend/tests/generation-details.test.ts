@@ -376,7 +376,10 @@ test("the prompt line, live line, timing tooltip and placement row hold no Engli
   const status = thread.slice(thread.indexOf("const GeneratingStatus"), thread.indexOf("// Placeholder when stop fires"));
   assert.doesNotMatch(status, />\s*(Working\.\.\.|Processing prompt)/);
   assert.match(status, /t\("generationStats\.processingPrompt", \{ percent \}\)/);
-  const timing = readSrc("components/assistant-ui/message-timing.tsx");
+  const timing =
+    readSrc("components/assistant-ui/message-timing.tsx") +
+    readSrc("components/assistant-ui/reply-timing.tsx") +
+    readSrc("components/assistant-ui/reply-timing-format.ts");
   assert.doesNotMatch(timing, /text-muted-foreground">[A-Za-z]/, "a tooltip row label left as a literal");
   assert.doesNotMatch(timing, /"(End of turn|Length limit|Tool call|Content filter|Stopped by you|Message timing)"/);
   const progress = readSrc("features/chat/lib/generation-progress.ts");

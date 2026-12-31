@@ -22,6 +22,8 @@ import * as planTypes from "../src/features/coding/plan-types.ts";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import * as subagent from "../src/features/coding/subagent.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
+import * as replyTimingFormat from "../src/components/assistant-ui/reply-timing-format.ts";
+import { enText } from "./helpers/en-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { latestWindow, projectTranscript } = transcriptModel;
@@ -33,8 +35,18 @@ const react = {
   useSyncExternalStore: <T>(subscribe: () => () => void, snapshot: () => T) =>
     React.useSyncExternalStore(subscribe, snapshot, snapshot),
 };
+const passChildren = ({ children }: { children?: React.ReactNode }) =>
+  React.createElement(React.Fragment, null, children);
 const stubs: Record<string, unknown> = {
   react,
+  "@/i18n": { useT: () => enText },
+  "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
+  // The card's content is rendered in place, as if the pointer were on the speed.
+  "@/components/ui/tooltip": {
+    Tooltip: passChildren,
+    TooltipTrigger: passChildren,
+    TooltipContent: passChildren,
+  },
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
   "@/components/assistant-ui/use-action-bar-focus-reveal": { focusMessageOnTouch: () => undefined },
   "@/components/assistant-ui/user-message-time": {
@@ -84,21 +96,20 @@ stubs["./ui"] = {
   StatusIcon: ({ kind }: { kind: string }) =>
     React.createElement("i", { "data-icon": kind }),
 };
+stubs["@/components/assistant-ui/reply-timing-format"] = replyTimingFormat;
+stubs["@/components/assistant-ui/reply-timing"] = loadWithStubs(
+  new URL("../src/components/assistant-ui/reply-timing.tsx", import.meta.url),
+  stubs,
+);
 const actions = loadWithStubs<typeof MessageActions>(
   new URL("../src/features/coding/message-actions.tsx", import.meta.url),
   {
     ...stubs,
-    "@/components/assistant-ui/message-timing": {
-      TimingBadge: ({ badgeText }: { badgeText: string }) => badgeText,
-      TimingRow: "span",
-      formatTimingMs: String,
-    },
     "@/features/chat/adapters/studio-speech-synthesis-adapter": {
       StudioSpeechSynthesisAdapter: class { static isSupported() { return true; } },
     },
     "@/features/chat/voice/active-speech": { trackedSpeechAdapter: () => ({}) },
     "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: () => true },
-    "@/i18n": { useT: () => (key: string) => key },
     sonner: { toast: { error: assert.fail } },
   },
 );
@@ -153,6 +164,65 @@ test("multi-megabyte prose passes complete native text to the shared Markdown re
     /<div data-markdown="true">([\s\S]*?)<\/div>/,
   )?.[1];
   assert.equal(markdown, text);
+});
+
+test("a finished reply shows its speed and the chat's own card, without unknown lines", () => {
+  const markup = (reply: CodingRow["reply"]) =>
+    renderToStaticMarkup(
+      React.createElement(transcript.TranscriptBlocks, {
+        blocks: projectTranscript(
+          [
+            { id: "u", entry_id: "u", kind: "user", text: "Prompt" },
+            { id: "a", entry_id: "a", kind: "assistant", text: "Answer", reply },
+          ],
+          latestWindow(),
+        ),
+        run: null,
+      }),
+    );
+  const lines = (html: string) =>
+    [...html.matchAll(/<span class="text-muted-foreground">([^<]*)<\/span><span[^>]*>([^<]*)</g)]
+      .map(([, label, value]) => `${label}: ${value}`);
+  const timings = {
+    cache_n: 512,
+    prompt_n: 1000,
+    prompt_ms: 500,
+    prompt_per_second: 2000,
+    predicted_n: 93,
+    predicted_ms: 2000,
+    predicted_per_second: 46.5,
+    draft_n: 40,
+    draft_n_accepted: 30,
+    first_token_ms: 620,
+    chunks: 70,
+  };
+  const full = markup({ stop_reason: "stop", tokens: 93, timings });
+  assert.match(full, /<button[^>]*aria-label="Message timing"[^>]*>46\.5 tok\/s<\/button>/);
+  assert.deepEqual(lines(full), [
+    "Prompt eval: 500ms",
+    "Prompt speed: 2000.0 tok/s",
+    "Generation: 2.00s",
+    "Speed: 46.5 tok/s",
+    "Tokens: 93",
+    "Draft accepted: 30 / 40 (75%)",
+    "First token: 620ms",
+    "Cache hits: 512",
+    "Chunks: 70",
+    "Stop reason: End of turn",
+  ]);
+  const bare = markup({
+    stop_reason: "cancelled",
+    tokens: null,
+    timings: { predicted_n: 93, predicted_ms: 2000, predicted_per_second: 46.5 },
+  });
+  assert.deepEqual(lines(bare), [
+    "Generation: 2.00s",
+    "Speed: 46.5 tok/s",
+    "Stop reason: Stopped by you",
+  ]);
+  const cloud = markup({ stop_reason: "stop", tokens: 93, timings: null });
+  assert.match(cloud, /aria-label="Copy reply"/);
+  assert.doesNotMatch(cloud, /tok\/s|Message timing/);
 });
 
 test("formatted prose continues through the Markdown renderer", () => {
@@ -506,7 +576,7 @@ test("saved prompt actions exclude pending and empty rows and replies wait for t
     }),
   );
   const names = [...html.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(names, ["Copy prompt", "Copy prompt", "Copy reply", "messageActions.readAloud", "Copy prompt"]);
+  assert.deepEqual(names, ["Copy prompt", "Copy prompt", "Copy reply", "Read aloud", "Copy prompt"]);
 });
 
 test("only the latest reply actions stay visible and invalid prompt times are omitted", () => {
@@ -548,13 +618,13 @@ test("multipart reply actions use all visible prose of the saved entry", () => {
   assert.deepEqual(seen, ["Earlier reply", "Earlier reply", "**First**\n\n  Second", "**First**\n\n  Second"]);
 });
 
-test("latest response timing stays off older, stale, mismatched or unfinished replies", () => {
+test("a speed measured here stays off older, stale, mismatched or unfinished replies", () => {
   const row = { kind: "assistant" as const, id: "reply", entry_id: "reply", text: "Answer" };
   const render = (options: { stale?: boolean; active?: string; status?: string; request?: string;
-      later?: boolean; ms?: number; tokens?: number; command?: boolean; thought?: string } = {}) => renderToStaticMarkup(
+      later?: boolean; ms?: number; tokens?: number; command?: boolean; thought?: string; reply?: CodingRow["reply"] } = {}) => renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript([
-        { ...row, request_id: options.request, response_output_tokens: options.tokens ?? 123 },
+        { ...row, request_id: options.request, response_output_tokens: options.tokens ?? 123, reply: options.reply },
         ...(options.thought ? [{ id: "r", kind: "reasoning" as const, entry_id: options.thought, text: "Thought" }] : []),
         ...(options.command ? [{ ...row, id: "status", entry_id: "status", text: "Context compressed" }] : []),
         ...(options.later ? [{ kind: "user" as const, id: "next", entry_id: "next", text: "Next" }] : []),
@@ -568,7 +638,7 @@ test("latest response timing stays off older, stale, mismatched or unfinished re
       } } as never,
     }),
   );
-  assert.match(render(), /61\.5 tok\/s/);
+  assert.match(render(), />~61\.5 tok\/s<.*Response time.*sent no timings/);
   assert.match(render({ request: "last" }), /61\.5 tok\/s/);
   assert.match(render({ thought: "reply" }), /61\.5 tok\/s/);
   assert.doesNotMatch(render({ thought: "another" }), /Copy reply|tok\/s/);
@@ -576,6 +646,12 @@ test("latest response timing stays off older, stale, mismatched or unfinished re
   for (const options of [{ stale: true }, { request: "old" }, { active: "new" },
     { later: true }, { command: true }, { tokens: 42 }, { status: "failed" }, { ms: 0 }, { ms: -1 }])
     assert.doesNotMatch(render(options), /tok\/s/);
+  // The clock runs while the model thinks, so its hidden thinking counts too.
+  assert.match(render({ reply: { stop_reason: "stop", tokens: 200, timings: null } }), />~100\.0 tok\/s</);
+  const timed = render({ reply: { stop_reason: "stop", tokens: 123,
+    timings: { predicted_n: 123, predicted_ms: 1000, predicted_per_second: 123 } } });
+  assert.match(timed, />123\.0 tok\/s<\/button>/, "the model server's own speed wins");
+  assert.doesNotMatch(timed, /~|sent no timings/);
 });
 
 test("file reports distinguish a reported zero from an unknown count", () => {

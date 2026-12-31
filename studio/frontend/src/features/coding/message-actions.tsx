@@ -2,10 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
-  TimingBadge,
-  TimingRow,
+  ReplyTiming,
+  ReplyTimingRows,
+  Row,
+} from "@/components/assistant-ui/reply-timing";
+import {
   formatTimingMs,
-} from "@/components/assistant-ui/message-timing";
+  stopReasonLabel,
+} from "@/components/assistant-ui/reply-timing-format";
 import { StudioSpeechSynthesisAdapter } from "@/features/chat/adapters/studio-speech-synthesis-adapter";
 import {
   observeStopReadingButton,
@@ -18,6 +22,7 @@ import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Check, Copy, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import type { ReplyStats } from "./reply-stats";
 import type { CodingRow, NativeState } from "./run-types";
 import { IconButton } from "./ui";
 import { toTurnTiming } from "./workspace-model";
@@ -112,7 +117,29 @@ export function ReadReply({ text }: { text: string }) {
   );
 }
 
-export function LatestResponseTiming({
+const speedBadge = "h-8 rounded-full px-2";
+
+/** The model server's own figures for one finished turn. */
+export function ReplySpeed({ stats }: { stats: ReplyStats }) {
+  const t = useT();
+  const { stopReason, ...figures } = stats;
+  return (
+    <ReplyTiming
+      badge={`${stats.rate.toFixed(1)} tok/s`}
+      side="top"
+      className={speedBadge}
+    >
+      <ReplyTimingRows
+        {...figures}
+        stopReason={stopReasonLabel(t, stopReason, stopReason)}
+      />
+    </ReplyTiming>
+  );
+}
+
+/** For the latest reply when its server sent no timings, as cloud providers don't.
+ * The clock starts at the first bytes of the response, which can be before the first token. */
+export function MeasuredResponseSpeed({
   native,
   row,
 }: {
@@ -123,7 +150,7 @@ export function LatestResponseTiming({
   const { usage } = native;
   const last = native.requests.at(-1);
   const response = usage?.last_response;
-  const { tokensPerSecond, durationMs } = toTurnTiming(usage);
+  const { durationMs } = toTurnTiming(usage);
   if (
     native.active_request ||
     last?.status !== "completed" ||
@@ -134,37 +161,28 @@ export function LatestResponseTiming({
     !Number.isSafeInteger(response.output_tokens) ||
     response.output_tokens <= 0 ||
     !Number.isFinite(response.duration_ms) ||
-    response.duration_ms <= 0 ||
-    tokensPerSecond === null ||
-    !Number.isFinite(tokensPerSecond)
+    response.duration_ms <= 0
   ) {
     return null;
   }
-  const speed = `${tokensPerSecond.toFixed(1)} tok/s`;
+  // The time covers thinking, which `output_tokens` leaves out.
+  const tokens = row.reply?.tokens ?? response.output_tokens;
+  const speed = `~${((tokens * 1000) / response.duration_ms).toFixed(1)} tok/s`;
   return (
-    <TimingBadge
-      side="top"
-      className="h-8 rounded-full px-2"
-      badgeText={speed}
-    >
+    <ReplyTiming badge={speed} side="top" className={speedBadge}>
       <strong>Latest model response</strong>
-      <TimingRow label={t("generationStats.timing.speed")}>{speed}</TimingRow>
-      <TimingRow label={t("generationStats.timing.output")}>
-        {t(
-          response.output_tokens === 1
-            ? "generationStats.tokensOne"
-            : "generationStats.tokens",
-          {
-            count: response.output_tokens.toLocaleString(),
-          },
-        )}
-      </TimingRow>
-      <TimingRow label={t("generationStats.timing.generation")}>
-        {formatTimingMs(response.duration_ms)}
-      </TimingRow>
+      <Row label={t("generationStats.timing.speed")}>{speed}</Row>
+      <Row label={t("generationStats.timing.tokens")}>
+        {tokens.toLocaleString()}
+      </Row>
+      <Row label="Response time">{formatTimingMs(response.duration_ms)}</Row>
       {durationMs != null && Number.isFinite(durationMs) && durationMs >= 0 && (
-        <TimingRow label="Whole turn">{formatTimingMs(durationMs)}</TimingRow>
+        <Row label="Whole turn">{formatTimingMs(durationMs)}</Row>
       )}
-    </TimingBadge>
+      <p className="max-w-56 text-muted-foreground">
+        The model’s server sent no timings. This is measured from its first
+        response, so it can include a wait before the first token.
+      </p>
+    </ReplyTiming>
   );
 }
