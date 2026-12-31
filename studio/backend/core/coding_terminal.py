@@ -155,7 +155,7 @@ def _outside(command: str, root: str, asked: bool) -> list[str]:
             if os.path.realpath(path) != path and not os_sandbox._is_within(path, root):
                 found.append(f"--link={path}")
             # `~` is the project in the sandbox, but the person read it as their home folder.
-            if "~/" in command and os_sandbox._is_within(opened, os.path.realpath(home)):
+            if "~/" in command and os_sandbox._is_within(path, home):
                 found.insert(0, f"--home={home}")
     if found and relative:
         # The shell may have moved to another folder since, which only the launcher sees.

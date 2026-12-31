@@ -122,6 +122,13 @@ def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owne
     monkeypatch.setenv("HOME", str(base))
     assert outside("cat ~/shared/a.csv") == [f"--home={base}", f"--read={shared / 'a.csv'}"]
     assert outside("cat ~/missing") == [f"--hidden={base / 'missing'}"]
+    # The person's own link may lead out of their home folder.
+    person = base / "person"
+    person.mkdir()
+    (person / "data").symlink_to(shared)
+    monkeypatch.setenv("HOME", str(person))
+    linked = [f"--read={shared / 'a.csv'}", f"--link={person / 'data' / 'a.csv'}"]
+    assert outside("cat ~/data/a.csv") == [f"--home={person}", *linked]
 
 
 def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):
