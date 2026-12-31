@@ -12,6 +12,7 @@ const LOAD_PATHS = [
   "../src/features/chat/shared-composer.tsx",
   "../src/features/recipe-studio/hooks/use-recipe-executions.ts",
   "../src/features/audio/hooks/use-audio-model-slot.ts",
+  "../src/features/coding/load-notice.ts",
 ];
 
 test("every user-facing load path consults the offload warning", () => {

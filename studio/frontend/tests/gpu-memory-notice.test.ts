@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { en } from "../src/i18n/locales/en.ts";
 import {
+  anyRunning,
   FIRST_CHECK_MS,
   NEXT_CHECK_MS,
   type SqueezeStatus,
@@ -69,6 +70,43 @@ test("a squeezed model is told once, during the reply that is slow", async (t) =
   await chat.run(true);
   await chat.wait(FIRST_CHECK_MS);
   assert.equal(chat.seen.told, 1);
+});
+
+test("a reply in Code is watched like one in Chat, and overlapping replies are one", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const place = () => {
+    let state = { runningByThreadId: {} as Record<string, boolean> };
+    const listeners = new Set<Listener>();
+    return {
+      getState: () => state,
+      subscribe(listener: Listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+      run(on: boolean) {
+        state = { runningByThreadId: { a: on } };
+        for (const listener of listeners) listener(state);
+      },
+    };
+  };
+  const [chat, code] = [place(), place()];
+  let told = 0;
+  const stop = watchGpuMemory(
+    anyRunning(chat, code),
+    async () => ({ active_model: "m", gpu_memory_squeezed: true }),
+    () => {
+      told += 1;
+    },
+  );
+  t.after(stop);
+  code.run(true);
+  t.mock.timers.tick(FIRST_CHECK_MS - 1);
+  chat.run(true);
+  chat.run(false);
+  assert.equal(told, 0);
+  t.mock.timers.tick(1);
+  await new Promise((done) => setImmediate(done));
+  assert.equal(told, 1);
 });
 
 test("a squeeze that comes back after the memory was free is told again", async (t) => {

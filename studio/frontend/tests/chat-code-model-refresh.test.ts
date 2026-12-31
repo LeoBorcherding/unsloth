@@ -53,16 +53,18 @@ function codeModel(load: () => Promise<void> = async () => {}) {
         syncKeepModelsLoaded() {},
         resolveInferenceCheckpointId: (status: { model_identifier: string }) => status.model_identifier,
       },
+      "@/features/igpu-carveout": { showCarveoutAdvice() {}, dismissCarveoutAdviceForModel() {} },
       "@/features/settings": {},
       "@/features/hub": { subscribeInventory: () => () => {} },
       "./local-model-preload": preloader,
+      "./load-notice": { showLoadNotice() {} },
       "./api": { codingLocalModels: {
         inventory: async () => [],
         state: async () => ({
           loaded: serving,
           status: { active_model: "published", model_identifier: "model", gguf_variant: "Q4_K_M" },
         }),
-        load, unload: async () => { serving = false; },
+        load: async () => { await load(); return {}; }, unload: async () => { serving = false; },
       } },
     },
   );
