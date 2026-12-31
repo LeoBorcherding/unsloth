@@ -82,6 +82,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 use tauri::menu::{MenuBuilder, MenuItem, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
@@ -1303,6 +1304,90 @@ fn confirm_update_during_downloads(app: &tauri::AppHandle) -> bool {
     )
 }
 
+/// Only this app's own backend stops with it; one it merely connected to keeps working.
+fn owned_backend_port(app: &tauri::AppHandle) -> Option<u16> {
+    let state = app.try_state::<process::BackendState>()?;
+    let port = state
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .owned_backend_port()?;
+    process::owned_backend_on_port_is_running(&state, port).then_some(port)
+}
+
+/// `None` once *limit* has passed, however slowly *ask* is answered.
+fn answer_within<T: Send + 'static>(
+    limit: Duration,
+    ask: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("ask-backend".to_string())
+        .spawn(move || {
+            let _ = sender.send(ask());
+        })
+        .ok()?;
+    receiver.recv_timeout(limit).ok()
+}
+
+/// Asks the backend, so chats count whether or not the Code page is open. Never call on the main
+/// thread. A backend that doesn't answer counts as idle: it must not hold up a quit.
+fn working_code_chats(app: &tauri::AppHandle) -> u32 {
+    let Some(port) = owned_backend_port(app) else {
+        return 0;
+    };
+    match answer_within(Duration::from_secs(3), move || {
+        desktop_backend_owner::working_code_chats_blocking(port)
+    }) {
+        Some(Ok(chats)) => chats,
+        Some(Err(error)) => {
+            warn!("Could not read whether Code is working: {error}");
+            0
+        }
+        None => {
+            warn!("The backend did not say in time whether Code is working");
+            0
+        }
+    }
+}
+
+fn code_working_message(chats: u32, action: &str) -> String {
+    if chats == 1 {
+        format!(
+            "1 chat is still working. {action} now stops it and any commands it started. \
+             An unfinished reply is lost."
+        )
+    } else {
+        format!(
+            "{chats} chats are still working. {action} now stops them and any commands they \
+             started. Unfinished replies are lost."
+        )
+    }
+}
+
+fn confirm_quit_during_code(app: &tauri::AppHandle) -> bool {
+    let chats = working_code_chats(app);
+    chats == 0
+        || confirm_warning(
+            app,
+            "Code is still working",
+            &code_working_message(chats, "Quitting"),
+            "Quit anyway",
+            "Keep working",
+        )
+}
+
+fn confirm_update_during_code(app: &tauri::AppHandle) -> bool {
+    let chats = working_code_chats(app);
+    chats == 0
+        || confirm_warning(
+            app,
+            "Code is still working",
+            &code_working_message(chats, "Updating"),
+            "Update anyway",
+            "Keep working",
+        )
+}
+
 /// renderer-owned downloads, shell updates and unsaved transcripts must also protect native quit.
 #[derive(Default)]
 pub struct RendererActivity {
@@ -1443,6 +1528,8 @@ fn quit_requires_confirmation(app: &tauri::AppHandle) -> bool {
         || renderer.unsaved_transcript
         || training_is_active(app)
         || renderer.downloads
+        // Whether Code is working takes a request, which the quit thread makes.
+        || owned_backend_port(app).is_some()
 }
 
 fn stop_speech_on_main_page_load(
@@ -1805,6 +1892,7 @@ where
                             && confirm_quit_during_update(&app)
                             && confirm_quit_during_shell_update(&app)
                             && confirm_quit_during_training(&app)
+                            && confirm_quit_during_code(&app)
                             && confirm_quit_with_unsaved_transcript(&app)
                             && confirm_quit_during_downloads(&app)
                     },
@@ -3555,6 +3643,30 @@ media-src 'self' https:"
             )
         }));
         (result, events.into_inner())
+    }
+
+    #[test]
+    fn a_backend_that_does_not_answer_never_holds_up_the_quit() {
+        assert_eq!(answer_within(Duration::from_secs(5), || 2), Some(2));
+
+        let (_silent, never) = std::sync::mpsc::channel::<u32>();
+        let asked = std::time::Instant::now();
+        assert_eq!(
+            answer_within(Duration::from_millis(50), move || never.recv().ok()),
+            None
+        );
+        assert!(asked.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn the_code_question_names_how_many_chats_stop() {
+        assert_eq!(
+            code_working_message(1, "Quitting"),
+            "1 chat is still working. Quitting now stops it and any commands it started. \
+             An unfinished reply is lost."
+        );
+        assert!(code_working_message(3, "Updating")
+            .starts_with("3 chats are still working. Updating now stops them."));
     }
 
     #[test]

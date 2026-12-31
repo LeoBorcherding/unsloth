@@ -60,8 +60,8 @@ export function ShutdownDialog({
         <AlertDialogHeader>
           <AlertDialogTitle>Stop Unsloth?</AlertDialogTitle>
           <AlertDialogDescription>
-            This will shut down the server. Any active training or inference
-            jobs will be terminated. You can restart it any time from the
+            This will shut down the server. Any active training, inference or
+            Code tasks will be terminated. You can restart it any time from the
             desktop shortcut.
           </AlertDialogDescription>
         </AlertDialogHeader>

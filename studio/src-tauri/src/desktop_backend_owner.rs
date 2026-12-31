@@ -1286,6 +1286,33 @@ pub(crate) fn exact_port_http_shutdown_blocking(port: u16) -> Result<(), String>
     })
 }
 
+/// Code chats that stopping this app's own backend on *port* would interrupt.
+pub(crate) fn working_code_chats_blocking(port: u16) -> Result<u32, String> {
+    let secret =
+        read_desktop_secret()?.ok_or_else(|| "desktop auth secret not found".to_string())?;
+    working_code_chats_with(port, &secret)
+}
+
+fn working_code_chats_with(port: u16, secret: &str) -> Result<u32, String> {
+    #[derive(Deserialize)]
+    struct CodeActivity {
+        working_chats: u32,
+    }
+    let answer = http_request_blocking(
+        port,
+        "GET",
+        "/api/desktop/code-activity",
+        &[format!("X-Desktop-Secret: {secret}")],
+        &[],
+    )?;
+    if answer.status != 200 {
+        return Err(format!("code activity returned HTTP {}", answer.status));
+    }
+    serde_json::from_slice::<CodeActivity>(&answer.body)
+        .map(|activity| activity.working_chats)
+        .map_err(|e| e.to_string())
+}
+
 /// Send the secret only over the connection whose liveness was verified; the port can change hands.
 pub(crate) fn verified_port_http_shutdown_blocking(port: u16) -> Result<(), String> {
     let expected = read_expected_studio_root_id()
@@ -1683,6 +1710,25 @@ mod tests {
         let health = seen[1].to_ascii_lowercase();
         assert!(health.contains("x-desktop-secret: desktop-test-secret"));
         assert!(!health.contains("authorization:"));
+    }
+
+    #[tokio::test]
+    async fn code_activity_sends_the_secret_and_reads_the_count() {
+        let (port, seen, server) = http_sequence_server(vec![
+            ("200 OK", r#"{"working_chats":2}"#),
+            ("404 Not Found", r#"{"detail":"Not Found"}"#),
+        ])
+        .await;
+        let ask = move || working_code_chats_with(port, "desktop-test-secret");
+
+        assert_eq!(tokio::task::spawn_blocking(ask).await.unwrap(), Ok(2));
+        // A server from before this route can't tell.
+        assert!(tokio::task::spawn_blocking(ask).await.unwrap().is_err());
+        server.await.unwrap();
+
+        let request = seen.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(request.starts_with("get /api/desktop/code-activity "));
+        assert!(request.contains("x-desktop-secret: desktop-test-secret"));
     }
 
     #[test]

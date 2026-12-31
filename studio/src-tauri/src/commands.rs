@@ -763,12 +763,13 @@ pub async fn attached_update_blocker(port: u16) -> Option<String> {
 pub async fn confirm_backend_update(app: AppHandle) -> bool {
     // blocking_show parks its thread until the user answers: keep it off the async workers.
     tauri::async_runtime::spawn_blocking(move || {
-        backend_update_confirmed(
-            || crate::training_is_active(&app),
-            || crate::current_renderer_activity(&app).downloads,
-            || crate::confirm_update_during_training(&app),
-            || crate::confirm_update_during_downloads(&app),
-        )
+        crate::confirm_update_during_code(&app)
+            && backend_update_confirmed(
+                || crate::training_is_active(&app),
+                || crate::current_renderer_activity(&app).downloads,
+                || crate::confirm_update_during_training(&app),
+                || crate::confirm_update_during_downloads(&app),
+            )
     })
     .await
     .unwrap_or(false)

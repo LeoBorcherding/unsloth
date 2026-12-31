@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from core.coding_runtime import CodingRuntime, CodingRuntimeError
+from core.coding_runtime import CodingRuntime, CodingRuntimeError, working_chats
 from core.coding_summaries import BACKLOG, SummaryBoard
 from .test_coding import RuntimeDouble, coding_app  # noqa: F401
 
@@ -291,3 +291,125 @@ async def test_a_stopped_coding_runtime_refuses_the_stream_plainly(coding_app):
     assert (
         response.status_code == 503 and response.json()["detail"] == "Coding stopped unexpectedly."
     )
+
+
+MAIN = {"kind": "main"}
+CHILD = {"handle": "agent-1", "attempt": 1}
+
+
+@pytest.mark.parametrize(
+    ("fields", "working"),
+    [
+        ({}, False),
+        ({"running": True}, True),
+        ({"waiting": [{"kind": "plan_review", "source": MAIN}]}, False),
+        # An approval keeps the turn open, but only the person can move it on.
+        (
+            {
+                "running": True,
+                "waiting": [{"kind": "approval", "source": MAIN, "request_id": "u1"}],
+            },
+            False,
+        ),
+        ({"children": [CHILD]}, True),
+        (
+            {
+                "children": [CHILD],
+                "waiting": [
+                    {"kind": "question", "source": {"kind": "child", **CHILD}, "request_id": "u1"}
+                ],
+            },
+            False,
+        ),
+        (
+            {
+                "running": True,
+                "children": [CHILD],
+                "waiting": [{"kind": "approval", "source": MAIN, "request_id": "u1"}],
+            },
+            True,
+        ),
+    ],
+)
+def test_a_chat_that_only_waits_for_the_person_is_not_working(fields, working):
+    board = SummaryBoard()
+    board.apply({"type": "summary", "summary": summary("a", **fields)})
+    assert board.working() == {"a": working}
+
+
+def quit_runtime(
+    monkeypatch,
+    *summaries,
+    terminals = None,
+):
+    """A live runtime whose summaries arrive once it is asked for them."""
+    runtime = CodingRuntime()
+    runtime.process = SimpleNamespace(returncode = None)
+    asked = []
+
+    async def watch():
+        runtime._summaries_generation = runtime._generation
+        for value in summaries:
+            asyncio.get_running_loop().call_later(
+                0.02, runtime.summaries.apply, {"type": "summary", "summary": value}
+            )
+
+    async def command(method, params):
+        asked.append((method, params["conversation_id"]))
+        return await (terminals or no_terminals)(params["conversation_id"])
+
+    async def no_terminals(chat):
+        return {"conversation_id": chat, "terminals": []}
+
+    monkeypatch.setattr(runtime, "watch_summaries", watch)
+    monkeypatch.setattr(runtime, "command", command)
+    return runtime, asked
+
+
+@pytest.mark.asyncio
+async def test_a_quit_counts_every_chat_at_work_or_with_a_background_command(monkeypatch):
+    async def terminals(chat):
+        if chat == "closed":
+            raise CodingRuntimeError("not_found", "This conversation is not open.")
+        return {"terminals": [{"status": "running" if chat == "server" else "exited"}]}
+
+    runtime, asked = quit_runtime(
+        monkeypatch,
+        summary("busy", running = True),
+        summary("server"),
+        summary("idle"),
+        summary("closed"),
+        terminals = terminals,
+    )
+    assert await runtime.working_chats() == 2
+    assert sorted(asked) == [("terminals", chat) for chat in ("closed", "idle", "server")]
+
+
+@pytest.mark.asyncio
+async def test_a_quit_is_answered_in_time_when_the_agent_is_not(monkeypatch):
+    async def stuck(chat):
+        await asyncio.sleep(60)
+
+    runtime, _ = quit_runtime(
+        monkeypatch, summary("busy", running = True), summary("idle"), terminals = stuck
+    )
+    async with asyncio.timeout(2):
+        assert await runtime.working_chats() == 1
+
+    monkeypatch.setattr(runtime, "watch_summaries", lambda: stuck(None))
+    runtime._summaries_generation = None
+    async with asyncio.timeout(2):
+        assert (
+            await working_chats(SimpleNamespace(state = SimpleNamespace(coding_runtime = runtime))) == 0
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("process", [None, SimpleNamespace(returncode = 0)])
+async def test_a_quit_never_starts_the_agent(monkeypatch, process):
+    runtime, asked = quit_runtime(monkeypatch)
+    runtime.process = process
+    runtime.start = AsyncMock(side_effect = AssertionError("started"))
+    assert await runtime.working_chats() == 0
+    assert asked == []
+    assert await working_chats(SimpleNamespace(state = SimpleNamespace())) == 0
