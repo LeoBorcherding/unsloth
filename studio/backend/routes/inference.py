@@ -13524,8 +13524,11 @@ def _matches_any(requested: str, candidates) -> bool:
 
 
 def _names_freed_model(requested: str, freed: tuple) -> bool:
+    from core.inference.npu_backend import MODEL_PREFIX, is_npu_model_path
     from core.inference.openai_auto_download import looks_like_quant, split_model_ref
 
+    if is_npu_model_path(freed[0]):
+        return requested in (freed[0], freed[0][len(MODEL_PREFIX) :])
     base, wanted = split_model_ref(requested)
     target_id, variant = freed[:2]
     advertised = freed[2] if len(freed) > 2 else target_id
@@ -14365,17 +14368,30 @@ async def _refuse_unservable_npu_switch(
 async def _auto_switch_npu_model(
     named_model: str, fastapi_request: Request, current_subject: str, *, claim_resident: bool
 ) -> None:
-    """The caller must have checked that auto-switch is on."""
+    """The caller must have checked that auto-switch is on, or be restoring an idle-freed model."""
     from core.inference.gpu_arbiter import MultiModelAlwaysRefusal, require_no_foreign_generations
-    from core.inference.llama_keepwarm import inference_lifecycle_gate, model_load_gate
+    from core.inference.llama_keepwarm import (
+        get_last_unloaded_intent,
+        get_last_unloaded_model,
+        inference_lifecycle_gate,
+        model_load_gate,
+    )
     from core.inference.npu_flm_args import NPU_FLM_FIELDS
     from utils.openai_auto_switch_settings import get_model_override, resolve_fit_max_seq_length
 
     if await asyncio.to_thread(_loaded_satisfies, named_model):
         return
     override = get_model_override(named_model)
+    # A model an idle unload freed comes back as it was launched; saved settings still win.
+    freed = get_last_unloaded_model()
+    launch = get_last_unloaded_intent(freed) if freed and freed[0] == named_model else None
+    load_fields = dict(launch["kwargs"]) if launch else {}
+    load_fields.update(
+        {key: override[key] for key in NPU_FLM_FIELDS if override.get(key) is not None}
+    )
     max_seq_length = resolve_fit_max_seq_length(override, is_gguf = False)
-    flm_fields = {key: override[key] for key in NPU_FLM_FIELDS if override.get(key) is not None}
+    if max_seq_length or "max_seq_length" not in load_fields:
+        load_fields["max_seq_length"] = max_seq_length or 0
     cancel_event = getattr(getattr(fastapi_request, "state", None), "generation_cancel_event", None)
 
     def _raise_if_cancelled() -> None:
@@ -14401,11 +14417,7 @@ async def _auto_switch_npu_model(
                     loaded_ok = False
                     try:
                         await _load_model_impl(
-                            LoadRequest(
-                                model_path = named_model,
-                                max_seq_length = max_seq_length or 0,
-                                **flm_fields,
-                            ),
+                            LoadRequest(model_path = named_model, **load_fields),
                             fastapi_request,
                             current_subject,
                             current_request_counted = True,
@@ -14771,10 +14783,10 @@ async def _maybe_auto_switch_model(
 
     from core.inference.npu_backend import is_npu_model_path
 
-    if auto_switch_on and named_model and is_npu_model_path(named_model):
+    async def _switch_to_npu(npu_path: str) -> None:
         # Refuse before the switch so an unservable NPU request never evicts the resident model.
         await _refuse_unservable_npu_switch(
-            named_model,
+            npu_path,
             fastapi_request,
             # gguf_only alone misses routes that relax it for in-process models.
             gguf_only = gguf_only or not serves_npu,
@@ -14790,10 +14802,13 @@ async def _maybe_auto_switch_model(
             rejection_prefix = rejection_prefix,
             request_check = npu_request_check,
         )
-        _refuse_unless_any_load("llm", named_model, fastapi_request)
+        _refuse_unless_any_load("llm", npu_path, fastapi_request)
         await _auto_switch_npu_model(
-            named_model, fastapi_request, current_subject, claim_resident = claim_resident
+            npu_path, fastapi_request, current_subject, claim_resident = claim_resident
         )
+
+    if auto_switch_on and named_model and is_npu_model_path(named_model):
+        await _switch_to_npu(named_model)
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
         return
@@ -14891,6 +14906,11 @@ async def _maybe_auto_switch_model(
             if keyless_held_back and not reload_only:
                 if not _names_freed_model(requested_model, last):
                     return
+            if is_npu_model_path(target_id):
+                # Only the owner's chat can use it; any other request finds nothing loaded.
+                if serves_npu and not gguf_only and not account_access.managed_account():
+                    await _switch_to_npu(target_id)
+                return
         else:
             last = get_last_unloaded_model()
             current = last or loaded_identity()
@@ -22873,6 +22893,9 @@ async def load_model_gated(
                 _note_activity()
         # Record load provenance once resident, covering fast paths; preview keeps False: only explicit UI loads pin.
         get_llama_cpp_backend()._loaded_by_user_action = user_initiated
+        if _resident_npu_model() is not None:
+            from core.inference.npu_backend import peek_npu_backend
+            peek_npu_backend()._loaded_by_user_action = user_initiated
         standard = _peek_inference_backend()
         if getattr(standard, "active_model_name", None):
             standard._loaded_by_user_action = user_initiated
@@ -23773,6 +23796,19 @@ def _npu_flm_args(request: LoadRequest, model, requested_ctx: Optional[int]) -> 
         raise HTTPException(status_code = 400, detail = str(exc)) from None
 
 
+def _npu_replay_launch(request: LoadRequest) -> dict[str, Any]:
+    from core.inference.npu_flm_args import NPU_FLM_FIELDS
+    from utils.openai_auto_switch_settings import get_model_override, resolve_fit_max_seq_length
+
+    # Saved settings are re-read on reload, so a reset one must not come back from here.
+    override = get_model_override(request.model_path)
+    owned = {key for key in NPU_FLM_FIELDS if override.get(key) is not None}
+    if resolve_fit_max_seq_length(override, is_gguf = False):
+        owned.add("max_seq_length")
+    fields = request.model_fields_set & {"max_seq_length", *NPU_FLM_FIELDS}
+    return request.model_dump(include = fields - owned)
+
+
 async def _load_npu_model(
     request: LoadRequest,
     *,
@@ -23786,7 +23822,11 @@ async def _load_npu_model(
         get_npu_backend,
         model_id_from_path,
     )
-    from core.inference.llama_keepwarm import note_model_unloaded
+    from core.inference.llama_keepwarm import (
+        get_last_unloaded_model,
+        note_model_loaded,
+        note_model_unloaded,
+    )
     from core.inference.npu_flm_args import clamp_prefill_chunk
 
     if account_access.managed_account():
@@ -23867,7 +23907,10 @@ async def _load_npu_model(
             f"Unloading Unsloth model '{backend.active_model_name}' before loading on the NPU"
         )
         await asyncio.to_thread(backend.unload_model, backend.active_model_name)
-    note_model_unloaded()
+    freed = get_last_unloaded_model()
+    # A failed reload of the idle-freed model must leave it reloadable.
+    if freed is None or freed[0] != request.model_path:
+        note_model_unloaded()
     await asyncio.to_thread(release_chat_gpu_claim)
     if load_cancel_event is not None and load_cancel_event.is_set():
         raise HTTPException(status_code = 409, detail = "Model load cancelled")
@@ -23895,6 +23938,8 @@ async def _load_npu_model(
     resident = npu.resident()
     if resident is None:
         raise HTTPException(status_code = 409, detail = "Model load cancelled")
+    npu.replay_launch = _npu_replay_launch(request)
+    await asyncio.to_thread(note_model_loaded)
     account_access.publish_resident("chat", request.model_path)
     api_monitor.record_lifecycle(event = "load", model = request.model_path)
     return _npu_load_response(resident, "loaded", resident.flm_args)
@@ -26960,6 +27005,7 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
                         if npu is not None and await asyncio.to_thread(
                             npu.cancel_load, requested_id
                         ):
+                            note_model_unloaded()
                             logger.info(
                                 f"Cancelled scoped in-flight NPU load: {request.model_path}"
                             )
@@ -26968,6 +27014,7 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
                 return UnloadResponse(status = "unloaded", model = request.model_path)
             # Runs off-gate: /load holds the lifecycle gate until /v1/load returns.
             if npu is not None and await asyncio.to_thread(npu.cancel_load, requested_id):
+                note_model_unloaded()
                 logger.info(f"Cancelled in-flight NPU load: {request.model_path}")
                 return UnloadResponse(status = "unloaded", model = request.model_path)
             async with inference_lifecycle_gate():

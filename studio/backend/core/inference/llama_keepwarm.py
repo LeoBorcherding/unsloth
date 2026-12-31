@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in idle auto-unload (TTL keep-warm) for the local llama.cpp or MLX chat model.
+"""Opt-in idle auto-unload (TTL keep-warm) for the local llama.cpp, MLX or AMD NPU chat model.
 
 Off by default (idle seconds = 0). A background loop unloads the model after the TTL, and a
 pure-ASGI middleware tracks in-flight requests so a long stream is never unloaded mid-response.
@@ -1016,6 +1016,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                 continue
             from core.inference import model_slots
             from core.inference.chat_swap_kv import kept_kv_saver
+            from core.inference.npu_backend import peek_npu_backend
             from routes.inference import (
                 _peek_inference_backend,
                 get_llama_cpp_backend,
@@ -1046,6 +1047,11 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                 resident = backend if backend.is_loaded else mlx
                 # Purging the stash mid-reload would race the restore.
                 current = _loaded_identity(backend) if mlx is None else _mlx_identity(mlx)
+                npu = peek_npu_backend() if resident is None else None
+                npu_model = npu.loaded_model if npu is not None else None
+                if npu_model is not None:
+                    resident = npu
+                    current = (npu_model.model_path, None, npu_model.model_path)
                 if current != seen_model:
                     seen_model = current
                     if current is not None:
@@ -1057,7 +1063,8 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                 if resident is not None and _is_idle(ttl):
                     freed = current
                     manifest = None
-                    if await asyncio.to_thread(get_auto_unload_keep_kv):
+                    # FastFlowLM cannot save its chat cache.
+                    if npu_model is None and await asyncio.to_thread(get_auto_unload_keep_kv):
                         save = (
                             backend.save_slots_for_resume
                             if mlx is None
@@ -1084,12 +1091,18 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         if manifest:
                             _delete_resume_files(manifest)
                         continue
-                    launch = launch_to_replay(backend) if mlx is None else None
+                    if npu_model is not None:
+                        launch = {"kwargs": npu.replay_launch}
+                    else:
+                        launch = launch_to_replay(backend) if mlx is None else None
                     from hub.services.models.account_access import _resident_loader
 
                     loader = _resident_loader("chat")
                     try:
-                        if mlx is None:
+                        if npu_model is not None:
+                            if not await asyncio.to_thread(npu.unload_if_free):
+                                continue
+                        elif mlx is None:
                             await asyncio.to_thread(backend.unload_model)
                         else:
                             await asyncio.to_thread(mlx.unload_model, freed[0])
@@ -1114,7 +1127,7 @@ async def idle_unload_loop(poll_seconds: float = 15.0) -> None:
                         logger.debug("Idle auto-unload: claim release failed: %s", exc)
                     logger.info(
                         "Idle auto-unload: freed %s after %ss idle",
-                        "GGUF" if mlx is None else "MLX model",
+                        "NPU model" if npu_model else "GGUF" if mlx is None else "MLX model",
                         ttl,
                     )
                     _note_idle_unload_event(freed, account = loader)
