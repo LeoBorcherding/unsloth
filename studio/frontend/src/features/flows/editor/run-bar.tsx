@@ -156,7 +156,7 @@ function RunBarImpl({
             Run
           </Button>
         )}
-        {!readOnly && (kind === "story" || playsChat) && (
+        {!readOnly && (kind === "story" || kind === "world" || playsChat) && (
           <Button
             type="button"
             variant="outline"
