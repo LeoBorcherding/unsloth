@@ -31,7 +31,7 @@ from .test_coding_model_protection import (
     assert_protected,
     owners,
 )
-from .test_npu_backend import _wait_until, npu
+from .test_npu_backend import _returns_promptly, _wait_until, npu
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason = "shell-script lemond stand-in")
 
@@ -127,12 +127,33 @@ def test_a_running_load_neither_blocks_nor_empties_the_list(ready, studio_rows, 
         thread.join(timeout = 10)
 
 
+def test_a_slow_list_does_not_hold_up_an_unload(ready, monkeypatch):
+    _load(ready, TOOLS)
+    reading, release = threading.Event(), threading.Event()
+
+    def slow(server = None):
+        reading.set()
+        release.wait(60)
+        return []
+
+    monkeypatch.setattr(ready, "_rows", slow)
+    thread = threading.Thread(target = ready.ready_models, daemon = True)
+    thread.start()
+    try:
+        assert reading.wait(30)
+        _returns_promptly(ready.unload)
+        assert ready.loaded_model is None
+    finally:
+        release.set()
+        thread.join(timeout = 10)
+
+
 def test_a_failing_runtime_keeps_the_last_list_and_is_not_retried_at_once(
     ready, studio_rows, monkeypatch
 ):
     before, calls = _choices(), []
 
-    def fail():
+    def fail(server = None):
         calls.append(1)
         raise LemonadeUnavailable("lemond is gone")
 

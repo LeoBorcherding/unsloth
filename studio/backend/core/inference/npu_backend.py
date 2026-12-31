@@ -967,8 +967,8 @@ class LemonadeNpuBackend:
                 self._state = "idle"
             self._closing.clear()
 
-    def _rows(self) -> list[dict[str, Any]]:
-        server = self._ensure_running()
+    def _rows(self, server: Optional[LemonadeServer] = None) -> list[dict[str, Any]]:
+        server = server or self._ensure_running()
         try:
             response = server.request("GET", "/v1/models?show_all=true", timeout = 60.0)
         except LemonadeUnavailable as exc:
@@ -1013,8 +1013,8 @@ class LemonadeNpuBackend:
             )
         return models
 
-    def catalog(self) -> list[NpuModel]:
-        all_rows = self._rows()
+    def catalog(self, server: Optional[LemonadeServer] = None) -> list[NpuModel]:
+        all_rows = self._rows(server)
         rows = [row for row in all_rows if row.get("recipe") == FLM_RECIPE]
         models: list[NpuModel] = []
         flm_binary = self._flm_binary()
@@ -1078,17 +1078,26 @@ class LemonadeNpuBackend:
                 self._state != "ready" and self._validated_install() != str(binary)
             ):
                 return []
-            if time.monotonic() >= self._list_retry_at:
-                self._listed = [
-                    model
-                    for model in self.catalog()
-                    if model.downloaded and not (model.local or {}).get("problem")
-                ]
-        except (NpuError, LemonadeUnavailable, ValueError) as exc:
-            logger.warning("Could not list the NPU models: %s", exc)
-            self._list_retry_at = time.monotonic() + _LIST_RETRY_S
+            if time.monotonic() < self._list_retry_at:
+                return list(self._listed)
+            server = self._ensure_running()
+        except NpuError as exc:
+            return self._keep_list(exc)
         finally:
             self._lock.release()
+        try:
+            # Off the lock: a slow answer must not hold up a load or an unload.
+            models = self.catalog(server)
+        except (NpuError, LemonadeUnavailable, ValueError) as exc:
+            return self._keep_list(exc)
+        self._listed = [
+            model for model in models if model.downloaded and not (model.local or {}).get("problem")
+        ]
+        return list(self._listed)
+
+    def _keep_list(self, exc: Exception) -> list[NpuModel]:
+        logger.warning("Could not list the NPU models: %s", exc)
+        self._list_retry_at = time.monotonic() + _LIST_RETRY_S
         return list(self._listed)
 
     def _local_rows(self, catalog: list[NpuModel], window_gb: Optional[float]) -> list[NpuModel]:
