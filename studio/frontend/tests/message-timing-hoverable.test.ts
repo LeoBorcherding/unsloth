@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
 
 test("the reply stats card stays open while the pointer moves onto it", () => {
-  const timing = readSrc("components/assistant-ui/message-timing.tsx");
+  const timing = readSrc("components/assistant-ui/reply-timing.tsx");
   const root = timing.match(/<Tooltip\b[^>]*>/);
   assert.ok(root, "message timing renders a Tooltip");
   assert.match(root[0], /disableHoverableContent=\{false\}/);

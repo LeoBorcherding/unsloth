@@ -8,6 +8,7 @@ import {
   samePlanContent,
 } from "./plan-types.ts";
 import { linkGoalEvents } from "./goal-events.ts";
+import { type ReplyStats, replyStats, sameReplyStats } from "./reply-stats.ts";
 import type {
   CodingRow,
   NativeGoal,
@@ -99,6 +100,8 @@ export type TranscriptBlock =
       turnEnd: boolean;
       /** The streaming tail of the active request. */
       live: boolean;
+      /** The turn's speed, on its finished reply only. */
+      stats: ReplyStats | null;
     }
   | { kind: "answer"; key: string; row: CodingRow }
   | {
@@ -398,6 +401,7 @@ function reusable(prior: TranscriptBlock | undefined, next: TranscriptBlock) {
       (prior.kind === "prose" &&
         prior.text === next.text &&
         prior.turnEnd === next.turnEnd &&
+        sameReplyStats(prior.stats, next.stats) &&
         prior.live === next.live))
   );
 }
@@ -558,6 +562,7 @@ export function projectTranscript(
         text: row.text ?? "",
         turnEnd: false,
         live: tailLive && row === lastRow,
+        stats: null,
       });
     } else {
       blocks.push({ kind: "notice", key: readingRowKey(row), row });
@@ -582,7 +587,9 @@ export function projectTranscript(
     if (atTail && window.kind === "historical" && window.trimmed) return;
     const owner = ownerOf(lastProse);
     if (active && (owner === active || (atTail && owner == null))) return;
-    blocks[lastProse] = { ...prose, turnEnd: true };
+    const whole = window.kind === "latest" && !window.older;
+    const stats = replyStats(rows, rows.indexOf(prose.row), whole);
+    blocks[lastProse] = { ...prose, turnEnd: true, stats };
   };
   for (const [index, block] of blocks.entries()) {
     if (block.kind === "user") {
