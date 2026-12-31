@@ -5,6 +5,25 @@ use crate::{Git, GitOutput, READ_ENV, READ_OPTIONS, workspace::Workspace};
 use std::fs;
 use tempfile::TempDir;
 
+/// Settings that decide whether a file counts as changed, such as Git for Windows' line endings.
+/// None of them can name a program.
+pub(crate) const PLAIN_SETTINGS: &str =
+    r"^core\.(autocrlf|eol|filemode|symlinks|ignorecase|precomposeunicode)$";
+
+/// Config lines for the output of `git config -z --get-regexp`.
+fn plain_settings(listed: &[u8]) -> String {
+    let listed = String::from_utf8_lossy(listed);
+    listed
+        .split('\0')
+        .filter_map(|entry| {
+            let (name, value) = entry.split_once('\n').unwrap_or((entry, "true"));
+            let plain = !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric());
+            let name = name.strip_prefix("core.").filter(|_| plain)?;
+            Some(format!("{name} = {value}\n"))
+        })
+        .collect()
+}
+
 pub(crate) struct Review<'a> {
     git: Git<'a>,
     _temp: TempDir,
@@ -16,8 +35,8 @@ pub(crate) struct Review<'a> {
 impl<'a> Review<'a> {
     pub async fn open(git: Git<'a>, workspace: &Workspace) -> Result<Self, String> {
         // Git resolves the common object store and the per-worktree index.
-        let paths = git
-            .run(
+        let (paths, settings) = futures::join!(
+            git.run(
                 &workspace.checkout,
                 &[
                     "rev-parse",
@@ -29,8 +48,14 @@ impl<'a> Review<'a> {
                     "--show-object-format",
                 ],
                 32768,
+            ),
+            git.run(
+                &workspace.checkout,
+                &["config", "-z", "--get-regexp", PLAIN_SETTINGS],
+                4096,
             )
-            .await?;
+        );
+        let (paths, settings) = (paths?, plain_settings(&settings?.stdout));
         let text = std::str::from_utf8(&paths.stdout).map_err(|_| "Git paths must be UTF-8.")?;
         let fields: Vec<_> = text.lines().collect();
         let [objects, index, format] = fields.as_slice() else {
@@ -48,7 +73,7 @@ impl<'a> Review<'a> {
         fs::create_dir(path.join("refs"))
             .and_then(|_| fs::write(path.join("HEAD"), format!("{head}\n")))
             .and_then(|_| fs::write(path.join("config"),
-                format!("[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = {format}\n")))
+                format!("[core]\nrepositoryformatversion = 1\nsafecrlf = false\n{settings}[extensions]\nobjectformat = {format}\n")))
             .map_err(|e| format!("Could not prepare Git review: {e}"))?;
         let directory = path.to_str().ok_or("Temporary directory must be UTF-8.")?;
         #[cfg(target_os = "wasi")]
@@ -87,6 +112,13 @@ impl<'a> Review<'a> {
 #[cfg(test)]
 fn scratch() -> Result<TempDir, String> {
     tempfile::tempdir().map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn only_plain_values_are_taken_over() {
+    let listed = b"core.eol\ncrlf\0core.autocrlf\0core.ignorecase\na b\0core.symlinks\n\0";
+    assert_eq!(plain_settings(listed), "eol = crlf\nautocrlf = true\n");
 }
 
 #[cfg(target_os = "wasi")]

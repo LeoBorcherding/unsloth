@@ -56,13 +56,18 @@ fn inherited_pipe(descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String>
 }
 
 #[cfg(windows)]
-fn inherited_pipe(handle: &std::ffi::OsStr) -> Result<std::fs::File, String> {
-    use std::os::windows::io::{FromRawHandle, RawHandle};
-    let handle = handle
+fn inherited_pipe(descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String> {
+    use std::os::windows::io::FromRawHandle;
+    let handle = descriptor
         .to_str()
         .and_then(|text| text.parse::<usize>().ok())
+        .filter(|handle| *handle != 0)
         .ok_or("Studio local bootstrap handle is invalid.")?;
-    // SAFETY: the launcher lets this process inherit only this handle and its
-    // standard streams, and process entry runs before anything else could own it.
-    Ok(unsafe { std::fs::File::from_raw_handle(handle as RawHandle) })
+    // SAFETY: as above, for the handle this process inherited.
+    Ok(unsafe { std::fs::File::from_raw_handle(handle as std::os::windows::io::RawHandle) })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn inherited_pipe(_descriptor: &std::ffi::OsStr) -> Result<std::fs::File, String> {
+    Err("Studio local inherited-pipe bootstrap is unavailable on this platform.".into())
 }

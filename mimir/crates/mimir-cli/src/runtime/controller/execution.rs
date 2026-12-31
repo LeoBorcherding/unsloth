@@ -471,6 +471,7 @@ impl SessionController {
                     self.refresh_capabilities();
                 }
                 if matches!(&error, ConfigurationError::Setup(_)) {
+                    tracing::warn!(target: "mimir_cli", "selected model cannot be configured: {error:#}");
                     selected.unavailable = Some(
                         "Selected model cannot be configured. Retry it or select a replacement."
                             .into(),

@@ -61,6 +61,22 @@ def _template_reasoning(
     return True, True, levels if style == "enable_thinking_effort" else (), preserve
 
 
+def _template_file(row, load_id: str, variant: str | None) -> str | None:
+    """The GGUF whose chat template a load uses: the file itself, or the one it picks in a custom folder."""
+    if load_id.lower().endswith(".gguf"):
+        return load_id
+    if row.model_format != "gguf" or not os.path.isdir(load_id):
+        return None
+    from utils.models.model_config import _find_local_gguf_by_variant, detect_gguf_model
+
+    try:
+        return (
+            _find_local_gguf_by_variant(load_id, variant) if variant else detect_gguf_model(load_id)
+        )
+    except OSError:
+        return None
+
+
 def local_choice(row) -> dict:
     # Use the existing semantic inventory identity; the fallback covers old rows.
     identity = row.inventory_id or row.load_id or row.id
@@ -73,8 +89,7 @@ def local_choice(row) -> dict:
         f"{load_id}:{variant}" if variant and not load_id.lower().endswith(".gguf") else load_id
     )
     reasoning = getattr(row, "reasoning", None) or reasoning_controls(
-        load_id if load_id.lower().endswith(".gguf") else None,
-        load_id,
+        _template_file(row, load_id, variant), load_id
     )
     return {
         "id": identifier,
@@ -89,11 +104,13 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
     """One row per fully downloaded quant, as Chat's On Device list shows them."""
     from hub.services.models.cache_inventory import list_cached_gguf_response
     from hub.services.models.gguf_variants import get_gguf_variants_answer
+    from hub.utils.gguf_sources import CHAT_GGUF_TASKS
 
     repos = [
         repo
         for repo in (await list_cached_gguf_response())["cached"]
-        if (repo.get("capabilities") or {}).get("can_chat")
+        # Picture, video and speech repositories say can_chat too.
+        if (repo.get("capabilities") or {}).get("can_chat") and repo.get("task") in CHAT_GGUF_TASKS
     ]
     answers = await asyncio.gather(
         *(
@@ -148,6 +165,45 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
     return rows, {repo["repo_id"] for repo in repos}
 
 
+async def _folder_gguf_rows(rows) -> list:
+    """The same rows, with each GGUF folder split into the quants the model menu offers for it."""
+    from hub.services.models.gguf_variants import get_gguf_variants_answer
+
+    folders = [
+        row
+        for row in rows
+        if row.model_format == "gguf"
+        and getattr(row.capabilities, "requires_variant", False)
+        # A load takes a .gguf path for the file itself and drops the quant.
+        and not (row.load_id or row.id).lower().endswith(".gguf")
+    ]
+    answers = await asyncio.gather(
+        *(get_gguf_variants_answer(row.load_id or row.id, offline = True) for row in folders),
+        return_exceptions = True,
+    )
+    quants = {}
+    for row, answer in zip(folders, answers):
+        if isinstance(answer, BaseException):
+            continue
+        quants[id(row)] = [
+            SimpleNamespace(
+                inventory_id = f"{row.inventory_id or row.load_id or row.id}:{variant.quant}",
+                id = row.id,
+                load_id = row.load_id,
+                model_format = "gguf",
+                display_name = f"{row.display_name} · {variant.display_label or variant.quant}",
+                format_variant = variant.quant,
+                partial = False,
+                capabilities = SimpleNamespace(
+                    can_chat = True, supports_vision = answer.response.has_vision
+                ),
+            )
+            for variant in answer.response.variants
+            if variant.downloaded and not variant.partial
+        ]
+    return [quant for row in rows for quant in quants.get(id(row)) or [row]]
+
+
 async def downloaded_rows():
     from hub.services.models.local_inventory import list_local_models_response
 
@@ -163,7 +219,7 @@ async def downloaded_rows():
         and row.id not in gguf_repos
         and not (row.source == "hf_cache" and row.model_format in ("gguf", "unknown"))
     ]
-    return gguf_rows + others
+    return gguf_rows + await _folder_gguf_rows(others)
 
 
 async def local_catalog(subject: str | None = None) -> dict:

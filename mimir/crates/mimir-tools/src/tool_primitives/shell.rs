@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 const STATE_VERSION: u8 = 1;
 const RAW_ENV_BEGIN: &str = "__MIMIR_ENV_BEGIN__";
-const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\ntry { $OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}\n";
+// Keep pipelines BOM-free. Constrained Language can use the built-in UTF-8 encoding only.
+pub(crate) const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { $OutputEncoding = [System.Text.Encoding]::UTF8 }\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -220,13 +221,15 @@ pub fn wrap_state_command(shell: ShellKind, command: &str) -> String {
     }
 }
 
-/// POSIX shells also record the starting environment in `.start`, since a launcher may have its own.
+/// First drops the `removed` variables, which the launcher still has.
+/// POSIX shells then record the starting environment in `.start`, since a launcher may have its own.
 #[must_use]
-pub fn wrap_launched_state_command(shell: ShellKind, command: &str) -> String {
+pub fn wrap_launched_state_command(shell: ShellKind, command: &str, removed: &[String]) -> String {
+    let unset = unset_variables(shell, removed);
     let wrapped = wrap_state_command(shell, command);
     match shell {
         ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!(
-            r#"{{
+            r#"{unset}{{
 printf 'cwd='
 pwd
 printf 'exitCode=0\n'
@@ -235,8 +238,29 @@ env
 }} > "${{{STATE_FILE_ENV}}}.start"
 {wrapped}"#
         ),
-        ShellKind::PowerShell | ShellKind::Cmd => wrapped,
+        ShellKind::PowerShell | ShellKind::Cmd => format!("{unset}{wrapped}"),
     }
+}
+
+/// `PATH` stays: the sandbox always sets its own, and without one the wrapper can't run `env` to record the state,
+/// so every other export would be lost too.
+fn unset_variables(shell: ShellKind, names: &[String]) -> String {
+    names
+        .iter()
+        // A POSIX shell can exit on a name it can't unset.
+        .filter(|name| {
+            !name.eq_ignore_ascii_case("PATH")
+                && !name.starts_with(|first: char| first.is_ascii_digit())
+                && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+        .map(|name| match shell {
+            ShellKind::Sh | ShellKind::Bash | ShellKind::Zsh => format!("unset {name}\n"),
+            ShellKind::PowerShell => {
+                format!("Remove-Item Env:{name} -ErrorAction SilentlyContinue\n")
+            }
+            ShellKind::Cmd => format!("set \"{name}=\"\n"),
+        })
+        .collect()
 }
 
 #[must_use]
@@ -301,6 +325,7 @@ exit $__mimir_exit"#
 
 fn wrap_powershell(command: &str) -> String {
     // Snapshot errors when LASTEXITCODE is written, so earlier handled errors cannot taint a final native exit.
+    // `exit` would drop a table that is not written yet, as the one of `pwd`.
     format!(
         r"{POWERSHELL_UTF8_PREFIX}$__mimir_state_file = [string]$env:{STATE_FILE_ENV}
 Remove-Item Env:{STATE_FILE_ENV} -ErrorAction SilentlyContinue
@@ -341,7 +366,7 @@ $__mimir_state = [ordered]@{{ version = 1; cwd = (Get-Location).ProviderPath; en
 $__mimir_json = $__mimir_state | ConvertTo-Json -Compress -Depth 6
 $__mimir_b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($__mimir_json)).TrimEnd('=').Replace('+', '-').Replace('/', '_')
 [System.IO.File]::WriteAllText($__mimir_state_file, $__mimir_b64, [System.Text.UTF8Encoding]::new($false))
-exit $__mimir_exit"
+$Host.SetShouldExit($__mimir_exit)"
     )
 }
 

@@ -90,6 +90,7 @@ export function NumberedOptionCard({
   const [selected, setSelected] = useState(defaultSelected);
   const details = useId();
   const root = useRef<HTMLDivElement>(null);
+  const buttons = useRef<(HTMLButtonElement | null)[]>([]);
   const latest = useRef({ options, selected, onChoose, typing, disabled });
   latest.current = { options, selected, onChoose, typing, disabled };
   useEffect(() => {
@@ -114,10 +115,25 @@ export function NumberedOptionCard({
           target.value.length > 0);
       const action = optionKeyAction(event, options, selected, typing);
       if (!action) return;
+      const onOption =
+        target instanceof HTMLButtonElement && buttons.current.includes(target);
+      // Arrows on a pager or a model picker belong to that control.
+      if (
+        action.kind === "select" &&
+        target instanceof HTMLButtonElement &&
+        !onOption
+      ) {
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
       // The selection follows every pick, so Enter confirms the option a digit picked.
       setSelected(action.index);
+      // Enter and Space activate the focused button. Only move focus if
+      // navigation started on an option, leaving the heading and input alone.
+      if (onOption) {
+        buttons.current[action.index]?.focus();
+      }
       if (action.kind === "choose") onChoose(options[action.index], action.via);
     };
     scope.addEventListener("keydown", onKey, true);
@@ -170,6 +186,10 @@ export function NumberedOptionCard({
               )}
             >
               <button
+                ref={(button) => {
+                  buttons.current[index] = button;
+                }}
+                onFocus={() => setSelected(index)}
                 type="button"
                 aria-keyshortcuts={String(index + 1)}
                 aria-label={

@@ -36,7 +36,8 @@ pub(super) async fn execute_tool_calls(
 ) -> Result<()> {
     event_tx.attach(&state.tool_ctx);
     state.tool_ctx.session_mode = run_context.mode;
-    let tool_use_blocks = tool_use_blocks(response_message);
+    let mut tool_use_blocks = tool_use_blocks(response_message);
+    look_at_running(&mut tool_use_blocks, tool_calls.last());
 
     let msg_count = agent.conversation.messages.lock().len();
     let invocation_deadline = run_context
@@ -96,6 +97,24 @@ pub(super) async fn execute_tool_calls(
         results,
     )
     .await
+}
+
+/// The last call's command, sent again while it still runs, is a look at it: a second copy would only compete with it.
+fn look_at_running(calls: &mut [(String, String, serde_json::Value)], last: Option<&FinishedTool>) {
+    let ([(_, name, input)], Some(last)) = (calls, last) else {
+        return;
+    };
+    let starts = input["action"].is_null() || input["action"] == "run";
+    if starts
+        && name.as_str() == mimir_tools::tool_names::SHELL
+        && last.name == *name
+        && last.details["status"] == "running"
+        && input["command"].is_string()
+        && input["command"] == last.details["command"]
+        && input["keep_running"] != true
+    {
+        *input = serde_json::json!({"action": "inspect", "session_id": last.details["sessionId"]});
+    }
 }
 
 /// Runs while the batch waits, so a review borrows the run's budget without outliving the batch.
@@ -208,4 +227,59 @@ pub(super) async fn execute_tool_once(
     }
 
     finished
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_command_sent_again_while_it_runs_is_a_look_at_it() {
+        let last = |status: &str| FinishedTool {
+            invocation_id: String::new(),
+            display_content: Vec::new(),
+            name: "shell".into(),
+            id: String::new(),
+            input: json!({"command": "make"}),
+            result: String::new(),
+            model_result: String::new(),
+            is_error: false,
+            outcome: mimir_types::ToolOutcome::Completed,
+            details: json!({"command": "make", "status": status, "sessionId": 7}),
+            output_profile: ToolOutputProfile::default(),
+            presentation: ToolPresentation::new(ToolDisplayKind::Generic, ""),
+            duration: Duration::default(),
+        };
+        let input = |sent: serde_json::Value, last: Option<&FinishedTool>, count: usize| {
+            let mut calls = vec![(String::new(), "shell".to_string(), sent); count];
+            look_at_running(&mut calls, last);
+            calls.remove(0).2
+        };
+        let make = json!({"command": "make", "yield_time_ms": 1000});
+        let running = last("running");
+        assert_eq!(
+            input(make.clone(), Some(&running), 1),
+            json!({"action": "inspect", "session_id": 7})
+        );
+        for (sent, last, count) in [
+            (make.clone(), None, 1),
+            (make.clone(), Some(&last("completed")), 1),
+            (make.clone(), Some(&running), 2),
+            (json!({"command": "make test"}), Some(&running), 1),
+            (
+                json!({"command": "make", "keep_running": true}),
+                Some(&running),
+                1,
+            ),
+            (
+                json!({"action": "terminate", "session_id": 7}),
+                Some(&running),
+                1,
+            ),
+        ] {
+            assert_eq!(input(sent.clone(), last, count), sent);
+        }
+    }
 }

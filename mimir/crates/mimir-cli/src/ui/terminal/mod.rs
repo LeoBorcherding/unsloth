@@ -167,8 +167,22 @@ fn render_frame(
     let selection_start = Instant::now();
     update_selection_snapshot(app, &prepared, frame.buffer_mut());
     colors.apply(frame.buffer_mut());
+    if cfg!(windows) {
+        drop_text_selectors(frame.buffer_mut());
+    }
     timing.selection = selection_start.elapsed();
     timing
+}
+
+/// The Windows console gives the selector after a marker (`◆︎`) a cell of its own, which shifts the
+/// rest of the line. It never draws these markers as emoji.
+fn drop_text_selectors(buffer: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buffer.content {
+        if let Some(marker) = cell.symbol().strip_suffix('\u{fe0e}') {
+            let marker = marker.to_string();
+            cell.set_symbol(&marker);
+        }
+    }
 }
 
 fn enable_terminal_modes(writer: &mut impl io::Write, mouse_capture: bool) -> io::Result<()> {

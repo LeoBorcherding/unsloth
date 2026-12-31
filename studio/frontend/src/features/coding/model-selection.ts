@@ -107,8 +107,10 @@ export function findLocalPickerChoice<
 ): T | undefined {
   const loadId = selection.loadId ?? id;
   const quant = selection.ggufVariant ?? null;
+  // The menu names a loose file by its path alone; its row still lists the quant.
+  const file = quant === null && loadId.toLowerCase().endsWith(".gguf");
   return inventory.find(
-    (model) => model.group === loadId && model.quant === quant,
+    (model) => model.group === loadId && (file || model.quant === quant),
   );
 }
 

@@ -268,6 +268,9 @@ def main():
         assert subprocess.run(["pgrep", "-f", "sleep 121"], capture_output = True).returncode == 0
         report["child_told"] = told
         provider.complete(child_stream, "Server started.")
+        body, child_stream = request(provider, child = True)
+        assert "a command you started is still running" in text(body), "the subagent is asked once"
+        provider.complete(child_stream, "Server started.")
         body, root_stream = request(provider)
         listed = [
             item

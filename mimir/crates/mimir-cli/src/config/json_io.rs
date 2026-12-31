@@ -88,6 +88,15 @@ impl DocumentSnapshot {
         &self.value
     }
 
+    /// Whether `path` names this document. Windows spells a resolved path differently (`\\?\C:\...`).
+    pub(crate) fn is_at(&self, path: &Path) -> io::Result<bool> {
+        let path = std::path::absolute(path)?;
+        if cfg!(windows) {
+            return Ok(resolve_document_path(&path).is_ok_and(|path| path == self.path));
+        }
+        Ok(path == self.path)
+    }
+
     /// A stale revision returns `WouldBlock`; callers must refresh, not silently retry a user edit.
     pub(crate) fn update(
         &self,
@@ -219,7 +228,8 @@ fn commit_locked(path: &Path, expected: Option<&[u8]>, bytes: &[u8]) -> io::Resu
     if current()?.as_deref() != expected {
         return Err(stale(path));
     }
-    mimir_memory::atomic_file::replace(temporary.path(), path)?;
+    // Windows refuses to put a file in place that is still open.
+    mimir_memory::atomic_file::replace(&temporary.into_temp_path(), path)?;
     if let Err(error) = mimir_memory::atomic_file::sync_parent(parent) {
         tracing::warn!(path = %path.display(), %error, "file committed but directory sync failed");
     }

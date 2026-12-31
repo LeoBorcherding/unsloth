@@ -47,6 +47,22 @@ def _containable(path: str) -> str:
     return root
 
 
+def contains(path: str) -> bool:
+    """Whether Studio's sandbox holds the commands of this folder."""
+    if not SANDBOXED:
+        return False
+    try:
+        _containable(path)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def uncontained(path: str) -> bool:
+    """Whether this computer has a sandbox that can't hold this folder."""
+    return SANDBOXED and not contains(path)
+
+
 def checkout(mode: str, path: str) -> str:
     """The project folder of a command that Studio's sandbox starts."""
     _authorize(mode, path)
@@ -93,7 +109,7 @@ def asks(
     powershell: bool = sys.platform == "win32",
 ) -> bool:
     """Whether the user confirms this command first."""
-    # Without a sandbox to contain it, Run automatically still asks about a risky command, as in Chat.
+    # Without a sandbox to contain it, Run automatically decides like Approve for me.
     if mode == "full" or (mode == "off" and sandboxed):
         return False
     if mode == "ask":
@@ -105,8 +121,16 @@ def asks(
         if not command_policy.allows(command, root, prefixes):
             return True
         mode = "auto"
-    if command_policy.reads_only_inside(command, root):
+    if not powershell and command_policy.reads_only_inside(command, root):
         return False
+    if command_policy.writes_git_folder(command, root, powershell):
+        return True
+    if not sandboxed:
+        # Nothing would contain a mistake here, so a command Studio doesn't know asks.
+        known = command_policy.known_inside(command, root, powershell)
+        if known is None:
+            return True
+        command = known
     # The classifier knows Chat's working folder, not this checkout, so hand it relative paths.
     relative = re.sub(re.escape(root) + r"(?=$|[/\\\s'\";|&)])", ".", command)
     return tool_policy.needs_tool_confirmation(
@@ -116,7 +140,23 @@ def asks(
         name = "terminal",
         arguments = {"command": relative},
         sandbox_level = "high" if sandboxed else "low",
-    ) or (powershell and command_policy.powershell_is_risky(relative))
+    )
+
+
+def _asks_about_folder(command: str, root: str) -> bool:
+    """Whether the user confirms because of the project: the sandbox may not hold the command in."""
+    from core.inference import os_sandbox
+
+    # A hard-linked file is the project's to read: only someone outside the sandbox can have put it there.
+    if command_policy.reads_only_inside(command, root):
+        return False
+    try:
+        unfinished = os_sandbox.scan_workdir_for_host_channels(root)
+    except os_sandbox.WorkdirUnsafeError:
+        return True
+    # A project too large to check gets Chat's rule: risky commands ask, in Run automatically too. Asking about
+    # every write would stop the agent at each step, over a link that nothing in the sandbox can have made.
+    return bool(unfinished) and asks("auto", command, root)
 
 
 def decide(mode: str, command: str, cwd: str) -> dict:
@@ -125,18 +165,17 @@ def decide(mode: str, command: str, cwd: str) -> dict:
     root, sandboxed = os.path.realpath(cwd), SANDBOXED
     try:
         _authorize(mode, cwd)
-        if sandboxed:
-            try:
-                _containable(cwd)
-            except ValueError:
-                # As on macOS and Windows, a risky command then asks first.
-                sandboxed = False
+        if uncontained(cwd):
+            sandboxed = False
+            # A home folder also holds unrelated files. Don't reuse project grants there.
+            ask = mode != "full" and (mode == "ask" or command.strip() not in ("pwd", "ls"))
+        else:
             if sandboxed and mode != "full":
                 require_sandbox()
-        decision, reason = (
-            ("ask" if asks(mode, command, root, sandboxed = sandboxed) else "run"),
-            None,
-        )
+            ask = asks(mode, command, root, sandboxed = sandboxed) or (
+                sandboxed and mode != "full" and _asks_about_folder(command, root)
+            )
+        decision, reason = ("ask" if ask else "run"), None
     except HTTPException as exc:
         decision, reason = "refuse", str(exc.detail)
     except (OSError, ValueError) as exc:

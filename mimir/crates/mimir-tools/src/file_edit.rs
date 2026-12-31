@@ -120,7 +120,7 @@ impl Tool for EditFileTool {
 
         // Held from the read through the write, so no other tool of this agent tree changes the file in between.
         let access = file_access::write_files(ctx).await;
-        let path = match crate::path_guidance::contained_path(&input.path, "path", ctx) {
+        let path = match crate::path_guidance::writable_path(&input.path, ctx) {
             Ok(path) => path,
             Err(message) => {
                 return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused);
