@@ -534,9 +534,11 @@ as a follow-up. Both actions accept the same mentions and images as Send.
 The native view lists pending messages. Withdraw removes a pending message by
 request ID and leaves it running if Mimir already started it.
 
-The reply menu’s model handoff opens a fresh conversation in the same project with the chosen
-provider, model and coding mode. The first message contains exactly the text the
-user reviewed. Its editable preview includes the current plan and excerpts of
+The reply menu’s model handoff opens a fresh conversation in the same project
+with the chosen provider, model and coding mode. The first message contains
+exactly the text the user reviewed, and reads there as the brief it is, under a
+`handoff` tag. The new conversation takes the source’s name with a number, “Fix
+the tests (2)”. Its editable preview includes the current plan and excerpts of
 the six most recent user or assistant messages. Attachments, tool output and
 reasoning stay in the source. Studio restores the source project’s terminal
 permission level before sending. A failure leaves the reviewed message as a
@@ -553,7 +555,8 @@ waits on the person, and records the handoff in the source chat's meta
 example, is sent `invalidated` and recaptures. The source's events then carry `plan.implemented_in`: its plan
 card reads "Implementing in another chat" with a button that opens that chat, the
 plan's status is `elsewhere`, and no decision or plan strip is offered for it. The
-fresh chat is named by the plan.
+fresh chat is named by the plan, and its first message shows the plan under the
+same `handoff` tag.
 
 Before **any** prompt HTTP send,
 `pending-submission.ts` writes and verifies one conversation-scoped delivery record
