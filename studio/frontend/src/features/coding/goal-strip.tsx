@@ -43,6 +43,9 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
     );
   const actions = goalActions(state);
   const model = goalStripModel(goal, actions);
+  // The open card repeats this text, except for a verified or unexplained blocked goal.
+  const inCard =
+    goal.status !== "verified" && !(goal.status === "blocked" && !goal.reason);
   const close = () => {
     setOpen(false);
     toggle.current?.focus();
@@ -63,7 +66,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
         tone={model.tone}
         icon={icons[model.icon]}
         label={model.label}
-        body={model.body}
+        body={open && inCard ? null : model.body}
         trailing={
           <>
             {model.progress && (
