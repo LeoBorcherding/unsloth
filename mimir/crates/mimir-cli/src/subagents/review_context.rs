@@ -55,9 +55,7 @@ pub(crate) async fn capture(cwd: &Path) -> Result<String, String> {
             state.status.files.len() - STATUS_ITEMS
         );
     }
-    if let Some(note) = git::submodule_note(cwd).await {
-        markdown.push_str(note);
-    }
+    markdown.push_str(git::SUBMODULE_NOTE);
     append_section(
         &mut markdown,
         "Staged diff statistics",
