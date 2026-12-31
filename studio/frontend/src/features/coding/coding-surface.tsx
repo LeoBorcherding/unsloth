@@ -658,6 +658,12 @@ export function CodingSurface({
                     <AnswerFocus.Provider value={answerFocus}>
                       <TranscriptBlocks
                         blocks={blocks}
+                        promptDraft={
+                          canEdit && !autoSend && !carriedGoal && !state?.goalDraft &&
+                          state?.native && !state.native.user_requests.length
+                            ? draft
+                            : undefined
+                        }
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
                         ending={state ?? null}

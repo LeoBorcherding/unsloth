@@ -1,11 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { MarkdownPreview } from "@/components/markdown/markdown-preview";
 import {
-  Check,
   ChevronDown,
-  Copy,
   Image as ImageIcon,
   Info,
   Lock,
@@ -26,6 +23,8 @@ import { boundedContentKeyDown } from "./bounded-content";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
 import { GoalEventRow, GoalTag } from "./goal-event-row";
+import type { CodingInputDraft } from "./input";
+import { CopyText, EditPrompt, LatestResponseTiming, ReadReply } from "./message-actions";
 import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
@@ -47,6 +46,7 @@ import {
   type PendingUserMessage,
   type RunEnd,
   type TranscriptBlock,
+  isReplyReasoning,
   noticeText,
 } from "./transcript-model";
 
@@ -115,31 +115,6 @@ const Clipped = ({ row }: { row: CodingRow }) =>
     <p className="mt-1 text-xs text-muted-foreground">Content clipped</p>
   ) : null;
 
-function CopyText({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  useEffect(() => {
-    if (!copied) return;
-    const timer = setTimeout(() => setCopied(false), 1500);
-    return () => clearTimeout(timer);
-  }, [copied]);
-  return (
-    <button
-      type="button"
-      aria-label={copied ? "Copied reply" : "Copy reply"}
-      className="mt-1 inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-      onClick={() =>
-        void copyToClipboard(text).then(setCopied)
-      }
-    >
-      {copied ? (
-        <Check className="size-3.5" aria-hidden="true" />
-      ) : (
-        <Copy className="size-3.5" aria-hidden="true" />
-      )}
-    </button>
-  );
-}
-
 function UserMessage({
   text,
   imageCount,
@@ -147,6 +122,7 @@ function UserMessage({
   nativeEntry,
   clipped = false,
   chip,
+  actions,
 }: {
   text: string;
   imageCount: number;
@@ -154,10 +130,11 @@ function UserMessage({
   nativeEntry?: string;
   clipped?: boolean;
   chip?: React.ReactNode;
+  actions?: React.ReactNode;
 }) {
   return (
     <div
-      className="flex justify-end pt-4 first:pt-0"
+      className="group/prompt flex flex-col items-end justify-end pt-4 first:pt-0"
       data-reading-key={readingKey}
       data-native-entry={nativeEntry}
     >
@@ -178,6 +155,11 @@ function UserMessage({
           <p className="mt-1 text-xs text-muted-foreground">Content clipped</p>
         )}
       </div>
+      {actions && (
+        <div className="flex items-center gap-1 transition-opacity pointer-fine:opacity-0 group-hover/prompt:opacity-100 focus-within:opacity-100">
+          {actions}
+        </div>
+      )}
     </div>
   );
 }
@@ -186,15 +168,24 @@ const userTags = { plan: <PlanRequestChip />, goal: <GoalTag /> };
 
 function UserBlock({
   block,
-}: { block: Extract<TranscriptBlock, { kind: "user" }> }) {
+  draft,
+}: { block: Extract<TranscriptBlock, { kind: "user" }>; draft?: CodingInputDraft }) {
+  const text = block.row.text ?? "";
+  const authored = !block.row.image_count || block.row.images_separate;
   return (
     <UserMessage
-      text={block.row.text ?? ""}
+      text={text}
       imageCount={block.row.image_count ?? 0}
       readingKey={block.key}
       nativeEntry={block.row.id}
       clipped={block.row.clipped}
       chip={block.tag && userTags[block.tag]}
+      actions={block.row.entry_id && text.trim() && authored && (
+        <>
+          <CopyText text={text} kind="prompt" />
+          {draft && !block.row.clipped && <EditPrompt draft={draft} text={text} />}
+        </>
+      )}
     />
   );
 }
@@ -217,6 +208,7 @@ function ProseBlock({
   actions?: React.ReactNode;
 }) {
   const text = block.text;
+  const reply = block.replyText ?? text;
   return (
     <div
       className="min-w-0"
@@ -235,8 +227,9 @@ function ProseBlock({
       )}
       <Clipped row={block.row} />
       {block.turnEnd && text.trim() && (
-        <div className="flex items-center gap-0.5">
-          <CopyText text={text} />
+        <div className="flex flex-wrap items-center gap-1">
+          <CopyText text={reply} kind="reply" />
+          {block.row.entry_id && <ReadReply text={reply} />}
           {actions}
         </div>
       )}
@@ -593,14 +586,16 @@ const BlockView = memo(function BlockView({
   block,
   run,
   actions,
+  draft,
 }: {
   block: TranscriptBlock;
   run: CodingRun | null;
   actions?: React.ReactNode;
+  draft?: CodingInputDraft;
 }) {
   switch (block.kind) {
     case "user":
-      return <UserBlock block={block} />;
+      return <UserBlock block={block} draft={draft} />;
     case "prose":
       return <ProseBlock block={block} actions={actions} />;
     case "answer":
@@ -643,6 +638,7 @@ export function TranscriptBlocks({
   currentPlan,
   turnActions,
   ending = null,
+  promptDraft,
 }: {
   blocks: readonly TranscriptBlock[];
   /** The chat's run, for live subagents and their pending requests. */
@@ -652,6 +648,7 @@ export function TranscriptBlocks({
   turnActions?: React.ReactNode;
   /** How the turns shown ended, for a notice a turn leaves when it ends early. */
   ending?: RunEnd;
+  promptDraft?: CodingInputDraft;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
   // block is that slot unless the native text differs (a revision not yet saved).
@@ -668,8 +665,19 @@ export function TranscriptBlocks({
   }
   useArrivalBaseline(blocks.length > 0);
   const tailPlan = currentPlan && !currentKey ? currentPlan : null;
-  const actionsAt = (key: string) =>
-    turnActions && key === latestTurn && !tailPlan ? turnActions : undefined;
+  const actionsAt = (key: string) => {
+    if (!turnActions || key !== latestTurn || tailPlan) return undefined;
+    const last = blocks.at(-1);
+    const tail = isReplyReasoning(last, blocks.at(-2)) ? blocks.at(-2) : last;
+    if (tail?.kind !== "prose" || tail.key !== key || !tail.row.entry_id || !ending?.native)
+      return turnActions;
+    return (
+      <>
+        {turnActions}
+        <LatestResponseTiming native={ending.native} row={tail.row} />
+      </>
+    );
+  };
   return (
     <RunEnding.Provider value={ending}>
       {blocks.map((block) => currentPlan && block.key === currentKey ? (
@@ -687,6 +695,7 @@ export function TranscriptBlocks({
           key={block.key}
           block={block}
           run={run}
+          draft={block.kind === "user" ? promptDraft : undefined}
           actions={actionsAt(block.key)}
         />
       ))}
