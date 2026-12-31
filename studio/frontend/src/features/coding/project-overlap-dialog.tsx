@@ -91,8 +91,7 @@ export function ProjectOverlapDialog({
             </ul>
           </details>
           <p className="text-muted-foreground">
-            Studio doesn't lock the folder, so both chats can change the same
-            files.
+            The folder isn't locked, so both chats can change the same files.
           </p>
           {disabled && (
             <output className="block">
@@ -105,7 +104,11 @@ export function ProjectOverlapDialog({
           <AlertDialogCancel onClick={onCancel}>
             Cancel prompt
           </AlertDialogCancel>
-          <AlertDialogAction disabled={disabled} onClick={onContinue}>
+          <AlertDialogAction
+            variant="primary"
+            disabled={disabled}
+            onClick={onContinue}
+          >
             Continue anyway
           </AlertDialogAction>
         </AlertDialogFooter>
