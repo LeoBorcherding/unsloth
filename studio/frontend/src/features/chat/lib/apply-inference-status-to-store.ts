@@ -58,7 +58,7 @@ import {
   isMultimodalResponse,
 } from "../types/api";
 import { type ChatModelRow, DEFAULT_INFERENCE_PARAMS } from "../types/runtime";
-import { showLoadWarning } from "../utils/load-warning-toast";
+import { showResidentLoadWarning } from "../utils/load-warning-toast";
 import { shownSpecFallbackReason } from "./spec-fallback-reason";
 import { resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { sameGpuSelection } from "@/hooks/gpu-selection";
@@ -302,7 +302,7 @@ export function applyActiveModelStatusToStore(
     previousCheckpoint !== checkpointId ||
     previousGgufVariant !== (status.gguf_variant ?? null);
   if (hydratingExistingModel) {
-    showLoadWarning(status.memory_warning);
+    showResidentLoadWarning(status);
   }
   const supportsReasoning = status.supports_reasoning ?? false;
   const reasoningAlwaysOn = status.reasoning_always_on ?? false;

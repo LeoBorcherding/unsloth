@@ -5,8 +5,9 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import { getInferenceStatus } from "../api/chat-api";
-import { watchGpuMemory } from "../lib/gpu-memory-notice";
+import { anyRunning, watchGpuMemory } from "../lib/gpu-memory-notice";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+import { useCodeReplies } from "../stores/code-replies-store";
 
 export function useGpuMemoryNotice(): void {
   const t = useT();
@@ -14,7 +15,7 @@ export function useGpuMemoryNotice(): void {
   useEffect(
     () =>
       watchGpuMemory(
-        useChatRuntimeStore,
+        anyRunning(useChatRuntimeStore, useCodeReplies),
         () => getInferenceStatus(),
         () =>
           toast.warning(t("gpuMemoryNotice.title"), {

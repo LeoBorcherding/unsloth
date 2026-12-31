@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useEffect, useSyncExternalStore } from "react";
+import { reportCodeReply } from "@/features/chat";
 import { sameChild } from "../child-types";
 import { useCodingPanel } from "../panel-controller";
 import type { CodingRun } from "../run-session";
@@ -38,6 +39,10 @@ function Bridge({
   // Reports only what changed, so every render may report.
   useEffect(() => reportChat(conversationId, { activity, git }));
   useEffect(() => () => reportChat(conversationId, null), [conversationId]);
+  useEffect(() => {
+    reportCodeReply("open", activity.running);
+    return () => reportCodeReply("open", false);
+  }, [activity.running]);
 
   const request = useLiveChats((live) => live.request);
   const target =

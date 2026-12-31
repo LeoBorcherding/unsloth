@@ -3,6 +3,7 @@
 
 import { useSidebar } from "@/components/ui/sidebar";
 import { useIsAccountOwner } from "@/features/auth";
+import { reportCodeReply } from "@/features/chat";
 import { useRevealLabel } from "@/features/library/reveal";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
 import { Plus, X } from "lucide-react";
@@ -46,6 +47,11 @@ export function CodingSidebar({
   );
   const live = useLiveChats();
   const summaries = useChatSummaries((known) => known.activity);
+  const replying = Object.values(summaries).some((chat) => chat.running);
+  useEffect(() => {
+    reportCodeReply("listed", replying);
+    return () => reportCodeReply("listed", false);
+  }, [replying]);
   const generation = useSyncExternalStore(
     codingMaintenance.subscribe,
     codingMaintenance.getGitGeneration,

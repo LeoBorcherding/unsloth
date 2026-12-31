@@ -12,14 +12,14 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 register("./helpers/toast-resolver.mjs", import.meta.url);
 
 const { calls } = await import("./helpers/toast-stub.mjs");
-const { LOAD_WARNING_TOAST_ID, showLoadWarning } = await import(
+const { LOAD_WARNING_TOAST_ID, showCodeLoadWarning, showLoadWarning, showResidentLoadWarning } = await import(
   "../src/features/chat/utils/load-warning-toast.ts"
 );
 
 const NOTICE =
   "Not enough disk space to download BF16 (7.5 GB needed, 7.5 GB free), so Q4_1 (2.4 GB) was loaded instead.";
 const FROM_STATUS_ON_MODEL_CHANGE =
-  /if \(hydratingExistingModel\) \{\s*showLoadWarning\(status\.memory_warning\);/;
+  /if \(hydratingExistingModel\) \{\s*showResidentLoadWarning\(status\);/;
 
 type ChatApi = {
   loadModel: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>;
@@ -110,6 +110,41 @@ test("a model with no warning takes the previous model's warning down", () => {
     { kind: "dismiss", id: LOAD_WARNING_TOAST_ID },
     { kind: "dismiss", id: LOAD_WARNING_TOAST_ID },
   ]);
+});
+
+test("a model Code already warned about is not warned about again in Chat", () => {
+  const quant = { gguf_variant: "Q4_1", memory_warning: NOTICE };
+  const status = { ...quant, active_model: "org/a", model_identifier: "/cache/a.gguf" };
+  const warningsAfter = (loaded: object, found: object) => {
+    showCodeLoadWarning(loaded);
+    calls.length = 0;
+    showResidentLoadWarning(found);
+    return calls.length;
+  };
+  assert.equal(warningsAfter({ ...quant, model: "org/a" }, status), 0, "loaded from the picker");
+  assert.equal(warningsAfter(status, status), 0, "loaded when sending");
+  showResidentLoadWarning(status);
+  assert.equal(calls.length, 1, "a later load of the same model");
+  assert.equal(warningsAfter({ ...quant, model: "org/b" }, status), 1, "another model");
+  assert.equal(
+    warningsAfter({ ...quant, model: "org/a", gguf_variant: "Q8_0" }, status),
+    1,
+    "another quant",
+  );
+  const other = { ...quant, active_model: "org/c" };
+  assert.equal(warningsAfter(status, other), 1, "Chat finds another loaded model first");
+  showResidentLoadWarning(status);
+  assert.equal(calls.length, 1, "and then the one Code warned about");
+  showCodeLoadWarning(status);
+  assert.equal(warningsAfter(other, other), 0, "the second of two loads in Code");
+  showResidentLoadWarning(status);
+  assert.equal(calls.length, 0, "and the first");
+  showCodeLoadWarning(status);
+  assert.equal(
+    warningsAfter({ ...status, memory_warning: null }, status),
+    1,
+    "Code loaded it again without a warning",
+  );
 });
 
 test("a load response's warning reaches the notice, and its absence takes one down", async () => {

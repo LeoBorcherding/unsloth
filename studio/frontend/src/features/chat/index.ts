@@ -87,6 +87,7 @@ export type {
   GgufVariantDetail,
   GgufVariantsResponse,
   InferenceStatusResponse,
+  LoadModelResponse,
 } from "./types/api";
 export {
   applyActiveModelStatusToStore,
@@ -106,6 +107,7 @@ export {
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 export { openFolderAsProject, useOpeningFolder } from "./utils/open-folder-as-project";
+export { reportCodeReply } from "./stores/code-replies-store";
 export { requestReplyFinishedPermission } from "./utils/reply-finished-notification";
 export { forgetAgentsMd } from "./utils/agents-md";
 export { branchSignature, refreshContextUsage } from "./utils/refresh-context-usage";
@@ -139,7 +141,9 @@ export {
   moeCpuOffloadApplies,
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
-export { describePlacement, offloadCountsFrom, offloadWarning, loadedPlacementFrom } from "./lib/partial-offload";
+export { describePlacement, expertSpillNote, offloadCountsFrom, offloadWarning, loadedPlacementFrom } from "./lib/partial-offload";
+export { showCodeLoadWarning } from "./utils/load-warning-toast";
+export { loadFallbackNotice } from "./utils/mmproj-fallback";
 export type { PlacementPool } from "./lib/partial-offload";
 export {
   betweenToolRounds,
