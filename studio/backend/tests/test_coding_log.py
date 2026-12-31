@@ -81,13 +81,14 @@ async def crash(
     monkeypatch,
     lines: list[str],
     code: int = 1,
+    executable: str = "mimir",
 ) -> str:
     async def ready(*_args):
         return components.Setup("ready", versions = "Mimir 0.2.55")
 
     monkeypatch.setattr(components, "prepare", ready)
     launch(monkeypatch, says(lines, code))
-    runtime = CodingRuntime("mimir")
+    runtime = CodingRuntime(executable)
     try:
         await runtime.start()
         await asyncio.wait_for(runtime._reader, 10)
@@ -103,10 +104,11 @@ async def test_a_crash_at_start_leaves_its_reason(monkeypatch):
     # What Mimir 0.2.55 prints for a plugin with a broken manifest: it shows the file's own lines.
     reason = (
         "Error: frontend studio.frontend must be installed, enabled, headless-eligible, and "
-        "runtime-lifetime: /plugins/x · manifest: invalid strict manifest: TOML parse error at line 1, column 1"
+        "runtime-lifetime: …/x · manifest: invalid strict manifest: TOML parse error at line 1, column 1"
     )
     excerpt = ["  |", f'1 | id = "{PRIVATE}"', "  | ^^^^^^^^"]
-    text = await crash(monkeypatch, [reason, *excerpt, "missing field `manifest_version`"])
+    printed = reason.replace("…/x", "/plugins/x")
+    text = await crash(monkeypatch, [printed, *excerpt, "missing field `manifest_version`"])
     assert messages(text) == [
         "Starting managed engine.",
         "mimir plugin run studio.frontend",
@@ -183,6 +185,73 @@ async def test_a_failed_setup_step_is_logged_once(monkeypatch):
         "(1 more line not shown)",
         "Exited with code 1.",
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_missing_mimir_is_logged_before_it_is_ever_started(monkeypatch, tmp_path):
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    for _ in range(3):
+        assert (await components.prepare(str(tmp_path / "gone"), {}, None)).state == "missing"
+    (text,) = logs()
+    assert messages(text)[1] == "gone plugin list --json"
+    assert messages(text)[2].startswith("Could not be started: ")
+    assert tmp_path.name not in text
+
+
+@pytest.mark.asyncio
+async def test_a_missing_plugin_file_is_logged(monkeypatch, tmp_path):
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    assert (await components.prepare("mimir", {}, str(tmp_path))).state == "incompatible"
+    (text,) = logs()
+    assert messages(text)[1] == "Checking studio.frontend"
+    assert "FileNotFoundError" in text and "mimir-plugin.toml" in text
+    assert tmp_path.name not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [PRIVATE, f'["{PRIVATE}"]'])
+async def test_a_plugin_list_that_cannot_be_read_is_logged_without_it(monkeypatch, answer):
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    launch(monkeypatch, f"print({answer!r})")
+    assert (await components.prepare("mimir", {}, None)).state == "incompatible"
+    (text,) = logs()
+    assert "Its plugin list can't be read" in text and PRIVATE not in text
+
+
+@pytest.mark.parametrize(
+    "home, line, shown",
+    [
+        (
+            "/Users/jo smith",
+            "/Users/jo smith/.unsloth/settings.json · settings: bad",
+            "~/.unsloth/settings.json · settings: bad",
+        ),
+        ("/Users/jo", "/Users/jo/a; /Users/joan/b/c.json", "~/a; …/c.json"),
+        ("/Users/jo", "/private/tmp/My Project/x.toml and /opt/mimir", "…/x.toml and …/mimir"),
+        (
+            "C:\\Users\\Jo Smith",
+            "\\\\?\\C:\\Users\\Jo Smith\\x.json: c:/users/jo smith/y",
+            "…/x.json: ~/y",
+        ),
+        ("C:\\Users\\Jo", "D:\\Work\\Secret Client\\x.json, \\\\nas\\jo\\y", "…/x.json, …/y"),
+        (
+            "/",
+            "crates/mimir-cli/src/ui.rs:12:5 https://example.com/a/b",
+            "crates/mimir-cli/src/ui.rs:12:5 https://example.com/a/b",
+        ),
+    ],
+)
+def test_a_path_keeps_its_file_but_not_its_folders(monkeypatch, home, line, shown):
+    monkeypatch.setattr(coding_log.os.path, "expanduser", lambda _path: home)
+    assert coding_log._without_folders(line) == shown
+
+
+@pytest.mark.asyncio
+async def test_no_folder_of_the_user_reaches_the_log(monkeypatch, tmp_path):
+    lines = [f"Error: {tmp_path / 'settings.json'} · settings: bad", f"Error: {Path.home() / 'x'}"]
+    text = await crash(monkeypatch, lines, executable = str(tmp_path / "mimir"))
+    assert "mimir plugin run studio.frontend" in text and "settings.json · settings: bad" in text
+    assert tmp_path.name not in text and str(Path.home()) not in text
 
 
 @pytest.mark.asyncio

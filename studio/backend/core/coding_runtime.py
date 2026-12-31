@@ -472,9 +472,9 @@ class CodingRuntime:
                     self._capability_directory = None
                 await asyncio.to_thread(
                     coding_log.record_failure,
-                    f"{self.executable} plugin run {PLUGIN_ID}",
+                    coding_log.command(self.executable, "run", PLUGIN_ID),
                     b"",
-                    f"Could not be started: {exc}",
+                    f"Could not be started: {exc.strerror or type(exc).__name__}",
                 )
                 raise CodingRuntimeError(
                     "unavailable",
@@ -496,7 +496,7 @@ class CodingRuntime:
         assert process and process.stderr
         engine_log = await asyncio.to_thread(
             coding_log.CodingLog.open,
-            f"{self.executable} plugin run {PLUGIN_ID}",
+            coding_log.command(self.executable, "run", PLUGIN_ID),
             (self.terminal_key, getattr(self.local_serving, "key", "")),
         )
         try:

@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from collections.abc import Iterable
+from pathlib import Path
 
 from core.inference.managed_engine_log import ManagedEngineLog
 from utils.log_redaction import REDACTED, redact_log_text
@@ -27,8 +29,26 @@ _KNOWN = re.compile(
 _PANIC = re.compile(r"thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$")
 # Rust quotes the value it failed on, which can be part of a prompt, a file or a setting.
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|(?<=\bof )`.*|(?<=\bvariant )`[^`]*(?:`|$)')
+# The folders of a full path: they name the user and their projects. A name may hold single spaces.
+_FOLDERS = re.compile(
+    r"(?<![\w.~/\\-])(?:\\\\[?.]\\)?(?:[A-Za-z]:[\\/]+|\\\\|/(?!/))"
+    r"(?:[^\\/\s:\"'`]+(?: [^\\/\s:\"'`]+)*[\\/]+)+"
+)
 
 _last_failure: tuple | None = None
+
+
+def command(executable: str, *args: str) -> str:
+    return " ".join(Path(part).name for part in (executable, "plugin", *args))
+
+
+def _without_folders(line: str) -> str:
+    home = [part for part in re.split(r"[\\/]+", os.path.expanduser("~")) if part]
+    if home:
+        # Matched as a whole, since a user name can hold anything.
+        folder = r"[\\/]*" + r"[\\/]+".join(map(re.escape, home)) + r"(?![\w.-])"
+        line = re.sub(folder, "~", line, flags = re.IGNORECASE)
+    return _FOLDERS.sub("…/", line)
 
 
 class CodingLog:
@@ -94,7 +114,7 @@ class CodingLog:
         for text in self._hidden:
             line = line.replace(text, REDACTED)
         try:
-            line = redact_log_text(line)
+            line = redact_log_text(_without_folders(line))
         except Exception:  # noqa: BLE001 -- never the raw line, and never stop reading Mimir
             return
         self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
