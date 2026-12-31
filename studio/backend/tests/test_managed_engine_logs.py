@@ -459,6 +459,36 @@ def test_a_child_that_dies_by_itself_or_outlives_its_stop_still_gets_a_masked_lo
     assert text == "Starting managed engine.\nhf_<redacted>\nExited with code 9.\n"
 
 
+def test_a_running_child_cannot_grow_its_log_past_the_limit(engine_name, monkeypatch):
+    monkeypatch.setattr(managed_engine_log, "_FOLLOW_SECONDS", 0.05)
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 2000)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = """if True:
+        for turn in range(3):
+            for i in range(300):
+                print("turn", turn, "line", i)
+            print("end of turn", turn, flush = True)
+            input()
+        print("last")"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin = subprocess.PIPE, stdout = log.hand_over()
+    ) as child:
+        log.follow(child)
+        for turn in range(3):
+            deadline = time.monotonic() + 30
+            text = ""
+            while not text.endswith("left out.\n") and time.monotonic() < deadline:
+                time.sleep(0.02)
+                text = Path(log.path).read_text(encoding = "utf-8")
+            assert len(text) <= 2000 and text.endswith("left out.\n"), turn
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+    log.finish(child.returncode)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text.startswith("Starting managed engine.\nturn 0 line 0\nturn 0 line 1\n")
+    assert text.endswith("left out.\nlast\nExited with code 0.\n") and "\x00" not in text
+
+
 def test_a_launch_leaves_the_rewrites_of_other_logs_alone(engine_name, monkeypatch):
     replace, left = managed_engine_log._replace, []
 
@@ -467,7 +497,7 @@ def test_a_launch_leaves_the_rewrites_of_other_logs_alone(engine_name, monkeypat
         for _ in range(3):
             log, code = _written_by_a_child(engine_name, _SECRET.encode())
             log.finish(code)
-        left.append(source.exists())
+        left.append(os.path.exists(source))
         replace(source, target)
 
     first, code = _written_by_a_child(engine_name, _SECRET.encode())
