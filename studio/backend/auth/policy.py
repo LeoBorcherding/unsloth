@@ -6,9 +6,10 @@ from __future__ import annotations
 import contextlib
 import os
 import threading
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from fastapi import Depends, HTTPException, status
+if TYPE_CHECKING:
+    from fastapi import HTTPException
 
 LOGIN_MODE_SINGLE = "single"
 LOGIN_MODE_MULTI = "multi"
@@ -106,7 +107,9 @@ def server_folder_pick_permitted() -> bool:
     return serves_this_machine_only()
 
 
+# FastAPI is imported where it's used: the launcher of each sandboxed Code command imports this module.
 def _forbid(detail: str) -> HTTPException:
+    from fastapi import HTTPException, status
     return HTTPException(status_code = status.HTTP_403_FORBIDDEN, detail = detail)
 
 
@@ -150,6 +153,7 @@ def require_permission(name: str):
         raise ValueError(f"Unknown permission {name!r}")
 
     from auth.authentication import get_current_subject
+    from fastapi import Depends
 
     # Depends on authentication so the account is bound first (the context defaults to the owner).
     def dependency(_subject: str = Depends(get_current_subject)) -> None:
@@ -162,7 +166,14 @@ def require_account_scope(resource_account_id: Optional[str]) -> None:
     from utils.account_context import OWNER_ACCOUNT_ID, current_account_id
     owner_of = resource_account_id or OWNER_ACCOUNT_ID
     if owner_of != current_account_id():
+        from fastapi import HTTPException, status
         raise HTTPException(status_code = status.HTTP_404_NOT_FOUND, detail = "Not found")
 
 
-OwnerOnly = Depends(require_owner)
+def __getattr__(name):
+    if name != "OwnerOnly":
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from fastapi import Depends
+
+    globals()[name] = value = Depends(require_owner)
+    return value

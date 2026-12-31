@@ -386,13 +386,44 @@ def test_a_sandbox_that_may_not_have_started_is_checked_again(monkeypatch, tmp_p
     assert saved.exists() is (status != 1)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
-def test_the_launcher_does_not_load_the_servers_request_models():
-    code = (
-        f"import sys; sys.path.insert(0, {str(HELPER.parent)!r}); import coding_sandbox_terminal; "
-        "from core.inference import tools; sys.exit('models' in sys.modules)"
+def test_the_launcher_does_not_load_the_server(tmp_path):
+    """Every sandboxed command waits for these imports. Checking its folder counts too."""
+    code = f"""
+import sys
+sys.path.insert(0, {str(HELPER.parent)!r})
+import coding_sandbox_terminal as terminal
+from core.inference import tools
+try:
+    terminal.checkout("auto", {str(tmp_path)!r})
+except ValueError:
+    pass
+slow = {{"fastapi", "pydantic", "httpx", "models", "core.training", "core.rag.folder_sync"}}
+sys.exit(", ".join(sorted(slow & set(sys.modules))) or None)
+"""
+    launched = subprocess.run(
+        [sys.executable, "-I", "-c", code],
+        env = {**os.environ, "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio")},
+        capture_output = True,
+        text = True,
+        timeout = 60,
     )
-    assert subprocess.run([sys.executable, "-I", "-c", code], timeout = 60).returncode == 0
+    assert launched.returncode == 0, launched.stderr
+
+
+def test_a_refused_launch_says_why(monkeypatch, capsys, tmp_path):
+    from fastapi import HTTPException
+    import coding_sandbox_terminal as terminal
+
+    def refuse(*_):
+        raise HTTPException(status_code = 400, detail = "Full access is off.")
+
+    monkeypatch.setattr(terminal, "launch", refuse)
+    monkeypatch.setattr(terminal, "launch_request", lambda _: ({}, ()))
+    monkeypatch.setattr(sys, "stdin", open(os.devnull, encoding = "utf-8"))
+    monkeypatch.setattr(sys, "argv", ["terminal", "full", "build", str(tmp_path), "true"])
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert terminal.main() == 125
+    assert "Full access is off." in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
