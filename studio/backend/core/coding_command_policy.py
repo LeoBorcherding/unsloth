@@ -700,12 +700,14 @@ _IN_PLACE = {
 }
 # These write the file this option names.
 _OUTPUT = {
-    "curl": re.compile(r"(?:-[a-zA-Z]*?o|--output(?:-dir)?=?)(.*)"),
+    "curl": re.compile(r"(?:-[\w#]*?o|--output(?:-d\w*)?=?)(.*)"),
     "sort": re.compile(r"(?:-[a-zA-Z]*?o|--o[a-z]*=?)(.*)"),
-    "wget": re.compile(r"(?:-[a-zA-Z]*?[OPo]|--(?:output-\w+|directory-prefix)=?)(.*)"),
+    "wget": re.compile(r"(?:-[\w#]*?[OPo]|--(?:output-\w+|directory-prefix)=?)(.*)"),
 }
 # With one of these `curl` saves in the current folder, and `wget` doesn't.
-_SAVE_AS = re.compile(r"-[a-zA-Z]*[OP]|--(remote-name|output-doc|directory-p)")
+_SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
+# Without one of these `curl` only prints, whatever its `--output-dir` says. A config can hold any option.
+_CURL_SAVES = re.compile(r"-[\w#]*[oOK]|--(output(?!-d)|remote-n|config)")
 # Options of `cp` that take no value, so the last word is where the copy goes.
 _COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
 
@@ -728,6 +730,8 @@ def _may_write(words: list[str | None]) -> list[str]:
         return [word for word in rest if word.startswith("of=")]
     if option := _IN_PLACE.get(program):
         return rest if any(map(option.match, rest)) else []
+    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
+        return []
     if option := _OUTPUT.get(program):
         named = [
             found[1] or following
