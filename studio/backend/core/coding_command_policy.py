@@ -693,13 +693,16 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
 _WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
 # These write the files they name, besides those _TABLE lists.
 _ALSO_WRITE = {"chmod", "install", "truncate", "uniq"}
-# These do only with such an option.
-_WRITE_OPTION = {
-    "curl": re.compile(r"-[a-zA-Z]*o|--o"),
+# These do only with this option.
+_IN_PLACE = {
     "perl": re.compile(r"-[a-zA-Z]*i"),
     "sed": re.compile(r"-[a-zA-Z]*i|--in-place"),
-    "sort": re.compile(r"-[a-zA-Z]*o|--o"),
-    "wget": re.compile(r"-[a-zA-Z]*[OPo]|--(output|directory-prefix)"),
+}
+# These write the file this option names.
+_OUTPUT = {
+    "curl": re.compile(r"(?:-[a-zA-Z]*?o|--output(?:-dir)?=?)(.*)"),
+    "sort": re.compile(r"(?:-[a-zA-Z]*?o|--o[a-z]*=?)(.*)"),
+    "wget": re.compile(r"(?:-[a-zA-Z]*?[OPo]|--(?:output-\w+|directory-prefix)=?)(.*)"),
 }
 # Options of `cp` that take no value, so the last word is where the copy goes.
 _COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
@@ -721,8 +724,16 @@ def _may_write(words: list[str | None]) -> list[str]:
     program, rest = words[0] if words else None, list(filter(None, words[1:]))
     if program == "dd":
         return [word for word in rest if word.startswith("of=")]
-    if option := _WRITE_OPTION.get(program):
+    if option := _IN_PLACE.get(program):
         return rest if any(map(option.match, rest)) else []
+    if option := _OUTPUT.get(program):
+        named = [
+            found[1] or following
+            for word, following in zip(rest, [*rest[1:], ""])
+            if (found := option.fullmatch(word))
+        ]
+        # A download without a name lands in the current folder.
+        return named if program == "sort" else [*named, "."]
     # Git keeps its own files in order.
     if program == "git" or not (program in _ALSO_WRITE or _EFFECTS.get(_key(words)) == "writes"):
         return []
