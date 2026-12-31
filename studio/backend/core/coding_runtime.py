@@ -480,6 +480,7 @@ class CodingRuntime:
                     "unavailable",
                     "Coding couldn't start its coding agent. Update or reinstall the Unsloth app, then try again.",
                 ) from exc
+            coding_log.next_attempt()
             self._connection_account = None
             self._connection_token = None
             self._connection_snapshot = []

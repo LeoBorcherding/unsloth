@@ -19,7 +19,7 @@ from core import coding_log
 from core.coding_runtime import CodingRuntime, CodingRuntimeError
 from utils import debug_log_export, debug_log_reader, debug_log_sources
 
-from .coding_component_fixtures import catalog
+from .coding_component_fixtures import catalog, development_bundle
 
 PRIVATE = "purple walrus"
 KEY = "Zq3vX9_madeUpKey" * 3
@@ -42,6 +42,13 @@ PANIC = [
     f"and the {PRIVATE} goes on`",
     "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
 ]
+
+
+@pytest.fixture(autouse = True)
+def no_failures_yet():
+    # Two attempts back is all that is remembered.
+    coding_log.next_attempt()
+    coding_log.next_attempt()
 
 
 def logs() -> list[str]:
@@ -174,7 +181,6 @@ def test_a_line_split_between_reads_is_judged_whole(size):
 
 @pytest.mark.asyncio
 async def test_a_failed_setup_step_is_logged_once(monkeypatch):
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     launch(monkeypatch, says(["Error: the plugin folder can't be read", PRIVATE], 1))
     for _ in range(3):
         assert (await components.prepare("mimir", {}, None)).state == "incompatible"
@@ -188,8 +194,41 @@ async def test_a_failed_setup_step_is_logged_once(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_failure_that_comes_back_after_a_working_setup_is_logged_again(monkeypatch):
+    fails = says(["Error: the plugin folder can't be read"], 1)
+    works = f"print({json.dumps(catalog())!r})"
+    states = []
+    for code in (fails, fails, works, fails, fails):
+        with monkeypatch.context() as patch:
+            launch(patch, code)
+            states.append((await components.prepare("mimir", {}, None)).state)
+    assert states == ["incompatible", "incompatible", "ready", "incompatible", "incompatible"]
+    first, second = logs()
+    assert messages(first) == messages(second)
+
+
+@pytest.mark.asyncio
+async def test_two_steps_that_keep_failing_are_each_logged_once(monkeypatch, tmp_path):
+    bundle = development_bundle(tmp_path)
+
+    async def run(executable, _env, *args):
+        if args[0] == "list" or args[1].endswith("git-workspace"):
+            command = coding_log.command(executable, *args)
+            await components._failed(command, "Exited with code 1.")
+            raise ValueError
+        return b""
+
+    monkeypatch.setattr(components, "_run", run)
+    for _ in range(3):
+        assert (await components.prepare("mimir", {}, bundle)).state == "incompatible"
+    assert sorted(messages(text)[1] for text in logs()) == [
+        "mimir plugin install git-workspace",
+        "mimir plugin list --json",
+    ]
+
+
+@pytest.mark.asyncio
 async def test_a_missing_mimir_is_logged_before_it_is_ever_started(monkeypatch, tmp_path):
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     for _ in range(3):
         assert (await components.prepare(str(tmp_path / "gone"), {}, None)).state == "missing"
     (text,) = logs()
@@ -200,7 +239,6 @@ async def test_a_missing_mimir_is_logged_before_it_is_ever_started(monkeypatch, 
 
 @pytest.mark.asyncio
 async def test_a_missing_plugin_file_is_logged(monkeypatch, tmp_path):
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     assert (await components.prepare("mimir", {}, str(tmp_path))).state == "incompatible"
     (text,) = logs()
     assert messages(text)[1] == "Checking studio.frontend"
@@ -211,7 +249,6 @@ async def test_a_missing_plugin_file_is_logged(monkeypatch, tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("answer", [PRIVATE, f'["{PRIVATE}"]'])
 async def test_a_plugin_list_that_cannot_be_read_is_logged_without_it(monkeypatch, answer):
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     launch(monkeypatch, f"print({answer!r})")
     assert (await components.prepare("mimir", {}, None)).state == "incompatible"
     (text,) = logs()
@@ -256,7 +293,6 @@ async def test_no_folder_of_the_user_reaches_the_log(monkeypatch, tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_wrong_set_of_plugins_is_logged_with_its_versions(monkeypatch):
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     found = catalog()
     found["packages"][1].update(version = "0.5.0", compatible = False)
     del found["packages"][2]
@@ -276,7 +312,6 @@ async def test_a_mimir_that_cannot_be_started_is_logged(monkeypatch, tmp_path):
         return components.Setup("ready")
 
     monkeypatch.setattr(components, "prepare", ready)
-    monkeypatch.setattr(coding_log, "_last_failure", None)
     runtime = CodingRuntime(str(tmp_path / "gone"))
     with pytest.raises(CodingRuntimeError):
         await runtime.start()
@@ -284,6 +319,35 @@ async def test_a_mimir_that_cannot_be_started_is_logged(monkeypatch, tmp_path):
     (text,) = logs()
     assert messages(text)[2].startswith("Could not be started: ")
     assert "No such file" in text or "cannot find" in text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_start_is_logged_again_once_mimir_has_run(monkeypatch):
+    spawn = asyncio.create_subprocess_exec
+    works = False
+
+    async def child(_executable, _plugin, step, *_args, **options):
+        if step == "run" and not works:
+            raise FileNotFoundError(2, "No such file or directory")
+        code = f"print({json.dumps(catalog())!r})" if step == "list" else ""
+        return await spawn(sys.executable, "-c", code, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", child)
+    first, second = CodingRuntime("mimir"), CodingRuntime("mimir")
+    for runtime, works in ((first, False), (first, False), (first, True), (second, False)):
+        if works:
+            await runtime.start()
+            await asyncio.wait_for(runtime._stderr, 10)
+            await runtime.close()
+        else:
+            with pytest.raises(CodingRuntimeError):
+                await runtime.start()
+    await second.close()
+    assert [messages(text)[-1] for text in logs()] == [
+        "Could not be started: No such file or directory",
+        "Exited with code 0.",
+        "Could not be started: No such file or directory",
+    ]
 
 
 @pytest.mark.asyncio

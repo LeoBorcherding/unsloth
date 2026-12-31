@@ -157,6 +157,7 @@ def _development_package(root: Path, plugin_id: str) -> Path:
 
 
 async def prepare(executable: str, env: dict[str, str], bundle: str | None) -> Setup:
+    coding_log.next_attempt()
     allow_git = True
     if bundle:
         root = Path(bundle)

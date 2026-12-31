@@ -35,7 +35,8 @@ _FOLDERS = re.compile(
     r"(?:[^\\/\s:\"'`]+(?: [^\\/\s:\"'`]+)*[\\/]+)+"
 )
 
-_last_failure: tuple | None = None
+_failures: set[tuple] = set()
+_failures_before: set[tuple] = set()
 
 
 def command(executable: str, *args: str) -> str:
@@ -120,13 +121,19 @@ class CodingLog:
         self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
 
 
+def next_attempt() -> None:
+    """A setup begins, or Mimir has started: only the failures since the last time count as repeats."""
+    global _failures, _failures_before
+    _failures_before, _failures = _failures, set()
+
+
 def record_failure(command: str, output: bytes, last_line: str) -> None:
     """A step that failed before Code was running. Its page asks again and again, so a repeat is skipped."""
-    global _last_failure
     failure = (command, output, last_line)
-    if failure == _last_failure:
+    repeated = failure in _failures or failure in _failures_before
+    _failures.add(failure)
+    if repeated:
         return
-    _last_failure = failure
     log = CodingLog.open(command)
     log.feed(output)
     log.finish(last_line)
