@@ -60,6 +60,8 @@ export interface NpuModel {
   downloaded: boolean;
   labels: string[];
   supports_vision: boolean;
+  /** Absent from older servers. */
+  supports_audio?: boolean;
   supports_reasoning: boolean;
   supports_tools: boolean;
   max_context_length: number | null;
@@ -135,13 +137,14 @@ function npuRank(checkpoint: string): number {
 }
 
 export interface NpuCapability {
-  key: "vision" | "reasoning" | "tools";
+  key: "vision" | "audio" | "reasoning" | "tools";
   label: string;
 }
 
 export function npuCapabilities(model: NpuModel): NpuCapability[] {
   const out: NpuCapability[] = [];
   if (model.supports_vision) out.push({ key: "vision", label: "Vision" });
+  if (model.supports_audio) out.push({ key: "audio", label: "Audio" });
   if (model.supports_reasoning)
     out.push({ key: "reasoning", label: "Reasoning" });
   if (model.supports_tools) out.push({ key: "tools", label: "Tools" });

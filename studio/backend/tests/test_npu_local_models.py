@@ -403,6 +403,19 @@ def test_the_picker_lists_converted_folders_beside_the_catalog(runtime):
 
 
 @posix_only
+def test_a_converted_gemma4_does_not_claim_to_hear(runtime):
+    folder = _converted(
+        "gemma-4-E2B-ft-q4nx",
+        source = {"architecture": "gemma4", "block_count": 35, "embedding_length": 1536},
+    )
+    (folder / nlm.VISION_FILES[0]).write_bytes(b"weights")
+    rows = {model.id: model for model in runtime.catalog()}
+    [local] = [model for model in rows.values() if model.local]
+    assert rows["gemma4-it-e2b-FLM"].audio_input
+    assert local.vision and local.tools and not local.audio_input
+
+
+@posix_only
 def test_a_converted_row_carries_the_memory_fit_of_its_size(runtime, monkeypatch):
     monkeypatch.setattr(nb.npu_memory, "system_ram_gb", lambda: 0.5)
     _converted()

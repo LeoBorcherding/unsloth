@@ -222,6 +222,11 @@ class NpuModel:
         return "vision" in self.labels
 
     @property
+    def audio_input(self) -> bool:
+        """FastFlowLM's label for a chat model that hears; speech-only models carry "audio" too."""
+        return "chat-transcription" in self.labels
+
+    @property
     def reasoning(self) -> bool:
         return "reasoning" in self.labels
 
@@ -258,6 +263,7 @@ class NpuModel:
             "downloaded": self.downloaded,
             "labels": list(self.labels),
             "supports_vision": self.vision,
+            "supports_audio": self.audio_input,
             "supports_reasoning": self.reasoning,
             "supports_tools": self.tools,
             "max_context_length": self.max_context_length,
@@ -283,6 +289,7 @@ class ManagedUpstream:
     supports_tools: bool
     supports_reasoning: bool
     context_length: Optional[int]
+    supports_audio: bool = False
     sampling_model: Optional[str] = None
     # ryzenai-server reads message content as a string only.
     text_content_only: bool = False
@@ -972,8 +979,12 @@ class LemonadeNpuBackend:
     ) -> list[NpuModel]:
         models = []
         for row in rows:
-            # ryzenai-server takes string message content only, so no image input.
-            labels = tuple(str(label) for label in row.get("labels") or () if label != "vision")
+            # ryzenai-server takes string message content only, so no image or audio input.
+            labels = tuple(
+                str(label)
+                for label in row.get("labels") or ()
+                if label not in ("vision", "chat-transcription")
+            )
             if "chat" not in labels or _EXCLUDED_LABELS.intersection(labels):
                 continue
             size = row.get("size")
@@ -1049,10 +1060,12 @@ class LemonadeNpuBackend:
         rows = []
         for local in self._account_local_models():
             base = by_checkpoint.get(local.base or "")
+            # The converter writes no audio weights.
             labels = tuple(
                 label
                 for label in (base.labels if base else ("chat",))
-                if local.vision or label != "vision"
+                if label not in ("audio", "chat-transcription")
+                and (local.vision or label != "vision")
             )
             size_gb = base.size_gb if base else round(local.size_bytes / 1e9, 2)
             rows.append(
@@ -1715,6 +1728,7 @@ class LemonadeNpuBackend:
             model = model.id,
             public_model = model.model_path,
             supports_vision = model.vision,
+            supports_audio = model.audio_input,
             supports_tools = model.tools,
             supports_reasoning = model.reasoning,
             context_length = resident.context_length,

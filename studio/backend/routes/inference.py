@@ -4084,6 +4084,7 @@ from models.inference import (
     InstallLatestTransformersResponse,
     TextContentPart,
     ImageContentPart,
+    InputAudio,
     InputAudioContentPart,
     UnknownContentPart,
     ImageUrl,
@@ -14323,6 +14324,7 @@ async def _refuse_unservable_npu_switch(
     gguf_only: bool,
     needs_vision: bool,
     needs_audio: bool,
+    needs_video: bool,
     rejection_prefix: str,
     request_check: Optional[Callable[[Any], None]] = None,
 ) -> None:
@@ -14334,9 +14336,9 @@ async def _refuse_unservable_npu_switch(
             f"The NPU model '{named_model}' serves /v1/chat/completions only. "
             "Load a GGUF model to use this endpoint."
         )
-    elif needs_audio:
-        message = f"{rejection_prefix}The NPU model '{named_model}' takes no audio or video input."
-    elif (needs_vision or request_check is not None) and not await asyncio.to_thread(
+    elif needs_video:
+        message = f"{rejection_prefix}The NPU model '{named_model}' takes no video input."
+    elif (needs_vision or needs_audio or request_check is not None) and not await asyncio.to_thread(
         _loaded_satisfies, named_model
     ):
         try:
@@ -14347,6 +14349,8 @@ async def _refuse_unservable_npu_switch(
             model = None  # Not downloaded or unknown: the load reports that itself.
         if model is not None and needs_vision and not model.vision:
             message = f"{rejection_prefix}The NPU model '{named_model}' cannot read images."
+        elif model is not None and needs_audio and not model.audio_input:
+            message = f"{rejection_prefix}The NPU model '{named_model}' does not hear audio."
         elif model is not None and request_check is not None:
             request_check(model)
     if message is None:
@@ -14779,18 +14783,15 @@ async def _maybe_auto_switch_model(
             # gguf_only alone misses routes that relax it for in-process models.
             gguf_only = gguf_only or not serves_npu,
             # Not gguf_requires_vision: NPU chat rejects tool-result images too.
-            needs_vision = require_vision,
-            needs_audio = bool(
-                require_audio_input
-                or require_video
-                or require_speech
-                or require_audio_workflow
-                or audio_preflight
-            ),
+            needs_vision = require_vision and require_image,
+            needs_audio = require_audio_input,
+            needs_video = require_video,
             rejection_prefix = rejection_prefix,
             request_check = npu_request_check,
         )
         _refuse_unless_any_load("llm", named_model, fastapi_request)
+        if audio_preflight:
+            await _preflight_audio_for_switch(audio_preflight, True)
         await _auto_switch_npu_model(
             named_model, fastapi_request, current_subject, claim_resident = claim_resident
         )
@@ -23681,6 +23682,7 @@ def _npu_load_response(
         display_name = model.id,
         is_npu = True,
         is_vision = model.vision,
+        has_audio_input = model.audio_input,
         inference = load_inference_config(model.sampling_id),
         context_length = resident.context_length,
         **flm_args_status(flm_args),
@@ -28315,6 +28317,7 @@ async def _slot_status(current_subject: str):
                 model_identifier = _npu_model.model_path,
                 is_npu = True,
                 is_vision = _npu_model.vision,
+                has_audio_input = _npu_model.audio_input,
                 loading = _loading,
                 loaded = [_npu_model.model_path],
                 inference = load_inference_config(_npu_model.sampling_id),
@@ -33786,7 +33789,9 @@ def _reject_misplaced_audio_parts(payload) -> None:
         )
 
 
-_REPLAY_REFUSAL = "Audio replay needs a local audio-capable model: GGUF, or MLX on Apple Silicon."
+_REPLAY_REFUSAL = (
+    "Audio replay needs a local audio-capable model: GGUF, AMD NPU, or MLX on Apple Silicon."
+)
 
 
 def _on_mlx_device() -> bool:
@@ -34600,6 +34605,13 @@ def _live_tool_call_ids(messages: list[dict]) -> list[dict]:
     return out
 
 
+def _external_audio_part(part: InputAudioContentPart) -> dict[str, Any]:
+    return {
+        "type": "input_audio",
+        "input_audio": part.input_audio.model_dump(exclude_none = True),
+    }
+
+
 def _build_external_messages(
     messages: list,
     supports_vision: bool,
@@ -34785,6 +34797,8 @@ def _build_external_messages(
                         parts.append(
                             {"type": "video_url", "video_url": {"url": part.video_url.url}}
                         )
+                    elif part.type == "input_audio":
+                        parts.append(_external_audio_part(part))
                     elif (
                         responses_native_parts
                         and msg.role == "assistant"
@@ -34836,6 +34850,8 @@ def _build_external_messages(
                 for p in msg.content:
                     if p.type == "text":
                         preserved.append({"type": "text", "text": p.text})
+                    elif p.type == "input_audio":
+                        preserved.append(_external_audio_part(p))
                     elif (
                         responses_native_parts
                         and msg.role == "assistant"
@@ -38732,7 +38748,13 @@ class _NpuStreamRelay:
         return body
 
 
-def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: bool) -> None:
+def _refuse_npu_chat_request(
+    payload,
+    *,
+    supports_vision: bool,
+    supports_tools: bool,
+    supports_audio: bool = False,
+) -> None:
     if _wants_multiple_choices(payload):
         _raise_unsupported_n("NPU chat completions")
     if _response_format_constrains_decoding(payload):
@@ -38760,14 +38782,16 @@ def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: 
         _raise_unsupported_openai_parameter(
             "logprobs", "FastFlowLM on the NPU does not report log probabilities."
         )
-    if (
-        _request_has_video(payload)
-        or payload.audio_base64
-        or _messages_have_input_audio(payload.messages)
-    ):
+    if _request_has_video(payload):
+        raise HTTPException(status_code = 400, detail = "Video input is not supported on the NPU.")
+    # FastFlowLM drops audio a model cannot hear and answers without it.
+    if not supports_audio and _request_audio_clips(payload):
         raise HTTPException(
-            status_code = 400, detail = "Audio and video input are not supported on the NPU."
+            status_code = 400,
+            detail = "This NPU model does not hear audio. Load one that does, such as Gemma 4 E2B.",
         )
+    if rejection := _request_audio_rejection(payload):
+        raise HTTPException(status_code = rejection[0], detail = rejection[1])
     if not supports_vision and _request_has_attached_image(payload):
         raise HTTPException(
             status_code = 400,
@@ -38806,6 +38830,68 @@ def _join_text_parts(message):
     return message.model_copy(update = {"content": "\n".join(texts)})
 
 
+_NPU_AUDIO_SECONDS = 30
+
+
+def _npu_audio_parts(clip: str, audio_format: str) -> list[InputAudioContentPart]:
+    """FastFlowLM cuts a clip every 30 s, but gives Gemma 4 E2B/E4B one placeholder for it and loses the rest."""
+    raw = base64.b64decode(clip)
+    pieces = [(clip, audio_format)]
+    if (
+        _passthrough_audio_seconds(raw, audio_format, _MAX_AUDIO_SECONDS) or 0
+    ) > _NPU_AUDIO_SECONDS:
+        samples, rate = _decode_audio_mono(raw)
+        step = _NPU_AUDIO_SECONDS * rate
+        pieces = [
+            (
+                base64.b64encode(
+                    _mono_f32_to_wav_bytes(samples[start : start + step], rate)
+                ).decode("ascii"),
+                "wav",
+            )
+            for start in range(0, len(samples), step)
+        ]
+    return [
+        InputAudioContentPart(type = "input_audio", input_audio = InputAudio(data = data, format = kind))
+        for data, kind in pieces
+    ]
+
+
+async def _attach_npu_audio(payload) -> None:
+    """The proxy reads messages only, and FastFlowLM takes raw base64 there, never a data URL."""
+    clips = _request_audio_clips(payload)
+    if not clips:
+        return
+    preflight = {"clips": clips}
+    await _preflight_audio_for_switch(preflight, True)
+    try:
+        prepared = await asyncio.to_thread(
+            lambda: [_npu_audio_parts(*clip) for clip in preflight["prepared"]]
+        )
+    except Exception as e:
+        logger.warning("Audio decode failed: %s", e, exc_info = True)
+        raise HTTPException(
+            status_code = 400, detail = "Could not decode the provided audio file."
+        ) from None
+    if payload.audio_base64:
+        message = next((msg for msg in reversed(payload.messages) if msg.role == "user"), None)
+        if message is None:
+            raise HTTPException(status_code = 400, detail = "Audio needs a user message.")
+        content = message.content
+        if not isinstance(content, list):
+            content = [TextContentPart(type = "text", text = content or "")]
+        message.content = [*content, *(part for parts in prepared for part in parts)]
+        return
+    replayed = iter(prepared)
+    for message in payload.messages:
+        if isinstance(message.content, list):
+            message.content = [
+                new
+                for part in message.content
+                for new in (next(replayed) if isinstance(part, InputAudioContentPart) else (part,))
+            ]
+
+
 async def _npu_chat_completions(payload, request: Request, current_subject: str):
     """Always stream upstream: FastFlowLM's non-streaming replies mishandle reasoning and length cutoffs."""
     from core.inference.npu_backend import NpuError, get_npu_backend
@@ -38819,7 +38905,9 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         supports_vision = upstream.supports_vision,
         supports_tools = upstream.supports_tools,
+        supports_audio = upstream.supports_audio,
     )
+    await _attach_npu_audio(payload)
     if payload.tool_choice == "none":
         # FastFlowLM 1.0.3 ignores tool_choice and calls a tool anyway.
         payload.tools = None
@@ -40090,7 +40178,7 @@ async def produce_openai_chat_completions(
                 f"{_raw_param} is a llama-server field and is applied only when a local GGUF "
                 "model is loaded, not on an external provider.",
             )
-        # _build_external_messages has no input_audio case; refuse rather than drop it.
+        # Only the NPU sends input_audio through this proxy.
         if _messages_have_input_audio(payload.messages):
             raise HTTPException(
                 status_code = 400,
@@ -40291,11 +40379,20 @@ async def produce_openai_chat_completions(
     def _npu_switch_check(model) -> None:
         # NPU chat runs no MCP tool loop, so it refuses an MCP image after the switch.
         _refuse_unused_mcp_image(_mcp_image)
-        _refuse_npu_chat_request(payload, supports_vision = model.vision, supports_tools = model.tools)
+        _refuse_npu_chat_request(
+            payload,
+            supports_vision = model.vision,
+            supports_tools = model.tools,
+            supports_audio = model.audio_input,
+        )
 
+    from core.inference.npu_backend import is_npu_model_path, looks_like_npu_display_name
+
+    _switch_model = _switch_model_for_payload(payload)
+    _names_npu = is_npu_model_path(_switch_model) or looks_like_npu_display_name(_switch_model)
     # Defer the resident claim: later checks may still reject; middleware claims it on a non-preview 2xx.
     await _maybe_auto_switch_model(
-        _switch_model_for_payload(payload),
+        _switch_model,
         request,
         current_subject,
         require_vision = _needs_vision,
@@ -40306,10 +40403,12 @@ async def produce_openai_chat_completions(
         require_video = _needs_video,
         audio_preflight = _audio_preflight,
         image_preflight = _image_preflight,
-        gguf_only = _replayed_audio and not await asyncio.to_thread(_on_mlx_device),
+        gguf_only = _replayed_audio
+        and not _names_npu
+        and not await asyncio.to_thread(_on_mlx_device),
         gguf_only_reason = _REPLAY_REFUSAL if _replayed_audio else None,
         tool_images_only = _tool_images_only,
-        serves_npu = not _replayed_audio,
+        serves_npu = True,
         npu_request_check = _npu_switch_check,
         cancel_id = payload.cancel_id,
     )

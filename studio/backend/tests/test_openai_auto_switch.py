@@ -15048,11 +15048,12 @@ def _npu_catalog_entry(
     *,
     vision,
     tools = False,
+    audio_input = False,
 ):
     from core.inference import npu_backend as nb
     class _Npu:
         def loadable_model(self, model_id):
-            return SimpleNamespace(id = model_id, vision = vision, tools = tools)
+            return SimpleNamespace(id = model_id, vision = vision, tools = tools, audio_input = audio_input)
 
     monkeypatch.setattr(nb, "get_npu_backend", lambda: _Npu())
 
@@ -15062,8 +15063,8 @@ def _npu_catalog_entry(
     [
         ({"serves_npu": False}, "serves /v1/chat/completions only"),
         ({"gguf_only": True}, "serves /v1/chat/completions only"),
-        ({"require_audio_input": True}, "takes no audio or video input"),
-        ({"require_video": True}, "takes no audio or video input"),
+        ({"require_audio_input": True, "require_image": False}, "does not hear audio"),
+        ({"require_video": True}, "takes no video input"),
         ({"require_vision": True}, "cannot read images"),
     ],
 )
@@ -15102,6 +15103,51 @@ def test_a_chat_request_the_npu_model_would_refuse_never_switches(monkeypatch, f
     assert param in str(excinfo.value.detail)
     assert rec.calls == []
     assert backend.model_identifier == "unsloth/A-GGUF"
+
+
+def _short_wav_b64() -> str:
+    import base64
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b"\x01\x00" * 1600)
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+@pytest.mark.parametrize(
+    ("audio_input", "clip", "words"),
+    [(False, "", "does not hear audio"), (True, "bm90IGF1ZGlv", "could not be decoded")],
+)
+def test_audio_the_npu_model_cannot_use_never_switches(monkeypatch, audio_input, clip, words):
+    backend, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
+    _npu_catalog_entry(monkeypatch, vision = True, audio_input = audio_input)
+    payload = _chat_request(model = _NPU_MODEL, audio_base64 = clip or _short_wav_b64())
+    with pytest.raises(HTTPException) as excinfo:
+        asyncio.run(inference_route.openai_chat_completions(payload, object(), "tester"))
+    assert excinfo.value.status_code == 400
+    assert words in str(excinfo.value.detail)
+    assert rec.calls == []
+
+
+def test_audio_switches_to_an_npu_model_that_hears(monkeypatch):
+    _, rec = _wired(monkeypatch, _FakeBackend("unsloth/A-GGUF"), None)
+    _npu_catalog_entry(monkeypatch, vision = False, audio_input = True)
+    audio = {"clips": [_short_wav_b64()]}
+    _run_hook(
+        _NPU_MODEL,
+        serves_npu = True,
+        require_vision = True,
+        require_image = False,
+        require_audio_input = True,
+        audio_preflight = audio,
+    )
+    assert [call.model_path for call in rec.calls] == [_NPU_MODEL]
+    assert audio["prepared"][0][1] == "wav"
 
 
 @pytest.mark.parametrize("route", ["/v1/responses", "/v1/messages"])

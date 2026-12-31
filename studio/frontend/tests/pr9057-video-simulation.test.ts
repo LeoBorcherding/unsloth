@@ -306,6 +306,7 @@ test("recounts decline historical audio only when the selected model replays it"
     "const modelVisibleMessage = (message) => message;",
     "const useChatRuntimeStore = { getState: () => state };",
     "const isServedByLlamaCpp = ({ loadedIsGguf }) => loadedIsGguf;",
+    "const isNpuModelId = (id) => id.startsWith('lemonade:');",
     "const isAbandonedAssistantTurn = (message) => message.id === 'abandoned';",
     "const isAnthropicRefusalMessage = () => false;",
     ...[
@@ -327,6 +328,9 @@ test("recounts decline historical audio only when the selected model replays it"
   const followUp = { id: "follow-up", role: "user", content: [{ type: "text", text: "What was said?" }] };
   assert.equal(uncountable([audio, followUp]), true);
   assert.equal(uncountable([audio, { id: "abandoned", role: "assistant" }, followUp]), false);
+  const checkpoint = "lemonade:gemma4-it-e2b-FLM";
+  const npu = { params: { checkpoint }, loadedIsGguf: false, models: [{ id: checkpoint, hasAudioInput: true }] };
+  assert.equal(new Function("state", source)(npu)([audio, followUp]), true);
   state.models[0].hasAudioInput = false;
   assert.equal(uncountable([audio, followUp]), false);
   assert.equal(uncountable([audio]), true);

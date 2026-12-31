@@ -1694,7 +1694,7 @@ function modelFacts(
   if (vision === true && !has("vision")) {
     found.push({ key: "vision", label: "Vision" });
   }
-  if ((known?.hasAudioInput || known?.isAudio) && !has("audio")) {
+  if ((row.npu?.supports_audio || known?.hasAudioInput || known?.isAudio) && !has("audio")) {
     found.push({ key: "audio", label: "Audio" });
   }
   if (row.npu?.supports_reasoning && !has("reasoning")) {

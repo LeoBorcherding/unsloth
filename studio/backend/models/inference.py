@@ -3126,7 +3126,7 @@ class InputAudioContentPart(BaseModel):
     input_audio: InputAudio
     studio_replay: Optional[Literal[True]] = Field(
         None,
-        description = "[x-unsloth] Replay audio on its original user turn (GGUF, or MLX on Apple Silicon).",
+        description = "[x-unsloth] Replay audio on its original user turn (GGUF, AMD NPU, or MLX on Apple Silicon).",
     )
 
 

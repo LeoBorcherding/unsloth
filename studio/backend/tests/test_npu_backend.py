@@ -165,9 +165,18 @@ def test_catalog_keeps_flm_chat_models_only(npu):
     npu.enable()
     ids = [model.id for model in npu.catalog()]
     assert ids == sorted(
-        ["gemma3-4b-FLM", "qwen3-0.6b-FLM", "qwen3-it-4b-FLM", "qwen3.8-mtp-27b-FLM"]
+        [
+            "gemma3-4b-FLM",
+            "gemma4-it-e2b-FLM",
+            "qwen3-0.6b-FLM",
+            "qwen3-it-4b-FLM",
+            "qwen3.8-mtp-27b-FLM",
+        ]
     )
     by_id = {model.id: model for model in npu.catalog()}
+    assert [id for id, model in by_id.items() if model.to_json()["supports_audio"]] == [
+        "gemma4-it-e2b-FLM"
+    ]
     assert by_id["gemma3-4b-FLM"].vision and not by_id["gemma3-4b-FLM"].tools
     assert by_id["qwen3-it-4b-FLM"].tools
     assert by_id["qwen3-0.6b-FLM"].reasoning

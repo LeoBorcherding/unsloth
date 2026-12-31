@@ -374,6 +374,192 @@ def test_a_top_level_image_reaches_a_vision_model(flm, stream):
     assert any(part.get("type") == "image_url" for part in last["content"])
 
 
+_GEMMA4 = nb.NpuModel(
+    id = "gemma4-it-e2b-FLM",
+    checkpoint = "gemma4-it:e2b",
+    size_gb = 5.6,
+    downloaded = True,
+    labels = ("audio", "vision", "reasoning", "tool-calling", "chat-transcription", "chat"),
+    max_context_length = 131072,
+)
+
+
+def _wav(seconds = 0.1, rate = 16000) -> str:
+    import base64
+    import io
+    import wave
+
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(b"\x01\x00" * int(seconds * rate))
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+def _ogg() -> str:
+    import base64
+    import io
+
+    import numpy as np
+
+    sf = pytest.importorskip("soundfile")
+    buffer = io.BytesIO()
+    sf.write(buffer, np.zeros(4800, dtype = np.float32), 48000, format = "OGG")
+    return base64.b64encode(buffer.getvalue()).decode()
+
+
+@pytest.fixture
+def chat(flm, monkeypatch):
+    """The whole chat route on a loaded NPU model; returns (response, bodies FastFlowLM got)."""
+    from urllib.parse import urlparse
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    import routes.inference as ri
+    from auth.authentication import authenticated_via_api_key, get_current_subject
+
+    recorded = flm()
+    port = urlparse(nb.get_npu_backend().upstream().base_url).port
+    npu = nb.LemonadeNpuBackend()
+    npu._server = SimpleNamespace(
+        port = port, api_key = "secret-key", is_alive = lambda: True, open_window = lambda: None
+    )
+    monkeypatch.setattr(nb, "get_npu_backend", lambda: npu)
+    monkeypatch.setattr(nb, "peek_npu_backend", lambda: npu)
+    app = FastAPI()
+    app.include_router(ri.router)
+    app.dependency_overrides[get_current_subject] = lambda: "test"
+    app.dependency_overrides[authenticated_via_api_key] = lambda: False
+
+    def post(body, model = _GEMMA4):
+        npu._loaded = nb._Loaded(model = model, context_length = 8192, requested_context_length = None)
+        with TestClient(app) as client:
+            loopback = client.portal.call(lambda: httpx.AsyncClient(trust_env = False))
+            monkeypatch.setattr(ep_mod, "_loopback_http_client", loopback)
+            response = client.post("/chat/completions", json = {"model": model.model_path, **body})
+            client.portal.call(loopback.aclose)
+        return response, [entry["body"] for entry in recorded]
+
+    return post
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_attached_audio_reaches_fastflowlm_in_the_shape_it_reads(chat, stream):
+    first, second = _wav(0.1), _wav(0.2)
+    response, sent = chat(
+        {
+            "stream": stream,
+            "messages": [{"role": "user", "content": "what is said?"}],
+            "audio_base64": "data:audio/wav;base64," + first,
+            "extra_audio_base64": [second],
+        }
+    )
+    assert response.status_code == 200, response.text
+    # validate_inline_audio in FastFlowLM's rest_handler.cpp refuses a data URL.
+    assert sent[-1]["messages"][-1]["content"] == [
+        {"type": "text", "text": "what is said?"},
+        {"type": "input_audio", "input_audio": {"data": first, "format": "wav"}},
+        {"type": "input_audio", "input_audio": {"data": second, "format": "wav"}},
+    ]
+
+
+def test_an_openai_audio_part_and_an_image_both_reach_fastflowlm(chat):
+    pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + pixel}}
+    audio = {"type": "input_audio", "input_audio": {"data": _ogg(), "format": "ogg"}}
+    response, sent = chat({"messages": [{"role": "user", "content": [image, audio]}]})
+    assert response.status_code == 200, response.text
+    parts = sent[-1]["messages"][-1]["content"]
+    assert [part["type"] for part in parts] == ["image_url", "input_audio"]
+    assert parts[1]["input_audio"]["format"] == "wav"
+    assert parts[1]["input_audio"]["data"].startswith("UklGR")
+
+
+@pytest.mark.parametrize("name", [_GEMMA4.model_path, None])
+def test_a_follow_up_question_sends_the_earlier_recording_on_its_own_turn(chat, name):
+    clip = {"type": "input_audio", "input_audio": {"data": _wav()}, "studio_replay": True}
+    messages = [
+        {"role": "user", "content": [{"type": "text", "text": "listen"}, clip]},
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "what was said?"},
+    ]
+    response, sent = chat({"messages": messages, **({"model": name} if name else {})})
+    assert response.status_code == 200, response.text
+    first, _, last = sent[-1]["messages"]
+    assert first["content"][1] == {
+        "type": "input_audio",
+        "input_audio": {"data": _wav(), "format": "wav"},
+    }
+    assert last["content"] == "what was said?"
+
+
+@pytest.mark.parametrize("replay", [False, True])
+def test_a_recording_over_30_seconds_goes_in_pieces_fastflowlm_keeps_whole(chat, replay):
+    import base64
+    import io
+    import wave
+
+    part = {"type": "input_audio", "input_audio": {"data": _wav(70, rate = 8000)}}
+    messages = [{"role": "user", "content": [{"type": "text", "text": "listen"}, part]}]
+    if replay:
+        part["studio_replay"] = True
+        messages += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "and?"}]
+    response, sent = chat({"messages": messages})
+    assert response.status_code == 200, response.text
+    text, *audio = sent[-1]["messages"][0]["content"]
+    assert text == {"type": "text", "text": "listen"}
+    seconds = []
+    for piece in audio:
+        with wave.open(io.BytesIO(base64.b64decode(piece["input_audio"]["data"]))) as wav:
+            seconds.append(wav.getnframes() / wav.getframerate())
+    assert seconds == [30, 30, 10]
+
+
+@pytest.mark.parametrize(
+    "labels", [("chat",), ("vision", "chat"), ("audio", "vision", "chat")], ids = "-".join
+)
+@pytest.mark.parametrize("replay", [False, True])
+def test_a_model_that_cannot_hear_refuses_audio(chat, labels, replay):
+    # FastFlowLM's text-only models log a warning, drop the clip and answer anyway.
+    import dataclasses
+
+    deaf = dataclasses.replace(_GEMMA4, id = "gemma3-4b-FLM", labels = labels)
+    clip = {"type": "input_audio", "input_audio": {"data": _wav()}}
+    messages = [{"role": "user", "content": [clip]}]
+    if replay:
+        clip["studio_replay"] = True
+        messages += [{"role": "assistant", "content": "ok"}, {"role": "user", "content": "and?"}]
+    response, sent = chat({"messages": messages}, deaf)
+    assert response.status_code == 400
+    assert "does not hear audio" in response.text
+    assert sent == []
+
+
+def test_audio_that_cannot_be_decoded_is_refused_before_fastflowlm(chat):
+    response, sent = chat(
+        {"messages": [{"role": "user", "content": "hi"}], "audio_base64": "bm90IGF1ZGlv"}
+    )
+    assert response.status_code == 400 and "could not be decoded" in response.text
+    assert sent == []
+
+
+@pytest.mark.parametrize("hears", [True, False])
+def test_status_and_load_say_whether_the_npu_model_hears(monkeypatch, hears):
+    import dataclasses
+
+    from routes import inference as routes
+
+    model = _GEMMA4 if hears else dataclasses.replace(_GEMMA4, labels = ("audio", "chat"))
+    npu, _ = _shown_npu(monkeypatch, loaded = True)
+    npu._loaded = nb._Loaded(model = model, context_length = 8192, requested_context_length = None)
+    status = asyncio.run(routes.get_status(current_subject = "tester"))
+    assert status.is_npu and status.has_audio_input is hears
+    assert routes._npu_load_response(npu.resident(), "loaded").has_audio_input is hears
+
+
 @pytest.mark.parametrize("text_only, expected", [(True, "first\nsecond"), (False, None)])
 def test_text_parts_reach_onnx_as_one_string(flm, text_only, expected):
     recorded = flm(text_content_only = text_only)

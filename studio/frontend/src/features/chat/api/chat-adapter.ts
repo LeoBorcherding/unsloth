@@ -2401,6 +2401,7 @@ export function hasUncountableChatAudio(
         activeNativePathToken: state.activeNativePathToken,
         checkpoint,
       }) ||
+      isNpuModelId(checkpoint) ||
       (!isExternalModelId(checkpoint) && state.loadedIsMlx === true && model?.chatAudio === true)
     ) ||
     !model?.hasAudioInput
@@ -6450,7 +6451,8 @@ export function createOpenAIStreamAdapter(
         runtime.loadedIsMlx === true &&
         activeModel?.chatAudio === true;
       const replayAudio =
-        (isGgufForCompaction || servedByMlx) && activeModel?.hasAudioInput
+        (isGgufForCompaction || servedByMlx || isNpuModelId(params.checkpoint)) &&
+        activeModel?.hasAudioInput
           ? previousAudioTurn(survivingMessages, !queuedRunSettings && !continuation)
           : undefined;
       const replayVideo = externalProvider

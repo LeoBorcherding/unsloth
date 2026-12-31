@@ -280,6 +280,10 @@ test("NPU capability tags and context label", () => {
     { key: "reasoning", label: "Reasoning" },
   ]);
   assert.deepEqual(api.npuCapabilities(model(false, false, false)), []);
+  assert.deepEqual(api.npuCapabilities({ ...model(true, false, false), supports_audio: true }), [
+    { key: "vision", label: "Vision" },
+    { key: "audio", label: "Audio" },
+  ]);
   assert.equal(api.npuContextLabel(32768), "32K context");
   assert.equal(api.npuContextLabel(262144), "256K context");
   assert.equal(api.npuContextLabel(10000), "10,000 context");

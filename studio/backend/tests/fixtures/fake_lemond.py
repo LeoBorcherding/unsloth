@@ -57,6 +57,27 @@ CATALOG = [
         "size": 9.0,
     },
     {
+        # Labels as FastFlowLM 1.0.17's model_list.json has them, plus lemond's mode.
+        "id": "gemma4-it-e2b-FLM",
+        "checkpoint": "gemma4-it:e2b",
+        "labels": [
+            "audio",
+            "vision",
+            "reasoning",
+            "tool-calling",
+            "chat-transcription",
+            "chat",
+        ],
+        "size": 5.6,
+        "max_context_window": 131072,
+    },
+    {
+        "id": "whisper-v3-turbo-FLM",
+        "checkpoint": "whisper-v3:turbo",
+        "labels": ["audio", "realtime-transcription", "transcription"],
+        "size": 0.61,
+    },
+    {
         # FastFlowLM 1.0.17 adds rerankers; lemond labels them chat too.
         "id": "qwen3-reranker-8b-FLM",
         "checkpoint": "qwen3-reranker:8b",
