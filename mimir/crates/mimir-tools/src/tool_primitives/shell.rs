@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 const STATE_VERSION: u8 = 1;
 const RAW_ENV_BEGIN: &str = "__MIMIR_ENV_BEGIN__";
-/// Without a byte order mark, which would reach every program that reads a pipe.
-const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\n";
+// Keep pipelines BOM-free. Constrained Language can use the built-in UTF-8 encoding only.
+pub(crate) const POWERSHELL_UTF8_PREFIX: &str = "try { [Console]::OutputEncoding = [Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}\ntry { $OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch { $OutputEncoding = [System.Text.Encoding]::UTF8 }\n";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

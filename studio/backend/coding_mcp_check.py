@@ -13,7 +13,12 @@ if __name__ == "__main__":
 
 
 def check(
-    mode: str, server_id: str, tool: str, arguments: dict, *, plan: bool = False
+    mode: str,
+    server_id: str,
+    tool: str,
+    arguments: dict,
+    *,
+    plan: bool = False,
 ) -> tuple[int, str]:
     from core.inference import mcp_client, tools
     from core.inference.mcp_permissions import needs_approval, says_it_only_reads
@@ -33,7 +38,9 @@ def check(
     if plan:
         listed = saved["tools"] if saved else []
         descriptor = next((item for item in listed if item.get("name") == tool), None)
-        if not says_it_only_reads(tool, descriptor) or tools.mcp_arguments_are_risky(name, arguments):
+        if not says_it_only_reads(tool, descriptor) or tools.mcp_arguments_are_risky(
+            name, arguments
+        ):
             return 125, "Only read-only MCP tools can run while planning."
     asks = mode != "full" and needs_approval(
         name,

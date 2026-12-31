@@ -1673,6 +1673,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
 
+#[cfg(all(test, target_os = "macos"))]
+mod owner_loss_macos_tests;
+
 #[cfg(all(test, unix))]
 mod launcher_tests;
 
@@ -2046,6 +2049,43 @@ mod tests {
         let (_, env, _) = shell_state_snapshot(&shell, &state, &ctx);
         assert_eq!(env.get("psmodulepath"), state.env_vars.get("psmodulepath"));
         assert!(!env.contains_key("PSModulePath"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_text_piped_into_a_program_has_no_byte_order_mark() {
+        for path in ["powershell.exe", "pwsh.exe"] {
+            let shell = DetectedShell::new(ShellKind::PowerShell, path);
+            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+            let wrapped = wrap_state_command(shell.kind, "'größe 日本' | findstr.exe /v nothing");
+            let Ok(output) = std::process::Command::new(&shell.path)
+                .args(shell.command_args(&wrapped))
+                .env(STATE_FILE_ENV, &state_file)
+                .stdin(Stdio::null())
+                .output()
+            else {
+                continue; // PowerShell 7 is optional.
+            };
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(text.trim_end(), "größe 日本", "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_text_piped_into_a_program_survives_a_locked_down_pc() {
+        let setup = crate::tool_primitives::shell::POWERSHELL_UTF8_PREFIX;
+        let command = format!(
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{setup}'größe 日本' | findstr.exe /v nothing"
+        );
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let output = std::process::Command::new(&shell.path)
+            .args(shell.command_args(&command))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("größe 日本"), "{text}");
     }
 
     #[cfg(windows)]
@@ -2714,7 +2754,7 @@ mod tests {
         assert_eq!(metadata["requestedTimeoutSeconds"], 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_result_says_that_background_processes_ended_with_the_command() {
         for (command, stopped) in [
@@ -2736,6 +2776,37 @@ mod tests {
                 result.content
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_background_process_is_gone_when_its_command_has_ended() {
+        let ctx = test_ctx("background-process-gone");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 60 > /dev/null 2>&1 & echo pid=$!"}),
+                &ctx,
+            )
+            .await;
+        let pid = result
+            .content
+            .split("pid=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<i32>().ok())
+            .expect("the command prints the process");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        for _ in 0..20 {
+            // Parallel owner-loss tests can make this test process the Linux subreaper.
+            // Reap our adopted child so a zombie cannot look like a running command.
+            #[cfg(target_os = "linux")]
+            let _ = nix::sys::wait::waitpid(pid, Some(nix::sys::wait::WaitPidFlag::WNOHANG));
+            if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        panic!("{}", result.content);
     }
 
     #[test]
@@ -3046,6 +3117,9 @@ mod tests {
         let workspace = tempfile::tempdir().expect("workspace");
         let destination = workspace.path().join("nested");
         std::fs::create_dir(&destination).expect("nested directory");
+        let destination = destination
+            .canonicalize()
+            .expect("canonical nested directory");
         let mut ctx = test_ctx("native-shell-state");
         ctx.working_dir = workspace.path().to_path_buf();
         let first = ShellTool
