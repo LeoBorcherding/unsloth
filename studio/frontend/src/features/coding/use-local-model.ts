@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import { useEffect, useEffectEvent, useRef, useState } from "react";
-import { notifyModelLifecycle, type ModelLifecycle } from "@/lib/model-lifecycle-events";
+import {
+  notifyModelLifecycle,
+  subscribeModelLifecycle,
+  type ModelLifecycle,
+} from "@/lib/model-lifecycle-events";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
 import {
   loadedModelsFromStatus,
@@ -29,6 +33,13 @@ function notifyChatSlotChanged(ejected?: ModelLifecycle["ejected"]) {
   notifyModelLifecycle({ runtime: "chat", source: "code", loading: false, model: null, ejected });
 }
 
+/** Models seen unloaded, so their next load is still to be told. Shared, since
+ * sending the first message replaces the picker. Chat tells about its own loads. */
+const untold = new Set<string>();
+subscribeModelLifecycle(({ runtime, source }) => {
+  if (runtime === "chat" && !source) untold.clear();
+});
+
 export type LocalModelResidency = { state: "checking" | "unloaded" | "loading" | "loaded" };
 
 /** One-off outcomes of a load or unload the user asked for. They are announced
@@ -48,8 +59,6 @@ export function useLocalModel(
   const [unloading, setUnloading] = useState(false);
   const [models, setModels] = useState<CodingLocalModel[]>([]);
   const names = useRef(new Map<string, string>());
-  /** A model seen unloaded, so its load is still to be told. */
-  const untold = useRef<string | null>(null);
   const [snapshot, setSnapshot] = useState<{
     id: string;
     status: InferenceStatusResponse | null;
@@ -80,7 +89,7 @@ export function useLocalModel(
             : { config: toApiOverride(options.config) }),
         })
           .then((response) => {
-            if (untold.current === id) untold.current = null;
+            untold.delete(id);
             showCarveoutAdvice(response.carveout_advice, response.model);
             showLoadNotice(names.current.get(id) ?? response.model, response);
           })
@@ -214,9 +223,8 @@ export function useLocalModel(
   ) {
     if (preloader.current?.active()?.id === id) return;
     if (!loaded || loading) {
-      untold.current = id;
-    } else if (untold.current === id && status) {
-      untold.current = null;
+      untold.add(id);
+    } else if (status && untold.delete(id)) {
       showLoadNotice(names.current.get(id) ?? status.active_model ?? id, status);
     }
   }

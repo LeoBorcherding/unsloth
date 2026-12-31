@@ -77,14 +77,23 @@ function code(t: test.TestContext, load: () => Promise<object> = async () => FIT
     stubs,
   );
   let local!: ReturnType<typeof useLocalModel>;
-  const view = open(() => {
+  const picker = () => open(() => {
     local = useLocalModel("id", () => {}, { loadFailed: assert.fail, unloadFailed: assert.fail });
   });
-  t.after(view.close);
+  let view = picker();
+  t.after(() => view.close());
   return {
     tips,
     told: () => calls.filter((call) => call.kind === "warning").map((call) => call.title),
-    settle: view.settle,
+    settle: () => view.settle(),
+    /** Sending the first message swaps the start page's picker for the chat's own. */
+    async swapPicker(between: () => void) {
+      view.close();
+      between();
+      view = picker();
+      await view.settle();
+    },
+    set: (next: State) => { state = next; },
     preload: async () => {
       local.preload("id");
       await view.settle();
@@ -118,6 +127,19 @@ test("a model that loads when a message is sent is warned about too, once", asyn
   await c.becomes(loaded({ ...SPLIT, mmproj_fallback_reason: "projector_startup_failure" }));
   await c.becomes(loaded(SPLIT));
   assert.deepEqual(c.told(), [`${SPLIT_TITLE}, without vision`]);
+});
+
+test("a load that finishes while the picker is swapped is still told, unless Chat did it", async (t) => {
+  const c = code(t);
+  await c.settle();
+  await c.swapPicker(() => c.set(loaded(SPLIT)));
+  assert.deepEqual(c.told(), [SPLIT_TITLE]);
+  await c.becomes(unloaded);
+  await c.swapPicker(() => {
+    events.notifyModelLifecycle({ runtime: "chat", loading: false, model: "org/model" });
+    c.set(loaded(SPLIT));
+  });
+  assert.equal(c.told().length, 1);
 });
 
 test("a GPU engine that did not work is named", async (t) => {
