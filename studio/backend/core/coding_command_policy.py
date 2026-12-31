@@ -483,7 +483,6 @@ _OPENS_UNNAMED = {
 
 
 def _opens_unnamed(words: list[str | None]) -> bool:
-    words = words[2:] if tuple(words[:2]) in _RUN_PREFIXES else words
     opens = _OPENS_UNNAMED.get(_name(words[0])) if words else None
     return bool(opens) and any(map(opens.match, filter(None, words[1:])))
 
@@ -586,27 +585,37 @@ _PYTHON = re.compile(r"python(\d(\.\d+)?)?|py")
 _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 
 
+def _runs_project(part: _Part) -> bool:
+    """Whether this runs the project's tests or tools."""
+    program, *rest = part.words
+    if _PYTHON.fullmatch(program):
+        # Any other run can load a project file, whose name may even be that of a built-in module.
+        return rest[:2] in (["-m", "pytest"], ["-m", "unittest"])
+    return _effect(part) == "runs_tests" or (
+        any(tuple(part.words[:n]) in _PROJECT_RUNS for n in (1, 2, 3))
+        and all(map(_PROJECT_ARGUMENT.fullmatch, part.words))
+    )
+
+
 def _is_known(part: _Part) -> bool:
     if part.assigns or None in part.words:
         return False
     if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
     program, *rest = part.words
+    # The project decides what these start, whatever the name, so they only run what runs its code anyway.
     if found := _PROJECT_PROGRAM.fullmatch(program):
-        return _is_known(part._replace(words = [found[1], *rest]))
+        return _runs_project(part._replace(words = [found[1], *rest]))
     if (program, *rest[:1]) in _RUN_PREFIXES and len(rest) > 1:
-        return _is_known(part._replace(words = rest[1:]))
-    if _PYTHON.fullmatch(program):
-        # Any other run can load a project file, whose name may even be that of a built-in module.
-        return rest[:2] in (["-m", "pytest"], ["-m", "unittest"]) or rest == ["--version"]
+        return _runs_project(part._replace(words = rest[1:]))
     if program == "sed":
         options = [word for word in rest if word[:1] == "-"]
         return options == ["-n"] == rest[:1] and bool(_SED_PRINT.fullmatch("".join(rest[1:2])))
-    if program in _HARMLESS or (rest == ["--version"] and program in _SHOWS_VERSION):
+    if program in _HARMLESS:
         return True
-    return any(tuple(part.words[:n]) in _PROJECT_RUNS for n in (1, 2, 3)) and all(
-        map(_PROJECT_ARGUMENT.fullmatch, part.words)
-    )
+    if rest == ["--version"] and (program in _SHOWS_VERSION or _PYTHON.fullmatch(program)):
+        return True
+    return _runs_project(part)
 
 
 def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
