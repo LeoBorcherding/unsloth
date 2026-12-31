@@ -754,6 +754,8 @@ _ONLY_READ = {
     "truncate": re.compile(r"(?:-[co]*r|--ref[a-z]*=?)(.*)"),
     "uniq": re.compile(r"-[cdiuz]*[fsw](.*)"),
 }
+# The next word is a date or a size, even when it looks like an option.
+_TAKES_NEXT = re.compile(r"-[a-zA-Z]*[Adst]|--[dst][a-z]*")
 # `sed` and `perl` take the word after `-e` as code, or the first plain word when no option holds any.
 _CODE_NEXT = {
     "perl": re.compile(r"-[a-hj-zA-Z]*[eE]"),
@@ -886,7 +888,11 @@ def _may_write(words: list[str | None]) -> list[str]:
         return rest
     if program in _COPIES:
         return _copy_target(program, rest)
-    if option := _ONLY_READ.get(program):
+    if program in ("touch", "truncate"):
+        unclear = any(
+            _TAKES_NEXT.fullmatch(word) and after[:1] == "-" for word, after in zip(rest, rest[1:])
+        )
+    if not unclear and (option := _ONLY_READ.get(program)):
         rest = _without_read(option, rest)
     if program == "uniq":
         plain = [word for word in rest if word[:1] != "-"]

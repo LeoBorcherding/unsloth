@@ -1039,6 +1039,8 @@ def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatc
         "perl -pi -e '' .git/config",
         "rsync --exclude '' a .git/hooks/",
         "touch -- -r .git/config",
+        "touch -d -r .git/config",
+        "truncate -s -r .git/config",
         "rsync a -- b --exclude .git/hooks/",
         "cp --suffix -- -t .git/hooks a",
         "sed -i -- s/a/b/ -e .git/config",
