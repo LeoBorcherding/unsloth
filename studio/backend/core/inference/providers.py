@@ -547,7 +547,7 @@ PROVIDER_REGISTRY: dict[str, dict[str, Any]] = {
         "auth_header": "Authorization",
         "auth_prefix": "Bearer ",
         "notes": "Unsloth-managed Lemonade serving FastFlowLM on the AMD NPU.",
-        # FastFlowLM 1.0.3 parses min_p into an integer, so 0.05 arrives as 0.
+        # Only FastFlowLM is known to apply min_p, and it gets it in flm_fields.
         "body_omit": ("min_p",),
         "hidden": True,
         "managed": True,

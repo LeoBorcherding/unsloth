@@ -287,10 +287,14 @@ def test_a_guided_continuation_keeps_a_leading_think_in_its_document(monkeypatch
     assert reply["choices"][0]["message"]["content"] == '<think>a</think>"}'
 
 
-def test_npu_refuses_the_constraint():
+@pytest.mark.parametrize("uses_flm", [True, False])
+def test_npu_refuses_the_constraint(uses_flm):
     with pytest.raises(HTTPException) as caught:
         inference_route._refuse_npu_chat_request(
-            _payload(grammar = _GRAMMAR), supports_vision = False, supports_tools = False
+            _payload(grammar = _GRAMMAR),
+            supports_vision = False,
+            supports_tools = False,
+            uses_flm = uses_flm,
         )
 
     assert caught.value.detail["error"]["param"] == "grammar"

@@ -2481,6 +2481,7 @@ class ExternalProviderClient:
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
         refused_thinking: Optional[OrderedDict[int, None]] = None,
+        flm_fields: Optional[dict[str, Any]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2725,6 +2726,7 @@ class ExternalProviderClient:
         # Fixed-default models (Kimi k2.6) return 400 on pydantic defaults.
         for field in provider_info.get("body_omit", ()):
             body.pop(field, None)
+        body.update(flm_fields or {})
 
         replays_thoughts = preserve_thinking
         if self.earlier_thoughts_left:

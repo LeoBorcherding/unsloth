@@ -280,8 +280,10 @@ Studio, then enable the NPU in the app.
   first option if needed.
 
 For an explicitly configured runtime, Studio checks NPU availability and backend
-readiness with Lemonade and lets it download the models. Unset both variables
-and restart Studio to return to automatic provisioning.
+readiness with Lemonade and lets it download the models. Use FastFlowLM 1.0.12 or
+newer: older ones ignore `response_format`, `tool_choice`, `seed`, `logprobs` or a
+fractional `min_p` without an error. Unset both variables and restart Studio to
+return to automatic provisioning.
 
 ## AMD ONNX (OGA) models on the NPU
 
