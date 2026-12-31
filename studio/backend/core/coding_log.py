@@ -45,9 +45,7 @@ _failures_before: set[tuple] = set()
 def keys_in(environment: Mapping[str, str]) -> list[str]:
     """The keys Mimir can read there. A short value is more likely an ordinary word."""
     return [
-        value
-        for name, value in environment.items()
-        if len(value) >= 8 and _KEY_NAME.search(name)
+        value for name, value in environment.items() if len(value) >= 8 and _KEY_NAME.search(name)
     ]
 
 
