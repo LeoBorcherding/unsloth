@@ -26,6 +26,8 @@ export function handoffContextError(context: string): string | null {
 }
 
 const OPENING = "Continue this work from the following context.";
+/** Opens the message that hands a reviewed plan to a fresh chat. */
+export const PLAN_OPENING = "Implement the following reviewed plan.";
 const RECENT = "Recent messages";
 /** Ends text that was cut short. */
 const CUT = " […]";
@@ -110,9 +112,11 @@ export type SentBriefPart = { label: string | null; text: string };
 const LABEL = /^(?:## (Recent messages|Plan \([a-z ]+\))|\*\*(User|Assistant)\*\*)$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-/** A sent message as a brief, or null when it isn't one. Only its text is saved, so each
+/** A sent message as a brief or a reviewed plan, or null when it's neither. Only its text is saved, so each
  * label stays visible: a message that quotes a chat reads the same as it was sent. */
 export function sentBrief(message: string): SentBriefPart[] | null {
+  // A plan is one document: nothing in it is a label of ours.
+  if (message.startsWith(`${PLAN_OPENING}\n\n`)) return [{ label: null, text: message }];
   const lines = message.split("\n");
   const label = (index: number) => {
     const found = LABEL.exec(lines[index]);

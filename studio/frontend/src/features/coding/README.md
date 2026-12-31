@@ -555,7 +555,8 @@ waits on the person, and records the handoff in the source chat's meta
 example, is sent `invalidated` and recaptures. The source's events then carry `plan.implemented_in`: its plan
 card reads "Implementing in another chat" with a button that opens that chat, the
 plan's status is `elsewhere`, and no decision or plan strip is offered for it. The
-fresh chat is named by the plan.
+fresh chat is named by the plan, and its first message shows the plan under the
+same `handoff` tag.
 
 Before **any** prompt HTTP send,
 `pending-submission.ts` writes and verifies one conversation-scoped delivery record

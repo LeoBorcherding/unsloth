@@ -144,10 +144,11 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
-// The usual code grey is the bubble's own, so code words take a wash of the text colour here.
-const briefProse = `${prose} [&_[data-streamdown=inline-code]]:coding-wash`;
+// Headings stay at text size in a bubble. The usual code grey is the bubble's own, so code
+// words take a wash of the text colour here.
+const briefProse = `${prose} [&_:is(h1,h2,h3,h4)]:text-ui-15 [&_[data-streamdown=inline-code]]:coding-wash`;
 
-/** The brief a chat was handed over with, under the labels it was sent with. */
+/** The brief or plan a chat was handed over with, under the labels it was sent with. */
 function SentBrief({ parts, chip }: { parts: SentBriefPart[]; chip?: React.ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
