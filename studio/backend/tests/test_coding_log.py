@@ -276,7 +276,7 @@ async def test_a_setup_step_that_floods_stderr_keeps_only_its_end(monkeypatch, s
     # 65 bytes a line, so the cut falls inside one, and its rest could be part of a key.
     launch(
         monkeypatch,
-        f"import sys; sys.stderr.write('Error: api_key={KEY}.\\n' * 200_000 + 'Error: the reason\\n'); sys.exit(1)",
+        f"import sys; sys.stderr.buffer.write(b'Error: api_key={KEY}.\\n' * 200_000 + b'Error: the reason\\n'); sys.exit(1)",
     )
     kept = []
     monkeypatch.setattr(coding_log, "record_failure", lambda *args: kept.append(args[1]))
