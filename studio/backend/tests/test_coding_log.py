@@ -40,6 +40,9 @@ PANIC = [
     "thread 'tokio-runtime-worker' (4127) panicked at crates/mimir-cli/src/ui.rs:12:5:",
     f"byte index 9 is not a char boundary; it is inside 'é' (bytes 8..10) of `{PRIVATE} é",
     f"and the {PRIVATE} goes on`",
+    "",
+    "thread 'main' (4126) panicked at crates/mimir-cli/src/main.rs:3:9:",
+    f"{PRIVATE} without quotes",
     "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
 ]
 
@@ -141,11 +144,12 @@ async def test_a_crash_faster_than_the_disk_still_leaves_its_reason(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_a_panic_leaves_its_place_but_not_the_text_it_quotes(monkeypatch):
+async def test_a_panic_leaves_its_place_but_not_its_message(monkeypatch):
     text = await crash(monkeypatch, PANIC, 101)
     assert messages(text)[3:] == [
         PANIC[1],
-        "byte index 9 is not a char boundary; it is inside 'é' (bytes 8..10) of <not shown>",
+        "(2 more lines not shown)",
+        PANIC[5],
         "(2 more lines not shown)",
         "Exited with code 101.",
     ]
