@@ -131,6 +131,10 @@ test("a model Code already warned about is not warned about again in Chat", () =
     1,
     "another quant",
   );
+  const other = { ...quant, active_model: "org/b" };
+  assert.equal(warningsAfter(status, other), 1, "Chat finds another loaded model first");
+  showResidentLoadWarning(status);
+  assert.equal(calls.length, 1, "and then the one Code warned about");
 });
 
 test("a load response's warning reaches the notice, and its absence takes one down", async () => {

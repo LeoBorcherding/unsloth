@@ -43,13 +43,14 @@ export function showCodeLoadWarning(loaded: WarnedModel): void {
 /** For a model Chat finds loaded: quiet once if Code already warned about that load. */
 export function showResidentLoadWarning(status: WarnedModel): void {
   const told = toldByCode;
-  toldByCode = null;
   if (
     told &&
     told.memory_warning === status.memory_warning &&
     (told.gguf_variant ?? null) === (status.gguf_variant ?? null) &&
     namesOf(told).some((name) => namesOf(status).includes(name))
-  )
+  ) {
+    toldByCode = null;
     return;
+  }
   showLoadWarning(status.memory_warning);
 }
