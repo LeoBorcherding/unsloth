@@ -8,7 +8,7 @@ import {
   type LoadModelResponse,
   offloadCountsFrom,
   offloadWarning,
-  showLoadWarning,
+  showCodeLoadWarning,
 } from "@/features/chat";
 import { loadedModelLabel } from "@/features/loaded-models";
 import { toast } from "@/lib/toast";
@@ -33,5 +33,5 @@ export function showLoadNotice(
   } else {
     toast.dismiss(TOAST_ID);
   }
-  showLoadWarning(loaded.memory_warning);
+  showCodeLoadWarning(loaded);
 }

@@ -302,7 +302,7 @@ export function applyActiveModelStatusToStore(
     previousCheckpoint !== checkpointId ||
     previousGgufVariant !== (status.gguf_variant ?? null);
   if (hydratingExistingModel) {
-    showResidentLoadWarning(status.memory_warning);
+    showResidentLoadWarning(status);
   }
   const supportsReasoning = status.supports_reasoning ?? false;
   const reasoningAlwaysOn = status.reasoning_always_on ?? false;

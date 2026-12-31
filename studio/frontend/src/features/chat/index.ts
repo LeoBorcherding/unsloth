@@ -142,7 +142,7 @@ export {
   resolveStagedDiffusionClassification,
 } from "./lib/gpu-placement";
 export { describePlacement, expertSpillNote, offloadCountsFrom, offloadWarning, loadedPlacementFrom } from "./lib/partial-offload";
-export { showLoadWarning } from "./utils/load-warning-toast";
+export { showCodeLoadWarning } from "./utils/load-warning-toast";
 export { loadFallbackNotice } from "./utils/mmproj-fallback";
 export type { PlacementPool } from "./lib/partial-offload";
 export {
