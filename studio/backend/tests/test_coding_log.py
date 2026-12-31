@@ -171,6 +171,31 @@ async def test_the_keys_given_to_mimir_are_masked_in_any_shape(monkeypatch):
     assert "Error: refused <redacted>" in text and "plain words" not in text
 
 
+@pytest.mark.asyncio
+async def test_keys_in_the_environment_are_masked_while_mimir_runs(monkeypatch):
+    monkeypatch.setenv("MY_PROVIDER_API_KEY", "open sesame")
+    text = await crash(monkeypatch, ["Error: refused open sesame"])
+    assert "Error: refused <redacted>" in text and "sesame" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["install", "list"])
+async def test_the_keys_given_to_a_setup_step_are_masked(monkeypatch, step):
+    monkeypatch.setattr("secrets.token_urlsafe", lambda _size: "plain words as a key")
+    monkeypatch.setenv("MY_PROVIDER_API_KEY", "open sesame")
+    monkeypatch.setenv("OTHER_TOKEN", "open sesame and more")
+    runtime = CodingRuntime("mimir")
+    runtime._connection_origin = "http://127.0.0.1:1"
+    env = runtime._environment()
+    assert env["UNSLOTH_CODING_TERMINAL_KEY"] == "plain words as a key"
+    launch(monkeypatch, says(["Error: plain words as a key", "Error: open sesame and more"], 1))
+    with pytest.raises(ValueError):
+        await components._run("mimir", env, step, "x")
+    await runtime.close()
+    (text,) = logs()
+    assert messages(text)[2:4] == ["Error: <redacted>", "Error: <redacted>"]
+
+
 @pytest.mark.parametrize("size", [1, 7, 8192])
 def test_a_line_split_between_reads_is_judged_whole(size):
     log = coding_log.CodingLog.open("mimir")

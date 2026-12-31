@@ -8,7 +8,7 @@ import asyncio
 import os
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from core.inference.managed_engine_log import ManagedEngineLog
@@ -29,6 +29,7 @@ _KNOWN = re.compile(
     r"|.+: version `[\w.]+' not found \(required by "
 )
 _PANIC = re.compile(r"thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$")
+_KEY_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)$", re.IGNORECASE)
 # Rust quotes the value it failed on, which can be part of a prompt, a file or a setting.
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|(?<=\bof )`.*|(?<=\bvariant )`[^`]*(?:`|$)')
 # The folders of a full path: they name the user and their projects. A name may hold single spaces.
@@ -39,6 +40,15 @@ _FOLDERS = re.compile(
 
 _failures: set[tuple] = set()
 _failures_before: set[tuple] = set()
+
+
+def keys_in(environment: Mapping[str, str]) -> list[str]:
+    """The keys Mimir can read there. A short value is more likely an ordinary word."""
+    return [
+        value
+        for name, value in environment.items()
+        if len(value) >= 8 and _KEY_NAME.search(name)
+    ]
 
 
 def command(executable: str, *args: str) -> str:
@@ -61,7 +71,8 @@ class CodingLog:
         hidden: Iterable[str] = (),
     ):
         self._file = file
-        self._hidden = [text for text in hidden if text]
+        # Longest first, since one key can be the start of another.
+        self._hidden = sorted(filter(None, hidden), key = len, reverse = True)
         self._pending = b""
         self._oversized = False
         self._panicked = False
@@ -142,13 +153,18 @@ def next_attempt() -> None:
     _failures_before, _failures = _failures, set()
 
 
-def record_failure(command: str, output: bytes, last_line: str) -> None:
+def record_failure(
+    command: str,
+    output: bytes,
+    last_line: str,
+    hidden: Iterable[str] = (),
+) -> None:
     """A step that failed before Code was running. Its page asks again and again, so a repeat is skipped."""
     failure = (command, output, last_line)
     repeated = failure in _failures or failure in _failures_before
     _failures.add(failure)
     if repeated:
         return
-    log = CodingLog.open(command)
+    log = CodingLog.open(command, hidden)
     log.feed(output)
     log.finish(last_line)

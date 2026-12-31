@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -98,8 +99,9 @@ async def _failed(
     command: str,
     reason: str,
     output: bytes = b"",
+    hidden: Iterable[str] = (),
 ) -> None:
-    await asyncio.to_thread(coding_log.record_failure, command, output, reason)
+    await asyncio.to_thread(coding_log.record_failure, command, output, reason, hidden)
 
 
 async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
@@ -139,7 +141,9 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
                     proc.kill()
                 await proc.communicate()
     if proc.returncode:
-        await _failed(command, f"Exited with code {proc.returncode}.", stderr)
+        await _failed(
+            command, f"Exited with code {proc.returncode}.", stderr, coding_log.keys_in(env)
+        )
         raise ValueError("Mimir rejected the package or catalog")
     return b"".join(stdout)
 

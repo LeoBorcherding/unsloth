@@ -498,7 +498,11 @@ class CodingRuntime:
         engine_log = await asyncio.to_thread(
             coding_log.CodingLog.open,
             coding_log.command(self.executable, "run", PLUGIN_ID),
-            (self.terminal_key, getattr(self.local_serving, "key", "")),
+            (
+                self.terminal_key,
+                getattr(self.local_serving, "key", ""),
+                *coding_log.keys_in(self._environment()),
+            ),
         )
         try:
             if self._versions:
