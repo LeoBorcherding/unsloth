@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -118,6 +119,15 @@ def test_files_land_whole_with_progress_over_the_model(files, tmp_path):
     # one event per percent; lemond's pull then brings the 100
     assert len(events) <= 100 + 2
     assert {event["bytes_total"] for event in events} == {len(WEIGHTS) + len(CONFIG)}
+
+
+def test_a_file_in_a_subfolder_lands_there(files, tmp_path):
+    config, weights = files.model(tmp_path).files
+    nested = replace(config, name = "speech_tokenizer/config.json")
+    model = ff.FlmModelFiles(folder = tmp_path, files = (nested, weights))
+    list(ff.download_files(model))
+    assert (tmp_path / "speech_tokenizer" / "config.json").read_bytes() == CONFIG
+    assert model.on_disk() == model.total
 
 
 def test_a_dropped_connection_continues_from_the_byte_it_reached(files, tmp_path):
