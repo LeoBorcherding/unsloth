@@ -658,9 +658,18 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
 
 
 _HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1")
-# These write the files they name, besides those _TABLE lists. `sed` does only with `-i`.
-_ALSO_WRITE = {"chmod", "curl", "dd", "install", "sort", "truncate", "uniq", "wget"}
-_IN_PLACE = re.compile(r"-[a-zA-Z]*i|--in-place")
+# These write the files they name, besides those _TABLE lists.
+_ALSO_WRITE = {"chmod", "install", "truncate", "uniq"}
+# These do only with such an option.
+_WRITE_OPTION = {
+    "curl": re.compile(r"-[a-zA-Z]*o|--o"),
+    "perl": re.compile(r"-[a-zA-Z]*i"),
+    "sed": re.compile(r"-[a-zA-Z]*i|--in-place"),
+    "sort": re.compile(r"-[a-zA-Z]*o|--o"),
+    "wget": re.compile(r"-[a-zA-Z]*[OPo]|--(output|directory-prefix)"),
+}
+# Options of `cp` that take no value, so the last word is where the copy goes.
+_COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
 
 
 def _without_heredocs(command: str) -> str:
@@ -687,6 +696,21 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
+def _may_write(words: list[str | None]) -> list[str]:
+    """The words that may name a file this command writes."""
+    program, rest = words[0] if words else None, list(filter(None, words[1:]))
+    if program == "dd":
+        return [word for word in rest if word.startswith("of=")]
+    if option := _WRITE_OPTION.get(program):
+        return rest if any(map(option.match, rest)) else []
+    # Git keeps its own files in order.
+    if program == "git" or not (program in _ALSO_WRITE or _EFFECTS.get(_key(words)) == "writes"):
+        return []
+    if program == "cp" and all(word[:1] != "-" or _COPY_FLAGS.fullmatch(word) for word in rest):
+        return rest[-1:]
+    return rest
+
+
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
     """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
     try:
@@ -695,16 +719,9 @@ def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
         else:
             parts = _parse(_without_heredocs(command))
         for part, folders in _with_folders(parts or [], cwd):
-            words = part.words
-            program = words[0] if words else None
-            # Git keeps its own files in order.
-            writes = program != "git" and (
-                _EFFECTS.get(_key(words)) == "writes"
-                or program in _ALSO_WRITE
-                or program in ("perl", "sed")
-                and any(map(_IN_PLACE.match, filter(None, words)))
-            )
-            named = (part.paths if writes or part.writes else []) + (words[1:] if writes else [])
+            named = _may_write(part.words)
+            if named or part.writes:
+                named = named + part.paths
             if any(
                 _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)

@@ -766,6 +766,9 @@ def repository(tmp_path):
         "chmod +x .git/hooks/pre-commit",
         "sed -i.bak s/a/b/ .git/config",
         "dd if=hook.sh of=.git/hooks/pre-commit",
+        "cp -v hook.sh .git/hooks/pre-commit",
+        "cp hook.sh .git/hooks --suffix .bak",
+        "mv .git/config config.bak",
         "install -m 755 hook.sh .git/hooks/pre-commit",
         "curl -o .git/hooks/pre-commit https://example.invalid/x",
         "cp hook.sh .git/hooks/pre-commit",
@@ -820,8 +823,8 @@ def test_a_star_does_not_name_the_git_folder(tmp_path):
     from core.coding_command_policy import writes_git_folder
 
     (tmp_path / ".git").mkdir()
-    assert not writes_git_folder("cp -r * sub/", str(tmp_path), False)
-    assert writes_git_folder("cp -r .* sub/", str(tmp_path), False)
+    assert not writes_git_folder("mv * sub/", str(tmp_path), False)
+    assert writes_git_folder("mv .* sub/", str(tmp_path), False)
 
 
 @pytest.mark.parametrize(
@@ -834,6 +837,10 @@ def test_a_star_does_not_name_the_git_folder(tmp_path):
         "sed -i s/a/b/ hook.sh && chmod +x hook.sh",
         "rsync -a --exclude=.git a b",
         "curl -O https://example.invalid/x.git",
+        "cp .git/config config.bak",
+        "cp -r .git/hooks hooks.bak",
+        "dd if=.git/config of=config.bak",
+        "sort .git/packed-refs",
     ],
 )
 def test_text_that_only_mentions_the_git_folder_does_not_ask(tmp_path, command):
@@ -848,6 +855,7 @@ def test_powershell_that_writes_in_the_git_folder_asks(repository):
         "'x' >> .git\\config",
         "Copy-Item hook.sh .GIT\\hooks\\pre-commit",
         "cd .git; ni hooks\\pre-commit",
+        "Copy-Item hook.sh -Destination .git\\hooks -Filter x",
     ):
         assert repository(command, False, powershell = True), command
     for command in ("Get-Content .git\\config", "git commit -m 'x'", "Copy-Item hook.sh new.sh"):
