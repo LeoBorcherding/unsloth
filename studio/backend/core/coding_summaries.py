@@ -79,7 +79,10 @@ def _summary(value: Any) -> dict[str, Any] | None:
 
 
 def _working(summary: dict[str, Any]) -> bool:
-    """Its agent or a subagent is at work; one waiting for the person's answer isn't."""
+    """Its agent or a subagent is at work; one waiting for the person's answer isn't.
+
+    Only an approval or question holds a turn open. A plan review or a stopped goal stays listed
+    while the agent answers a new message, so `running` beside one is real work."""
     asking = [
         wait["source"] for wait in summary["waiting"] if wait["kind"] in ("approval", "question")
     ]

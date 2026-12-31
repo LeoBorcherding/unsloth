@@ -302,7 +302,15 @@ CHILD = {"handle": "agent-1", "attempt": 1}
     [
         ({}, False),
         ({"running": True}, True),
-        ({"waiting": [{"kind": "plan_review", "source": MAIN}]}, False),
+        *(
+            ({"running": running, "waiting": [{"kind": kind, "source": MAIN}]}, running)
+            for kind in ("plan_review", "goal_blocked", "goal_paused")
+            for running in (False, True)
+        ),
+        (
+            {"children": [CHILD], "waiting": [{"kind": "plan_review", "source": MAIN}]},
+            True,
+        ),
         # An approval keeps the turn open, but only the person can move it on.
         (
             {
