@@ -138,6 +138,23 @@ def test_a_second_load_wraps_nothing_more(monkeypatch):
     assert F.scaled_dot_product_attention is once and M._CARDS == {0, 1}
 
 
+def test_chunked_cards_price_large_images_without_the_full_table(monkeypatch):
+    from core.inference import diffusion
+
+    monkeypatch.setattr(diffusion, "sdpa_math_only", lambda *a, **k: True)
+    target = types.SimpleNamespace(device = "cuda", ordinal = 1, dtype = torch.float16)
+    pipe = types.SimpleNamespace(unet = torch.nn.Sequential(torch.nn.Linear(4, 4)))
+    assert diffusion._quadratic_attention(target, None, pipe)
+    M.install("cuda:1")
+    assert not diffusion._quadratic_attention(target, None, pipe)
+    # Another card, an unknown pipeline and a compiled block all keep the full price.
+    other = types.SimpleNamespace(device = "cuda", ordinal = 0, dtype = torch.float16)
+    assert diffusion._quadratic_attention(other, None, pipe)
+    assert diffusion._quadratic_attention(target, None, None)
+    pipe.unet[0].compile()
+    assert diffusion._quadratic_attention(target, None, pipe)
+
+
 def test_cosmos3_attention_is_chunked(rows, monkeypatch):
     """The real processor: grouped keys, a causal text pass, then every video token against text and video."""
     pytest.importorskip("diffusers")

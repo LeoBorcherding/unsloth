@@ -98,3 +98,20 @@ def install(device: Any) -> bool:
     if not getattr(F.scaled_dot_product_attention, _ATTR, False):
         F.scaled_dot_product_attention = wrap(F.scaled_dot_product_attention)
     return True
+
+
+def _compiled(module: Any) -> bool:
+    return getattr(module, "_compiled_call_impl", None) is not None or hasattr(
+        module.__dict__.get("forward"), "_torchdynamo_orig_callable"
+    )
+
+
+def chunks_every_call(device: Any, pipe: Any) -> bool:
+    """Whether attention memory stays bounded: a compiled denoiser still builds the full score table."""
+    import torch
+
+    if torch.device(device).index not in _CARDS:
+        return False
+    denoisers = [getattr(pipe, name, None) for name in ("transformer", "transformer_2", "unet")]
+    denoisers = [d for d in denoisers if isinstance(d, torch.nn.Module)]
+    return bool(denoisers) and not any(_compiled(m) for d in denoisers for m in d.modules())

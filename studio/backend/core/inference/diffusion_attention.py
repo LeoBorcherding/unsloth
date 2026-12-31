@@ -4439,15 +4439,20 @@ def _cudnn_serves_pipe(
     return not missing
 
 
+def _target_card(target: Any) -> str:
+    device, ordinal = _target_device(target), getattr(target, "ordinal", None)
+    if device != "cuda":
+        return device
+    return _indexed_cuda_device(device) if ordinal is None else f"cuda:{ordinal}"
+
+
 def _chunk_math_only_card(target: Any, logger: Any) -> bool:
     try:
         if not sdpa_math_only(target):
             return False
         from .rocm_math_sdpa import install
 
-        device, ordinal = _target_device(target), getattr(target, "ordinal", None)
-        if device == "cuda":
-            device = _indexed_cuda_device(device) if ordinal is None else f"cuda:{ordinal}"
+        device = _target_card(target)
         if not install(device):
             return False
     except Exception as exc:  # noqa: BLE001 - torch's own math path still runs

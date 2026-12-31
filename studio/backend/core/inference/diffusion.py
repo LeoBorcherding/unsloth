@@ -4621,8 +4621,10 @@ def _quadratic_attention(
     except Exception:  # noqa: BLE001 - a broken probe must never block a generation
         return False
     try:
+        from .diffusion_attention import _target_card
         from .diffusion_qwenimage21_math import bounded_math_attention
-        return not bounded_math_attention(pipe)
+        from .rocm_math_sdpa import chunks_every_call
+        return not (chunks_every_call(_target_card(target), pipe) or bounded_math_attention(pipe))
     except Exception:  # noqa: BLE001 - known math stays quadratic unless every processor is verified
         return True
 
