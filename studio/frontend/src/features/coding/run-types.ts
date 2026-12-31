@@ -340,7 +340,7 @@ export interface ReplyTimings {
   draft_n_accepted?: number;
   first_token_ms?: number;
   chunks?: number;
-  /** Measured by the Unsloth Studio backend, not the model's server. */
+  /** Measured by the backend, not the model's server. */
   source?: "studio";
 }
 /** How a finished call ended. `reason`: what the person typed with a denial, or why it was refused. */
