@@ -756,10 +756,13 @@ _ONLY_READ = {
 }
 # `sed` and `perl` take the word after `-e` as code, or the first plain word when no option holds any.
 _CODE_NEXT = {
-    "perl": re.compile(r"-[a-hj-zA-Z]*e"),
+    "perl": re.compile(r"-[a-hj-zA-Z]*[eE]"),
     "sed": re.compile(r"-[a-hj-zA-Z]*[ef]|--(e|fi)[a-z]*"),
 }
-_HOLDS_CODE = re.compile(r"-[a-zA-Z]*[ef]|--(e|fi)")
+_HOLDS_CODE = {
+    "perl": re.compile(r"-[a-zA-Z]*[eE]"),
+    "sed": re.compile(r"-[a-zA-Z]*[ef]|--(e|fi)"),
+}
 # The `w` command of `sed` writes a file, with or without `-i`.
 _SED_WRITES = re.compile(r"[wW](?:\s+|(?=\.))([^\s;}]+)")
 _GLOB = re.compile(r"[*?\[]")
@@ -778,9 +781,13 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
 
 
 def _without_code(program: str, rest: list[str]) -> list[str]:
-    if any(map(_HOLDS_CODE.match, rest)):
-        takes = _CODE_NEXT[program]
-        return [word for before, word in zip(["", *rest], rest) if not takes.fullmatch(before)]
+    if any(map(_HOLDS_CODE[program].match, rest)):
+        words, kept = iter(rest), []
+        for word in words:
+            kept.append(word)
+            if _CODE_NEXT[program].fullmatch(word):
+                next(words, None)
+        return kept
     first = next((i for i, word in enumerate(rest) if word[:1] != "-"), len(rest))
     # On Linux an empty word is the code. On a Mac it belongs to `-i`, and the code is the next word.
     if rest[first : first + 1] == [""]:
@@ -848,12 +855,14 @@ def _may_write(words: list[str | None]) -> list[str]:
     if not _can_write(words):
         return []
     program, rest = words[0], [word for word in words[1:] if word is not None]
+    # After `--` a word such as `-r` is a file name, unless an option took the `--`.
+    unclear = "--" in rest and any(word[:1] == "-" for word in rest[rest.index("--") + 1 :])
     if program == "dd":
         return [word for word in rest if word.startswith("of=")]
     if option := _IN_PLACE.get(program):
         named = [path for word in rest for path in _SED_WRITES.findall(word) if program == "sed"]
         if any(map(option.match, rest)):
-            named += rest if None in words else _without_code(program, rest)
+            named += rest if unclear or None in words else _without_code(program, rest)
         return named
     if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
         return []
@@ -873,7 +882,7 @@ def _may_write(words: list[str | None]) -> list[str]:
         ):
             named.append(".")
         return named
-    if None in words:
+    if unclear or None in words:
         return rest
     if program in _COPIES:
         return _copy_target(program, rest)
