@@ -206,7 +206,8 @@ def _kept_lines(file: BinaryIO) -> Iterator[bytes]:
 
 def _masked(line: bytes) -> bytes:
     """The export's rules, but a byte that is not UTF-8 costs only itself."""
-    line = line.rstrip(b"\r\n")
+    # A child that writes during a cut leaves a gap of zeros.
+    line = line.strip(b"\r\n\x00")
     if len(line) > MAX_RECORD_BYTES:
         text = OVERSIZED_MARKER
     elif b"\x00" in line:

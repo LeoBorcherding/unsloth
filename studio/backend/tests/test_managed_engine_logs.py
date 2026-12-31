@@ -404,7 +404,8 @@ _SECRET = "hf_" + "EfGh" * 9
 
 
 def test_a_line_that_cannot_be_read_stops_no_other_from_being_masked(engine_name):
-    lines = [b"caf\xe9 " + _SECRET.encode(), _SECRET.encode("utf-16-le"), b"x" * 40_000, b"last"]
+    lines = [b"caf\xe9 " + _SECRET.encode(), _SECRET.encode("utf-16-le"), b"x" * 40_000]
+    lines += [b"\x00" * 50 + b"after a gap", b"last"]
     log, code = _written_by_a_child(engine_name, b"\r\n".join([_SECRET.encode(), *lines]))
     log.finish(code)
     assert Path(log.path).read_text(encoding = "utf-8").splitlines() == [
@@ -413,6 +414,7 @@ def test_a_line_that_cannot_be_read_stops_no_other_from_being_masked(engine_name
         "caf\ufffd hf_<redacted>",
         "[log record omitted: not UTF-8 text the redactor can mask]",
         "[oversized log record omitted]",
+        "after a gap",
         "last",
         "Exited with code 0.",
     ]
