@@ -14,9 +14,11 @@ import {
   syncKeepModelsLoaded,
   type InferenceStatusResponse,
 } from "@/features/chat";
+import { showCarveoutAdvice } from "@/features/igpu-carveout";
 import { listOpenAIModels } from "@/features/settings";
 import { subscribeInventory } from "@/features/hub";
 import { codingLocalModels, type CodingLocalModel } from "./api";
+import { showLoadNotice } from "./load-notice";
 import {
   createModelPreloader,
   type LocalModelLoadOptions,
@@ -45,6 +47,9 @@ export function useLocalModel(
   const residents = useRef<LoadedModelSummary[]>([]);
   const [unloading, setUnloading] = useState(false);
   const [models, setModels] = useState<CodingLocalModel[]>([]);
+  const names = useRef(new Map<string, string>());
+  /** A model seen unloaded, so its load is still to be told. */
+  const untold = useRef<string | null>(null);
   const [snapshot, setSnapshot] = useState<{
     id: string;
     status: InferenceStatusResponse | null;
@@ -73,7 +78,13 @@ export function useLocalModel(
           ...(options.config == null
             ? {}
             : { config: toApiOverride(options.config) }),
-        }).finally(notifyChatSlotChanged),
+        })
+          .then((response) => {
+            if (untold.current === id) untold.current = null;
+            showCarveoutAdvice(response.carveout_advice, response.model);
+            showLoadNotice(names.current.get(id) ?? response.model, response);
+          })
+          .finally(notifyChatSlotChanged),
       (id, error) => {
         setRevision((value) => value + 1);
         if (selected.current !== id) return;
@@ -166,6 +177,7 @@ export function useLocalModel(
           setLoadedModels(next);
           syncKeepModelsLoaded(globalStatus.multi_model_mode);
           setStatusFailure(result?.error ? { id: id ?? "", message: result.error } : null);
+          if (id && result?.value) tellLoad(id, result.value);
           if (!result?.error) {
             setSnapshot(
               id && result?.value
@@ -195,8 +207,23 @@ export function useLocalModel(
     };
   }, [selectedId, revision]);
 
+  /** Sending a message can load the model without this picker asking for it. */
+  function tellLoad(
+    id: string,
+    { loaded, loading, status }: Awaited<ReturnType<typeof codingLocalModels.state>>,
+  ) {
+    if (preloader.current?.active()?.id === id) return;
+    if (!loaded || loading) {
+      untold.current = id;
+    } else if (untold.current === id && status) {
+      untold.current = null;
+      showLoadNotice(names.current.get(id) ?? status.active_model ?? id, status);
+    }
+  }
+
   async function refresh(signal: AbortSignal) {
     const inventory = await codingLocalModels.inventory(signal);
+    names.current = new Map(inventory.map((model) => [model.id, model.name]));
     if (mounted.current && !signal.aborted) setModels(inventory);
     return inventory;
   }

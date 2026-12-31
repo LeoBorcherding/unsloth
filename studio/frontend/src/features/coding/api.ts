@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { InferenceStatusResponse } from "@/features/chat";
+import type { InferenceStatusResponse, LoadModelResponse } from "@/features/chat";
 import type { ApiModelOverride } from "@/features/model-picker";
 import { parseJsonOrThrow } from "@/lib/inference-response";
 import { revokeCodingAccess } from "@/features/auth/coding-access";
@@ -614,8 +614,8 @@ export const codingLocalModels = {
   async state(id: string, signal: AbortSignal): Promise<{ loaded: boolean; loading: boolean; status: InferenceStatusResponse | null }> {
     return (await codingRequest(`/models/${encodeURIComponent(id)}/state`, { signal })).json();
   },
-  async load(id: string, loadRequestId: string, options: { config?: ApiModelOverride; forceReload?: boolean } = {}): Promise<void> {
-    await parseJsonOrThrow(await codingRequest(`/models/${encodeURIComponent(id)}/load`, {
+  async load(id: string, loadRequestId: string, options: { config?: ApiModelOverride; forceReload?: boolean } = {}): Promise<LoadModelResponse> {
+    return parseJsonOrThrow<LoadModelResponse>(await codingRequest(`/models/${encodeURIComponent(id)}/load`, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         load_request_id: loadRequestId,

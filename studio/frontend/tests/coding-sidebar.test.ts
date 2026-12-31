@@ -406,6 +406,7 @@ const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
       useSidebar: () => ({ isMobile: false, setOpenMobile: noop }),
     },
     "@/features/auth": { useIsAccountOwner: () => owner },
+    "@/features/chat": { reportCodeReply: noop },
     "@/features/library/reveal": { useRevealLabel: () => null },
     "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
     "../api": { readChatGit: async () => null, revealCodingProject: noop },

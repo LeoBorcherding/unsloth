@@ -4,12 +4,31 @@
 export const FIRST_CHECK_MS = 30_000;
 export const NEXT_CHECK_MS = 15_000;
 
-type RunningState = { runningByThreadId: Record<string, boolean> };
+export type RunningState = { runningByThreadId: Record<string, boolean> };
 
 export type RunningStore = {
   getState(): RunningState;
   subscribe(listener: (next: RunningState) => void): () => void;
 };
+
+/** Several places that write replies, watched as one. */
+export function anyRunning(...stores: RunningStore[]): RunningStore {
+  const getState = () => ({
+    runningByThreadId: Object.fromEntries(
+      stores.map((store, index) => [
+        index,
+        Object.values(store.getState().runningByThreadId).some(Boolean),
+      ]),
+    ),
+  });
+  return {
+    getState,
+    subscribe(listener) {
+      const stops = stores.map((store) => store.subscribe(() => listener(getState())));
+      return () => stops.forEach((stop) => stop());
+    },
+  };
+}
 
 export type SqueezeStatus = {
   active_model?: string | null;
