@@ -749,6 +749,11 @@ def test_a_model_says_what_it_can_be_set_to_before_it_is_opened(isolated, monkey
     answer = client.get(f"{AUDIO}/model-options", params = {"model": "Zyphra/ZONOS2-GGUF"})
     assert answer.status_code == 200
     monkeypatch.setattr(audio_cpp_models, "resolve", resolve)
+    npu = client.get(
+        f"{AUDIO}/model-options",
+        params = {"model": "FastFlowLM/Qwen3-TTS-12Hz-1.7B-CustomVoice-NPU2"},
+    ).json()
+    assert npu["audio_options"][0]["values"][:2] == ["vivian", "serena"]
     for other in ("/etc/passwd", "audio-cpp/audio.cpp-gguf/../secret", "someone/else"):
         assert client.get(f"{AUDIO}/model-options", params = {"model": other}).status_code == 404
     assert asked == []

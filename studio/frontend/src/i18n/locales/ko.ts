@@ -1325,7 +1325,7 @@ export const ko = {
     defaultBadge: "기본",
     useLaunchDefault: "실행 시 기본값 사용",
     noMatches: "일치하는 판단 모델이 없습니다.",
-    ggufVoicesOnly: "음성 모드는 GGUF 오디오 음성으로만 말합니다.",
+    cantSpeakWith: "음성 모드는 아직 그 모델로 말할 수 없습니다.",
     ggufDetectorsOnly: "음성 모드는 GGUF 오디오 감지기로만 음성을 감지합니다.",
     cantListenWith: "음성 모드는 아직 그 모델로 들을 수 없습니다.",
     chatModelLoading: "채팅 모델 전환 중…",

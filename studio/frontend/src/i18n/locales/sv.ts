@@ -1379,7 +1379,7 @@ export const sv = {
     defaultBadge: "standard",
     useLaunchDefault: "Använd startstandard",
     noMatches: "Inga matchande beslutsmodeller.",
-    ggufVoicesOnly: "Röstläget talar bara med GGUF-ljudrösterna.",
+    cantSpeakWith: "Röstläget kan inte tala med den modellen än.",
     ggufDetectorsOnly: "Röstläget känner bara av tal med GGUF-ljuddetektorerna.",
     cantListenWith: "Röstläget kan inte lyssna med den modellen än.",
     chatModelLoading: "byter chattmodell…",

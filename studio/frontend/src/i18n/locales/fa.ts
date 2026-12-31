@@ -1418,7 +1418,7 @@ export const fa = {
     defaultBadge: "پیش‌فرض",
     useLaunchDefault: "استفاده از پیش‌فرض راه‌اندازی",
     noMatches: "هیچ مدل تصمیم‌گیری منطبقی وجود ندارد.",
-    ggufVoicesOnly: "حالت صوتی فقط با صداهای صوتی GGUF صحبت می‌کند.",
+    cantSpeakWith: "حالت صوتی هنوز نمی‌تواند با آن مدل صحبت کند.",
     ggufDetectorsOnly:
       "حالت صوتی گفتار را فقط با آشکارسازهای صوتی GGUF تشخیص می‌دهد.",
     cantListenWith: "حالت صوتی هنوز نمی‌تواند با آن مدل گوش دهد.",

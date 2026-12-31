@@ -125,6 +125,7 @@ import {
   chatModelHearsItself,
   chatModelSpeaks,
   isChatModelVoice,
+  isNpuVoice,
   speakingVoiceRef,
   voiceHearsAudio,
   voiceNeedsTranscriber,
@@ -220,6 +221,11 @@ function voicedApprovalCount(s: ReturnType<typeof useChatRuntimeStore.getState>)
 function usingChatModelVoice(): boolean {
   const s = useChatRuntimeStore.getState();
   return isChatModelVoice(s.selectedVoiceModelId) && chatModelSpeaks(s);
+}
+
+// The NPU runs one request at a time, so a filler would be spoken before the reply it covers for.
+function usingNpuVoice(): boolean {
+  return !voiceAgentOn() && isNpuVoice(useChatRuntimeStore.getState().selectedVoiceModelId);
 }
 
 const IGNORE_MAX_WORDS = 3;
@@ -468,7 +474,8 @@ export const VoiceEngine: FC = () => {
   const lastAsideAtRef = useRef(0);
   const sayAsideRef = useRef(sayAside);
   sayAsideRef.current = (...args: Parameters<typeof sayAside>) => {
-    if (usingChatModelVoice()) return;
+    // "patient" is the approval line: the reply is waiting for the user then.
+    if (usingChatModelVoice() || (usingNpuVoice() && !args[1]?.patient)) return;
     lastAsideAtRef.current = Date.now();
     lastAsideRef.current = { text: args[0], at: Date.now() };
     return sayAside(...args);
@@ -477,7 +484,7 @@ export const VoiceEngine: FC = () => {
   const spokenThisTurnRef = useRef(false);
   const warmAsidesIfTts = useCallback(
     async (texts: readonly string[]) => {
-      if (!usingChatModelVoice()) await warmAsides(texts);
+      if (!usingChatModelVoice() && !usingNpuVoice()) await warmAsides(texts);
     },
     [warmAsides],
   );
@@ -1015,7 +1022,7 @@ export const VoiceEngine: FC = () => {
     clearFiller();
     fillerAnsweredRef.current = false;
     const notesEpoch = voiceNotesEpoch();
-    const fillerVerdict = usingChatModelVoice() || heardOnly || voiceAgentOn()
+    const fillerVerdict = usingChatModelVoice() || heardOnly || voiceAgentOn() || usingNpuVoice()
       ? Promise.resolve(null)
       : fillerFromModel(text, prevAskedQuestion);
     void fillerVerdict.then((fromModel) => {

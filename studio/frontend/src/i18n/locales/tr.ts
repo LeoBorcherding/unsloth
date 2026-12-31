@@ -1416,8 +1416,7 @@ export const tr = {
     defaultBadge: "varsayılan",
     useLaunchDefault: "Başlatma varsayılanını kullan",
     noMatches: "Eşleşen karar modeli yok.",
-    ggufVoicesOnly:
-      "Ses modu yalnızca GGUF ses modellerinin sesleriyle konuşur.",
+    cantSpeakWith: "Ses modu henüz bu modelle konuşamıyor.",
     ggufDetectorsOnly:
       "Ses modu konuşmayı yalnızca GGUF ses algılayıcılarıyla algılar.",
     cantListenWith: "Ses modu henüz bu modelle dinleyemiyor.",

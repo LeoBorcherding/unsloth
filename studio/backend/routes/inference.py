@@ -22526,7 +22526,7 @@ async def load_model_gated(
     if request.voice and not await asyncio.to_thread(_is_voice_model, voice_probe):
         raise HTTPException(
             status_code = 400,
-            detail = "Only an audio.cpp speech or transcription model, or an LFM3 speech model as the voice agent, can load as voice mode's voice.",
+            detail = "Only an audio.cpp speech or transcription model, the NPU's Qwen3-TTS CustomVoice, or an LFM3 speech model as the voice agent, can load as voice mode's voice.",
         )
     extra = None
     quant_pinned_to_repo_gpus = False
@@ -23203,6 +23203,10 @@ def _voice_task(request: LoadRequest) -> Optional[str]:
 
 def _is_voice_model(request: LoadRequest) -> bool:
     """``voice`` keeps a slot with multi-model off, so it is honoured for voice mode's models only."""
+    from core.inference import npu_tts
+
+    if npu_tts.resolve(request.model_path) == npu_tts.CUSTOM_VOICE_MODEL:
+        return True
     return _voice_task(request) is not None
 
 

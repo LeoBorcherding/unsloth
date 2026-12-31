@@ -1328,7 +1328,7 @@ export const fr = {
     defaultBadge: "par défaut",
     useLaunchDefault: "Utiliser la valeur de lancement",
     noMatches: "Aucun modèle de décision correspondant.",
-    ggufVoicesOnly: "Le mode vocal ne parle qu’avec les voix audio GGUF.",
+    cantSpeakWith: "Le mode vocal ne peut pas encore parler avec ce modèle.",
     ggufDetectorsOnly: "Le mode vocal ne détecte la parole qu’avec les détecteurs audio GGUF.",
     cantListenWith: "Le mode vocal ne peut pas encore écouter avec ce modèle.",
     chatModelLoading: "changement de modèle de chat…",

@@ -1428,7 +1428,7 @@ export const uk = {
     defaultBadge: "типова",
     useLaunchDefault: "Використовувати типову під час запуску",
     noMatches: "Немає відповідних моделей рішень.",
-    ggufVoicesOnly: "Голосовий режим говорить лише голосами аудіо GGUF.",
+    cantSpeakWith: "Голосовий режим поки що не може говорити за допомогою цієї моделі.",
     ggufDetectorsOnly:
       "Голосовий режим розпізнає мовлення лише аудіодетекторами GGUF.",
     cantListenWith:

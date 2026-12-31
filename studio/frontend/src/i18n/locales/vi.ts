@@ -1424,7 +1424,7 @@ export const vi = {
     defaultBadge: "mặc định",
     useLaunchDefault: "Dùng mặc định khi khởi chạy",
     noMatches: "Không có mô hình quyết định phù hợp.",
-    ggufVoicesOnly: "Chế độ giọng nói chỉ nói bằng các giọng âm thanh GGUF.",
+    cantSpeakWith: "Chế độ giọng nói chưa thể nói bằng mô hình đó.",
     ggufDetectorsOnly:
       "Chế độ giọng nói chỉ phát hiện lời nói bằng các bộ phát hiện âm thanh GGUF.",
     cantListenWith: "Chế độ giọng nói chưa thể lắng nghe bằng mô hình đó.",

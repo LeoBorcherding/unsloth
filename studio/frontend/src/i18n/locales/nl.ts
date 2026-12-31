@@ -1432,7 +1432,7 @@ export const nl = {
     defaultBadge: "standaard",
     useLaunchDefault: "Standaard bij opstarten gebruiken",
     noMatches: "Geen overeenkomende beslissingsmodellen.",
-    ggufVoicesOnly: "Spraakmodus spreekt alleen via de GGUF-audiostemmen.",
+    cantSpeakWith: "Spraakmodus kan nog niet spreken met dat model.",
     ggufDetectorsOnly:
       "Spraakmodus detecteert spraak alleen met de GGUF-audiodetectoren.",
     cantListenWith: "Spraakmodus kan nog niet luisteren met dat model.",

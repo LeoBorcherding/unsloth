@@ -1363,7 +1363,7 @@ export const zhTW = {
     defaultBadge: "預設",
     useLaunchDefault: "使用啟動預設值",
     noMatches: "沒有符合的判斷模型。",
-    ggufVoicesOnly: "語音模式只能透過 GGUF 音訊音色說話。",
+    cantSpeakWith: "語音模式目前還無法使用該模型說話。",
     ggufDetectorsOnly: "語音模式只能使用 GGUF 音訊偵測器偵測語音。",
     cantListenWith: "語音模式目前還無法使用該模型聆聽。",
     chatModelVoice: "聊天模型的語音",

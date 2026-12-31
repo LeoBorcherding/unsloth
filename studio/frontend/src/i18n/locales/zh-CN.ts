@@ -1325,7 +1325,7 @@ export const zhCN = {
     defaultBadge: "默认",
     useLaunchDefault: "使用启动默认值",
     noMatches: "没有匹配的判定模型。",
-    ggufVoicesOnly: "语音模式只能用 GGUF 音频声音说话。",
+    cantSpeakWith: "语音模式暂时无法使用该模型说话。",
     ggufDetectorsOnly: "语音模式只能用 GGUF 音频检测器检测语音。",
     cantListenWith: "语音模式暂时无法使用该模型聆听。",
     chatModelLoading: "正在切换聊天模型…",

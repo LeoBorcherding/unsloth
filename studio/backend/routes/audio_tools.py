@@ -141,9 +141,12 @@ def _model_options(model_id: str) -> Optional[dict[str, Any]]:
 async def get_audio_model_options(
     model: str = Query(..., max_length = 300), current_subject: str = Depends(get_current_subject)
 ) -> dict:
-    """What an audio.cpp model can be set to, before it is opened or downloaded."""
+    """What an audio.cpp or NPU speech model can be set to, before it is opened or downloaded."""
+    from core.inference import npu_tts
     from core.inference.audio_cpp_models import is_spec_vouched_id, is_umbrella_id
 
+    if (npu_model := npu_tts.resolve(model)) is not None:
+        return {**npu_tts.model_info(npu_model), "active_model": model}
     fields = None
 
     def _read() -> Optional[dict[str, Any]]:

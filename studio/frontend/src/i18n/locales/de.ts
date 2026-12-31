@@ -1328,7 +1328,7 @@ export const de = {
     defaultBadge: "Standard",
     useLaunchDefault: "Startstandard verwenden",
     noMatches: "Keine passenden Entscheidungsmodelle.",
-    ggufVoicesOnly: "Der Sprachmodus spricht nur mit den GGUF-Audiostimmen.",
+    cantSpeakWith: "Mit diesem Modell kann der Sprachmodus noch nicht sprechen.",
     ggufDetectorsOnly: "Der Sprachmodus erkennt Sprache nur mit den GGUF-Audiodetektoren.",
     cantListenWith: "Mit diesem Modell kann der Sprachmodus noch nicht zuhören.",
     chatModelLoading: "Chatmodell wird gewechselt…",

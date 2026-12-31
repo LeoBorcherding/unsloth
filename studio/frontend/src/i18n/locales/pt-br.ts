@@ -1327,7 +1327,7 @@ export const ptBR = {
     defaultBadge: "padrão",
     useLaunchDefault: "Usar o padrão de inicialização",
     noMatches: "Nenhum modelo de decisão correspondente.",
-    ggufVoicesOnly: "O modo de voz fala apenas com as vozes de áudio GGUF.",
+    cantSpeakWith: "O modo de voz ainda não consegue falar com esse modelo.",
     ggufDetectorsOnly: "O modo de voz detecta fala apenas com os detectores de áudio GGUF.",
     cantListenWith: "O modo de voz ainda não consegue ouvir com esse modelo.",
     chatModelLoading: "trocando o modelo de chat…",

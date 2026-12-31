@@ -1326,7 +1326,7 @@ export const ja = {
     defaultBadge: "既定",
     useLaunchDefault: "起動時の既定に戻す",
     noMatches: "一致する判定モデルはありません。",
-    ggufVoicesOnly: "音声モードは GGUF オーディオ音声でのみ話します。",
+    cantSpeakWith: "音声モードはまだそのモデルで話せません。",
     ggufDetectorsOnly: "音声モードは GGUF オーディオ検出器でのみ発話を検出します。",
     cantListenWith: "音声モードはまだそのモデルで聞き取れません。",
     chatModelLoading: "チャットモデルを切り替え中…",

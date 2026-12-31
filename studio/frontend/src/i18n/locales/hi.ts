@@ -1326,7 +1326,7 @@ export const hi = {
     defaultBadge: "डिफ़ॉल्ट",
     useLaunchDefault: "लॉन्च डिफ़ॉल्ट इस्तेमाल करें",
     noMatches: "कोई मेल खाता फ़ैसला मॉडल नहीं।",
-    ggufVoicesOnly: "वॉइस मोड केवल GGUF ऑडियो आवाज़ों से बोलता है।",
+    cantSpeakWith: "वॉइस मोड अभी उस मॉडल से नहीं बोल सकता।",
     ggufDetectorsOnly: "वॉइस मोड केवल GGUF ऑडियो डिटेक्टर से बोली पहचानता है।",
     cantListenWith: "वॉइस मोड अभी उस मॉडल से नहीं सुन सकता।",
     chatModelLoading: "चैट मॉडल बदला जा रहा है…",

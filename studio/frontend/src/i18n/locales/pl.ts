@@ -1430,7 +1430,7 @@ export const pl = {
     defaultBadge: "domyślny",
     useLaunchDefault: "Użyj domyślnego przy uruchomieniu",
     noMatches: "Brak pasujących modeli decyzyjnych.",
-    ggufVoicesOnly: "Tryb głosowy mówi wyłącznie głosami modeli audio GGUF.",
+    cantSpeakWith: "Tryb głosowy nie potrafi jeszcze mówić za pomocą tego modelu.",
     ggufDetectorsOnly:
       "Tryb głosowy wykrywa mowę wyłącznie detektorami audio GGUF.",
     cantListenWith:

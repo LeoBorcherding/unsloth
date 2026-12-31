@@ -9,6 +9,7 @@ import {
   isAudioCppFolderId,
   isAudioRuntimeGguf,
 } from "../../audio/audio-cpp-catalog.ts";
+import { npuTtsModelFor } from "../../audio/npu-speech.ts";
 import type { MicTarget } from "../../settings/stores/voice-settings-store.ts";
 import { micSendsAudioToModel } from "../utils/mic-target.ts";
 
@@ -28,6 +29,11 @@ export const VOICE_TTS_MODELS: readonly string[] = [
       !VOICE_NEEDS_INPUT.has(model.id.toLowerCase()),
   ).map((model) => model.id),
 ];
+
+/** The NPU's cloning model is left out, like the other models that only speak in a copied voice. */
+export function isNpuVoice(id: string | null | undefined): boolean {
+  return npuTtsModelFor(id)?.tool === "speak";
+}
 
 export const VOICE_CHAT_MODEL_VOICE = "chat-model-voice";
 export const CHAT_MODEL_VOICE_SPEAKERS = ["female", "male"] as const;
@@ -133,9 +139,9 @@ export function reasoningForTurn(input: {
   return input.enabled && (!input.voiceModeOn || input.voiceThinking);
 }
 
-/** Only chat-model voices abort mid-sentence: an audio.cpp cancel kills its process, and reloading takes 35 to 88 s. */
+/** Not audio.cpp voices: a cancel kills their process, and reloading takes 35 to 88 s. */
 export function cutAbortsSpeechRequest(voiceModelId: string | null | undefined): boolean {
-  return isChatModelVoice(voiceModelId);
+  return isChatModelVoice(voiceModelId) || isNpuVoice(voiceModelId);
 }
 
 // These models change speaker every sentence, even with a fixed seed; a clone keeps one.
@@ -163,7 +169,7 @@ export function voiceTtsCanClone(id: string | null | undefined): boolean {
 
 export function migrateVoiceTtsModel(saved: string | null | undefined): string {
   const id = saved?.trim() ?? "";
-  if (isChatModelVoice(id)) return id;
+  if (isChatModelVoice(id) || isNpuVoice(id)) return id;
   if (!isAudioCppFolderId(id)) return VOICE_DEFAULT_TTS_MODEL;
   return VOICE_TTS_MODELS.some((m) => m.toLowerCase() === id.toLowerCase())
     ? id

@@ -1423,7 +1423,7 @@ export const cs = {
     defaultBadge: "výchozí",
     useLaunchDefault: "Použít výchozí při spuštění",
     noMatches: "Žádné odpovídající rozhodovací modely.",
-    ggufVoicesOnly: "Hlasový režim mluví pouze hlasy zvukových modelů GGUF.",
+    cantSpeakWith: "Hlasový režim zatím s tímto modelem neumí mluvit.",
     ggufDetectorsOnly:
       "Hlasový režim rozpoznává řeč pouze zvukovými detektory GGUF.",
     cantListenWith: "Hlasový režim zatím s tímto modelem neumí poslouchat.",

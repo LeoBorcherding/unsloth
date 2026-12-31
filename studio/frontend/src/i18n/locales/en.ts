@@ -1345,7 +1345,7 @@ export const en = {
     defaultBadge: "default",
     useLaunchDefault: "Use launch default",
     noMatches: "No matching decision models.",
-    ggufVoicesOnly: "Voice mode speaks through the GGUF audio voices only.",
+    cantSpeakWith: "Voice mode can't speak with that model yet.",
     ggufDetectorsOnly: "Voice mode detects speech with the GGUF audio detectors only.",
     cantListenWith: "Voice mode can't listen with that model yet.",
   },

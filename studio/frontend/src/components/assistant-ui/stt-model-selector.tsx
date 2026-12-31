@@ -3,21 +3,24 @@
 
 import { isAudioCppFolderId } from "@/features/audio/audio-cpp-catalog";
 import { audioModelsForTask } from "@/features/audio/catalog";
+import { isNpuSttModel, npuSttModels } from "@/features/audio/npu-speech";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import {
   sttRepoIdForSidecarKey,
   sttSidecarKeyFor,
 } from "@/features/audio/stt-artifacts";
+import { fetchSttStatusLight } from "@/features/chat/adapters/studio-model-dictation-adapter";
 import { ModelSelector } from "@/features/model-picker";
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
   MTMD_STT_MODELS,
   STT_PICKER_MODELS,
   type SttModel,
+  sttModelName,
 } from "@/features/settings/stores/stt-model-catalog";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { type FC, useMemo } from "react";
+import { type FC, useEffect, useMemo, useState } from "react";
 
 interface SttModelSelectorProps {
   value: string;
@@ -31,7 +34,7 @@ const transcribeRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
   audioRowMatchesWorkflow(row, "transcribe");
 
 export function sttRepoForKey(key: string): string {
-  if (isAudioCppFolderId(key)) return key;
+  if (isAudioCppFolderId(key) || isNpuSttModel(key)) return key;
   if (key.startsWith("audiocpp-"))
     return sttRepoIdForSidecarKey(key, "audiocpp");
   if (MTMD_STT_MODELS.has(key as SttModel))
@@ -47,7 +50,30 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
   onClose,
 }) => {
   const t = useT();
-  const models = useMemo(() => audioModelsForTask("stt"), []);
+  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    fetchSttStatusLight().then(
+      (status) => {
+        if (!cancelled) setNpuModels(npuSttModels(status));
+      },
+      () => {},
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const models = useMemo(
+    () => [
+      ...npuModels.map((id) => ({
+        id,
+        name: sttModelName(id),
+        description: "Speech-to-text",
+      })),
+      ...audioModelsForTask("stt"),
+    ],
+    [npuModels],
+  );
   const repo = sttRepoForKey(value);
   return (
     <ModelSelector
@@ -61,6 +87,7 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
         const key = sttSidecarKeyFor(picked);
         if (
           !isAudioCppFolderId(key) &&
+          !isNpuSttModel(key) &&
           !STT_PICKER_MODELS.includes(key as SttModel)
         ) {
           toast.info(t("voicePanel.cantListenWith"));

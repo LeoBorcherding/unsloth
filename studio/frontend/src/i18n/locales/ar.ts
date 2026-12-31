@@ -1326,7 +1326,7 @@ export const ar = {
     defaultBadge: "افتراضي",
     useLaunchDefault: "استخدام الافتراضي عند التشغيل",
     noMatches: "لا توجد نماذج قرار مطابقة.",
-    ggufVoicesOnly: "وضع الصوت يتحدث بأصوات GGUF الصوتية فقط.",
+    cantSpeakWith: "لا يستطيع وضع الصوت التحدث بهذا النموذج بعد.",
     ggufDetectorsOnly: "وضع الصوت يكتشف الكلام بكاشفات GGUF الصوتية فقط.",
     cantListenWith: "لا يستطيع وضع الصوت الاستماع بهذا النموذج بعد.",
     chatModelLoading: "جارٍ تبديل نموذج المحادثة…",

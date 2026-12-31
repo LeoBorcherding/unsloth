@@ -1362,7 +1362,7 @@ export const he = {
     defaultBadge: "ברירת מחדל",
     useLaunchDefault: "שימוש בברירת המחדל בהפעלה",
     noMatches: "אין מודלי החלטה תואמים.",
-    ggufVoicesOnly: "מצב הקול מדבר רק בקולות השמע של GGUF.",
+    cantSpeakWith: "מצב הקול עדיין לא יכול לדבר עם המודל הזה.",
     ggufDetectorsOnly: "מצב הקול מזהה דיבור רק בעזרת גלאי השמע של GGUF.",
     cantListenWith: "מצב הקול עדיין לא יכול להקשיב עם המודל הזה.",
     chatModelLoading: "מחליף מודל צ'אט…",

@@ -2,12 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
   VOICE_DEFAULT_STT_MODEL,
   VOICE_DEFAULT_TTS_MODEL,
   VOICE_TTS_MODELS,
+  cutAbortsSpeechRequest,
+  isNpuVoice,
   migrateVoiceTtsModel,
   rememberVoiceSpeakers,
   servedVoiceTtsModel,
@@ -44,6 +47,28 @@ test("an Orpheus pick from the old voice slot falls back to Kokoro", () => {
   assert.equal(migrateVoiceTtsModel(null), VOICE_DEFAULT_TTS_MODEL);
   assert.equal(migrateVoiceTtsModel("audio-cpp/audio.cpp-gguf/RVC-GGUF"), VOICE_DEFAULT_TTS_MODEL);
   assert.equal(migrateVoiceTtsModel(POCKET), POCKET);
+});
+
+test("voice mode keeps the NPU voice that speaks on its own, not the one that clones", () => {
+  const custom = "FastFlowLM/Qwen3-TTS-12Hz-1.7B-CustomVoice-NPU2";
+  const base = "FastFlowLM/Qwen3-TTS-12Hz-1.7B-Base-NPU2";
+  assert.ok(isNpuVoice(custom));
+  assert.equal(migrateVoiceTtsModel(custom), custom);
+  assert.equal(voiceTtsCanClone(custom), false);
+  assert.ok(!isNpuVoice(base));
+  assert.equal(migrateVoiceTtsModel(base), VOICE_DEFAULT_TTS_MODEL);
+  // Talking over it must free the NPU for the words that cut in.
+  assert.equal(cutAbortsSpeechRequest(custom), true);
+});
+
+test("an NPU voice says no fillers: each would be spoken ahead of the reply", () => {
+  const engine = readFileSync(
+    new URL("../src/features/chat/voice/voice-engine.tsx", import.meta.url),
+    "utf8",
+  );
+  assert.match(engine, /if \(!usingChatModelVoice\(\) && !usingNpuVoice\(\)\) await warmAsides\(texts\);/);
+  assert.match(engine, /usingNpuVoice\(\) && !args\[1\]\?\.patient/);
+  assert.match(engine, /voiceAgentOn\(\) \|\| usingNpuVoice\(\)\n\s*\? Promise\.resolve\(null\)/);
 });
 
 test("the serving list matches the voice by its whole id", () => {

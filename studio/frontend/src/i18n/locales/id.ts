@@ -1422,7 +1422,7 @@ export const id = {
     defaultBadge: "default",
     useLaunchDefault: "Gunakan default saat peluncuran",
     noMatches: "Tidak ada model keputusan yang cocok.",
-    ggufVoicesOnly: "Mode suara hanya berbicara melalui suara audio GGUF.",
+    cantSpeakWith: "Mode suara belum dapat berbicara dengan model itu.",
     ggufDetectorsOnly:
       "Mode suara hanya mendeteksi ucapan dengan detektor audio GGUF.",
     cantListenWith: "Mode suara belum dapat mendengarkan dengan model itu.",
