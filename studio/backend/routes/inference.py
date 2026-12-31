@@ -13066,6 +13066,16 @@ def _resident_npu_model():
     return npu.loaded_model if npu is not None else None
 
 
+def _serving_chat_backend():
+    """The backend of the model _loaded_satisfies matches; None before any non-GGUF load."""
+    from core.inference.npu_backend import peek_npu_backend
+
+    if _resident_npu_model() is not None:
+        return peek_npu_backend()
+    llama = get_llama_cpp_backend()
+    return llama if llama.is_loaded else _peek_inference_backend()
+
+
 def _unindexed_build_stem(variant: str) -> bool:
     """Whether *variant* may name a same-quant build (``beta-Q4_K_M``) the cold index cannot place yet."""
     from core.inference.local_model_resolver import index_is_built
@@ -15914,18 +15924,27 @@ async def load_model_for_coding(
         other_inference_request_count,
         require_coding_model_unprotected,
     )
-    from core.inference.gpu_arbiter import CHAT, KIND_LABELS, GpuOwnerBusyError, current_owner
+    from core.inference.gpu_arbiter import (
+        CHAT,
+        KIND_LABELS,
+        GpuOwnerBusyError,
+        MultiModelAlwaysRefusal,
+        current_owner,
+    )
+    from core.inference.npu_backend import is_npu_model_path, peek_npu_backend
 
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
     account_access.require_live_account()
     await _require_drafter_access(request)
-    # Neither force nor alongside is coding admission: never mutate another workload.
+    on_npu = is_npu_model_path(request.model_path)
+    # Neither force nor alongside is coding admission: never mutate another workload. For the NPU,
+    # alongside only spares the GGUF on the GPU when the user keeps models loaded.
     request = request.model_copy(
         update = {
             "force_reload": False,
             "force_cancel_active": False,
-            "alongside": False,
+            "alongside": on_npu,
             "force_alongside": False,
         }
     )
@@ -15940,20 +15959,22 @@ async def load_model_for_coding(
                 ):
                     continue
                 routed_slot.set(slot)
-                llama = get_llama_cpp_backend()
-                backend = llama if llama.is_loaded else _peek_inference_backend()
+                backend = _serving_chat_backend()
                 identity = coding_model_identity(backend)
                 return hold_coding_model(protection_token, backend, slot = slot, identity = identity)
 
             def busy_reason(own_load):
                 llama = _llama_cpp_backend
                 backend = _peek_inference_backend()
+                npu = peek_npu_backend()
                 # A healthy idle primary is replaceable; a starting or failed server is not.
                 if llama is not None and llama.is_active and not llama.is_loaded:
                     return "Another model is still starting in Studio. Retry when it is ready."
                 # The reload confirmation runs inside this load, which is itself in flight.
-                if (chat_load_active() and not own_load) or (
-                    backend is not None and getattr(backend, "loading_models", None)
+                if (
+                    (chat_load_active() and not own_load)
+                    or (backend is not None and getattr(backend, "loading_models", None))
+                    or (npu is not None and npu.loading_model)
                 ):
                     return "Studio is loading another model. Retry when it finishes."
                 if backend is not None and backend.active_model_name:
@@ -15962,6 +15983,8 @@ async def load_model_for_coding(
                     current_request_counted = False, include_pending = False
                 ) or any(s.generations or s.refs for s in model_slots.resident()):
                     return "Studio is answering another request. Retry when it finishes."
+                if on_npu:
+                    return None  # needs no GPU, and leaves the models kept there alone
                 if model_slots.busy() or model_slots.holds_vram():
                     return "Studio is keeping other models loaded side by side. Eject them in Chat, then retry."
                 owner = current_owner()
@@ -15998,6 +16021,8 @@ async def load_model_for_coding(
                         "message": "Another workload took the GPU while the model was loading. Try again when it finishes.",
                     },
                 ) from exc
+            except MultiModelAlwaysRefusal as exc:
+                raise exc.as_http_exception() from exc
             if not await asyncio.to_thread(_loaded_satisfies, requested):
                 raise HTTPException(
                     status_code = 409,
@@ -16006,8 +16031,7 @@ async def load_model_for_coding(
                         "message": "The model didn't stay loaded. Pick it again and retry.",
                     },
                 )
-            llama = get_llama_cpp_backend()
-            backend = llama if llama.is_loaded else _peek_inference_backend()
+            backend = _serving_chat_backend()
             return hold_coding_model(
                 protection_token, backend, identity = coding_model_identity(backend)
             )
@@ -21382,6 +21406,8 @@ def _raise_or_cancel_active_generations(
         require_coding_model_unprotected(llama, action = action)
     if backend is not None:
         require_coding_model_unprotected(backend, action = action)
+    if _resident_npu_model() is not None:
+        require_coding_model_unprotected(_serving_chat_backend(), action = action)
     scope = account_access.account_scope()
     if scope is not None:
         # account_scope() catches deactivated GPU use; check before any destructive cancellation.

@@ -92,6 +92,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
           };
         },
       },
+      "@/features/npu": { useNpuCatalogStore: { getState: () => ({ models: [{ model_path: "lemonade:no-tools-FLM", supports_tools: false }] }) } },
       "react-dom": { createPortal: (element: StubElement) => element },
       "@/features/model-picker/components/model-info": { ModelFacts: "facts" },
       "@/features/settings/stores/settings-dialog-store": { useSettingsDialogStore: { getState: () => ({ openConnectionSettings: (id: string) => { managedConnection = id; } }) } },
@@ -717,6 +718,24 @@ test("newly downloaded choices refresh native catalog before configuration", asy
   view.render(props).source.onPick("repo", localMeta);
   await tick();
   assert.deepEqual(order, ["inventory", "catalog", "configure", "preload"]);
+});
+
+test("picking an NPU model loads its Code entry, and one without tools says why it can't", async () => {
+  const preloads: string[] = [];
+  const npu = { id: "npu-entry", group: "lemonade:tools-FLM", quant: null, name: "Tools-NPU2" };
+  const view = mount(0, { models: [npu], residency: { state: "unloaded" }, preload: (id) => { preloads.push(id); }, unload: async () => {} });
+  const props = localProps(async () => {});
+  const [local] = await props.readCatalog();
+  props.readCatalog = async () => [{ ...local, models: [{ ...local.models[0], id: npu.id }] }];
+  view.render(props); view.start(); await tick();
+  const pick = { source: "local", isLora: false, isDownloaded: true } as const;
+  view.render(props).source.onPick("lemonade:no-tools-FLM", pick);
+  await tick();
+  assert.deepEqual(preloads, []);
+  assert.match(feedbackProps(view.render(props).source.feedback).message, /can't use tools/);
+  view.render(props).source.onPick(npu.group, pick);
+  await tick();
+  assert.deepEqual(preloads, [npu.id]);
 });
 
 test("a connected model sharing a native local ID remains a connected identity", async () => {
