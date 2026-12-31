@@ -431,10 +431,7 @@ def test_layers_that_do_not_compile_train_eagerly(stages, failing_graph, tmp_pat
 @pytest.mark.parametrize("memory", ["none", "gc", "unsloth_gc", "unsloth_offload"])
 @pytest.mark.parametrize("compile", ["eager", "block"])
 def test_the_default_run_is_supported(mode, memory, compile):
-    packed = {"packing": True}  # with block compile: no run yet, so those blocks train eager
-    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, packed):
-        if kw is packed and compile == "block":
-            continue
+    for kw in ({}, {"router_aux_loss": False}, {"expert_lora": False}, {"packing": True}):
         kw = {**kw, "compile": compile}
         caps, query = _query(mode = mode, memory = memory, **kw)
         status, cell = caps.cell_status(query)
@@ -446,14 +443,10 @@ def test_what_no_run_covers_stays_refused():
         {"pp": 3},
         {"pp": 4, "mode": "qlora"},
         {"compile": "block", "torch": (2, 12)},
-        {"compile": "block", "packing": True},
-        {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
         {"tp": 4},
         {"tp": 2, "dp": 2},
-        {"tp": 2, "compile": "block"},
-        {"dp": 2, "fsdp2": True, "compile": "block"},
     ):
         caps, query = _query(**kw)
         with pytest.raises(NotImplementedError):
@@ -543,6 +536,21 @@ def test_an_unproven_family_still_runs_eager_on_new_torch(monkeypatch):
     assert caps.settle_pipeline_moe_defaults(_Layout(), object, model, None) is True
     assert caps._compile_mode(model) == "eager"
     caps.check(caps.query_from(_Layout(), object, model, None))
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("cp", [1, 2])
+def test_compiled_layers_keep_the_default_rows_of_each_layout(cp, asked, monkeypatch):
+    from unsloth.models import tp_env
+
+    caps, _ = _query()
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(caps, "_trainer_kind", lambda cls: "sft")
+    monkeypatch.setattr(caps, "_torch_version", lambda: (2, 13))
+    layout = type("Layout", (_Layout,), {"cp": cp, "cp_backend": "ulysses" if cp > 1 else None})()
+    monkeypatch.setattr(tp_env, "env_layout", lambda: layout)
+    packs = caps.pipeline_packs_rows(object, _compiled_model("qwen3_moe"), None, asked = asked)
+    assert packs == (asked or cp > 1)
 
 
 def test_layers_another_layout_keeps_eager_still_count_as_block_compiled():

@@ -1725,9 +1725,18 @@ def _moe_note(family, precision, aux, mode):
     return "not run yet"
 
 
-def _ep_pp_rl_cell(name, two, trainer, proof):
+def _eager_and_compiled(name, match, proof):
+    """One row each: `proof` trains with and without block compile."""
+    compiled = {**match, "compile": ("block",)}
+    return [
+        Cell(name, match, proof, proof, "eager: no compiled region"),
+        Cell(name + ", block compile", compiled, *[proof] * 3, min_torch = BLOCK_COMPILE_TORCH),
+    ]
+
+
+def _ep_pp_rl_cells(name, two, trainer, proof):
     match = {**two, "ep": (2,), "dp": (2,), "trainer": (trainer,)}
-    return Cell(name, match, proof, proof, "eager: no compiled region")
+    return _eager_and_compiled(name, match, proof)
 
 
 def _ep_pp_cells(name, match, family, precision, aux):
@@ -1744,13 +1753,13 @@ def _ep_pp_cells(name, match, family, precision, aux):
     for ep in (_ONE, (2, 4)):
         proof = _ep_pp_proof(family, precision, ep != _ONE)
         where = ", two stages" + (", replicas" if ep == _ONE else ", ep")
-        out.append(Cell(name + where, {**two, "ep": ep}, proof, proof, "eager: no compiled region"))
+        out += _eager_and_compiled(name + where, {**two, "ep": ep}, proof)
     if family in _EP_PP_RL.get(precision, {}) and not aux:
         proof = f"{_EP_PP_RL_TEST}[{_EP_PP_RL[precision][family]}]"
-        out.append(_ep_pp_rl_cell(name + ", two stages, ep, GRPO", two, "grpo", proof))
+        out += _ep_pp_rl_cells(name + ", two stages, ep, GRPO", two, "grpo", proof)
     if family == "qwen3_moe" and precision == "lora+experts":
         proof = f"{_EP_PP_DPO_TEST}[{'router-loss' if aux else 'no-router-loss'}]"
-        out.append(_ep_pp_rl_cell(name + ", two stages, ep, DPO", two, "dpo", proof))
+        out += _ep_pp_rl_cells(name + ", two stages, ep, DPO", two, "dpo", proof)
     return out
 
 
@@ -1839,21 +1848,21 @@ def _moe_cells():
                                     "two stages, preference and RL trainers",
                                     {**two, **rl},
                                     f"{_PP_DRIVER_MOE}[dpo-{family}]",
-                                    None,
+                                    f"{_PP_DRIVER_MOE}[dpo-{family}]",
                                     one_moe,
                                 ),
                                 (
                                     "four stages, checkpointing",
                                     four,
                                     f"{_PP4_MOE}[{family}-sft]",
-                                    None,
+                                    f"{_PP4_MOE}[{family}-sft]",
                                     "",
                                 ),
                                 (
                                     "four stages, preference and RL trainers",
                                     {**four, **rl},
                                     f"{_PP4_MOE}[{family}-dpo]",
-                                    None,
+                                    f"{_PP4_MOE}[{family}-dpo]",
                                     one_moe,
                                 ),
                             ]
@@ -1872,7 +1881,7 @@ def _moe_cells():
                                 cells.append(
                                     Cell(
                                         f"{name}, {label}, block compile",
-                                        {**here, "compile": ("block",), "packing": (False,)},
+                                        {**here, "compile": ("block",)},
                                         compiled,
                                         compiled,
                                         "; ".join(filter(None, (on_gpus, compiled))),
@@ -2423,14 +2432,23 @@ _CP_MOE_LAYOUT_CELLS = tuple(
 _PP_MOE_TRAINERS = "tests/test_moe_pp_trainers_gloo.py::test_pp2_moe_trainers_match_one_process"
 _PP_MOE_RL_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP2_MOE_RL_FAMILIES = (*_PP_MOE_RL_FAMILIES, "deepseek_v41")  # pp=2 alone, DPO and GRPO
+
+
+def _pp_moe_compiled(how, families):
+    """`families` of a row; with block compile without the two whose layers Unsloth never compiles."""
+    left_out = () if how == "eager" else ("deepseek_v41", "nemochonk")
+    return tuple(f for f in families if f not in left_out)
+
+
 _PP_MOE_CELLS = tuple(
     Cell(
-        f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        f"MoE x pp, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}"
+        + (", block compile" if how == "block" else ""),
         {
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
             "trainer": trainers,
-            "family": families,
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),
@@ -2438,13 +2456,15 @@ _PP_MOE_CELLS = tuple(
             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
             "loss": ("standard", "fused_rl"),
             "block_swap": (False,),
-            "compile": ("eager",),
+            "compile": (how,),
             "pp": (2,),
         },
         parity = f"{_PP_MOE_TRAINERS}[{case}]",
         engagement = f"{_PP_MOE_TRAINERS}[{case}] (each stage trains its own layers)",
-        compile = "eager: no compiled region",
+        compile = "eager: no compiled region" if how == "eager" else f"{_PP_MOE_TRAINERS}[{case}]",
+        min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
     )
+    for how in ("eager", "block")
     for mode, trainers, families, aux, case in (
         ("lora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-lora"),
         ("qlora", ("dpo", "grpo"), _PP2_MOE_RL_FAMILIES, False, "*-qlora"),
@@ -2452,6 +2472,7 @@ _PP_MOE_CELLS = tuple(
         ("lora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-lora-router_loss"),
         ("qlora", ("dpo",), _CP_MOE_ROUTER_LOSS, True, "*-dpo-qlora-router_loss"),
     )
+    if _pp_moe_compiled(how, families)
 )
 _PP_MOE_LAYOUTS = (
     "tests/test_pp_moe_layouts_*_gloo.py::test_two_stages_with_replicas_or_expert_parallel"
@@ -2460,12 +2481,13 @@ _PP_MOE_LAYOUTS = (
 _PP_MOE_LAYOUT_FAMILIES = tuple(f for f in _CP_MOE_FAMILIES if f != "deepseek_v41")
 _PP_MOE_LAYOUT_CELLS = tuple(
     Cell(
-        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        f"MoE x pp, two stages{words}, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}"
+        + (", block compile" if how == "block" else ""),
         {
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
             "trainer": trainers,
-            "family": families,
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),
@@ -2473,15 +2495,19 @@ _PP_MOE_LAYOUT_CELLS = tuple(
             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
             "loss": ("standard", "fused_rl"),
             "block_swap": (False,),
-            "compile": ("eager",),
+            "compile": (how,),
             "pp": (2,),
             "dp": dp,
             "ep": ep,
         },
         parity = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
         engagement = f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}] (each stage trains its own layers)",
-        compile = "eager: no compiled region",
+        compile = "eager: no compiled region"
+        if how == "eager"
+        else f"{_PP_MOE_LAYOUTS}[*-{layout}-{mode}]",
+        min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
     )
+    for how in ("eager", "block")
     for layout, words, dp, ep in (
         ("pp2", "", _ONE, _ONE),
         ("dp2_pp2", " with dp", (2,), _ONE),
@@ -2497,18 +2523,21 @@ _PP_MOE_LAYOUT_CELLS = tuple(
         (("kto", "orpo"), _PP_MOE_LAYOUT_FAMILIES, False),
         (("kto",), _CP_MOE_ROUTER_LOSS, True),
     )
-    if (layout != "pp2" or "kto" in trainers) and (families != ("deepseek_v41",) or mode == "qlora")
+    if (layout != "pp2" or "kto" in trainers)
+    and (families != ("deepseek_v41",) or mode == "qlora")
+    and _pp_moe_compiled(how, families)
 )
 _PP_MOE_SHARED = "tests/test_moe_pp_composed_trainers_gloo.py::test_pp2_shared_with_tp_or_fsdp2_matches_one_process"
 _PP_MOE_SHARED_CELLS = tuple(
     Cell(
-        f"MoE x pp x {axes}, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}",
+        f"MoE x pp x {axes}, two stages, {mode}, {'/'.join(trainers)}{', router loss' if aux else ''}"
+        + (", block compile" if how == "block" else ""),
         {
             **_MOE_COMMON,
             **_MOE_MODES["pp"],
             **({"tp": (2,)} if axes == "tp" else {"dp": (2,), "fsdp2": (True,)}),
             "trainer": trainers,
-            "family": families,
+            "family": _pp_moe_compiled(how, families),
             "multimodal": (False, True),
             "mode": (mode,),
             "expert_lora": (False, True),
@@ -2516,20 +2545,22 @@ _PP_MOE_SHARED_CELLS = tuple(
             "memory": (*_WITH_UNSLOTH_GC, "unsloth_gc"),
             "loss": ("standard", "fused_rl"),
             "block_swap": (False,),
-            "compile": ("eager",),
+            "compile": (how,),
             "pp": (2,),
         },
         parity = f"{_PP_MOE_SHARED}[{case}]",
         engagement = f"{_PP_MOE_SHARED}[{case}] (each stage trains its own layers)",
-        compile = "eager: no compiled region",
+        compile = "eager: no compiled region" if how == "eager" else f"{_PP_MOE_SHARED}[{case}]",
+        min_torch = None if how == "eager" else BLOCK_COMPILE_TORCH,
     )
+    for how in ("eager", "block")
     for axes, layout, kinds in (
         ("tp", "tp2_pp2", ("sft", "dpo", "grpo")),
         ("fsdp2", "fsdp2_pp2", ("sft",)),
     )
     for mode, trainers, families, aux, case in (
-        ("lora", kinds, ("gemma4",), False, f"{layout}-mm:gemma4_moe-*-lora"),
-        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4"), False, f"{layout}-*-qlora"),
+        ("lora", kinds, ("gemma4", "nemochonk"), False, f"{layout}-*-lora"),
+        ("qlora", kinds, (*_CP_MOE_ROUTER_LOSS, "gemma4", "nemochonk"), False, f"{layout}-*-qlora"),
         (
             "lora",
             tuple(k for k in kinds if k != "grpo"),
@@ -2668,11 +2699,13 @@ def pipeline_packs_rows(
     def supported(**kw):
         return cell_status(dataclasses.replace(query, **kw))[0] == "supported"
 
+    # Measured without cp only: compiled layers take padded rows as fast or faster.
+    pads = query.compile == "block" and not asked and supported(packing = False)
+    if pads and query.cp == 1:
+        return False
     if supported(packing = True):
         return True
-    if query.compile != "block" or os.environ.get("UNSLOTH_BLOCK_COMPILE"):
-        return False
-    if not asked and supported(packing = False):
+    if pads or query.compile != "block" or os.environ.get("UNSLOTH_BLOCK_COMPILE"):
         return False
     return supported(packing = True, compile = "eager")  # settle_pipeline_moe_defaults
 
