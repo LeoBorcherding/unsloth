@@ -603,7 +603,8 @@ def _is_known(part: _Part) -> bool:
     if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
     program, *rest = part.words
-    # The project decides what these start, whatever the name, so they only run what runs its code anyway.
+    # The project decides what these start, whatever the name, so only its tests and tools run unasked.
+    # A venv's python is itself a link out of the project, and could do no more than a conftest.py can.
     if found := _PROJECT_PROGRAM.fullmatch(program):
         return _runs_project(part._replace(words = [found[1], *rest]))
     if (program, *rest[:1]) in _RUN_PREFIXES and len(rest) > 1:

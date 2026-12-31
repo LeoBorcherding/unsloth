@@ -650,6 +650,15 @@ def test_without_a_sandbox_everyday_work_runs(unsandboxed, command):
     assert not unsandboxed(command, False)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
+def test_a_venv_python_that_links_out_of_the_project_runs_only_tests(unsandboxed, tmp_path):
+    (tmp_path / "project" / ".venv" / "bin").mkdir(parents = True)
+    (tmp_path / "project" / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    assert not unsandboxed(".venv/bin/python -m pytest", False)
+    assert unsandboxed(".venv/bin/python calc.py", False)
+    assert unsandboxed("cat .venv/bin/python", False)
+
+
 def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatch):
     from core import coding_command_policy
 
