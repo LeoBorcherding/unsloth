@@ -8,6 +8,8 @@ from __future__ import annotations
 import base64
 import contextlib
 import logging
+import threading
+import time
 from collections.abc import Callable
 
 from core.inference.usage_cap import LOCAL, ModelCall, refusal
@@ -64,6 +66,11 @@ def _collapse_runaway(
 
 
 _IN_PROCESS = "in-process"
+_NPU = "npu"
+# FastFlowLM answers one request at a time: a chat then waits behind one image, not a whole document.
+_npu_turn = threading.Lock()
+# A chat reply ahead of the image counts too, and lemond's pings keep a read timeout from firing.
+_NPU_TIMEOUT_S = 600.0
 
 
 def vision_endpoint() -> tuple[str, str] | None:
@@ -77,6 +84,7 @@ def out_of_tokens() -> str | None:
 
 def _loaded_vision_model() -> tuple[str, str] | None:
     try:
+        from core.inference.npu_backend import peek_npu_backend
         from routes.inference import _peek_inference_backend, get_llama_cpp_backend
 
         backend = get_llama_cpp_backend()
@@ -87,15 +95,20 @@ def _loaded_vision_model() -> tuple[str, str] | None:
             name = orchestrator.active_model_name
             if (orchestrator.models.get(name) or {}).get("is_vision"):
                 return _IN_PROCESS, name
+        npu = peek_npu_backend()
+        npu_model = npu.loaded_model if npu is not None else None
+        # ryzenai-server reads text only.
+        if npu_model is not None and npu_model.vision and npu_model.uses_flm:
+            return _NPU, npu_model.id
     except Exception:  # noqa: BLE001 - never let discovery break ingestion
         return None
     return None
 
 
 def vision_slots() -> int:
-    """Images read at once: one in process, where a lock serializes replies."""
+    """Images read at once: one in process or on the NPU, where a lock serializes replies."""
     endpoint = vision_endpoint()
-    if endpoint is None or endpoint[0] == _IN_PROCESS:
+    if endpoint is None or endpoint[0] in (_IN_PROCESS, _NPU):
         return 1
     try:
         from routes.inference import get_llama_cpp_backend
@@ -152,6 +165,19 @@ def hold_vision_model():
     return held
 
 
+def _image_messages(prompt: str, image_bytes: bytes) -> list[dict]:
+    data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+    return [
+        {
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        }
+    ]
+
+
 def _vision_complete(
     base_url: str,
     model: str,
@@ -162,8 +188,9 @@ def _vision_complete(
     max_tokens: int,
     temperature: float = 0.0,
 ) -> str | None:
-    if base_url == _IN_PROCESS:
-        return _mlx_vision_complete(
+    if base_url in (_IN_PROCESS, _NPU):
+        complete = _mlx_vision_complete if base_url == _IN_PROCESS else _npu_vision_complete
+        return complete(
             model,
             image_bytes,
             prompt = prompt,
@@ -173,18 +200,9 @@ def _vision_complete(
         )
     import httpx
 
-    data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
     payload = {
         "model": model,
-        "messages": [
-            {
-                "role": "user",
-                "content": [
-                    {"type": "text", "text": prompt},
-                    {"type": "image_url", "image_url": {"url": data_url}},
-                ],
-            }
-        ],
+        "messages": _image_messages(prompt, image_bytes),
         "max_tokens": max_tokens,
         # Deterministic by default: transcription must not randomly drop labels.
         "temperature": temperature,
@@ -221,6 +239,68 @@ def _vision_complete(
         return None
 
 
+def _npu_vision_complete(
+    model: str,
+    image_bytes: bytes,
+    *,
+    prompt: str,
+    timeout: float,
+    max_tokens: int,
+    temperature: float,
+) -> str | None:
+    """Streams, as NPU chat does: leaving a stream is what stops FastFlowLM after a timeout."""
+    import httpx
+    try:
+        from core.inference.npu_backend import get_npu_backend
+        from routes.inference import _NpuStreamRelay
+
+        from storage.api_usage_db import note_app_usage
+
+        with _npu_turn:
+            upstream = get_npu_backend().upstream()
+            # After a switch the old name would reach the new model, or make lemond load the old one.
+            if upstream.model != model:
+                return None
+            payload = {
+                "model": model,
+                "messages": _image_messages(prompt, image_bytes),
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "stream": True,
+                "stream_options": {"include_usage": True},
+                "think": False,
+            }
+            relay = _NpuStreamRelay(upstream.public_model, None)
+            limit = max(timeout, _NPU_TIMEOUT_S)
+            deadline = time.monotonic() + limit
+            with (
+                _direct_llama_slot(),
+                ModelCall(LOCAL, payload) as metered,
+                httpx.stream(
+                    "POST",
+                    f"{upstream.base_url}/chat/completions",
+                    json = payload,
+                    timeout = limit,
+                    headers = {"Authorization": f"Bearer {upstream.api_key}"},
+                    trust_env = False,
+                ) as r,
+            ):
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    metered.read_line(line)
+                    relay.feed(line)
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("the NPU took too long to read an image")
+            note_app_usage("/v1/chat/completions", upstream.public_model, relay.usage)
+        if relay.error is not None or relay.finish_reason is None:
+            logger.debug("NPU vision request failed: %s", relay.error)
+            return None
+        return relay.content.strip() or None
+    except Exception:  # noqa: BLE001 - a failed vision call is non-fatal
+        logger.debug("NPU vision request failed", exc_info = True)
+        return None
+
+
 def _mlx_vision_complete(
     model: str,
     image_bytes: bytes,
@@ -232,7 +312,6 @@ def _mlx_vision_complete(
 ) -> str | None:
     import contextvars
     import io
-    import threading
 
     from PIL import Image
 
