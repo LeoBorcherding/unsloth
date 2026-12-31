@@ -177,6 +177,8 @@ class _Part(NamedTuple):
     # Those of the redirection targets that the command writes to.
     writes: list[str | None]
     assigns: bool
+    # The subshells it runs in, outermost first. A `cd` holds only inside its own.
+    shells: tuple = ()
 
 
 def _expansion(text: str, i: int, nested: list, quoted: bool) -> int:
@@ -295,7 +297,7 @@ def _scan(
 
 
 def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
-    parts = []
+    parts, shells, opened = [], (), 0
     part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
@@ -318,7 +320,12 @@ def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], [], False)
+            if value == "(":
+                opened += 1
+                shells = (*shells, opened)
+            elif value == ")":
+                shells = shells[:-1]
+            part = _Part([], [], [], False, shells)
     if part.words or part.paths:
         parts.append(part)
     return parts
@@ -328,7 +335,11 @@ def _parse(command: str) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
-        return [part for found in (tokens, *nested) for part in _group(found)]
+        return [
+            part._replace(shells = (f"$({n}", *part.shells)) if n else part
+            for n, found in enumerate((tokens, *nested))
+            for part in _group(found)
+        ]
     except _Unreadable:
         return None
 
@@ -372,7 +383,7 @@ def _script(words: list[str | None]) -> str | None:
 
 def _with_scripts(parts: list[_Part], cwd: str) -> Iterator[_Part]:
     """These commands, each followed by the ones in the script it runs. A program outside the project is one of the paths."""
-    for part in parts:
+    for n, part in enumerate(parts):
         program = part.words[0] if part.words else None
         # Not by where a link leads: a virtual environment's python is one.
         if (
@@ -389,9 +400,13 @@ def _with_scripts(parts: list[_Part], cwd: str) -> Iterator[_Part]:
         yield part._replace(words = [word for word in part.words if word != script])
         inner = _parse(script)
         # A script that can't be read is a word nobody knows.
-        yield from (
-            [_Part(["", None], [], [], False)] if inner is None else _with_scripts(inner, cwd)
-        )
+        if inner is None:
+            yield _Part(["", None], [], [], False)
+            continue
+        # `eval` runs in this shell, and `bash -c` in one of its own.
+        own = part.shells if _name(_command(part.words)[0]) == "eval" else (*part.shells, f"-c{n}")
+        for run in _with_scripts(inner, cwd):
+            yield run._replace(shells = (*own, *run.shells))
 
 
 def _deletes(words: list[str | None]) -> bool:
@@ -575,13 +590,15 @@ def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]
     Also whether any of them depends on the folder the command starts in, which this takes to be cwd.
     """
     found: dict[str, bool] = {}
-    folder, relative = "", False
+    folders, relative = {(): ""}, False
     try:
         parts = list(_with_scripts(_parse(command) or [], cwd))
     except RecursionError:
         return [], False
     for part in parts:
         operands, writes = part.words[1:], part.writes + _targets(part.words)
+        inside = (part.shells[:n] for n in range(len(part.shells), -1, -1))
+        folder = next(folders[shells] for shells in inside if shells in folders)
         named = [
             word.partition("=")[2] or (word[2:] if "/" in word else "")
             if word and word[0] == "-"
@@ -598,7 +615,7 @@ def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]
             relative = relative or not os.path.isabs(named_from)
             found[path] = found.get(path, False) or word in writes
         if _command(part.words)[:1] == ["cd"] and operands and operands[-1]:
-            folder = os.path.join(folder, os.path.expanduser(operands[-1]))
+            folders[part.shells] = os.path.join(folder, os.path.expanduser(operands[-1]))
     return list(found.items()), relative
 
 
