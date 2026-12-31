@@ -235,7 +235,7 @@ Studio checks the installation's account policy before approval, and the launche
 
 `sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a risky command asks first, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
 
-`outside` lists each path outside the project that a sandboxed command names, as an argument for the launcher. `--read=` and `--write=` open it to the command once the person approves. `--hidden=` keeps it closed and the launcher tells the agent so. Nothing opens for a command that runs without a question.
+`outside` lists each path outside the project that a sandboxed command names, as an argument for the launcher. `--read=` and `--write=` open it to the command once the person approves. `--hidden=` keeps it closed and the launcher tells the agent so. `--link=` is an opened path as the command spells it, when that goes through a link: the launcher makes the link in the sandbox too. `--home=` sets `HOME` for a command that names an opened path with `~/`. Nothing opens for a command that runs without a question.
 
 ### Ask, Auto, Off and Full
 

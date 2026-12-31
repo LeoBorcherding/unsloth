@@ -276,6 +276,31 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+def test_a_link_is_made_where_the_command_names_it(tmp_path):
+    from coding_sandbox_terminal import with_links
+
+    base = tmp_path.resolve()
+    (base / "real").mkdir()
+    (base / "real" / "note").write_text("note")
+    (base / "folder").symlink_to(base / "real")
+    (base / "file").symlink_to(base / "real" / "note")
+    argv = ("bwrap", "--ro-bind", "/usr", "/usr", "--remount-ro", "/", "--tmpfs", "/tmp", "--")
+
+    def made(*links, given = ()):
+        found = with_links((*given, *argv, "sh"), [str(base / link) for link in links])
+        return [found[i + 1 : i + 3] for i, word in enumerate(found) if word == "--symlink"]
+
+    folder = (str(base / "real"), str(base / "folder"))
+    note = str(base / "real" / "note")
+    assert made("folder/note", "folder/other") == [folder]
+    assert made("file") == [(note, str(base / "file"))]
+    # Something is mounted below the link's place, so only the named path gets one.
+    used = ("--dir", str(base / "folder" / "used"))
+    assert made("folder/note", given = used) == [(note, str(base / "folder" / "note"))]
+    assert made("folder/note", given = ("--bind", str(base), str(base))) == []
+    assert made("real/note") == []
+
+
 def test_studios_outside_paths_come_off_the_front_of_the_shell_command():
     from coding_sandbox_terminal import outside_paths
 
@@ -305,6 +330,11 @@ def test_only_the_approved_outside_paths_open(tmp_path):
     opened = launch(f"--write={shared}")
     assert opened.stdout == "shared\nmade\nnote\n", opened.stderr
     assert "private/note" in opened.stderr
+
+    (tmp_path / "alias").symlink_to(shared)
+    script = "cat ../alias/note ~/shared/note"
+    named = f"--read={shared / 'note'}", f"--link={tmp_path / 'alias' / 'note'}"
+    assert launch(*named, f"--home={tmp_path}").stdout == "sharedshared"
 
 
 def _git(cwd, *args):

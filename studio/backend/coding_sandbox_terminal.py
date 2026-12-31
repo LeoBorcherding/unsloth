@@ -95,6 +95,7 @@ def launch(
                 "env",
                 "-C",
                 start,
+                *(f"HOME={home}" for home in outside.get("home", ())),
                 *(f"{name}={value}" for name, value in env.items()),
                 *command,
             ),
@@ -112,6 +113,7 @@ def launch(
             approved_read_paths = (*reads, *(git_dirs if session == "plan" else ())),
         )
     )
+    prepared.argv = with_links(prepared.argv, outside.get("link", ()))
     proc = None
     try:
         if session == "plan":
@@ -136,7 +138,29 @@ def launch(
         prepared.cleanup()
 
 
-_OUTSIDE = re.compile(r"--(read|write|hidden)=(/.*)", re.DOTALL)
+def with_links(argv: tuple[str, ...], named: tuple[str, ...]) -> tuple[str, ...]:
+    """Add the links in these paths to bwrap's argv, since what a link leads to is mounted at its real path."""
+    separator, readonly = argv.index("--"), argv.index("--remount-ro")
+    temporary = ("/tmp", "/dev/shm")
+    used = {word for word in argv[:separator] if word[:1] == "/"} - {"/", *temporary}
+    early, late = [], []
+    for path in named:
+        for link in (path if os.path.islink(path) else os.path.dirname(path), path):
+            target = os.path.realpath(link)
+            # bwrap fails on a place that is taken.
+            if target == link or any(
+                os_sandbox._is_within(link, other) or os_sandbox._is_within(other, link)
+                for other in used
+            ):
+                continue
+            used.add(link)
+            hidden = any(os_sandbox._is_within(link, folder) for folder in temporary)
+            (late if hidden else early).extend(("--symlink", target, link))
+            break
+    return (*argv[:readonly], *early, *argv[readonly:separator], *late, *argv[separator:])
+
+
+_OUTSIDE = re.compile(r"--(read|write|hidden|link|home)=(/.*)", re.DOTALL)
 
 
 def outside_paths(command: list[str]) -> dict[str, tuple[str, ...]]:

@@ -159,7 +159,11 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
             "bash -euo pipefail -c 'cat /data/x | head > ../b'",
             [("/data/x", False), ("/work/b", True)],
         ),
-        ("bash run.sh -c 'cat ../x'", []),
+        (
+            "bash --rcfile ../rc -c 'cat ../x'",
+            [("/work/rc", False), ("/work/x", False)],
+        ),
+        ("bash run.sh -c ../x", [("/work/x", False)]),
         ("eval 'cat ../x'", [("/work/x", False)]),
         ("cp -t ../dest ../src", [("/work/dest", True), ("/work/src", False)]),
         ("cp -rt../dest ../src", [("/work/src", False), ("/work/dest", True)]),

@@ -94,6 +94,13 @@ def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owne
     assert outside("cat ../shared/a.csv", "off") == [f"--hidden={shared / 'a.csv'}"]
     written = outside("cp a.py ../shared/a.py")
     assert written == [f"--write={tools._vetted_host_grant(str(shared / 'a.py'), True)}"]
+    # The command uses its own spelling, so the launcher has to know that one too.
+    (base / "alias").symlink_to(shared)
+    opened = [f"--read={shared / 'a.csv'}", f"--link={base / 'alias' / 'a.csv'}"]
+    assert outside("cat ../alias/a.csv") == opened
+    monkeypatch.setenv("HOME", str(base))
+    assert outside("cat ~/shared/a.csv") == [f"--home={base}", f"--read={shared / 'a.csv'}"]
+    assert outside("cat ~/missing") == [f"--hidden={base / 'missing'}"]
 
 
 def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):

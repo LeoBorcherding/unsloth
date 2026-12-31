@@ -352,12 +352,14 @@ def _script(words: list[str | None]) -> str | None:
     if program == "eval" and None not in words:
         return " ".join(words[1:])
     if program in _SHELLS:
-        for i, word in enumerate(words[1:-1], 1):
-            if _SHELL_COMMAND.fullmatch(word or ""):
-                return words[i + 1]
-            # Past the options, `pipefail` in `-o pipefail` included, comes a script file.
-            if not word or word[0] not in "-+" and words[i - 1][-1] not in "oO":
-                break
+        return next(
+            (
+                script
+                for option, script in zip(words[1:], words[2:])
+                if _SHELL_COMMAND.fullmatch(option or "")
+            ),
+            None,
+        )
     return None
 
 
