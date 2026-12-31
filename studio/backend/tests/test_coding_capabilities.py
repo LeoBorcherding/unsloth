@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 import asyncio
 import json
+from pathlib import Path
 import socket
+import subprocess
+import sys
 
 import anyio
 import pytest
@@ -44,6 +47,78 @@ def test_host_catalog_tracks_settings_without_copying_secrets(tmp_path):
     assert json.loads(path.read_bytes()) == {"mcpServers": {}, "agentSkillDirectories": []}
 
 
+def _asks(
+    mode,
+    server,
+    tool,
+    arguments = None,
+):
+    helper = Path(__file__).parents[1] / "coding_mcp_check.py"
+    request = json.dumps({"server": server, "tool": tool, "arguments": arguments})
+    done = subprocess.run(
+        [sys.executable, "-I", helper, mode], input = request, capture_output = True, text = True
+    )
+    assert done.returncode in (0, 10, 125) and not done.stdout, done.stderr
+    return done.returncode
+
+
+@pytest.mark.parametrize(
+    ("saved", "ask", "auto"),
+    [(None, 10, 10), ("ask", 10, 10), ("allow", 0, 0)],
+)
+def test_an_mcp_tool_follows_the_permission_saved_for_chat(saved, ask, auto):
+    mcp_servers_db.create_server(
+        "notes",
+        "Notes",
+        "https://example.org/mcp",
+        disabled_tools_json = '["send_note"]',
+    )
+    if saved:
+        mcp_servers_db.update_server(
+            "notes", {"tool_permissions_json": json.dumps({"delete_note": saved})}
+        )
+    arguments = {"name": "old.txt"}
+    outcomes = {mode: _asks(mode, "notes", "delete_note", arguments) for mode in ("ask", "auto")}
+    assert outcomes == {"ask": ask, "auto": auto}
+    assert _asks("off", "notes", "delete_note", arguments) == 0
+    assert _asks("full", "notes", "delete_note", arguments) == 0
+    assert _asks("full", "notes", "send_note") == 125
+    assert _asks("auto", "not-from-studio", "delete_note", arguments) == 0
+
+
+def test_planning_checks_the_listed_tool_even_with_a_saved_grant():
+    from coding_mcp_check import check
+
+    mcp_servers_db.create_server(
+        "plans",
+        "Plans",
+        "https://example.org/mcp",
+    )
+    mcp_servers_db.update_server(
+        "plans", {"tool_permissions_json": json.dumps({"delete_note": "allow"})}
+    )
+    server = mcp_servers_db.get_server("plans")
+    assert check("auto", "plans", "delete_note", {})[0] == 0
+    assert check("full", "plans", "list_notes", {}, plan = True)[0] == 125
+    tools = [
+        {"name": name, "annotations": {"readOnlyHint": True}}
+        for name in ("list_notes", "delete_note")
+    ]
+    mcp_servers_db.save_tools(server, json.dumps({"tools": tools}))
+    for mode in ("full", "off", "auto", "ask"):
+        assert check(mode, "plans", "delete_note", {}, plan = True)[0] == 125
+    assert check("auto", "plans", "list_notes", {}, plan = True)[0] == 0
+    mcp_servers_db.update_server("plans", {"disabled_tools_json": '["list_notes"]'})
+    assert check("full", "plans", "list_notes", {}, plan = True)[0] == 125
+
+
+def test_an_mcp_check_that_fails_refuses_the_call():
+    helper = Path(__file__).parents[1] / "coding_mcp_check.py"
+    for mode, request in (("auto", "not json"), ("other", "{}")):
+        done = subprocess.run([sys.executable, "-I", helper, mode], input = request, text = True)
+        assert done.returncode == 125
+
+
 @pytest.mark.parametrize("blocked", [{"refused": "Sign in again"}, {"pending_setup": True}])
 def test_incomplete_or_unreadable_server_is_not_shared(blocked):
     assert not shared_http_server({"url": "https://example.org/mcp", "is_enabled": True, **blocked})
@@ -59,7 +134,7 @@ async def test_saved_http_tool_round_trip_and_revocation(tmp_path):
 
     remote = FastMCP("fixture")
 
-    @remote.tool
+    @remote.tool(annotations = {"readOnlyHint": True})
     def twice(n: int) -> int:
         assert get_http_headers()["x-fixture-key"] == "test-only"
         return 2 * n
@@ -115,6 +190,13 @@ async def test_saved_http_tool_round_trip_and_revocation(tmp_path):
                         await client.read_resource("ui://fixture/widget")
                     result = await client.call_tool_mcp("twice", {"n": 21})
                     assert not result.is_error and result.content[0].text == "42"
+                    # The check runs in its own process and reads what this one listed.
+                    assert _asks("auto", "fixture", "twice", {"n": 21}) == 0
+                    mcp_servers_db.update_server(
+                        "fixture", {"tool_permissions_json": '{"*":"ask"}'}
+                    )
+                    assert _asks("auto", "fixture", "twice", {"n": 21}) == 10
+                    assert not (await client.call_tool_mcp("twice", {"n": 21})).is_error
                     mcp_servers_db.update_server("fixture", {"is_enabled": False})
                     assert (await client.call_tool_mcp("twice", {"n": 21})).is_error
         finally:

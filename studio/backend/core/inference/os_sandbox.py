@@ -209,6 +209,10 @@ class ToolLaunchPlan:
     host_fallback: bool = True
     # Owned by tools.py: a backend never deletes it.
     private_temp_dir: str | None = None
+    # Code decides on links and incomplete scans before admitting each terminal call.
+    admitted_terminal_root: str | None = None
+    # Toolchain folders outside the workdir, mounted read-only like Studio's own runtime.
+    toolchain_paths: tuple[str, ...] = ()
 
 
 @dataclass

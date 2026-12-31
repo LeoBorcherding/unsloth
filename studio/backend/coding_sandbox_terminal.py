@@ -1,17 +1,21 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Start a command Studio admitted, inside the sandbox of the selected Linux checkout."""
 
+import atexit
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import subprocess
 import sys
 
 # Invoked as python -I with a user checkout as cwd. Import from the installed backend.
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-# The backend logs to sys.stdout, and a launch's stdout is the command's output.
-sys.stdout = open(os.devnull, "w", encoding = "utf-8")
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    # Keep backend logs off the command output stream.
+    sys.stdout = open(os.devnull, "w", encoding = "utf-8")
 
 from fastapi import HTTPException
 
@@ -42,6 +46,77 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
     return env, tuple(writable)
 
 
+def _home() -> str:
+    import pwd
+    return pwd.getpwuid(os.getuid()).pw_dir
+
+
+def _nvm_node(home: str, root: str) -> str | None:
+    """The nvm Node that the project's version file names, else the newest one installed."""
+    installed = {}
+    for node in Path(home, ".nvm", "versions", "node").glob("v[0-9]*/bin/node"):
+        installed[tuple(int(n) for n in re.findall(r"\d+", node.parts[-3]))] = str(node.parents[1])
+    for name in (".nvmrc", ".node-version"):
+        wanted = Path(root, name)
+        # A pipe here would block the read.
+        if wanted.is_symlink() or not wanted.is_file():
+            continue
+        try:
+            with open(wanted, encoding = "utf-8", errors = "replace") as file:
+                version = re.match(r"\s*v?(\d+(?:\.\d+){0,2})\s*$", file.read(64))
+        except OSError:
+            continue
+        if version:
+            parts = tuple(int(n) for n in version[1].split("."))
+            matching = [found for found in installed if found[: len(parts)] == parts]
+            if matching:
+                return installed[max(matching)]
+    return installed[max(installed)] if installed else None
+
+
+def _shown(folder: str, home: str) -> bool:
+    """Whether a toolchain folder can be mounted: where it belongs, or linked to a place outside the home folder."""
+    real, top = os.path.realpath(folder), os.path.realpath(home)
+    if not os.path.isdir(real):
+        return False
+    return real == os.path.join(top, os.path.relpath(folder, home)) or not (
+        os_sandbox._is_within(real, top) or os_sandbox._is_within(top, real)
+    )
+
+
+def toolchains(home: str, root: str) -> tuple[tuple[str, ...], tuple[str, ...], dict[str, str]]:
+    """The user's own Rust, Node and Pythons: folders to mount, PATH entries and variables.
+
+    Only fixed places under the account's home. The launcher's environment holds the agent's
+    exports, so a variable like RUSTUP_HOME must not choose what is mounted.
+    """
+    mounts, path, env = [], [], {}
+    rustup = os.path.join(home, ".rustup")
+    if _shown(rustup, home):
+        mounts.append(rustup)
+        env["RUSTUP_HOME"] = rustup
+    # Not ~/.cargo itself, which holds registry credentials.
+    cargo = os.path.join(home, ".cargo", "bin")
+    if _shown(cargo, home):
+        mounts.append(cargo)
+        path.append(cargo)
+    for node in (_nvm_node(home, root), os.path.join(home, ".unsloth", "node")):
+        if node and _shown(node, home):
+            mounts.append(node)
+            path.append(os.path.join(node, "bin"))
+    # A uv virtual environment links to its interpreter here.
+    pythons = os.path.join(home, ".local", "share", "uv", "python")
+    if _shown(pythons, home):
+        mounts.append(pythons)
+    # Its shims pick the version that the project's .python-version names.
+    pyenv = os.path.join(home, ".pyenv")
+    if os.path.isdir(os.path.join(pyenv, "shims")) and _shown(pyenv, home):
+        mounts.append(pyenv)
+        path.append(os.path.join(pyenv, "shims"))
+        env["PYENV_ROOT"] = pyenv
+    return tuple(mounts), tuple(path), env
+
+
 def launch(
     mode: str,
     session: str,
@@ -56,8 +131,14 @@ def launch(
     root = checkout(mode, root)
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
+    mounts, path, variables = toolchains(_home(), root)
+    # After the system's folders, so nothing there shadows a system command.
+    safe_env.update(variables, PATH = os.pathsep.join((safe_env["PATH"], *path)))
     # HOME is the checkout here, so Git would not find who is committing.
-    safe_env |= tools._git_identity_env(command[-1], root)
+    git_identity = tools._git_identity_env(command[-1], root)
+    safe_env |= git_identity
+    for path in git_identity.values():
+        atexit.register(shutil.rmtree, os.path.dirname(path), ignore_errors = True)
     start = cwd if os.path.commonpath((cwd, root)) == root else root
     if start != cwd:
         print(
@@ -72,7 +153,7 @@ def launch(
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
-    prepared = os_sandbox.prepare_tool_launch(
+    prepared = tools._prepare_tool_launch(
         os_sandbox.ToolLaunchPlan(
             # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
             argv = (
@@ -86,8 +167,10 @@ def launch(
             env = safe_env,
             preexec_fn = tools._sandbox_preexec,
             requested_mode = "required",
+            admitted_terminal_root = root,
             execution_kind = "terminal",
             share_model_storage = False,
+            toolchain_paths = mounts,
             approved_write_paths = writable + (git_dirs if session == "build" else ()),
             approved_read_paths = git_dirs if session == "plan" else (),
         )

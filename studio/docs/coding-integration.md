@@ -39,7 +39,7 @@ Studio only checks Code setup when the signed-in owner opens Code. Chat does no 
 | --- | --- | --- |
 | Mimir CLI | 0.2.55 | Runs sessions and enforces host-required plugins |
 | `studio.frontend` | 0.2.2 | Connects Studio to Mimir through the headless runtime protocol |
-| `studio.sandbox-terminal` | 0.6.0 | Applies shell and file approval policy, even on hosts without terminal execution |
+| `studio.sandbox-terminal` | 0.6.1 | Applies shell and file approval policy, even on hosts without terminal execution |
 | `dev.mimir.git-workspace` | 0.4.0 | Provides optional Git comparisons and actions |
 
 For these pre-1.0 contracts Studio accepts stable patch updates within the listed minor versions. `mimir plugin list --json` reports the host version, compatibility, lifetime and enabled frontends. Each plugin must be enabled for `headless`. The frontend has runtime lifetime and the other two have session lifetime. A missing or incompatible Git plugin only removes dependent actions. Folder selection, files, ordinary edits and the independent checkout list remain available.
@@ -78,6 +78,7 @@ Routes below are under `/api/coding`. Interactive routes require the signed-in o
 
 - `GET /projects/browse` lists up to 200 subfolders of a host folder and marks Git folders. With `complete=true` it completes a partly typed last name.
 - `GET /projects/checkouts` lists a repository's Git worktrees, the one holding the given path first.
+- `GET /projects/sandbox` says whether a folder's commands run in Studio's sandbox.
 - `GET /projects/branches` lists a repository's local branches.
 - `POST /projects/reveal` opens a project folder in the host file manager. Only the installation owner can call it.
 - `GET /project/directory` lists one folder of a project.
@@ -209,7 +210,7 @@ To answer, call `POST /conversations/{id}/user-requests/{user_request_id}/answer
 - `outside_project` is true when a path or a `cd` leaves the folder. It is `null` when an expansion hides a path.
 - `always_allow` is the prefix to store, such as `npm test` or `git status`, or `null`.
 
-A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
+A command gets an `always_allow` prefix only when all of these hold. It is one simple command, with no pipes, redirections, expansions or variable assignments. Its effect is known and is not `deletes`. It stays inside the folder. On a computer with a sandbox, the sandbox can hold that folder. Studio stores the prefixes per resolved project folder in its app settings, shared by every account. A stored prefix matters only in Ask mode.
 
 ## Shell commands
 
@@ -233,18 +234,20 @@ Studio checks the installation's account policy before approval, and the launche
 - `ask` requests approval.
 - `refuse` stops the command, and `reason` says why. So does a check that fails or gets no answer.
 
-`sandbox` says whether the run has to start through the launcher. It is false on macOS and Windows, and on Linux in a folder the sandbox cannot contain, such as the home folder. There a risky command asks first, in every mode but Full access. Studio's own data folder is always refused, except for the folders it makes for chats without a project.
+`sandbox` says whether the launcher must sandbox the command. On macOS and Windows, automatic modes run recognized project commands, tests and builds and ask about other commands. In a Linux folder the sandbox cannot contain, such as Home, automatic modes only run bare `pwd` and `ls` without asking. Saved command grants do not apply there. Full access skips these prompts.
+
+For a Linux checkout with a hard link, named pipe, socket or unreadable directory, Code asks before anything beyond a recognized project read. For a checkout too large to finish scanning, risky commands still ask in Run automatically. Studio refuses its own data folder except for the folders it creates for chats without a project.
 
 ### Ask, Auto, Off and Full
 
 | Mode | Label | What happens after the checkout and account checks |
 |---|---|---|
 | `ask` | Ask for approval | Ask for each command. A stored prefix uses the Auto decision. |
-| `auto` | Approve for me | Run read-only commands inside the project. Apply Studio's terminal risk check to other commands. |
+| `auto` | Approve for me | Run read-only commands inside the project. Apply Studio's terminal risk check to other commands. Without a sandbox, also ask about every command Studio doesn't know. |
 | `off` | Run automatically | Skip command classification and use the sandbox. Without a sandbox it decides like Auto, and Code does not offer it. |
 | `full` | Full access | Skip command classification. In Build the command runs directly. On Linux, Plan keeps it in the sandbox. |
 
-`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. On Windows it also recognizes risky PowerShell. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
+`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. Without a sandbox, a command runs unasked only when every part of it is in that file's tables, every path stays in the project after links are followed, and the risk check finds nothing. Windows commands are read as PowerShell, and variables, script blocks and escapes ask. Tests, builds and everyday Git commands are a deliberate exception, because an agent runs them all the time. They run unasked, and the project's own code in them, such as a test, `conftest.py` or a Git hook, can do anything and is not checked. Python asks every time, unless it runs `pytest` or `unittest`. A command that writes in a `.git` folder itself, such as `cp hook.sh .git/hooks/pre-commit`, asks in Ask and Auto, with and without a sandbox, because the changes a person reviews don't show it. Git's own commands don't ask for that. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
 
 ### Launch a command in the sandbox
 
@@ -263,6 +266,7 @@ The command runs in the OS sandbox with the checkout as its root:
 - `env` applies after the sandbox sets `HOME`, `PATH` and `TMPDIR`, so the session's exports win.
 - Each `writable` path is writable at the same path. Mimir records the shell's `cd` and `export` state there.
 - Studio's model folders are not mounted.
+- The user's rustup toolchains, `~/.cargo/bin`, an nvm Node, Studio's Node, uv-managed Pythons and `~/.pyenv` are mounted read-only from their default places. The Node is the one that `.nvmrc` or `.node-version` names, or the newest. Their commands come after the system's on `PATH`.
 - Stdin is `/dev/null`. Stdout and stderr belong to the command. Backend log lines never reach them.
 - In a linked worktree, the repository the worktree belongs to (its common Git directory, which holds the worktree's own Git directory) is mounted too, so Git works as in the repository's main checkout. The launcher mounts it only when the checkout's `.git` file names an entry `<repository>/worktrees/<name>` whose `gitdir` file names this checkout and whose `commondir` names a repository. Otherwise nothing extra is mounted and Git fails inside the sandbox.
 - In Plan mode the checkout is read-only, even under `full`, and so is a linked worktree's repository. The `writable` paths stay writable.
@@ -279,12 +283,12 @@ The command runs in the OS sandbox with the checkout as its root:
 `GET /conversations/{id}/permissions` and `PUT /conversations/{id}/permissions` run the terminal plugin's command by its qualified name, `studio.sandbox-terminal:permissions`, through `studio.frontend`'s `command` method, so another plugin's `permissions` command cannot take it over. The plugin keeps a chat's choices across restarts until they are back at the defaults. `PUT` takes at least one of three fields:
 
 - `terminal` is `ask`, `auto`, `off` or `full`.
-- `edits` is `ask` or `allow`. With `ask`, every `edit_file` and `write_file` call raises a tool approval. The default is `allow`.
+- `edits` is `ask` or `allow`. With `ask`, every `edit_file` and `write_file` call raises a tool approval. The default is `allow`, which still asks before an edit in a `.git` folder unless `terminal` is `full`.
 - `allow_edits_until_goal_ends` set to true lets edits through until the active goal ends. It fails when no goal is active.
 
 Both replies carry `notice`, a sentence for the person, only when the plugin could not read the conversation's saved permissions and is using the defaults, or could not save a change that is nonetheless in force. The plugin sends each notice once.
 
-The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
+The composer uses `terminal_permissions` and `terminal_sandbox` from `GET /runtime` to decide which commands to show, and `GET /projects/sandbox?path=` to say when the open folder can't be sandboxed. When the terminal is unavailable the menu still offers **Ask before edits**. A file that changes while an approval is pending must be reviewed again. Changing terminal mode invalidates pending shell approvals, even if the mode is changed back.
 
 ## Operator notes
 

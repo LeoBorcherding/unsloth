@@ -467,6 +467,8 @@ interface ApprovalBase {
   effect: ApprovalEffect | null;
   /** Whether it reaches outside the project; null when Studio cannot tell. */
   outsideProject: boolean | null;
+  /** Whether the sandbox holds the command. */
+  sandboxed: boolean;
 }
 /** A file edit held for approval: a replacement inside the file, or the whole new content. */
 export type EditChange =
@@ -517,6 +519,7 @@ export function toApproval(request: NativeUserRequest): Approval | null {
     reason: details.reason,
     effect: policy?.effect ?? null,
     outsideProject: policy?.outside_project ?? null,
+    sandboxed: details.sandbox ?? false,
   };
   const input = details.input;
   // Inspecting or stopping a retained shell session runs no command.
