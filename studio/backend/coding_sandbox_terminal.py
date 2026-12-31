@@ -53,13 +53,11 @@ def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunc
     saved = sandbox_probe.saved_pass_path()
     known = sandbox_probe.load_pass(saved)
     try:
-        prepared = tools._prepare_tool_launch(plan)
-    except os_sandbox.SandboxUnavailableError:
-        sandbox_probe.forget_saved_pass()
-        raise
-    if not known:
-        sandbox_probe.save_pass(saved)
-    return prepared
+        return tools._prepare_tool_launch(plan)
+    finally:
+        # Also after a refused folder, which says nothing about the sandbox. A failed check is never saved.
+        if not known:
+            sandbox_probe.save_pass(saved)
 
 
 def _home() -> str:
