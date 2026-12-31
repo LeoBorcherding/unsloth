@@ -9218,6 +9218,16 @@ html[data-glass^="liquid"]:not([data-glass-plain]) .coding-glass-panel:not([data
 html[data-glass^="liquid"][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel {
   background-image: var(--glass-sheen);
 }
+/* The side panel has the glass already. */
+html[data-glass]:not([data-glass-plain]) .coding-glass-page {
+  background-color: transparent;
+}
+/* The bottom fade masks the transcript, and a blur inside a mask sees nothing. More fill keeps the text clear. */
+html[data-glass]:not([data-glass-plain]) [data-coding-transcript]:has(+ .thread-bottom-fade) .coding-glass-panel {
+  background-color: color-mix(in srgb, var(--background) 72%, transparent);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
 /* The base popover shadow is !important in this layer. */
 @layer utilities {
 html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel[data-slot="popover-content"] {

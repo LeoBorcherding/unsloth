@@ -337,7 +337,7 @@ export function GitReviewPanel({
     (comparison === "uncommitted" || workspace.head === workspace.base);
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-coding-panel text-foreground"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain coding-glass-page bg-coding-panel text-foreground"
       data-testid="git-review-panel"
     >
       <div className="flex shrink-0 flex-col gap-1.5 pt-3.5 pr-3 pb-1.5 pl-4">
