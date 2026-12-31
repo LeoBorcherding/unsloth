@@ -11,7 +11,10 @@ use mimir_plugin::session_control::{Completion, SessionError};
 use tokio_util::sync::CancellationToken;
 
 use super::{PromptError, PromptOutcome, SessionController, SessionUpdate};
-use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
+use crate::{
+    runtime::config::ConfigurationError,
+    session::{QueuedFollowUp, QueuedFollowUpPersistence},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InputDelivery {
@@ -590,6 +593,8 @@ impl SessionController {
                     (_, mimir_types::FailureDiagnostic::QuotaExceeded) => "quota_exceeded",
                     _ => "error",
                 };
+                // Frontends may show fixed text only, so the log is where the reason survives.
+                tracing::warn!(session = %self.session_id, request = id, "request failed: {}", log_reason(error));
                 (reason, Some(error.to_string()))
             }
         };
@@ -602,6 +607,15 @@ impl SessionController {
         });
         self.complete_request_observer(id, outcome, sequence);
     }
+}
+
+/// The whole cause chain: `Display` on a setup error shows only its outermost message.
+fn log_reason(error: &PromptError) -> String {
+    let reason = match error {
+        PromptError::Configuration(ConfigurationError::Setup(report)) => format!("{report:#}"),
+        error => error.to_string(),
+    };
+    crate::observability::redact_text(&reason)
 }
 
 pub(crate) struct PromptLease {
@@ -906,5 +920,26 @@ impl Drop for InputSubmission {
             self.actor.follow_ups.remove(&self.id);
             self.actor.start_next();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use color_eyre::eyre::eyre;
+
+    use super::*;
+
+    #[test]
+    fn a_logged_failure_keeps_its_cause_but_no_secret() {
+        let setup = |cause: &str| {
+            PromptError::from(ConfigurationError::from(
+                eyre!("{cause}").wrap_err("model setup failed"),
+            ))
+        };
+        assert_eq!(
+            log_reason(&setup("settings cannot be changed here")),
+            "model setup failed: settings cannot be changed here"
+        );
+        assert_eq!(log_reason(&setup("api_key=abc")), "[redacted]");
     }
 }

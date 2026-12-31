@@ -296,10 +296,14 @@ fn native_error(error: api::SessionError) -> Error {
                 "Code needs its permissions plugin for this project. Check the project's plugin settings and try again.",
             )
         }
-        api::SessionError::Failed(_) => (
-            "failed",
-            "Mimir could not complete the operation. Check the host runtime diagnostics.",
-        ),
+        api::SessionError::Failed(reason) => {
+            // Goes to this plugin's log, which stays on the host.
+            eprintln!("Operation failed: {reason}");
+            (
+                "failed",
+                "Mimir could not complete the operation. Check the host runtime diagnostics.",
+            )
+        }
     };
     Error::new(code, message)
 }
