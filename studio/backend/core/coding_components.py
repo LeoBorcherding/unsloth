@@ -122,17 +122,20 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
     except OSError as exc:
         await _failed(command, f"Could not be started: {exc.strerror or type(exc).__name__}")
         raise
+    stderr = bytearray()
     try:
-        stderr, *stdout, _ = await asyncio.wait_for(
+        _, _, *stdout = await asyncio.wait_for(
             asyncio.gather(
-                coding_log.last_lines(proc.stderr),
-                *(() if install else (proc.stdout.read(),)),
+                coding_log.keep_last_lines(proc.stderr, stderr),
                 proc.wait(),
+                *(() if install else (proc.stdout.read(),)),
             ),
             timeout = 600 if install else 120,
         )
     except asyncio.TimeoutError:
-        await _failed(command, "Stopped: it took too long.")
+        # Without the last line, which could be cut inside a credential.
+        said = bytes(stderr[: stderr.rfind(b"\n") + 1])
+        await _failed(command, "Stopped: it took too long.", said, coding_log.keys_in(env))
         raise
     finally:
         if proc.returncode is None:
@@ -142,7 +145,7 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
                 await proc.communicate()
     if proc.returncode:
         await _failed(
-            command, f"Exited with code {proc.returncode}.", stderr, coding_log.keys_in(env)
+            command, f"Exited with code {proc.returncode}.", bytes(stderr), coding_log.keys_in(env)
         )
         raise ValueError("Mimir rejected the package or catalog")
     return b"".join(stdout)

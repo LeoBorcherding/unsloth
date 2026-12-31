@@ -133,16 +133,13 @@ class CodingLog:
         self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
 
 
-async def last_lines(stream: asyncio.StreamReader) -> bytes:
+async def keep_last_lines(stream: asyncio.StreamReader, kept: bytearray) -> None:
     """Read all of a setup step's stderr, but keep only its end: that's where the reason is."""
-    kept, cut = bytearray(), False
     while data := await stream.read(8192):
         kept += data
         if len(kept) > 2 * MAX_SETUP_BYTES:
-            del kept[:-MAX_SETUP_BYTES]
-            cut = True
-    # The rest of a cut line could be the rest of a credential.
-    return bytes(kept.partition(b"\n")[2] if cut else kept)
+            # Up to a whole line: the rest of a cut one could be the rest of a credential.
+            del kept[: kept.find(b"\n", len(kept) - MAX_SETUP_BYTES) + 1 or -MAX_SETUP_BYTES]
 
 
 def next_attempt() -> None:

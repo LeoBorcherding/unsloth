@@ -288,6 +288,20 @@ async def test_a_setup_step_that_floods_stderr_keeps_only_its_end(monkeypatch, s
 
 
 @pytest.mark.asyncio
+async def test_a_setup_step_that_hangs_leaves_what_it_said(monkeypatch):
+    printed = f"Error: still waiting\nError: api_key={KEY[:20]}"
+    code = f"import sys, time; sys.stderr.write({printed!r}); sys.stderr.flush(); time.sleep(60)"
+    launch(monkeypatch, code)
+    wait_for = asyncio.wait_for
+    monkeypatch.setattr(asyncio, "wait_for", lambda step, timeout: wait_for(step, 3))
+    with pytest.raises(asyncio.TimeoutError):
+        await components._run("mimir", {}, "list", "--json")
+    (text,) = logs()
+    # The last line was cut off, so it could end in part of a key.
+    assert messages(text)[2:] == ["Error: still waiting", "Stopped: it took too long."]
+
+
+@pytest.mark.asyncio
 async def test_a_missing_mimir_is_logged_before_it_is_ever_started(monkeypatch, tmp_path):
     for _ in range(3):
         assert (await components.prepare(str(tmp_path / "gone"), {}, None)).state == "missing"
