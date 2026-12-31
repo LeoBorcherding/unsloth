@@ -26,15 +26,19 @@ _LOG_LIMIT_BYTES = 16 * 1024 * 1024
 _OUTPUT_TAIL_BYTES = 256 * 1024
 # Masking takes about 0.2 s per MB, and callers hold locks: more than this goes to a thread.
 _MASK_AT_ONCE_BYTES = 256 * 1024
+_FOLLOW_SECONDS = 1.0
 
 
 class ManagedEngineLog:
     _output_start = 0
+    # What output() returned last, once finished.
+    _final: bytes | None = None
 
     def __init__(self, path: Path, stream: TextIO):
         self.path = str(path)
         self._stream = stream
         self._lock = threading.Lock()
+        self._finishing = threading.Lock()
         self._bytes = 0
 
     @classmethod
@@ -104,13 +108,15 @@ class ManagedEngineLog:
             pass
 
     def hand_over(self) -> TextIO | int:
-        """The stdout of a child that prints no user text: it writes here itself, so finish() masks and trims it."""
+        """The stdout of a child that prints no user text: it writes here itself. Call follow() with it."""
         self._output_start = self._bytes
         # Closed by a failed write, such as on a full disk: the child must start all the same.
         return subprocess.DEVNULL if self._stream.closed else self._stream
 
     def output(self) -> bytes:
         """The end of what the child printed after hand_over."""
+        if self._final is not None:
+            return self._final
         try:
             with open(self.path, "rb") as file:
                 file.seek(max(self._output_start, file.seek(0, os.SEEK_END) - _OUTPUT_TAIL_BYTES))
@@ -118,14 +124,31 @@ class ManagedEngineLog:
         except OSError:
             return b""
 
+    def follow(self, process: subprocess.Popen) -> None:
+        """Finishes the log of a child that dies by itself or outlives its owner's stop."""
+
+        def wait() -> None:
+            while (code := process.poll()) is None:
+                time.sleep(_FOLLOW_SECONDS)
+            self.finish(code)
+
+        with suppress(RuntimeError):  # no new thread once Python is exiting
+            threading.Thread(target = wait, name = "engine-log-follow", daemon = True).start()
+
     def finish(self, returncode: int | None) -> None:
-        last = "Still running." if returncode is None else f"Exited with code {returncode}."
+        """Masks and trims the log. None, a child still running, leaves that to follow()."""
+        with self._finishing:
+            if returncode is not None and self._final is None:
+                self._final = self.output()
+                self._finish(returncode)
+
+    def _finish(self, returncode: int) -> None:
+        last = f"Exited with code {returncode}."
         # A child that died in the middle of a line left it open.
-        self.write_redacted(last if self.output()[-1:] in (b"", b"\n") else f"\n{last}")
-        self.close()
-        if returncode is None:
-            return
+        self.write_redacted(last if self._final[-1:] in (b"", b"\n") else f"\n{last}")
         OPEN_LOGS.add(self.path)  # not pruned while it is rewritten
+        with self._lock, suppress(OSError):
+            self._stream.close()
         with suppress(OSError, RuntimeError):  # no new thread once Python is exiting
             if os.path.getsize(self.path) > _MASK_AT_ONCE_BYTES:
                 threading.Thread(target = self._mask, name = "engine-log-mask").start()
@@ -144,6 +167,7 @@ class ManagedEngineLog:
                 ) as out,
             ):
                 copy = Path(out.name)
+                OPEN_LOGS.add(str(copy))
                 out.writelines(_masked(line) for line in _kept_lines(file))
             _replace(copy, path)
         except Exception as exc:  # noqa: BLE001 -- the old file stays, and the engine's owner goes on
@@ -153,6 +177,7 @@ class ManagedEngineLog:
         finally:
             OPEN_LOGS.discard(self.path)
             if copy is not None:
+                OPEN_LOGS.discard(str(copy))
                 with suppress(OSError):
                     copy.unlink(missing_ok = True)
 
