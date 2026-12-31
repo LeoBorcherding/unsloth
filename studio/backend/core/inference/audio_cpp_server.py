@@ -753,6 +753,8 @@ class AudioCppServer:
             on_process(process)
         server = cls(process, port, model, model_id, backend, config_dir, binary)
         server._log = log
+        if log is not None:
+            log.follow(process)
         server.model_path = entry["path"]
         server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
         try:
