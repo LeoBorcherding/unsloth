@@ -21,7 +21,7 @@ import type {
   GitWorkspaceClient,
   WrittenMessage,
 } from "./git-workspace-api";
-import { IconButton } from "./ui";
+import { IconButton, mainButton, mainButtonKey } from "./ui";
 
 /** Asks the conversation's model for a message describing the current diff. */
 export type WriteFromDiff = (
@@ -269,14 +269,21 @@ export function CommitBox({
                 : ""}
           </span>
           <span className="flex-1" />
-          <div className="flex shrink-0 rounded-full bg-primary font-heading text-primary-foreground">
+          <div
+            className={cn("flex h-8 shrink-0 rounded-full font-heading", mainButton)}
+          >
             <button
               type="submit"
-              className="flex h-8 items-center gap-2 rounded-full pr-2 pl-3.5 text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-full items-center gap-2 rounded-full pr-2 pl-3.5 text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {running && <LoaderCircle className="size-3.5 animate-spin" />}
               {primary.label}
-              <kbd className="grid h-5 place-items-center rounded-md bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))] px-1.25 font-mono text-ui-10p5">
+              <kbd
+                className={cn(
+                  "grid h-5 place-items-center rounded-md px-1.25 font-mono text-ui-10p5",
+                  mainButtonKey,
+                )}
+              >
                 {mod}⏎
               </kbd>
             </button>
@@ -289,7 +296,7 @@ export function CommitBox({
                 <button
                   type="button"
                   aria-label="More ways to commit"
-                  className="grid h-8 w-7.5 place-items-center rounded-r-full border-l border-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="grid h-full w-7.5 place-items-center rounded-r-full border-l border-border dark:border-black/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ChevronDown className="size-3.5" aria-hidden />
                 </button>

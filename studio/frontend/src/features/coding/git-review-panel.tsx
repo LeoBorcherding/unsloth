@@ -49,7 +49,7 @@ import { fileKey } from "./git-workspace-client";
 import type { PanelHost, PanelView, PanelViewProps } from "./panel-controller";
 import type { ReadState } from "./project-files";
 import type { CodingConversation } from "./types";
-import { DiffCount, IconButton } from "./ui";
+import { DiffCount, IconButton, mainButton } from "./ui";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Couldn’t read Git changes.";
@@ -210,7 +210,7 @@ function NewWorktree({
           <Button
             type="submit"
             size="sm"
-            variant="primary"
+            className={mainButton}
             disabled={busy || !id.trim()}
           >
             {busy && <LoaderCircle className="animate-spin" />} Open worktree

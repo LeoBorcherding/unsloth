@@ -6,6 +6,21 @@ import type { ComponentProps } from "react";
 
 type ControlSize = "sm" | "md" | "lg";
 
+/** Code's one main button: white with a thin edge in light, solid white in dark,
+ * see-through white on light glass. `bg-none!` stops the wallpaper page's grey hover. */
+export const mainButton = cn(
+  "border border-border bg-background bg-none! text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] transition-[background-color,opacity]",
+  "hover:bg-[color-mix(in_oklab,var(--accent)_50%,var(--background))] disabled:cursor-default disabled:opacity-50",
+  "dark:border-transparent dark:bg-action dark:text-background dark:shadow-none dark:hover:bg-action/85",
+  "[html[data-glass]:not(.dark)_&]:border-[color-mix(in_srgb,var(--foreground)_var(--element-outline,12%),transparent)]",
+  "[html[data-glass]:not(.dark)_&]:bg-(--glass-control-pill) [html[data-glass]:not(.dark)_&]:shadow-(--glass-control-rim)",
+  "[html[data-glass]:not(.dark)_&]:hover:bg-[rgb(255_255_255/0.75)]",
+);
+
+/** The shortcut badge inside a main button. */
+export const mainButtonKey =
+  "bg-[rgb(0_0_0_/_calc(0.05*var(--contrast-wash-gain,1)))] dark:bg-[rgb(0_0_0_/_calc(0.10*var(--contrast-wash-gain,1)))]";
+
 const pillHeight: Record<ControlSize, string> = {
   sm: "h-6.5 px-2.75",
   md: "h-7 px-2.75",
@@ -13,7 +28,7 @@ const pillHeight: Record<ControlSize, string> = {
 };
 
 const pillVariant = {
-  primary: "bg-primary text-primary-foreground hover:bg-primary/80",
+  primary: mainButton,
   secondary:
     "coding-glass coding-glass-edge bg-secondary text-secondary-foreground hover:bg-accent",
   // The same red as the app's delete button.

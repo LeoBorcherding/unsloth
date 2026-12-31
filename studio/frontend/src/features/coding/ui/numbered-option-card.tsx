@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { mainButton } from "./buttons";
 import { type OptionChoice, optionKeyAction } from "./option-keys";
 
 export type NumberedOption = {
@@ -192,7 +193,7 @@ export function NumberedOptionCard({
                   className={cn(
                     "grid size-5.5 shrink-0 place-items-center rounded-[7px] text-ui-12 font-semibold tabular-nums",
                     isSelected || option.checked
-                      ? "coding-glass-on bg-card text-foreground ring-1 ring-ring-strong ring-inset"
+                      ? cn(mainButton, "pointer-events-none")
                       : "coding-glass bg-secondary text-chat-icon-fg",
                   )}
                 >
