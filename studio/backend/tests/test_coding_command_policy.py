@@ -176,6 +176,12 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
         ("cp ../src $DEST", [("/work/src", False)]),
         ("ln -s ../src", [("/work/src", False)]),
         ("sed -i.bak s/a/b/ ../a.txt", [("/work/a.txt", True)]),
+        ("sed -i s/a/b/ ../a.txt ../b.txt", [("/work/a.txt", True), ("/work/b.txt", True)]),
+        ("sed -i -es/a/b/ ../a.txt ../b.txt", [("/work/a.txt", True), ("/work/b.txt", True)]),
+        (
+            "sed -ne s/a/b/ -i -f /data/x.sed ../a.txt ../b.txt",
+            [("/data/x.sed", False), ("/work/a.txt", True), ("/work/b.txt", True)],
+        ),
         ("sed s/a/b/ ../a.txt", [("/work/a.txt", False)]),
         ("../shared/tool a > ../b", [("/work/b", True), ("/work/shared/tool", False)]),
         ("sh -c '/data/bin/tool a'", [("/data/bin/tool", False)]),

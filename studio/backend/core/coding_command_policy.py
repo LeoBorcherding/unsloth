@@ -607,6 +607,20 @@ _MAKES = {"mv", "mkdir", "touch", "tee"}
 _COPIES = {"cp", "ln", "install", "rsync"}
 _TARGET_OPTION = re.compile(r"(?:-[A-Za-z]*?t|--target(?:-directory)?=?)(.*)")
 _IN_PLACE = re.compile(r"-[A-Za-z]*i.*|--in-place.*")
+_SED_SCRIPT = re.compile(r"(?:-[A-Za-z]*?[ef]|--(?:expression|file)=?)(.*)", re.DOTALL)
+
+
+def _sed_files(operands: list[str | None]) -> list[str | None]:
+    """The files sed works on: its first word is the script, unless options give that."""
+    files, given, value = [], False, False
+    for word in operands:
+        if value:
+            value = False
+        elif not word or word[0] != "-":
+            files.append(word)
+        elif script := _SED_SCRIPT.fullmatch(word):
+            given, value = True, not script[1]
+    return files if given else files[1:]
 
 
 def _targets(words: list[str | None]) -> list[str | None]:
@@ -622,11 +636,9 @@ def _targets(words: list[str | None]) -> list[str | None]:
     ]
     if program in _MAKES or program == "install" and {"-d", "--directory"} & set(operands):
         return named + into
-    if (
-        program in _COPIES
-        or program == "sed"
-        and any(_IN_PLACE.fullmatch(w or "") for w in operands)
-    ):
+    if program == "sed" and any(_IN_PLACE.fullmatch(word or "") for word in operands):
+        return _sed_files(operands)
+    if program in _COPIES:
         return into or named[1:][-1:]
     return []
 
