@@ -261,7 +261,7 @@ The launcher exits with 125 before running anything unless `env` and `writable` 
 
 The command runs in the OS sandbox with the checkout as its root:
 
-- The launch fails with 125 when OS isolation is unavailable.
+- When this computer cannot start the sandbox, the check refuses every command outside Full access, and the reason says how to fix it. It looks again at most every 15 seconds. The launcher also fails with 125.
 - The command starts in the shell's directory if that is inside the checkout. Otherwise it starts in the checkout, and stderr says so.
 - `env` applies after the sandbox sets `HOME`, `PATH` and `TMPDIR`, so the session's exports win.
 - Each `writable` path is writable at the same path. Mimir records the shell's `cd` and `export` state there.
