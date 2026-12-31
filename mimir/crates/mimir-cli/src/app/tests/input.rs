@@ -585,3 +585,37 @@ async fn blocked_submission_does_not_overwrite_newer_draft() {
     assert_eq!(recovered.images().len(), 1);
     assert_eq!(recovered.images()[0].source(), &test_image_source("abc123"));
 }
+
+#[tokio::test]
+async fn a_key_press_ends_the_start_screen_blink_with_the_eyes_open() {
+    fn screen(app: &mut App) -> String {
+        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        let mut buffer = ratatui::buffer::Buffer::empty(area);
+        crate::ui::render_app_for_test(app, area, &mut buffer);
+        buffer
+            .content
+            .iter()
+            .map(ratatui::buffer::Cell::symbol)
+            .collect()
+    }
+
+    let mut app = App::new_with_events(EventHandler::new_for_test());
+    let resting = screen(&mut app);
+    assert!(resting.contains(r"O^O/ \_/ \"));
+
+    let start = Instant::now();
+    app.sloth_blink.start(start);
+    let closes = app.sloth_blink.next_change(start).unwrap();
+    assert!(app.sloth_blink.tick(closes));
+    assert_eq!(screen(&mut app), resting.replacen("O^O/", "-^-/", 1));
+
+    let key = KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE);
+    app.handle_event(Event::Terminal(
+        ratatui::termina::Event::Key(key),
+        Instant::now(),
+    ))
+    .await
+    .unwrap();
+    assert!(screen(&mut app).contains("O^O/"));
+    assert_eq!(app.sloth_blink.next_change(closes), None);
+}
