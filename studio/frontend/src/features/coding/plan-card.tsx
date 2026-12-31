@@ -152,7 +152,7 @@ const fadeMask =
   "linear-gradient(to bottom, #000 calc(100% - 3rem), transparent)";
 
 const frame =
-  "coding-glass-panel min-w-0 overflow-hidden rounded-2xl border border-coding-border bg-background dark:bg-card";
+  "min-w-0 overflow-hidden rounded-2xl border border-coding-border bg-background dark:bg-card";
 
 function CurrentPlan({
   identity,

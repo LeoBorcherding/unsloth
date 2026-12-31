@@ -513,7 +513,7 @@ test("Code's picked options are an outlined glass pill, not a black button", () 
 	}
 });
 
-test("Code's plan, Display options and waiting pill share the message box's fill over a wallpaper", () => {
+test("Code's Display options and waiting pill share the message box's fill over a wallpaper", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const panel = /html\[data-glass\]:not\(\[data-glass-plain\]\) \.coding-glass-panel:not\(\[data-slot\]\),\nhtml\[data-glass\]\[data-glass-menus\]:not\(\[data-glass-plain\]\) \.coding-glass-panel \{\n([^}]*)\}/.exec(css)?.[1] ?? "";
 	assert.match(panel, /background-color: color-mix\(in srgb, var\(--glass-composer-fill\) [^;]*var\(--glass-composer-floor\)/);
