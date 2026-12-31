@@ -8091,6 +8091,19 @@ html[data-chat-wallpaper-ready]:where(:not(.client-windows), [data-glass], [data
   display: none;
 }
 
+/* Over a backdrop the page is see-through, so Code masks its rows instead of painting the fade. */
+[data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript] + .thread-bottom-fade,
+html[data-glass="macos"] [data-coding-transcript] + .thread-bottom-fade {
+  display: none;
+}
+[data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript],
+html[data-glass="macos"] [data-coding-transcript] {
+  mask-image: linear-gradient(to top, transparent, #000 1.75rem), linear-gradient(#000, #000);
+  mask-size: 100% 100%, min(10px, var(--classic-scrollbar-width, 0px)) 100%;
+  mask-position: 0 0, right;
+  mask-repeat: no-repeat;
+}
+
 [data-wallpaper-workspace][data-wallpaper-ready][data-wallpaper-ready] :is(.hub-page, .hub-page .hub-canvas, [data-wallpaper-page-canvas], .hub-page .hub-detail-bar:not([data-scrolled])) { background: transparent; }
 
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-outline-off][data-wallpaper-outline-off][data-wallpaper-outline-off] .unsloth-composer-surface,
