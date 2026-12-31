@@ -692,7 +692,7 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
 # For a command that can't be parsed.
 _WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
 # These write the files they name, besides those _TABLE lists.
-_ALSO_WRITE = {"chmod", "install", "truncate", "uniq"}
+_ALSO_WRITE = {"chmod", "dd", "install", "truncate", "uniq"}
 # These do only with this option.
 _IN_PLACE = {
     "perl": re.compile(r"-[a-zA-Z]*i"),
@@ -727,43 +727,54 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
-def _without_code(rest: list[str | None]) -> list[str | None]:
-    options = [word for word in rest if word and word[0] == "-"]
-    if any(map(_HOLDS_CODE.match, options)):
-        return [
-            word
-            for before, word in zip(["", *rest], rest)
-            if not (before and _CODE_NEXT.fullmatch(before))
-        ]
-    first = next((i for i, word in enumerate(rest) if word not in options), len(rest))
+def _without_code(rest: list[str]) -> list[str]:
+    if any(map(_HOLDS_CODE.match, rest)):
+        return [word for before, word in zip(["", *rest], rest) if not _CODE_NEXT.fullmatch(before)]
+    first = next((i for i, word in enumerate(rest) if word[0] != "-"), len(rest))
     return rest[:first] + rest[first + 1 :]
 
 
-def _may_write(words: list[str | None]) -> list[str | None]:
-    """The words that may name a file this command writes, with None for one an expansion decides."""
-    program, rest = words[0] if words else None, [word for word in words[1:] if word != ""]
-    known = [word for word in rest if word]
+def _can_write(words: list[str | None]) -> bool:
+    """Whether this command writes files, or would with an option that can't be read."""
+    if not words:
+        return False
+    # Git keeps its own files in order.
+    return words[0] is None or (
+        words[0] != "git"
+        and (
+            words[0] in _ALSO_WRITE
+            or words[0] in _IN_PLACE
+            or words[0] in _OUTPUT
+            or _EFFECTS.get(_key(words)) == "writes"
+        )
+    )
+
+
+def _may_write(words: list[str | None]) -> list[str]:
+    """The words that may name a file this command writes."""
+    if not _can_write(words):
+        return []
+    program, rest = words[0], list(filter(None, words[1:]))
     if program == "dd":
-        return [word for word in rest if word is None or word.startswith("of=")]
+        return [word for word in rest if word.startswith("of=")]
     if option := _IN_PLACE.get(program):
-        return _without_code(rest) if any(map(option.match, known)) else []
-    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, known)):
+        if not any(map(option.match, rest)):
+            return []
+        return rest if None in words else _without_code(rest)
+    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
         return []
     if option := _OUTPUT.get(program):
         named = [
             found[1] or following
             for word, following in zip(rest, [*rest[1:], ""])
-            if word and (found := option.fullmatch(word))
+            if (found := option.fullmatch(word))
         ]
-        if program != "sort" and any(map(_SAVE_AS.match, known)) == (program == "curl"):
+        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
             named.append(".")
         return named
-    # Git keeps its own files in order.
-    if program == "git" or not (program in _ALSO_WRITE or _EFFECTS.get(_key(words)) == "writes"):
-        return []
-    if program == "cp" and None not in rest[:-1]:
-        named = [word for word in rest if not (word and _COPY_FLAGS.fullmatch(word))]
-        if not any(word and word[0] == "-" for word in named):
+    if program == "cp":
+        named = [word for word in rest if not _COPY_FLAGS.fullmatch(word)]
+        if None not in words and not any(word[0] == "-" for word in named):
             return named[-1:]
     return rest
 
@@ -774,13 +785,20 @@ def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
         parts = _parse_powershell(command, cwd) if powershell else _parse(command, heredocs = True)
         if parts is None:
             return bool(_WRITES_GIT_FOLDER.search(command))
+        names_it = _NAMES_GIT_FOLDER.search(command)
         for part, folders in _with_folders(parts, cwd):
-            named = _may_write(part.words)
+            words = part.words
+            while words and words[0] in _KEYWORDS:
+                words = words[1:]
+            words = [_name(word) for word in words[:1]] + words[1:]
+            # A word that can't be read may be that file, or the option that writes it.
+            if names_it and (
+                (None in words and _can_write(words)) or (None in part.paths and part.writes)
+            ):
+                return True
+            named = _may_write(words)
             if named or part.writes:
                 named = named + part.paths
-            # `"$hook"` can be a file in there when the command names the folder somewhere else.
-            if None in named and _NAMES_GIT_FOLDER.search(command):
-                return True
             if any(
                 _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)
