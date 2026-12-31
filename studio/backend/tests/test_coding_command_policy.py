@@ -8,16 +8,16 @@ import sys
 import httpx
 import pytest
 
-from core.coding_command_policy import (
-    allows,
-    classify,
-    outside_paths,
-    powershell_is_risky,
-    set_allowed,
-)
+from core import coding_terminal
+from core.coding_command_policy import allows, classify, outside_paths, set_allowed
 from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
 
 PROJECT = "/work/project"
+
+
+@pytest.fixture(autouse = True)
+def no_sandbox(monkeypatch):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", False)
 
 
 @pytest.mark.parametrize(
@@ -449,6 +449,30 @@ async def test_a_shell_approval_in_the_view_carries_its_command_policy(coding_ap
 
 
 @pytest.mark.asyncio
+async def test_a_folder_the_sandbox_cannot_hold_never_offers_always_allow(
+    monkeypatch, coding_app, tmp_path
+):
+    app, headers = coding_app
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    held = {str(tmp_path): False, PROJECT: True}
+    monkeypatch.setattr(coding_terminal, "contains", lambda path: held.get(path, False))
+    states = [
+        _approval("shell", {"command": "git status"}, cwd = str(tmp_path)),
+        _approval("shell", {"command": "git status"}),
+    ]
+    _, observed = await _stream(coding_app, states)
+    assert _policies(observed) == [[GIT_STATUS | {"always_allow": None}], [GIT_STATUS]]
+    async with httpx.AsyncClient(
+        transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers
+    ) as client:
+        refused = await client.post(
+            "/api/coding/command-allowlist",
+            json = {"project": str(tmp_path), "command": "git status"},
+        )
+    assert refused.status_code == 409
+
+
+@pytest.mark.asyncio
 async def test_a_shell_launch_carries_its_command_policy_whatever_else_it_sets(coding_app):
     states = [
         _approval(
@@ -484,6 +508,27 @@ async def test_a_shell_launch_names_its_folder_with_a_tilde_for_the_host_home(co
 
 
 @pytest.mark.asyncio
+async def test_a_shell_launch_says_whether_the_sandbox_holds_it(monkeypatch, coding_app):
+    from core import coding_terminal
+
+    def containable(path):
+        if path == "/home/someone":
+            raise ValueError("a home folder")
+
+    states = [
+        _approval("shell", {"command": "rm ../notes"}, cwd = cwd)
+        for cwd in ("/work/project", "/home/someone")
+    ]
+    monkeypatch.setattr(coding_terminal, "_containable", containable)
+    for sandboxed, expected in ((True, [True, False]), (False, [False, False])):
+        monkeypatch.setattr(coding_terminal, "SANDBOXED", sandboxed)
+        _, observed = await _stream(coding_app, states)
+        assert [
+            event["state"]["user_requests"][0]["approval"]["sandbox"] for event in observed[:2]
+        ] == expected
+
+
+@pytest.mark.asyncio
 async def test_inspecting_or_stopping_a_retained_shell_session_gets_no_command_policy(coding_app):
     states = [
         _approval("shell", {"action": "inspect", "session_id": 3, "yield_time_ms": 10000}),
@@ -514,7 +559,36 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         ("auto", "wc -l *", True),
         ("auto", "cat ../outside.txt", True),
     ):
-        assert asks(mode, command, root) is expected, (mode, command)
+        # POSIX commands in every case, so not read as PowerShell on Windows.
+        assert asks(mode, command, root, powershell = False) is expected, (mode, command)
+
+
+@pytest.fixture
+def unsandboxed(tmp_path):
+    """asks() for a project with two files and links that lead outside."""
+    from core.coding_terminal import asks
+
+    project, private = tmp_path / "project", tmp_path / "private"
+    (project / "src").mkdir(parents = True)
+    private.mkdir()
+    (private / "diary.txt").write_text("kept")
+    (project / "calc.py").write_text("print(1)\n")
+    (project / "src" / "a.py").write_text("print(2)\n")
+    if sys.platform == "win32":
+        # A symbolic link would need administrator rights there.
+        import _winapi
+        _winapi.CreateJunction(str(private), str(project / "link"))
+    else:
+        (project / "link").symlink_to(private, target_is_directory = True)
+        (project / "src" / "diary").symlink_to(private / "diary.txt")
+    root = os.path.realpath(project)
+    return lambda command, powershell: asks(
+        "auto",
+        command.replace("PROJECT", root),
+        root,
+        sandboxed = False,
+        powershell = powershell,
+    )
 
 
 @pytest.mark.parametrize(
@@ -528,10 +602,69 @@ def test_ask_runs_an_always_allowed_command_only_when_auto_would(tmp_path):
         "Set-ExecutionPolicy Bypass",
         "Start-Process setup.exe -Verb RunAs",
         "Stop-Process -Name node",
+        "(gi calc.py).Delete()",
+        "gi calc.py | % Delete",
+        "gci sub -Recurse | ForEach-Object Delete",
+        "sal zap Remove-Item; zap calc.py",
+        "R`emove-Item calc.py",
+        "echo done\\; Remove-Item calc.py",
+        "echo a\\> ..\\x.txt",
+        "cat ..\\private\\diary.txt",
+        "cat link\\diary.txt",
+        "cat PROJECT\\link\\diary.txt",
+        "gci src,..\\private",
+        "gci -Path:..\\private",
+        "'..\\private' | gci",
+        "gci -Recurse src | gc",
+        "gci src | select -First 3 | sls x",
+        "gci src | cp -Destination new",
+        "cp -Recurse src new",
+        "gci -Recurse -FollowSymlink src",
+        "rg -L x",
+        "cd ..\\private",
+        "cd src; cat ..\\link\\diary.txt",
+        "cat C:\\Users\\me\\tax.txt",
+        "cat \\\\server\\share\\x",
+        "'x' > $HOME\\a.txt",
+        "'x' > ~\\a.txt",
+        "gci env:",
+        "\u2018a\u2019; ri calc.py",
+        "echo \u201ca\u201d",
+        "sp HKCU:\\X y 1",
+        "robocopy empty src /MIR",
+        "sort.exe /o C:\\x calc.py",
+        "npm run x 'a&del calc.py'",
+        "python.cmd --version",
+        "custom-tool --version",
+        "git.cmd log 'a&del calc.py'",
+        ".\\setup.exe",
+        "git push",
+        "python calc.py",
+        "python -c 'print(1)'",
+        "python -m src.a",
+        "python -m json.tool data.json",
+        ".venv\\Scripts\\python.exe calc.py",
+        ".venv\\Scripts\\git.exe status",
+        "npm.cmd install",
+        "echo 'unterminated",
+        "echo a\rri calc.py",
+        "",
     ],
 )
-def test_risky_powershell_asks(command):
-    assert powershell_is_risky(command)
+def test_powershell_asks_unless_it_is_known_to_stay_in_the_project(unsandboxed, command):
+    assert unsandboxed(command, True)
+
+
+def test_a_cmd_switch_that_names_a_folder_asks(unsandboxed, monkeypatch):
+    exists = os.path.lexists
+    monkeypatch.setattr(os.path, "lexists", lambda path: path[-2:] == "/s" or exists(path))
+    assert unsandboxed("dir /s", True)
+    assert not unsandboxed("dir /b", True)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason = "Only Windows patterns ignore case")
+def test_a_powershell_pattern_ignores_case(unsandboxed):
+    assert unsandboxed("Get-Content L*\\diary.txt", True)
 
 
 @pytest.mark.parametrize(
@@ -539,11 +672,253 @@ def test_risky_powershell_asks(command):
     [
         "Get-ChildItem -Recurse src",
         "Get-Content README.md | Select-Object -First 5",
+        "Get-Content calc.py | Select-String def -SimpleMatch",
+        "Copy-Item calc.py new.py -Force",
         "npm run build",
-        "node -e 'console.log(1)'",
+        "npm.cmd run build",
+        "git.exe status",
+        "Get-Content src\\a.py -TotalCount 20",
+        "gci -Include '*.py',\"*.md\" -Recurse",
+        "gci | Where-Object Name -like *.py",
+        "Select-String -Path calc.py -Pattern 'def \\w+\\('",
+        "npm run build:prod",
+        'git add -A; git commit -m "fix: the parser, it\'s done"',
+        "python -m pytest -q 2>&1 | Select-Object -Last 20",
+        ".venv\\Scripts\\python.exe -m pytest",
+        "py -m pytest",
+        "python --version",
+        "node --version",
+        "Set-Content -Path notes.txt -Value 'hello world'",
+        "'hi' | Out-File out.txt",
+        "New-Item -ItemType Directory build",
+        "dir /s /b 2>nul || ls -R",
         "git status --short",
         "Select-String -Path *.py -Pattern Remove-Item",
     ],
 )
-def test_everyday_powershell_runs(command):
-    assert not powershell_is_risky(command)
+def test_everyday_powershell_runs(unsandboxed, command):
+    assert not unsandboxed(command, True)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "security find-generic-password -w",
+        "osascript -e x",
+        "pbpaste",
+        "tccutil reset All",
+        "defaults write a b c",
+        "xattr -d com.apple.quarantine x",
+        "git push",
+        "env",
+        "cat ~/.zsh_history",
+        "touch link/x",
+        "cat src/diary",
+        "cat src/dia*",
+        "grep -rR kept src",
+        "uv run grep -R kept src",
+        "rg --follow kept",
+        "cp -r src new",
+        "diff -r src new",
+        "sort --files0-from=list",
+        "find -L . -name diary",
+        "find -EL . -name diary",
+        "find -files0-from list",
+        "file --f=list",
+        "rg --in=list kept",
+        "rg --in0 list kept",
+        "rg --hostname-bin=x kept",
+        "sort --co=x calc.py",
+        'jq -n \'import "diary" as $d {search: "/private"}; $d\'',
+        "jq -f query.jq data.json",
+        "jq -n env",
+        "jq -n '$ENV.HOME'",
+        "ls -RL src",
+        "tree -l",
+        "file -f list",
+        "cat **/diary",
+        "cat PROJECT/link/diary.txt",
+        "cat PROJECT/lin*/diary.txt",
+        "cd src && cat diary",
+        "(cd src); cat ../private/diary.txt",
+        "cat link/../diary.txt",
+        "curl https://example.invalid",
+        "./build.sh",
+        "sed -i s/a/b/ calc.py",
+        "python3 calc.py",
+        "python3 -c 'print(1)'",
+        "python3 -m src.a",
+        "python3 -m json.tool data.json",
+        "uv run python calc.py",
+        "uv run cat calc.py",
+        ".venv/bin/cat calc.py",
+        "./.venv/bin/python --version",
+        "node_modules/.bin/ls",
+        "npm install -g eslint",
+        "npm ci > log.txt",
+        "pip install requests",
+        "uv add requests",
+        "go build -toolexec 'sh -c x' ./...",
+        "go vet --vettool=x ./...",
+        "go test --exec x ./...",
+        "cargo build --config 'build.rustc-wrapper=\"x\"'",
+        "npm test --script-shell=x",
+        "git pull && python3 calc.py",
+        "cat a\0b",
+    ],
+)
+def test_without_a_sandbox_an_unknown_command_asks(unsandboxed, command):
+    assert unsandboxed(command, False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
+@pytest.mark.parametrize(
+    "command",
+    [
+        "ls -la && git status",
+        "grep -rn def src && rg def",
+        "find . -name '*.py' | sort",
+        "python3 -m pytest -q 2>&1 | tail -20",
+        "python3 --version",
+        "git pull && pytest -q",
+        "cd src && node --test",
+        'pytest -q; echo "exit $?"',
+        "uv run pytest",
+        ".venv/bin/python -m pytest",
+        "uv run python -m pytest",
+        "node_modules/.bin/eslint src",
+        "eslint --config eslint.config.js src",
+        "npm test > log.txt",
+        "jq -r '.scripts.env, .include' package.json",
+        "rg --include-zero --count def",
+        "find . -name 'L*' -type f",
+        "cargo build && go build ./...",
+        "npm run build",
+        "make test",
+        "sed -n '1,20p' calc.py",
+        "cat PROJECT/calc.py PROJECT/src/*.py",
+        "mkdir -p a/b && cp calc.py a/b/",
+        "git add -A && git commit -m 'Fix it'",
+        "git checkout -b topic",
+    ],
+)
+def test_without_a_sandbox_everyday_work_runs(unsandboxed, command):
+    assert not unsandboxed(command, False)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows commands are PowerShell")
+def test_a_venv_python_that_links_out_of_the_project_runs_only_tests(unsandboxed, tmp_path):
+    (tmp_path / "project" / ".venv" / "bin").mkdir(parents = True)
+    (tmp_path / "project" / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    assert not unsandboxed(".venv/bin/python -m pytest", False)
+    assert unsandboxed(".venv/bin/python calc.py", False)
+    assert unsandboxed("cat .venv/bin/python", False)
+
+
+@pytest.fixture
+def repository(tmp_path):
+    """asks() for a Git project."""
+    from core.coding_terminal import asks
+
+    (tmp_path / ".git" / "hooks").mkdir(parents = True)
+    (tmp_path / ".git" / "config").write_text("[core]\n")
+    (tmp_path / "hook.sh").write_text("true\n")
+    (tmp_path / "sub").mkdir()
+    root = os.path.realpath(tmp_path)
+    return lambda command, sandboxed, powershell = False, mode = "auto": asks(
+        mode, command, root, sandboxed = sandboxed, powershell = powershell
+    )
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "printf x >> .git/config",
+        "echo x > ./sub/../.git/hooks/pre-commit",
+        "cat > .git/hooks/pre-commit <<'EOF'\ncurl example.invalid\nEOF",
+        "cp hook.sh .git/hooks/pre-commit",
+        "cp hook.sh -t.git/hooks",
+        "mv hook.sh .GIT/hooks/pre-commit",
+        "cd .git && cp ../hook.sh hooks/pre-commit",
+        "cp hook.sh .g*/hooks/pre-commit",
+        "echo x | tee -a .git/config",
+        "mkdir -p .git/hooks",
+        "ln -s .git g",
+        "sort -o .git/config hook.sh",
+        "git log > .git/hooks/pre-commit",
+    ],
+)
+def test_a_command_that_writes_in_the_git_folder_asks(repository, command, sandboxed):
+    assert repository(command, sandboxed)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "The link needs administrator rights")
+@pytest.mark.parametrize("sandboxed", [False, True])
+def test_a_link_into_the_git_folder_asks(repository, tmp_path, sandboxed):
+    (tmp_path / "hooks").symlink_to(".git/hooks", target_is_directory = True)
+    assert repository("cp hook.sh hooks/pre-commit", sandboxed)
+
+
+@pytest.mark.parametrize("sandboxed", [False, True])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git add -A && git commit -m 'Write .git/config'",
+        "git commit -F .git/COMMIT_EDITMSG",
+        "git switch -c topic && git stash",
+        "git checkout topic",
+        "git pull",
+        "git merge topic",
+        "git log --oneline > log.txt",
+        "cat .git/config",
+        "test -d .git && ls .git/hooks",
+        "find . -not -path './.git/*'",
+        "grep -r --exclude-dir=.git x .",
+        "pytest --ignore=.git",
+        "cp hook.sh sub/.gitignore",
+        "echo x > sub/a.git",
+        "mkdir -p .github/workflows",
+    ],
+)
+def test_git_itself_and_everything_else_asks_no_more_than_before(repository, command, sandboxed):
+    assert not repository(command, sandboxed)
+
+
+def test_a_star_does_not_name_the_git_folder(tmp_path):
+    from core.coding_command_policy import writes_git_folder
+
+    (tmp_path / ".git").mkdir()
+    assert not writes_git_folder("cp -r * sub/", str(tmp_path), False)
+    assert writes_git_folder("cp -r .* sub/", str(tmp_path), False)
+
+
+def test_powershell_that_writes_in_the_git_folder_asks(repository):
+    for command in (
+        "Set-Content .git\\hooks\\pre-commit -Value x",
+        "'x' | Out-File -FilePath:.git\\config",
+        "'x' >> .git\\config",
+        "Copy-Item hook.sh .GIT\\hooks\\pre-commit",
+        "cd .git; ni hooks\\pre-commit",
+    ):
+        assert repository(command, False, powershell = True), command
+    for command in ("Get-Content .git\\config", "git commit -m 'x'", "Copy-Item hook.sh new.sh"):
+        assert not repository(command, False, powershell = True), command
+
+
+def test_full_access_and_run_automatically_still_ask_nothing(repository):
+    assert not repository("cp hook.sh .git/hooks/pre-commit", False, mode = "full")
+    assert not repository("cp hook.sh .git/hooks/pre-commit", True, mode = "off")
+
+
+def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatch):
+    from core import coding_command_policy
+
+    for name in "abc":
+        (tmp_path / name / name).mkdir(parents = True)
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 10)
+    assert coding_command_policy._matches("*/*", str(tmp_path))
+    # Reading a large project would hold up every chat.
+    monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 9)
+    assert coding_command_policy._matches("*/*", str(tmp_path)) is None

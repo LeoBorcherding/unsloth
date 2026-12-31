@@ -49,8 +49,13 @@ const request = (approval: ToolApprovalDetails): NativeUserRequest => ({
   ],
   source: { kind: "main" },
 });
-const shell = (command: string, policy?: ToolApprovalDetails["policy"]) =>
+const shell = (
+  command: string,
+  policy?: ToolApprovalDetails["policy"],
+  sandbox = true,
+) =>
   request({
+    sandbox,
     tool: "shell",
     cwd: "/home/me/code/studio",
     reason: "Check the tree.",
@@ -215,6 +220,16 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
   assert.equal(
     approvalOptions(look, ask).options[0].detail,
     "Opens the paths it names to this command",
+  );
+  // Windows, macOS and a folder the sandbox can't hold.
+  const direct = { ...rm, sandboxed: false };
+  assert.equal(
+    approvalOptions(direct, ask).options[0].detail,
+    "Runs without a sandbox, so any change is real",
+  );
+  assert.equal(
+    commandWhere(direct, "/home/me/code/studio"),
+    "in /home/me/code/studio · outside studio · can't be undone",
   );
 });
 

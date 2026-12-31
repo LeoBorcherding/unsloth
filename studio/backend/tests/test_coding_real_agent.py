@@ -231,9 +231,11 @@ def test_code_runs_commands_and_asks_about_risky_ones(studio, client):
 @pytest.mark.parametrize("selection", [{}, {"cwd": str(Path.home())}], ids = ["no project", "home"])
 def test_commands_run_without_a_project_folder(studio, client, selection):
     with conversation(client, **selection):
-        studio.provider.request(120).tool("safe", "shell", {"command": "echo it-ran"})
+        home = selection.get("cwd") if sys.platform == "linux" else None
+        command = "pwd" if home else "echo it-ran"
+        studio.provider.request(120).tool("safe", "shell", {"command": command})
         request = studio.provider.request(120)
-        assert "it-ran" in request.tool_result("safe")
+        assert (os.path.realpath(home) if home else "it-ran") in request.tool_result("safe")
         request.text("Done")
 
 

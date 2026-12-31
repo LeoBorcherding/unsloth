@@ -230,6 +230,11 @@ class CodingRuntime:
                 key.startswith("UNSLOTH_") and key.endswith(("_SECRET", "_PASSWORD", "_TOKEN"))
             ):
                 environment.pop(key)
+        if self._owner_session:
+            environment["UNSLOTH_CODING_MCP_PYTHON"] = sys.executable
+            environment["UNSLOTH_CODING_MCP_CHECK"] = str(
+                Path(__file__).resolve().parents[1] / "coding_mcp_check.py"
+            )
         # Membership can change during a conversation. Studio checks it before
         # any approval and again at launch, without restarting Mimir.
         if self._owner_session and self._connection_origin:

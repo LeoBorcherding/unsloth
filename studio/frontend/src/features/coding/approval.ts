@@ -77,9 +77,11 @@ export function approvalOptions(
           detail:
             approval.outsideProject !== true
               ? "Deletes the files"
-              : approval.effect === "deletes"
-                ? "The sandbox blocks deleting outside the project"
-                : "Opens the paths it names to this command",
+              : !approval.sandboxed
+                ? "Runs without a sandbox, so any change is real"
+                : approval.effect === "deletes"
+                  ? "The sandbox blocks deleting outside the project"
+                  : "Opens the paths it names to this command",
         },
         deny("Selected by default here"),
       ],
@@ -163,8 +165,12 @@ export function commandWhere(
     parts.push(
       project ? `outside ${projectName(project)}` : "outside the project",
     );
-  // The sandbox refuses deletions outside the project; a deletion inside it is real.
-  else if (approval.effect === "deletes") parts.push("can't be undone");
+  // The sandbox refuses changes outside the project. Any other deletion is real.
+  if (
+    approval.effect === "deletes" &&
+    !(approval.outsideProject === true && approval.sandboxed)
+  )
+    parts.push("can't be undone");
   return parts.join(" · ");
 }
 
