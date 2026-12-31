@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import signal
 import sys
 import threading
 import time
@@ -14,6 +16,7 @@ import wave
 from pathlib import Path
 
 import httpx
+import psutil
 import pytest
 from fastapi import HTTPException
 
@@ -46,6 +49,13 @@ class _Installer:
         return Path(flm_host.__file__)
 
 
+def _runs(pid: int) -> bool:
+    try:
+        return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+    except psutil.NoSuchProcess:
+        return False
+
+
 class _State:
     def __init__(self, folder: Path) -> None:
         self.folder = folder
@@ -55,6 +65,11 @@ class _State:
 
     def clear(self, name: str) -> None:
         (self.folder / name).unlink()
+
+    def kill(self) -> None:
+        pid = self.rows("pid")[-1]
+        os.kill(pid, signal.SIGKILL)
+        _wait_until(lambda: not _runs(pid))
 
     def rows(self, kind: str) -> list:
         path = self.folder / "requests.jsonl"
@@ -195,6 +210,36 @@ def test_losing_the_chat_model_is_said_out_loud(npu):
     with pytest.raises(nb.NpuError, match = "could not be loaded again either"):
         npu.load_speech(ASR_TAG)
     assert not npu.is_loaded
+
+
+def test_a_failed_restart_that_loses_both_models_forgets_both(npu):
+    npu.load(CHAT, 4096)
+    npu.load_speech(ASR_TAG)
+    npu.fake.flag("chat_fails")
+    with pytest.raises(nb.NpuError, match = "could not be loaded again either"):
+        npu.unload_speech("asr")
+    assert not npu.loaded_speech() and not npu.is_loaded
+    npu.fake.clear("chat_fails")
+    npu.load_speech(ASR_TAG)
+    assert npu.fake.rows("serve")[-1][0] == "--port"
+
+
+def test_a_server_that_died_comes_back_with_the_next_request(npu):
+    npu.load(CHAT, 4096)
+    npu.load_speech(ASR_TAG)
+    served = npu.fake.rows("serve")[-1]
+    without_port = lambda args: [a for a in args if not a.isdigit()]
+
+    npu.fake.kill()
+    assert _chat(npu).json() == {"model": "qwen3:0.6b"}
+    assert without_port(npu.fake.rows("serve")[-1]) == without_port(served)
+
+    npu.fake.kill()
+    npu.fake.flag("chat_fails")
+    failed = _chat(npu)
+    assert failed.status_code == 503 and "FastFlowLM failed to start" in failed.text
+    npu.fake.clear("chat_fails")
+    assert _chat(npu).json() == {"model": "qwen3:0.6b"}
 
 
 def test_a_running_reply_is_never_cut_off(npu):

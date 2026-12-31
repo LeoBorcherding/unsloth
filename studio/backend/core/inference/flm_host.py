@@ -442,6 +442,21 @@ def make_handler(
             serving.process, serving.plan, serving.port = process, plan, port
         return None
 
+    def revive() -> Optional[str]:
+        """Restarts a child that died on its own: Unsloth Studio still counts its models as loaded."""
+        if serving.plan.empty or serving.alive() or not serving.begin_restart():
+            return None
+        try:
+            plan = serving.plan
+            if plan.empty or serving.alive():
+                return None
+            reason = start(plan)
+            if reason is not None:
+                serving.plan = plan  # so the next request tries again
+            return reason
+        finally:
+            serving.end_restart()
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
         disable_nagle_algorithm = True  # small SSE chunks must not wait on delayed ACKs
@@ -598,14 +613,14 @@ def make_handler(
                     serving.stop()
                 else:
                     reason = start(plan)
-                    if reason is not None and before.tag:
+                    if reason is not None and not before.empty:
                         restored = start(before) is None
             finally:
                 serving.end_restart()
             if reason is not None:
                 message = f"Failed to load the speech model: {reason}"
                 error = {"message": message, "type": "server_error"}
-                self._json(500, {"error": error, "chat_restored": restored})
+                self._json(500, {"error": error, "restored": restored})
                 return
             self._json(200, {"status": "success"})
 
@@ -628,6 +643,10 @@ def make_handler(
                 self._json(200, {"status": "success"})
 
         def _proxy(self, method: str) -> None:
+            reason = revive() if method == "POST" else None
+            if reason is not None:
+                self._error(503, reason)
+                return
             with serving.request() as (port, plan):
                 self._forward(method, port, plan)
 
