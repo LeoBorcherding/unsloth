@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import time
@@ -15,6 +16,7 @@ from utils.log_redaction import REDACTED, redact_log_text
 
 LOG_FAMILY = "mimir"
 _MAX_LINE_BYTES = 16 * 1024
+MAX_SETUP_BYTES = 256 * 1024
 # Mimir's own messages, then the system loader's when a library is missing.
 _KNOWN = re.compile(
     r"Error: |Plugin warning: |Session configuration warning: "
@@ -117,6 +119,18 @@ class CodingLog:
         except Exception:  # noqa: BLE001 -- never the raw line, and never stop reading Mimir
             return
         self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
+
+
+async def last_lines(stream: asyncio.StreamReader) -> bytes:
+    """Read all of a setup step's stderr, but keep only its end: that's where the reason is."""
+    kept, cut = bytearray(), False
+    while data := await stream.read(8192):
+        kept += data
+        if len(kept) > 2 * MAX_SETUP_BYTES:
+            del kept[:-MAX_SETUP_BYTES]
+            cut = True
+    # The rest of a cut line could be the rest of a credential.
+    return bytes(kept.partition(b"\n")[2] if cut else kept)
 
 
 def next_attempt() -> None:

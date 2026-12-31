@@ -232,6 +232,24 @@ async def test_two_steps_that_keep_failing_are_each_logged_once(monkeypatch, tmp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["install", "list"])
+async def test_a_setup_step_that_floods_stderr_keeps_only_its_end(monkeypatch, step):
+    # 65 bytes a line, so the cut falls inside one, and its rest could be part of a key.
+    launch(
+        monkeypatch,
+        f"import sys; sys.stderr.write('Error: api_key={KEY}.\\n' * 200_000 + 'Error: the reason\\n'); sys.exit(1)",
+    )
+    kept = []
+    monkeypatch.setattr(coding_log, "record_failure", lambda *args: kept.append(args[1]))
+    with pytest.raises(ValueError):
+        await components._run("mimir", {}, step, "x")
+    (output,) = kept
+    assert len(output) <= 2 * coding_log.MAX_SETUP_BYTES
+    assert output.endswith(b"Error: the reason\n")
+    assert all(line.startswith(b"Error: ") for line in output.splitlines())
+
+
+@pytest.mark.asyncio
 async def test_a_missing_mimir_is_logged_before_it_is_ever_started(monkeypatch, tmp_path):
     for _ in range(3):
         assert (await components.prepare(str(tmp_path / "gone"), {}, None)).state == "missing"

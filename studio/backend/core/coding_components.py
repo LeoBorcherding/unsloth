@@ -121,7 +121,14 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
         await _failed(command, f"Could not be started: {exc.strerror or type(exc).__name__}")
         raise
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout = 600 if install else 120)
+        stderr, *stdout, _ = await asyncio.wait_for(
+            asyncio.gather(
+                coding_log.last_lines(proc.stderr),
+                *(() if install else (proc.stdout.read(),)),
+                proc.wait(),
+            ),
+            timeout = 600 if install else 120,
+        )
     except asyncio.TimeoutError:
         await _failed(command, "Stopped: it took too long.")
         raise
@@ -132,9 +139,9 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
                     proc.kill()
                 await proc.communicate()
     if proc.returncode:
-        await _failed(command, f"Exited with code {proc.returncode}.", stderr or b"")
+        await _failed(command, f"Exited with code {proc.returncode}.", stderr)
         raise ValueError("Mimir rejected the package or catalog")
-    return stdout or b""
+    return b"".join(stdout)
 
 
 def _development_package(root: Path, plugin_id: str) -> Path:
