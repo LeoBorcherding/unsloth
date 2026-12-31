@@ -19,6 +19,14 @@
       "reason": "Maintainer probe script, not shipped; CKPT is a constant path to a locally built checkpoint."
     },
     {
+      "file": "studio/backend/auth/__init__.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "c304cb500f5d46b1",
+      "count": 1,
+      "reason": "Module-level __getattr__ for this package's lazily loaded names: the module name comes only from the literal _SOURCES table or its default, storage, and a name outside __all__ raises AttributeError before any import."
+    },
+    {
       "file": "studio/backend/core/_chat_template_repairs.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

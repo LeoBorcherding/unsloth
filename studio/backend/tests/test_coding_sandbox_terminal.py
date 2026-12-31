@@ -412,7 +412,7 @@ def test_a_refused_launch_says_why(monkeypatch, capsys, tmp_path):
 
     monkeypatch.setattr(terminal, "launch", refuse)
     monkeypatch.setattr(terminal, "launch_request", lambda _: ({}, ()))
-    monkeypatch.setattr(sys, "stdin", open(os.devnull))
+    monkeypatch.setattr(sys, "stdin", open(os.devnull, encoding = "utf-8"))
     monkeypatch.setattr(sys, "argv", ["terminal", "full", "build", str(tmp_path), "true"])
     monkeypatch.setattr(sys, "platform", "linux")
     assert terminal.main() == 125
