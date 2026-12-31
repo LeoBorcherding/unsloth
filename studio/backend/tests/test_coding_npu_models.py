@@ -48,6 +48,7 @@ def ready(npu, monkeypatch):
     monkeypatch.setattr(account_access, "_resident_accounts", {})
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
     monkeypatch.setattr(inf, "release_chat_gpu_claim", lambda: True)
+    monkeypatch.setattr(nb, "_LIST_WAIT_S", 30.0, raising = False)
     npu.enable()
     return npu
 
@@ -146,6 +147,27 @@ def test_a_slow_list_does_not_hold_up_an_unload(ready, monkeypatch):
     finally:
         release.set()
         thread.join(timeout = 10)
+
+
+def test_a_slow_list_does_not_hold_up_a_message(ready, studio_rows, monkeypatch):
+    before, rows = _choices(), ready._rows
+    reads, release = [], threading.Event()
+
+    def slow(server = None):
+        reads.append(1)
+        release.wait(60)
+        return [row for row in rows(server) if row["id"] == "qwen3-it-4b-FLM"]
+
+    monkeypatch.setattr(ready, "_rows", slow)
+    monkeypatch.setattr(nb, "_LIST_WAIT_S", 0.05)
+    seen = []
+    try:
+        for _ in range(3):
+            _returns_promptly(lambda: seen.append(_choices()))
+        assert seen == [before] * 3 and reads == [1]
+    finally:
+        release.set()
+    _wait_until(lambda: [choice["api_model"] for choice in _choices()] == [TOOLS])
 
 
 def test_a_failing_runtime_keeps_the_last_list_and_is_not_retried_at_once(

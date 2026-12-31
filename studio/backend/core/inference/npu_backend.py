@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -73,6 +74,7 @@ _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 _LIST_RETRY_S = 30.0
+_LIST_WAIT_S = 0.25
 
 # Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
@@ -508,7 +510,8 @@ class LemonadeNpuBackend:
         self._error: Optional[str] = None
         self._flm_version_cache: Optional[tuple[tuple[str, int, int], Optional[str]]] = None
         self._last_versions: dict[str, Optional[str]] = {"lemonade": None, "fastflowlm": None}
-        self._listed: list[NpuModel] = []
+        self._listed: Optional[list[NpuModel]] = None
+        self._list_read: Optional[threading.Thread] = None
         self._list_retry_at = 0.0
 
     @property
@@ -1071,7 +1074,7 @@ class LemonadeNpuBackend:
             return []
         while not self._lock.acquire(timeout = 0.05):
             if self._loading is not None or self._state not in ("idle", "ready", "failed"):
-                return list(self._listed)
+                return list(self._listed or ())
         try:
             binary = self._installed_lemond()
             if binary is None or (
@@ -1079,26 +1082,41 @@ class LemonadeNpuBackend:
             ):
                 return []
             if time.monotonic() < self._list_retry_at:
-                return list(self._listed)
-            server = self._ensure_running()
+                return list(self._listed or ())
+            read, wait = self._list_read, 0.0
+            if read is None or not read.is_alive():
+                server = self._ensure_running()
+                # Off the lock: a slow answer must not hold up a load or an unload.
+                read = self._list_read = threading.Thread(
+                    target = contextvars.copy_context().run,
+                    args = (self._read_list, server),
+                    daemon = True,
+                    name = "npu-model-list",
+                )
+                read.start()
+                wait = _LIST_WAIT_S
         except NpuError as exc:
-            return self._keep_list(exc)
+            self._list_failed(exc)
+            return list(self._listed or ())
         finally:
             self._lock.release()
+        # Code lists before every message, so a slow answer is left for the next list to show.
+        read.join(None if self._listed is None else wait)
+        return list(self._listed or ())
+
+    def _read_list(self, server: LemonadeServer) -> None:
         try:
-            # Off the lock: a slow answer must not hold up a load or an unload.
             models = self.catalog(server)
         except (NpuError, LemonadeUnavailable, ValueError) as exc:
-            return self._keep_list(exc)
+            self._list_failed(exc)
+            return
         self._listed = [
             model for model in models if model.downloaded and not (model.local or {}).get("problem")
         ]
-        return list(self._listed)
 
-    def _keep_list(self, exc: Exception) -> list[NpuModel]:
+    def _list_failed(self, exc: Exception) -> None:
         logger.warning("Could not list the NPU models: %s", exc)
         self._list_retry_at = time.monotonic() + _LIST_RETRY_S
-        return list(self._listed)
 
     def _local_rows(self, catalog: list[NpuModel], window_gb: Optional[float]) -> list[NpuModel]:
         by_checkpoint = {model.checkpoint: model for model in catalog}
