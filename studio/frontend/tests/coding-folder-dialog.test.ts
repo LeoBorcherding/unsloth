@@ -6,6 +6,9 @@ import test from "node:test";
 import {
   createProjectFolderBrowser,
   displayedDirectory,
+  folderCrumbs,
+  isDriveRoot,
+  typedFolder,
 } from "../src/features/coding/project-folder-browser.ts";
 import type { CodingProjectDirectory } from "../src/features/coding/types.ts";
 
@@ -114,5 +117,66 @@ test("hidden-folder preferences follow subsequent navigation and errors allow re
   await settle();
   assert.deepEqual(requests, [true, true]);
   assert.equal(browser.getSnapshot().status, "ready");
+  browser.close();
+});
+
+test("typed names look inside the open folder and full paths stand alone", () => {
+  assert.equal(typedFolder("/home/sam/code", "app"), "/home/sam/code/app");
+  assert.equal(typedFolder("~", "code/app"), "~/code/app");
+  assert.equal(typedFolder("/home/sam", " ~/code "), "~/code");
+  assert.equal(typedFolder("/home/sam", "/srv/app"), "/srv/app");
+  assert.equal(typedFolder("C:\\code", "D:\\app"), "D:\\app");
+  assert.equal(typedFolder("C:\\code", "\\\\nas\\share"), "\\\\nas\\share");
+  assert.equal(typedFolder("/home/sam", '"/srv/my app"'), "/srv/my app");
+  assert.equal(typedFolder("/home/sam", "  "), "/home/sam");
+});
+
+test("breadcrumbs reach the root and fold the start of a long path", () => {
+  const values = (path?: string) => {
+    const { hidden, shown } = folderCrumbs(path);
+    return [hidden, shown].map((part) => part.map((crumb) => crumb.value));
+  };
+  assert.deepEqual(values("/srv/app"), [[], ["/", "/srv", "/srv/app"]]);
+  assert.deepEqual(values("/a/b/c/d"), [
+    ["/", "/a"],
+    ["/a/b", "/a/b/c", "/a/b/c/d"],
+  ]);
+  assert.deepEqual(values("/"), [[], ["/"]]);
+  assert.deepEqual(values("C:\\code\\app"), [
+    [],
+    ["C:/", "C:/code", "C:/code/app"],
+  ]);
+  assert.deepEqual(values(undefined), [[], []]);
+});
+
+test("the drive crumb leads to the other drives and each one opens", async () => {
+  const requests: string[] = [];
+  const row = (name: string) => ({ name, path: name, is_git: false });
+  const browser = createProjectFolderBrowser(async (path) => {
+    requests.push(path);
+    const drive = path.replace("/", "\\");
+    return {
+      ...directory(drive),
+      parent: null,
+      entries: [row(drive === "C:\\" ? "D:\\" : "C:\\")],
+    };
+  });
+  const [drive] = folderCrumbs("C:\\code\\app").shown;
+  browser.browse(drive.value);
+  await settle();
+  const other = displayedDirectory(browser.getSnapshot())?.entries[0];
+  assert.equal(other?.path, "D:\\");
+  assert.ok(isDriveRoot(other.path));
+  browser.browse(other.path);
+  await settle();
+  const opened = displayedDirectory(browser.getSnapshot())?.path;
+  assert.equal(opened, "D:\\");
+  assert.deepEqual(folderCrumbs(opened), {
+    hidden: [],
+    shown: [{ label: "D:", value: "D:/" }],
+  });
+  assert.equal(typedFolder("D:\\", "app"), "D:\\app");
+  assert.deepEqual(requests, ["C:/", "D:\\"]);
+  assert.ok(!isDriveRoot("C:\\code") && !isDriveRoot("/"));
   browser.close();
 });
