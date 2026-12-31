@@ -712,6 +712,13 @@ _OUTPUT = {
         r"|hsts-file|rejected-log)=?)(.*)"
     ),
 }
+# These read more options from a file, and any of them can name a file to write.
+_OPTIONS_FILE = {
+    "curl": re.compile(r"-[#\dafgiIjJklLMnNOpqRsSvVZBG]*K.*|--config(=.*)?"),
+    "wget": re.compile(r"--config(=.*)?"),
+}
+# What `wget -e` sets, such as `logfile = x`.
+_WGET_SETS = re.compile(r"(?:-\w*e|--execute=)?\w+\s*=\s*(.*)")
 # With one of these `curl` saves in the current folder, and `wget` doesn't.
 _SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
 # `wget --spider` saves nothing with only these. Others, such as `-r`, `-b` or `--no-spider`, can still write.
@@ -876,6 +883,8 @@ def _may_write(words: list[str | None]) -> list[str]:
         if any(map(option.match, rest)):
             named += rest if unclear or None in words else _without_code(program, rest)
         return named
+    if program in _OPTIONS_FILE and any(map(_OPTIONS_FILE[program].fullmatch, rest)):
+        return [".git/"]
     if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
         return []
     if (
@@ -893,6 +902,8 @@ def _may_write(words: list[str | None]) -> list[str]:
             for word, following in zip(rest, [*rest[1:], ""])
             if (found := option.fullmatch(word))
         ]
+        if program == "wget":
+            named += [found[1] for word in rest if (found := _WGET_SETS.fullmatch(word))]
         if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
             named.append(".")
         return named
