@@ -26,23 +26,27 @@ pub fn resolve_path(path: impl AsRef<Path>, working_dir: impl AsRef<Path>) -> Pa
     resolved
 }
 
-/// Follows links first, so a symlink or junction under `root` cannot lead a file tool outside it.
+/// Where `path` really is once links are followed, relative to `root`. None if that is outside.
 #[must_use]
-pub fn is_contained(path: &Path, root: &Path) -> bool {
+pub fn real_path_inside(path: &Path, root: &Path) -> Option<PathBuf> {
     let root = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let mut existing = path;
     let mut missing = Vec::new();
     while std::fs::symlink_metadata(existing).is_err() {
         let (Some(parent), Some(name)) = (existing.parent(), existing.file_name()) else {
-            return path.starts_with(&root);
+            return path.strip_prefix(&root).ok().map(Path::to_path_buf);
         };
         missing.push(name);
         existing = parent;
     }
     // A dangling link fails here, so no write can follow it.
-    let Ok(mut resolved) = std::fs::canonicalize(existing) else {
-        return false;
-    };
+    let mut resolved = std::fs::canonicalize(existing).ok()?;
     resolved.extend(missing.iter().rev());
-    resolved.starts_with(&root)
+    resolved.strip_prefix(&root).ok().map(Path::to_path_buf)
+}
+
+/// Follows links first, so a symlink or junction under `root` cannot lead a file tool outside it.
+#[must_use]
+pub fn is_contained(path: &Path, root: &Path) -> bool {
+    real_path_inside(path, root).is_some()
 }

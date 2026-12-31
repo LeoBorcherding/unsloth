@@ -422,7 +422,11 @@ def _escapes(
         return True
 
 
-def _matches(path: str, cwd: str) -> list[str] | None:
+def _matches(
+    path: str,
+    cwd: str,
+    hidden: bool = True,
+) -> list[str] | None:
     """The paths a pattern may name, or None if finding them means reading too many folder entries."""
     drive, rest = os.path.splitdrive(path)
     places, left = [drive + os.sep if rest[:1] == "/" else cwd], _MAX_NAMES
@@ -443,7 +447,11 @@ def _matches(path: str, cwd: str) -> list[str] | None:
                     return None
                 # On Windows this ignores case, as PowerShell does.
                 matching = fnmatch.filter(entries, name.replace("[^", "[!"))
-                found += [os.path.join(place, entry) for entry in matching]
+                found += [
+                    os.path.join(place, entry)
+                    for entry in matching
+                    if hidden or name[:1] == "." or entry[:1] != "."
+                ]
         places = found
     return places
 
@@ -489,6 +497,12 @@ def _opens_unnamed(words: list[str | None]) -> bool:
     return bool(opens) and any(map(opens.match, filter(None, words[1:])))
 
 
+def _values(word: str) -> tuple[str, ...]:
+    # The value of `--opt=value` and of a short option written as `-o/tmp/x` is a path too.
+    short = word[2:] if word[:1] == "-" and word[1:2] != "-" else ""
+    return word, word.partition("=")[2], short
+
+
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
     unknown = any(_opens_unnamed(part.words) for part in parts)
     for part, folders in _with_folders(parts, cwd):
@@ -500,13 +514,7 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
             if word is None:
                 unknown = True
                 continue
-            # The value of `--opt=value` and of a short option written as `-o/tmp/x` is a path too.
-            values = (
-                word,
-                word.partition("=")[2],
-                word[2:] if word[:1] == "-" and word[1:2] != "-" else "",
-            )
-            found = {_escapes(value, folder, cwd) for value in values for folder in folders}
+            found = {_escapes(value, folder, cwd) for value in _values(word) for folder in folders}
             if True in found:
                 return True
             unknown |= None in found
@@ -647,6 +655,47 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     except (OSError, RecursionError):
         return None
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
+
+
+# A script passed as `<<EOF` can't be parsed, but the file it is written to can be seen.
+_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
+
+
+def _in_git_folder(path: str, folder: str, root: str) -> bool:
+    # A shell's `*` leaves out hidden names.
+    places = _matches(path, folder, hidden = False) or [os.path.join(folder, path)]
+    return any(
+        ".git" in os.path.relpath(place, root).casefold().split(os.sep)
+        for found in places
+        # A link or a Windows short name can lead there too.
+        for place in (os.path.normpath(found), os.path.realpath(found))
+    )
+
+
+def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
+    """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
+    try:
+        parts = _parse_powershell(command, cwd) if powershell else _parse(command)
+        if parts is None:
+            return bool(_WRITES_GIT_FOLDER.search(command))
+        for part, folders in _with_folders(parts, cwd):
+            words = part.words
+            # Git keeps its own files in order.
+            writes = words[:1] != ["git"] and (
+                _EFFECTS.get(_key(words)) == "writes" or words[:1] in (["sort"], ["uniq"])
+            )
+            named = (part.paths if writes or part.writes else []) + (words[1:] if writes else [])
+            if any(
+                _in_git_folder(value, folder, cwd)
+                for word in filter(None, named)
+                for value in filter(None, _values(word))
+                for folder in folders
+            ):
+                return True
+    except (OSError, RecursionError, ValueError):
+        # The other checks judge a path that can't be read.
+        pass
+    return False
 
 
 # The PowerShell commands that may run unasked, by the name _TABLE has for what each does.

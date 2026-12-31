@@ -22,6 +22,8 @@ const SHELL: &str = "shell";
 const PERMISSIONS: &str = "permissions";
 const EDIT_TOOLS: [&str; 2] = ["edit_file", "write_file"];
 const EDIT_REASON: &str = "Ask before edits is on.";
+const GIT_REASON: &str =
+    "This is one of Git's own files. It can start programs, and Changes doesn't show it.";
 const DENY_REASON: &str = "Studio did not allow this command to run.";
 const SANDBOX_REASON: &str = "It runs in Studio's sandbox.";
 const DIRECT_REASON: &str = "It runs directly on this computer.";
@@ -92,6 +94,19 @@ impl ShellInput {
     fn run(self) -> Option<String> {
         matches!(self.action.as_deref(), None | Some("run")).then_some(self.command)
     }
+}
+
+/// Whether an edit names a file in a `.git` folder. The edit tools refuse a link that leads there.
+fn edits_git_folder(input: &ai::ToolPreExecution) -> bool {
+    #[derive(Deserialize)]
+    struct Edit {
+        path: String,
+    }
+    json::from_wire::<Edit>(input.input.clone()).is_ok_and(|edit| {
+        edit.path
+            .split(['/', '\\'])
+            .any(|name| name.eq_ignore_ascii_case(".git"))
+    })
 }
 
 /// Starts commands inside Studio's sandbox, on computers that have one.
@@ -273,12 +288,15 @@ impl Permissions {
 
     fn review_edit(&self, input: ai::ToolPreExecution) -> ai::ToolPreExecutionOutcome {
         let settings = self.settings.borrow();
-        if settings.edits == Edits::Allow || settings.edit_grant.is_some() {
+        let allowed = settings.edits == Edits::Allow || settings.edit_grant.is_some();
+        // Under Full access a command can write there unasked too.
+        let git = settings.terminal != Mode::Full && edits_git_folder(&input);
+        if allowed && !git {
             return ai::ToolPreExecutionOutcome::Continue(input);
         }
         ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
             value: input,
-            reason: EDIT_REASON.into(),
+            reason: if git { GIT_REASON } else { EDIT_REASON }.into(),
         })
     }
 
@@ -644,6 +662,45 @@ mod tests {
             permissions.display(),
             r#"{"allow_edits_until_goal_ends":false,"edits":"ask","terminal":"auto"}"#
         );
+    }
+
+    #[test]
+    fn an_edit_in_the_git_folder_asks_unless_full_access_is_on() {
+        let permissions = Permissions::default();
+        let edit = |path: &str| ai::ToolPreExecution {
+            input: json::encode(serde_json::json!({"path": path, "content": "x"})),
+            ..edit("write_file")
+        };
+        let asks = |path| match permissions.review_edit(edit(path)) {
+            ai::ToolPreExecutionOutcome::Ask(decision) => {
+                assert_eq!(decision.reason, GIT_REASON);
+                true
+            }
+            _ => false,
+        };
+        for path in [
+            ".git/config",
+            "./vendor/lib/.GIT/hooks/pre-commit",
+            "/work/app/.git/config",
+            r"C:\work\app\.git\config",
+        ] {
+            assert!(asks(path), "{path}");
+        }
+        for path in [
+            ".gitignore",
+            ".github/workflows/ci.yml",
+            "a.git/x",
+            "src/git.rs",
+        ] {
+            assert!(!asks(path), "{path}");
+        }
+        permissions.change(
+            change(serde_json::json!({"allow_edits_until_goal_ends":true})),
+            Some("goal-1".into()),
+        );
+        assert!(asks(".git/config"), "a goal's grant covers project files");
+        permissions.change(change(serde_json::json!({"terminal":"full"})), None);
+        assert!(!asks(".git/config"));
     }
 
     #[test]
