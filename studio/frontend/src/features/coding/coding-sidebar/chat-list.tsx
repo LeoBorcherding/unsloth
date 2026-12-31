@@ -286,7 +286,7 @@ function ChatRowView({
           )}
         </span>
       )}
-      <span className="min-w-5 text-right opacity-[var(--age-opacity,1)] group-hover/code-row:opacity-0 pointer-coarse:!opacity-100">
+      <span className="min-w-5 text-right leading-ui-18 opacity-[var(--age-opacity,1)] group-hover/code-row:opacity-0 pointer-coarse:!opacity-100">
         <Trailing chat={chat} pending={pending} />
       </span>
       {threaded && (
