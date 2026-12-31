@@ -102,7 +102,12 @@ const GIT_OPTIONS: &[&str] = &[
 ];
 
 // A missing object must not start a fetch or a remote helper while polling.
-const READ_ENV: &[(&str, &str)] = &[("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+const READ_ENV: &[(&str, &str)] = &[
+    ("GIT_NO_LAZY_FETCH", "1"),
+    ("GIT_ALLOW_PROTOCOL", ""),
+    // Git translates its messages, and `workspace::find` reads one.
+    ("LC_ALL", "C"),
+];
 
 const READ_OPTIONS: &[&str] = &[
     "--no-optional-locks",
@@ -168,5 +173,18 @@ mod tests {
         assert_eq!(info["checkout"], cwd);
         assert!(invoke(r#"{"op":"inspect","cwd":"/elsewhere"}"#).is_err());
         assert!(invoke(&"x".repeat(16385)).is_err());
+    }
+
+    #[test]
+    fn a_folder_outside_git_has_no_workspace() {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().to_str().unwrap();
+        let invoke = |tail| futures::executor::block_on(command(Git::default(), cwd, tail));
+        assert_eq!(invoke(r#"{"op":"inspect"}"#).unwrap(), "null");
+        assert!(invoke(r#"{"op":"create","id":"task"}"#).is_err());
+
+        std::fs::write(folder.path().join(".git"), "broken").unwrap();
+        let error = invoke(r#"{"op":"inspect"}"#).unwrap_err();
+        assert!(error.contains("invalid gitfile format"), "{error}");
     }
 }

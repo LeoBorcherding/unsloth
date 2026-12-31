@@ -146,8 +146,11 @@ export function createGitWorkspaceClient(
         )
       );
     },
-    inspect: async () =>
-      checkedWorkspace(await read<GitWorkspace>({ op: "inspect" })),
+    /** Null in a folder that is not a Git checkout. */
+    inspect: async () => {
+      const workspace = await read<GitWorkspace | null>({ op: "inspect" });
+      return workspace && checkedWorkspace(workspace);
+    },
     create: async (id: string) => {
       const workspace = checkedWorkspace(
         await dispatch<GitWorkspace>(JSON.stringify({ op: "create", id })),
