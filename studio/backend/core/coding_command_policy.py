@@ -657,8 +657,23 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
 
 
-# A script passed as `<<EOF` can't be parsed, but the file it is written to can be seen.
-_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
+_HEREDOC = re.compile(r"(?<!<)<<-?[ \t]*(['\"]?)(\w+)\1")
+# These write the files they name, besides those _TABLE lists. `sed` does only with `-i`.
+_ALSO_WRITE = {"chmod", "curl", "dd", "install", "sort", "truncate", "uniq", "wget"}
+_IN_PLACE = re.compile(r"-[a-zA-Z]*i|--in-place")
+
+
+def _without_heredocs(command: str) -> str:
+    """The command without the text it is given as `<<EOF`, which _parse can't read."""
+    kept, ends = [], []
+    for line in command.split("\n"):
+        if not ends:
+            ends = [found[2] for found in _HEREDOC.finditer(line)]
+            kept.append(_HEREDOC.sub("", line))
+        elif line.strip(" \t") == ends[0]:
+            del ends[0]
+    # Without its end it was no such text, but perhaps a quoted `<<`.
+    return command if ends else "\n".join(kept)
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -675,14 +690,19 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
     """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
     try:
-        parts = _parse_powershell(command, cwd) if powershell else _parse(command)
-        if parts is None:
-            return bool(_WRITES_GIT_FOLDER.search(command))
-        for part, folders in _with_folders(parts, cwd):
+        if powershell:
+            parts = _parse_powershell(command, cwd)
+        else:
+            parts = _parse(_without_heredocs(command))
+        for part, folders in _with_folders(parts or [], cwd):
             words = part.words
+            program = words[0] if words else None
             # Git keeps its own files in order.
-            writes = words[:1] != ["git"] and (
-                _EFFECTS.get(_key(words)) == "writes" or words[:1] in (["sort"], ["uniq"])
+            writes = program != "git" and (
+                _EFFECTS.get(_key(words)) == "writes"
+                or program in _ALSO_WRITE
+                or program in ("perl", "sed")
+                and any(map(_IN_PLACE.match, filter(None, words)))
             )
             named = (part.paths if writes or part.writes else []) + (words[1:] if writes else [])
             if any(
