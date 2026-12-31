@@ -706,6 +706,10 @@ _OUTPUT = {
 }
 # With one of these `curl` saves in the current folder, and `wget` doesn't.
 _SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
+# `wget --spider` saves nothing with only these. Others, such as `-r` or `-b`, still write.
+_WGET_CHECKS = re.compile(
+    r"--(spider|quiet|no-verbose|server-response|(timeout|tries)=\d+)|-(nv|[qvS]+|[tT]\d*)"
+)
 # Without one of these `curl` only prints, whatever its `--output-dir` says. A config can hold any option.
 _CURL_SAVES = re.compile(r"-[\w#]*[oOK]|--(output(?!-d)|remote-n|config)")
 # Options of `cp` that take no value, so the last word is where the copy goes.
@@ -769,7 +773,14 @@ def _may_write(words: list[str | None]) -> list[str]:
             for word, following in zip(rest, [*rest[1:], ""])
             if (found := option.fullmatch(word))
         ]
-        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
+        only_checks = "--spider" in rest and all(
+            word[0] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest
+        )
+        if (
+            program != "sort"
+            and any(map(_SAVE_AS.match, rest)) == (program == "curl")
+            and not (program == "wget" and only_checks)
+        ):
             named.append(".")
         return named
     if program == "cp":
