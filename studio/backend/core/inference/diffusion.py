@@ -4624,6 +4624,7 @@ def _quadratic_attention(
         from .diffusion_attention import _target_card
         from .diffusion_qwenimage21_math import bounded_math_attention
         from .rocm_math_sdpa import chunks_every_call
+
         return not (chunks_every_call(_target_card(target), pipe) or bounded_math_attention(pipe))
     except Exception:  # noqa: BLE001 - known math stays quadratic unless every processor is verified
         return True
