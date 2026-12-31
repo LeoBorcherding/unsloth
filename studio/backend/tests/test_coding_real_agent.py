@@ -64,6 +64,7 @@ def create_app():
 
     coding_local_models.downloaded_rows = rows
     coding_local_models._resident_status = nothing
+    coding_local_models._is_loaded = nothing
     coding_local_models.local_load_request = lambda *_, **__: nothing()
     # Their real modules load inference engines, which no part of this test is about.
     sys.modules["routes.inference"] = SimpleNamespace(load_model_for_coding = load)
