@@ -441,7 +441,7 @@ export function ProjectFolderDialog({
                   Cancel
                 </Button>
                 <Button
-                  variant="dark"
+                  variant="primary"
                   disabled={!selected}
                   title={selected?.path}
                   onClick={choose}
