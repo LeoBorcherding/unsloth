@@ -791,6 +791,9 @@ def _without_code(program: str, rest: list[str]) -> list[str]:
         words, kept = iter(rest), []
         for word in words:
             kept.append(word)
+            # `perl`, and `sed` on a Mac, read no options after the first file name.
+            if word and word[0] != "-":
+                return kept + list(words)
             if _CODE_NEXT[program].fullmatch(word):
                 next(words, None)
         return kept

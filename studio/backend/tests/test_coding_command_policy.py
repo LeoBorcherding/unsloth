@@ -1056,6 +1056,8 @@ def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatc
         "rsync -an --log-file=.git/log a sub/",
         "rsync --exclude -n a .git/hooks/",
         "rsync a .git/hooks/ -- -n",
+        "perl -pi a -pe .git/config",
+        "sed -i '' s/a/b/ -e .git/config",
         "touch sub -r .git/config",
         "cp hook* .git/hooks",
     ],
