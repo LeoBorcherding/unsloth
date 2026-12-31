@@ -393,6 +393,23 @@ pub(super) fn restore_plan_for_document(
     Ok(())
 }
 
+/// The question can show before it is tied to its tool, and Enter needs both.
+pub(super) async fn wait_for_question(app: &mut App) {
+    let ready = |app: &App| {
+        app.state
+            .transcript
+            .active_user_request()
+            .is_some_and(|request| request.request_id().is_some_and(|id| id != request.id()))
+    };
+    for _ in 0..32 {
+        if ready(app) {
+            return;
+        }
+        handle_next_session_event(app, "ask_user should emit its ready event").await;
+    }
+    assert!(ready(app), "the question should be ready for an answer");
+}
+
 pub(super) async fn handle_next_session_event(app: &mut App, reason: &str) {
     let update = tokio::time::timeout(Duration::from_secs(2), app.updates.recv())
         .await

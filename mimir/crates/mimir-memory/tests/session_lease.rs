@@ -55,3 +55,35 @@ fn another_process_excludes_this_one_until_it_crashes() {
     );
     assert_eq!(std::fs::read_to_string(&journal).unwrap(), "saved\n");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_process_being_started_does_not_keep_a_dropped_lease() {
+    use std::{
+        io::{Read, Write},
+        os::unix::process::CommandExt,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let lease = SessionLease::try_acquire(temp.path(), "session-a")
+        .unwrap()
+        .unwrap();
+    let (mut forked, mut tell_forked) = std::io::pipe().unwrap();
+    let (mut may_exec, mut let_exec) = std::io::pipe().unwrap();
+    let mut command = Command::new("true");
+    // SAFETY: only reads and writes pipes between fork and exec.
+    unsafe {
+        command.pre_exec(move || {
+            tell_forked.write_all(&[0])?;
+            may_exec.read_exact(&mut [0])
+        });
+    }
+    let starting = std::thread::spawn(move || command.status().unwrap());
+    forked.read_exact(&mut [0]).unwrap();
+
+    drop(lease);
+    let again = SessionLease::try_acquire(temp.path(), "session-a").unwrap();
+    let_exec.write_all(&[0]).unwrap();
+    assert!(starting.join().unwrap().success());
+    assert!(again.is_some(), "a closed conversation can be opened again");
+}

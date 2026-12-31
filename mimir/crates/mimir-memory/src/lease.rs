@@ -12,7 +12,7 @@ use mimir_types::Result;
 /// Only the holder may execute the conversation; dropping the lease or exiting the process releases it.
 #[derive(Debug)]
 pub struct SessionLease {
-    _file: File,
+    file: File,
     path: PathBuf,
 }
 
@@ -29,7 +29,7 @@ impl SessionLease {
             .write(true)
             .open(&path)?;
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file, path })),
+            Ok(()) => Ok(Some(Self { file, path })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error.into()),
         }
@@ -38,5 +38,12 @@ impl SessionLease {
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.path
+    }
+}
+
+impl Drop for SessionLease {
+    fn drop(&mut self) {
+        // A process another thread is starting holds a copy of the file until its exec, so closing ours can be too little.
+        let _ = self.file.unlock();
     }
 }
