@@ -2567,6 +2567,7 @@ fn main() {
             }
             let handler: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             app_menu::set_app_menu_actions,
+            app_menu::native_edit_history,
             appimage_webkit::missing_media_codec_packages,
             #[cfg(windows)]
             window_visibility::main_window_covered,

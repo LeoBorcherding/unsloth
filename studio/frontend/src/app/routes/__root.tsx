@@ -125,6 +125,7 @@ import { useDesktopShellReady, useUpdatePopupOpen } from "../desktop-shell-ready
 import { BlockedOriginPrompt } from "@/features/settings/components/blocked-origin-prompt";
 import { type HelpAction, helpActionAvailable, runHelpAction } from "@/components/help-actions";
 import type { SettingsMenuAction } from "../app-menu-chords";
+import { listenEditMenu } from "../edit-menu";
 import { hasAppMenus, useAppMenuActions } from "../use-app-menu-actions";
 
 declare module "@tanstack/react-router" {
@@ -699,6 +700,7 @@ function RootLayout() {
   useShortcut("newStandaloneChat", () => startNewChat({ standalone: true }), {
     enabled: routeShortcutEnabled,
   });
+  useEffect(() => (hasAppMenus ? listenEditMenu() : undefined), []);
 
   const pickFolder = useDesktopFolderPick();
   const openingFolder = useOpeningFolder();
