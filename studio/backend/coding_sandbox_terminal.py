@@ -134,8 +134,8 @@ def launch(
     mounts, path, variables = toolchains(_home(), root)
     # After the system's folders, so nothing there shadows a system command.
     safe_env.update(variables, PATH = os.pathsep.join((safe_env["PATH"], *path)))
-    # HOME is the checkout here, so Git would not find who is committing.
-    git_identity = tools._git_identity_env(command[-1], root)
+    # HOME is the checkout here, so Git would not find who is committing. A script may commit without the command saying so.
+    git_identity = tools._git_identity_env("git", root)
     safe_env |= git_identity
     for path in git_identity.values():
         atexit.register(shutil.rmtree, os.path.dirname(path), ignore_errors = True)

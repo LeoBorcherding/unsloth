@@ -212,11 +212,19 @@ def test_sandboxed_launch_keeps_the_shell_contract(tmp_path):
     assert (state / "state").read_text().splitlines()[0] == str(root)
 
 
+_COMMIT = (
+    "git init -q && git commit -q --allow-empty -m x && git log --format='%an <%ae>'"
+    ' && echo "$GIT_CONFIG_SYSTEM"'
+)
+
+
+@pytest.mark.parametrize("command", [_COMMIT, "sh release.sh"], ids = ["typed", "in a script"])
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
-def test_a_commit_carries_the_owners_git_name(tmp_path):
+def test_a_commit_carries_the_owners_git_name(tmp_path, command):
     home, root = tmp_path / "home", tmp_path / "project"
     home.mkdir(), root.mkdir()
     (home / ".gitconfig").write_text("[user]\nname = Maria\nemail = maria@example.com\n")
+    (root / "release.sh").write_text(_COMMIT)
     done = helper(
         tmp_path,
         root,
@@ -225,8 +233,7 @@ def test_a_commit_carries_the_owners_git_name(tmp_path):
         root,
         "/bin/sh",
         "-c",
-        "git init -q && git commit -q --allow-empty -m x && git log --format='%an <%ae>'"
-        ' && echo "$GIT_CONFIG_SYSTEM"',
+        command,
         stdin = json.dumps({"env": {}, "writable": []}),
         HOME = str(home),
     )
