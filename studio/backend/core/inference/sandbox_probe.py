@@ -112,10 +112,7 @@ def reset_probe_cache() -> None:
         _cache.clear()
         _published.clear()
         _generation += 1
-    try:
-        os.unlink(saved_pass_path())
-    except OSError:
-        pass
+    _forget_saved_pass()
     if sys.platform == "linux":
         try:
             from .sandbox_linux import forget_proc_layout
@@ -157,6 +154,13 @@ def saved_pass_path() -> str:
     """Where Code's commands share a pass. No sandboxed command can write there."""
     from utils.paths import studio_root
     return str(studio_root() / "coding" / ".sandbox-check.json")
+
+
+def _forget_saved_pass() -> None:
+    try:
+        os.unlink(saved_pass_path())
+    except OSError:
+        pass
 
 
 def _pass_key() -> str:
@@ -478,6 +482,8 @@ def probe(backend: Any, *, force: bool = False) -> tuple[bool, str]:
         generation = _generation
         ticket = next(_tickets)
     available, reason = _run_probe(backend, backend_name, ToolLaunchPlan)
+    if not available:
+        _forget_saved_pass()
     if isinstance(reason, UndecidedReason):
         return False, reason
     _cache_put(key, available, reason, generation = generation, ticket = ticket)

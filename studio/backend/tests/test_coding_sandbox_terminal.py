@@ -323,6 +323,15 @@ def test_checking_the_sandbox_again_forgets_the_saved_pass(monkeypatch, tmp_path
     assert not saved.exists()
     sandbox_probe.reset_probe_cache()
 
+    # Settings only forces a check on Linux, without a reset.
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+    for works in (True, False):
+        saved.write_text("{}")
+        monkeypatch.setattr(sandbox_probe, "_run_probe", lambda *_: (works, "checked"))
+        assert sandbox_probe.probe(None, force = True) == (works, "checked")
+        assert saved.exists() is works
+
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
 def test_the_next_command_takes_the_last_ones_self_test_and_cannot_write_it(tmp_path):
