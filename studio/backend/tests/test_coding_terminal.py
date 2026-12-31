@@ -131,6 +131,26 @@ def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owne
     assert outside("cat ~/data/a.csv") == [f"--home={person}", *linked]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "a path with a drive")
+@pytest.mark.parametrize("sandboxed", [False, True], ids = ["macOS", "Linux"])
+def test_a_program_installed_elsewhere_is_not_a_change_outside_the_project(
+    monkeypatch, owner_only, tmp_path, sandboxed
+):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", sandboxed)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda _: False)
+    base = tmp_path.resolve()
+    (base / "project").mkdir()
+    tool = base / "brew" / "bin" / "python3"
+    tool.parent.mkdir(parents = True)
+    tool.write_text("")
+    command, project = f"{tool} a.py", str(base / "project")
+    assert coding_terminal.command_policy.classify(command, project)["outside_project"] is False
+    decided = run_as(OWNER, coding_terminal.decide, "ask", command, project)
+    assert decided["decision"] == "ask"
+    assert decided["outside"] == ([f"--read={tool}"] if sandboxed else [])
+
+
 def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):
     from pathlib import Path
 

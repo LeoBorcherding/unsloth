@@ -11,6 +11,7 @@ import shlex
 import threading
 from typing import Iterator, Literal, NamedTuple, TypedDict
 
+from core.inference.tool_path_approval import _segment_path_operands
 from core.inference.tools import _command_references_sensitive
 
 Effect = Literal["read_only", "runs_tests", "writes", "deletes"]
@@ -381,18 +382,9 @@ def _script(words: list[str | None]) -> str | None:
     return None
 
 
-def _with_scripts(parts: list[_Part], cwd: str) -> Iterator[_Part]:
-    """These commands, each followed by the ones in the script it runs. A program outside the project is one of the paths."""
+def _with_scripts(parts: list[_Part]) -> Iterator[_Part]:
+    """These commands, each followed by the ones in the script it runs."""
     for n, part in enumerate(parts):
-        program = part.words[0] if part.words else None
-        # Not by where a link leads: a virtual environment's python is one.
-        if (
-            program
-            and "/" in program
-            and not program.startswith(("/bin/", "/sbin/", "/usr/"))
-            and not _within(os.path.normpath(os.path.join(cwd, os.path.expanduser(program))), cwd)
-        ):
-            part = part._replace(paths = [*part.paths, program])
         script = _script(part.words)
         if script is None:
             yield part
@@ -405,7 +397,7 @@ def _with_scripts(parts: list[_Part], cwd: str) -> Iterator[_Part]:
             continue
         # `eval` runs in this shell, and `bash -c` in one of its own.
         own = part.shells if _name(_command(part.words)[0]) == "eval" else (*part.shells, f"-c{n}")
-        for run in _with_scripts(inner, cwd):
+        for run in _with_scripts(inner):
             yield run._replace(shells = (*own, *run.shells))
 
 
@@ -566,7 +558,7 @@ def _values(word: str) -> tuple[str, ...]:
 
 
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
-    parts = list(_with_scripts(parts, cwd))
+    parts = list(_with_scripts(parts))
     unknown = any(_opens_unnamed(part.words) for part in parts)
     for part, folders in _with_folders(parts, cwd):
         if part.words[:1] == ["cd"] and (len(part.words) == 1 or "-" in part.words):
@@ -584,6 +576,21 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
     return None if unknown else False
 
 
+# An option that carries its value: `--data=/x`, `-t../x`, `-I/x`.
+_VALUED = re.compile(r"(-[^=]*=|-\w*?(?=(?:\.\.|~)(?:/|$))|-\w(?=.*/))(.*)", re.DOTALL)
+
+
+def _written(words: list[str | None]) -> set[str]:
+    """The absolute paths among these words that the command writes to, by the rules Chat uses."""
+    # What `$()` still holds here is quoted text, and no path of this command.
+    words = _command([word if word and not re.search(r"[$`]", word) else "_" for word in words])
+    if words and _name(words[0]) == "ln":
+        # Chat counts a link's source as written, since the link can write there. Here it stays read-only.
+        words = ["cp", *words[1:]]
+    operands = _segment_path_operands(words, False, lambda: False)
+    return {path for path, written in operands if written}
+
+
 def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]:
     """The paths outside the project that a command names, each with whether the command writes there.
 
@@ -592,72 +599,39 @@ def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]
     found: dict[str, bool] = {}
     folders, relative = {(): ""}, False
     try:
-        parts = list(_with_scripts(_parse(command) or [], cwd))
+        parts = list(_with_scripts(_parse(command) or []))
     except RecursionError:
         return [], False
     for part in parts:
-        operands, writes = part.words[1:], part.writes + _targets(part.words)
         inside = (part.shells[:n] for n in range(len(part.shells), -1, -1))
         folder = next(folders[shells] for shells in inside if shells in folders)
-        named = [
-            word.partition("=")[2] or (word[2:] if "/" in word else "")
-            if word and word[0] == "-"
-            else word
-            for word in operands
-        ]
-        for word in named + part.paths + writes:
-            if not word:
-                continue
-            named_from = os.path.join(folder, os.path.expanduser(word))
+        words, named, program = [], [], part.words[:1]
+        for word in part.words + part.paths:
+            option, value = "", word
+            if word and word[0] == "-":
+                valued = _VALUED.fullmatch(word)
+                option, value = valued.groups() if valued else (word, "")
+            named_from = os.path.join(folder, os.path.expanduser(value or ""))
             path = os.path.normpath(os.path.join(cwd, named_from))
-            if not _escapes(path, cwd):
-                continue
-            relative = relative or not os.path.isabs(named_from)
-            found[path] = found.get(path, False) or word in writes
+            if words or not program:
+                outside = bool(value) and _escapes(path, cwd)
+            else:
+                # Not by where a link leads: a virtual environment's python is one.
+                outside = "/" in (value or "") and not _within(path, cwd)
+            if outside:
+                named.append(path)
+                relative = relative or not os.path.isabs(named_from)
+            words.append(option + path if outside else word)
+        written = _written(words[: len(part.words)])
+        written |= {
+            path for path, word in zip(words[len(part.words) :], part.paths) if word in part.writes
+        }
+        for path in named:
+            found[path] = found.get(path, False) or path in written
+        operands = part.words[1:]
         if _command(part.words)[:1] == ["cd"] and operands and operands[-1]:
             folders[part.shells] = os.path.join(folder, os.path.expanduser(operands[-1]))
     return list(found.items()), relative
-
-
-# These write every path they name, and the others only the last.
-_MAKES = {"mv", "mkdir", "touch", "tee"}
-_COPIES = {"cp", "ln", "install", "rsync"}
-_TARGET_OPTION = re.compile(r"(?:-[A-Za-z]*?t|--target(?:-directory)?=?)(.*)")
-_IN_PLACE = re.compile(r"-[A-Za-z]*i.*|--in-place.*")
-_SED_SCRIPT = re.compile(r"(?:-[A-Za-z]*?[ef]|--(?:expression|file)=?)(.*)", re.DOTALL)
-
-
-def _sed_files(operands: list[str | None]) -> list[str | None]:
-    """The files sed works on: its first word is the script, unless options give that."""
-    files, given, value = [], False, False
-    for word in operands:
-        if value:
-            value = False
-        elif not word or word[0] != "-":
-            files.append(word)
-        elif script := _SED_SCRIPT.fullmatch(word):
-            given, value = True, not script[1]
-    return files if given else files[1:]
-
-
-def _targets(words: list[str | None]) -> list[str | None]:
-    """The paths this command writes to, as far as its words tell."""
-    words = _command(words)
-    program, operands = _name(words[0]) if words else None, words[1:]
-    named = [word for word in operands if not word or word[0] != "-"]
-    into = [
-        found[1] or after
-        for word, after in zip(operands, [*operands[1:], None])
-        if program in {"cp", "ln", "install", "mv"}
-        and (found := _TARGET_OPTION.fullmatch(word or ""))
-    ]
-    if program in _MAKES or program == "install" and {"-d", "--directory"} & set(operands):
-        return named + into
-    if program == "sed" and any(_IN_PLACE.fullmatch(word or "") for word in operands):
-        return _sed_files(operands)
-    if program in _COPIES:
-        return into or named[1:][-1:]
-    return []
 
 
 def classify(command: str, cwd: str) -> CommandPolicy:
