@@ -94,6 +94,7 @@ function chatMeta(value: unknown): CodingChatMeta {
       archived: value.archived,
       unread: value.unread,
       seen_at: value.seen_at,
+      ...(value.handed_over === true ? { handed_over: true } : {}),
     };
   throw new Error("Studio sent chat details it could not read.");
 }

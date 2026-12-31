@@ -28,11 +28,13 @@ export interface CodingChatMeta {
   unread: boolean;
   /** When the user last looked at the chat, in ms. */
   seen_at: number | null;
+  /** Another chat's brief or plan opened this one, so its first message is that. */
+  handed_over?: true;
 }
 
 /** `seen` stamps `seen_at` with the host's clock. */
 export type CodingChatMetaChange = Partial<
-  Pick<CodingChatMeta, "title" | "pinned" | "archived" | "unread">
+  Pick<CodingChatMeta, "title" | "pinned" | "archived" | "unread" | "handed_over">
 > & { seen?: true };
 
 /** A saved conversation as the chat list reads it. */

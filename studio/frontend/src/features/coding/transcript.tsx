@@ -182,6 +182,7 @@ function UserMessage({
   nativeEntry,
   clipped = false,
   chip,
+  handedOver = false,
 }: {
   text: string;
   imageCount: number;
@@ -189,8 +190,10 @@ function UserMessage({
   nativeEntry?: string;
   clipped?: boolean;
   chip?: React.ReactNode;
+  /** The message a handed-over chat opened with. */
+  handedOver?: boolean;
 }) {
-  const brief = useMemo(() => sentBrief(text), [text]);
+  const brief = useMemo(() => (handedOver ? sentBrief(text) : null), [handedOver, text]);
   return (
     <div
       className="flex justify-end pt-4 first:pt-0"
@@ -226,7 +229,8 @@ const userTags = { plan: <PlanRequestChip />, goal: <GoalTag /> };
 
 function UserBlock({
   block,
-}: { block: Extract<TranscriptBlock, { kind: "user" }> }) {
+  handedOver,
+}: { block: Extract<TranscriptBlock, { kind: "user" }>; handedOver?: boolean }) {
   return (
     <UserMessage
       text={block.row.text ?? ""}
@@ -235,16 +239,21 @@ function UserBlock({
       nativeEntry={block.row.id}
       clipped={block.row.clipped}
       chip={block.tag && userTags[block.tag]}
+      handedOver={handedOver}
     />
   );
 }
 
-export function PendingUserBlock({ message }: { message: PendingUserMessage }) {
+export function PendingUserBlock({
+  message,
+  handedOver,
+}: { message: PendingUserMessage; handedOver?: boolean }) {
   return (
     <UserMessage
       text={message.text}
       imageCount={message.imageCount}
       readingKey={message.key}
+      handedOver={handedOver}
     />
   );
 }
@@ -651,14 +660,16 @@ const BlockView = memo(function BlockView({
   block,
   run,
   actions,
+  handedOver,
 }: {
   block: TranscriptBlock;
   run: CodingRun | null;
   actions?: React.ReactNode;
+  handedOver?: boolean;
 }) {
   switch (block.kind) {
     case "user":
-      return <UserBlock block={block} />;
+      return <UserBlock block={block} handedOver={handedOver} />;
     case "prose":
       return <ProseBlock block={block} actions={actions} />;
     case "answer":
@@ -701,6 +712,7 @@ export function TranscriptBlocks({
   currentPlan,
   turnActions,
   ending = null,
+  handedOver = false,
 }: {
   blocks: readonly TranscriptBlock[];
   /** The chat's run, for live subagents and their pending requests. */
@@ -710,6 +722,8 @@ export function TranscriptBlocks({
   turnActions?: React.ReactNode;
   /** How the turns shown ended, for a notice a turn leaves when it ends early. */
   ending?: RunEnd;
+  /** These blocks start with the message that handed the chat over. */
+  handedOver?: boolean;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
   // block is that slot unless the native text differs (a revision not yet saved).
@@ -724,6 +738,7 @@ export function TranscriptBlocks({
     if ((block.kind === "prose" && block.turnEnd) || block.kind === "plan")
       latestTurn = block.key;
   }
+  const opening = handedOver ? blocks.find(({ kind }) => kind === "user")?.key : undefined;
   useArrivalBaseline(blocks.length > 0);
   const tailPlan = currentPlan && !currentKey ? currentPlan : null;
   const actionsAt = (key: string) =>
@@ -746,6 +761,7 @@ export function TranscriptBlocks({
           block={block}
           run={run}
           actions={actionsAt(block.key)}
+          handedOver={block.key === opening}
         />
       ))}
       {tailPlan && (

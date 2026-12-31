@@ -261,6 +261,7 @@ export function CodingSurface({
   autoSendTarget,
   onAutoSent,
   carriedGoal = null,
+  handedOver = false,
   onGoalCarried,
   onConfigured,
   onRun,
@@ -280,6 +281,8 @@ export function CodingSurface({
   autoSendTarget?: CodingConfigurationChange | null;
   onAutoSent?: () => void;
   carriedGoal?: { values: GoalDraftValues; start: boolean } | null;
+  /** Another chat's brief or plan opened this chat. */
+  handedOver?: boolean;
   onGoalCarried?: () => void;
   /** A confirmed model change, remembered for the next new conversation. */
   onConfigured?: (configuration: CodingConfiguration) => void;
@@ -690,6 +693,7 @@ export function CodingSurface({
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
                         ending={state ?? null}
+                        handedOver={handedOver && !state?.older}
                         turnActions={
                           state?.native && !state.viewingEarlier ? (
                             <ReplyMenu state={state} />
@@ -697,7 +701,10 @@ export function CodingSurface({
                         }
                       />
                       {pendingUser && (
-                        <PendingUserBlock message={pendingUser} />
+                        <PendingUserBlock
+                          message={pendingUser}
+                          handedOver={handedOver && !state?.older && !blocks.some(({ kind }) => kind === "user")}
+                        />
                       )}
                     </AnswerFocus.Provider>
                   </DisclosureMemory>
