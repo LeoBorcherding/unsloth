@@ -9174,18 +9174,22 @@ html.dark[data-glass] {
 html[data-glass] .coding-glass {
   background-color: var(--glass-control, var(--glass-field));
 }
-html[data-glass] :is(button.coding-glass, .coding-glass-row):hover {
+html[data-glass] :is(button.coding-glass, .coding-glass-row, .coding-glass-open):hover {
   background-color: var(--glass-control-hover, var(--glass-hover));
 }
 html[data-glass] .coding-glass-edge:not(:focus-visible) {
   box-shadow: var(--coding-glass-edge);
 }
-html[data-glass] .coding-glass-on:is(*, :hover) {
+html[data-glass] :is(.coding-glass-on, .coding-glass-open[data-state="open"]):is(*, :hover) {
   background-color: var(--glass-control-pill, var(--glass-hover));
   color: var(--foreground);
 }
-html[data-glass] .coding-glass-on:not(:focus-visible) {
+html[data-glass] :is(.coding-glass-on, .coding-glass-open[data-state="open"]):not(:focus-visible) {
   box-shadow: var(--coding-glass-edge);
+}
+/* The page's own hover lays grey over a control. These get lighter instead. */
+html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-route="page"] :is(button.coding-glass, .coding-glass-row, .coding-glass-on, .coding-glass-open):not(.coding-glass-chip) {
+  background-image: none;
 }
 /* A chip has no track around it, so off keeps a faint edge and on doubles the pill. */
 html[data-glass] .coding-glass-chip:not(.coding-glass-on, :focus-visible) {
@@ -9226,12 +9230,6 @@ html:is([data-glass], [data-glass-clear]):not([data-glass-plain]) .coding-glass-
 html:is([data-glass], [data-glass-clear]):not([data-glass-plain], .dark) .coding-glass-page .coding-glass-panel {
   background-color: color-mix(in srgb, var(--card) min(96%, calc(60% * var(--glass-opacity, 1))), transparent);
 }
-/* The bottom fade masks the transcript, and a blur inside a mask sees nothing. More fill keeps the text clear. */
-html[data-glass]:not([data-glass-plain]) [data-coding-transcript]:has(+ .thread-bottom-fade) .coding-glass-panel {
-  background-color: color-mix(in srgb, var(--background) min(96%, calc(72% * var(--glass-opacity, 1))), transparent);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-}
 /* The base popover shadow is !important in this layer. */
 @layer utilities {
 html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel[data-slot="popover-content"] {
@@ -9239,14 +9237,14 @@ html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel[d
 }
 }
 /* Transparent glass drops every shadow, so "on" takes a real outline there. */
-html[data-glass-clear] .coding-glass-on:is(*, :hover) {
+html[data-glass-clear] :is(.coding-glass-on, .coding-glass-open[data-state="open"]):is(*, :hover) {
   background-color: var(--card);
   color: var(--foreground);
 }
-html.dark[data-glass-clear] .coding-glass-on:is(*, :hover) {
+html.dark[data-glass-clear] :is(.coding-glass-on, .coding-glass-open[data-state="open"]):is(*, :hover) {
   background-color: var(--accent);
 }
-html[data-glass-clear] .coding-glass-on:not(:focus-visible) {
+html[data-glass-clear] :is(.coding-glass-on, .coding-glass-open[data-state="open"]):not(:focus-visible) {
   outline: 1px solid color-mix(in srgb, var(--foreground) var(--element-outline, 14%), transparent);
   outline-offset: -1px;
 }

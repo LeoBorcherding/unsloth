@@ -33,7 +33,7 @@ const TERMINAL_DETAIL: Record<PermissionMode, string> = {
 const UNSANDBOXED_FULL = "Run every command without asking";
 
 const FOOTER_ITEM =
-  "flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
+  "coding-glass-open flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50";
 
 /** The pill names what most limits or widens the agent: Full access, then asking before edits. */
 export function permissionsLabel(
