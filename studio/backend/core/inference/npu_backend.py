@@ -499,6 +499,9 @@ class LemonadeNpuBackend:
         self._error: Optional[str] = None
         self._flm_version_cache: Optional[tuple[tuple[str, int, int], Optional[str]]] = None
         self._last_versions: dict[str, Optional[str]] = {"lemonade": None, "fastflowlm": None}
+        self._loaded_by_user_action = False
+        # The load settings to send again when an idle unload is undone.
+        self.replay_launch: dict[str, Any] = {}
 
     @property
     def root(self) -> Path:
@@ -1555,6 +1558,7 @@ class LemonadeNpuBackend:
                         flm_args = (flm_args or None) if model.uses_flm else None,
                         fitted_context_length = fits,
                     )
+                    self._loaded_by_user_action = False
                     self._loading = None
                     loaded = True
                 self._state = "ready"
@@ -1691,6 +1695,16 @@ class LemonadeNpuBackend:
                     )
                     server.stop()
             return loaded.model.model_path
+
+    def unload_if_free(self) -> bool:
+        """Refuses rather than wait: the idle loop holds the gate every chat needs."""
+        if not self._lock.acquire(blocking = False):
+            return False
+        try:
+            # A failed unload stops lemond, which would kill a running pull.
+            return not self._downloads and self.unload() is not None
+        finally:
+            self._lock.release()
 
     def output_mark(self, upstream: ManagedUpstream) -> Optional[OutputWindow]:
         server = self._server
