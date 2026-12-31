@@ -100,12 +100,12 @@ export type DictationEngine = "browser" | "model" | "custom";
 /** "model" attaches audio for an audio-input model, else uses "asr". */
 export type MicTarget = "asr" | "model";
 
-export type SttDevice = "auto" | "cpu";
+export type SttDevice = "auto" | "cpu" | "gpu";
 
 export const DEFAULT_STT_DEVICE: SttDevice = "auto";
 
 function normalizeSttDevice(value: unknown): SttDevice {
-  return value === "cpu" ? "cpu" : DEFAULT_STT_DEVICE;
+  return value === "cpu" || value === "gpu" ? value : DEFAULT_STT_DEVICE;
 }
 
 export type TtsEngine = "system" | "studio" | "custom";
@@ -651,6 +651,28 @@ export function normalizeVoiceTtsOptions(raw: unknown): Record<string, VoiceTtsO
     if (Object.keys(values).length) out[key] = values;
   }
   return out;
+}
+
+export function resetVoicePreferences(): void {
+  // Another window may have added or cleared history since our last storage event.
+  const { name, version } = useVoiceSettingsStore.persist.getOptions();
+  if (!name) return;
+  const raw = localStorage.getItem(name);
+  if (raw === null) return;
+
+  let saved: { state?: { recentDictations?: unknown } } | null;
+  try {
+    saved = JSON.parse(raw);
+  } catch {
+    saved = null;
+  }
+  const recentDictations = normalizeRecentDictations(saved?.state?.recentDictations);
+  if (!recentDictations.length) {
+    localStorage.removeItem(name);
+    return;
+  }
+  // Replace in one write so other windows never see the history disappear.
+  localStorage.setItem(name, JSON.stringify({ state: { recentDictations }, version }));
 }
 
 function asString(value: unknown, fallback: string): string {

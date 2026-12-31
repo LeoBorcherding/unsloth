@@ -34,6 +34,18 @@ CATALOG = {
         },
         {"name": "d3:edge", "label": ["decision"], "footprint": 0.58, "installed": False},
         {
+            "name": "qwen3-reranker:8b",
+            "label": ["reranking"],
+            "footprint": 5.98,
+            "installed": False,
+        },
+        {
+            "name": "qwen3-tts:1.7b-base",
+            "label": ["tts"],
+            "footprint": 3.5,
+            "installed": False,
+        },
+        {
             "name": "embed-gemma:300m",
             "label": ["embeddings"],
             "footprint": 0.62,
@@ -119,6 +131,8 @@ def test_catalog_rows_use_lemonades_ids_and_chat_labels():
     }  # fmt: skip
     assert rows["d3-edge-FLM"]["labels"] == ["decision", "chat"]
     assert rows["embed-gemma-300m-FLM"]["labels"] == ["embeddings"]
+    assert rows["qwen3-reranker-8b-FLM"]["labels"] == ["reranking"]
+    assert rows["qwen3-tts-1.7b-base-FLM"]["labels"] == ["tts"]
 
 
 def test_context_window_is_the_downloaded_configs_like_lemond(tmp_path):
@@ -241,6 +255,8 @@ def test_models_install_and_options(host):
     assert [r["id"] for r in client.get("/v1/models?show_all=true").json()["data"]] == [
         "qwen3-0.6b-FLM",
         "d3-edge-FLM",
+        "qwen3-reranker-8b-FLM",
+        "qwen3-tts-1.7b-base-FLM",
         "embed-gemma-300m-FLM",
     ]
     downloaded = [r["id"] for r in client.get("/v1/models").json()["data"]]

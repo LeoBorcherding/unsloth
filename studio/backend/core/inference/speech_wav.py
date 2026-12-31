@@ -12,12 +12,16 @@ def wav_bytes(samples, sample_rate: int) -> bytes:
     import numpy as np
 
     pcm = (np.clip(np.asarray(samples).reshape(-1), -1.0, 1.0) * 32767.0).astype("<i2")
+    return pcm16_wav_bytes(pcm.tobytes(), sample_rate)
+
+
+def pcm16_wav_bytes(pcm: bytes, sample_rate: int) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(sample_rate)
-        wf.writeframes(pcm.tobytes())
+        wf.writeframes(pcm)
     return buf.getvalue()
 
 

@@ -92,6 +92,7 @@ import { listOpenAIAudioModels } from "../api/openai-models";
 import { DictationDictionaryView } from "../components/dictation-dictionary-view";
 import { RecentDictationsView } from "../components/recent-dictations-view";
 import { SettingsRow } from "../components/settings-row";
+import { isNpuSttModel, npuSttModels } from "../../audio/npu-speech";
 import { SettingsSection } from "../components/settings-section";
 import { VoiceDecisionLogSection } from "../components/voice-decision-log-section";
 import {
@@ -117,11 +118,15 @@ import {
   sttModelVariant,
   sttPickerModels,
   sttShownVariant,
+  type SttDevice,
   type TtsEngine,
   useVoiceSettingsStore,
 } from "../stores/voice-settings-store";
+import { isImeKey } from "@/lib/ime-key";
 
 const STT_RUNTIME_NAMES = new Set(["whisper.cpp", "llama.cpp"]);
+/** Whisper medium and up: 5 s of speech took large-v3-turbo 25 s on four cores. */
+const SLOW_ON_CPU = /(^|whisper-)(medium|large|turbo)/i;
 
 const WHISPER_CPP_NOTICE = {
   pending: "settings.voice.dictation.sttWhisperCppPending",
@@ -183,12 +188,14 @@ function SttModelPicker({
   language,
   downloadedModels,
   audioCppModels,
+  npuModels,
   onChange,
 }: {
   value: SttModel;
   language: string;
   downloadedModels: ReadonlySet<string>;
   audioCppModels: readonly string[];
+  npuModels: readonly string[];
   onChange: (model: SttModel) => void;
 }) {
   const t = useT();
@@ -237,8 +244,8 @@ function SttModelPicker({
   });
 
   const pickerModels = useMemo(
-    () => sttPickerModels(audioCppModels),
-    [audioCppModels],
+    () => sttPickerModels(audioCppModels, npuModels),
+    [audioCppModels, npuModels],
   );
   const items = useMemo(() => {
     if (!debouncedQuery) {
@@ -281,8 +288,8 @@ function SttModelPicker({
     if (!isSttModelId(model) || validating) {
       return;
     }
-    // The validator checks Transformers checkpoints; a GGUF audio runtime repo is checked on load.
-    if (!isCuratedSttModel(model) && sttEngineFor(model) !== "audiocpp") {
+    // The validator checks Transformers checkpoints; other engines check their model on load.
+    if (!isCuratedSttModel(model) && sttEngineFor(model) === "transformers") {
       setValidating(true);
       try {
         await validateSttModel(model, hfApiToken(hfToken));
@@ -340,7 +347,7 @@ function SttModelPicker({
             className="h-8 pl-8 text-sm"
             autoFocus={true}
             onKeyDown={(event) => {
-              if (event.key === "Enter" && items.length > 0) {
+              if (event.key === "Enter" && items.length > 0 && !isImeKey(event.nativeEvent)) {
                 event.preventDefault();
                 void selectModel(items[0]);
               }
@@ -746,6 +753,7 @@ export function VoiceTab() {
     "checking" | "missing" | "downloaded" | "error";
   const [sttPhase, setSttPhase] = useState<SttPhase>("idle");
   const [sttDevice, setSttDevice] = useState<string | null>(null);
+  const [sttYieldedGpu, setSttYieldedGpu] = useState(false);
   const [whisperCppProblem, setWhisperCppProblem] =
     useState<WhisperCppProblem | null>(null);
   const [statusNonce, setStatusNonce] = useState(0);
@@ -774,6 +782,7 @@ export function VoiceTab() {
     model: string;
     listing: GgufVariantsResponse;
   } | null>(null);
+  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
   const [sttListingNonce, setSttListingNonce] = useState(0);
 
   const autoLoadSttModel = useCallback(
@@ -855,6 +864,7 @@ export function VoiceTab() {
               status.gguf,
               status.mtmd,
               status.audiocpp,
+              status.npu,
             ].flatMap((engine) => engine?.downloaded_models ?? []),
           ),
         );
@@ -863,6 +873,10 @@ export function VoiceTab() {
             (model) => sttEngineFor(model) === "audiocpp",
           ),
         );
+        setNpuModels((current) => {
+          const next = npuSttModels(status);
+          return next.join() === current.join() ? current : next;
+        });
         // Without whisper-server, curated models run via Transformers; mtmd and audio.cpp never fall back.
         setWhisperCppProblem(whisperCppFallbackReason(status, sttModel));
         const engineStatus = sttEngineStatusFor(status, sttModel);
@@ -945,6 +959,7 @@ export function VoiceTab() {
         }
         if (loaded && !engineStatus.loading) {
           setSttDevice(engineStatus.device);
+          setSttYieldedGpu(engineStatus.yielded_gpu === true);
           setSttPhase("ready");
           window.setTimeout(
             () => {
@@ -952,7 +967,8 @@ export function VoiceTab() {
             },
             Math.max(
               1000,
-              Math.min(engineStatus.keep_alive_seconds * 1000, 15_000),
+              // 0 never unloads by itself.
+              Math.min((engineStatus.keep_alive_seconds || 15) * 1000, 15_000),
             ),
           );
           return;
@@ -1476,6 +1492,7 @@ export function VoiceTab() {
                   language={dictationLanguage}
                   downloadedModels={downloadedSttModels}
                   audioCppModels={audioCppSttModels}
+                  npuModels={npuModels}
                   onChange={(next) => {
                     if (next !== sttModel) {
                       void unloadSttModel().catch(() => {});
@@ -1558,19 +1575,27 @@ export function VoiceTab() {
           )
         ) : null}
 
-        {isLocalEngine && modelSttSupported ? (
+        {isLocalEngine && modelSttSupported && !isNpuSttModel(sttModel) ? (
           <SettingsRow
             label={t("settings.voice.dictation.sttDeviceLabel")}
             description={
               sttDevicePreference === "cpu"
                 ? t("settings.voice.dictation.sttDeviceCpuDescription")
-                : t("settings.voice.dictation.sttDeviceAutoDescription")
+                : sttDevicePreference === "gpu"
+                  ? t("settings.voice.dictation.sttDeviceGpuDescription")
+                  : sttYieldedGpu && sttPhase === "ready"
+                    ? `${t("settings.voice.dictation.sttDeviceBesideChat")}${
+                        SLOW_ON_CPU.test(sttModel)
+                          ? ` ${t("settings.voice.dictation.sttDeviceSlowOnCpu")}`
+                          : ""
+                      }`
+                    : t("settings.voice.dictation.sttDeviceAutoDescription")
             }
           >
             <Select
               value={sttDevicePreference}
               onValueChange={(value) => {
-                const next = value === "cpu" ? "cpu" : "auto";
+                const next = value as SttDevice;
                 if (next === sttDevicePreference) return;
                 // Scoped to spare another surface's model; wait:false spares a decoding dictation.
                 void unloadSttModel(sttEngineFor(sttModel), sttModel, {
@@ -1592,6 +1617,9 @@ export function VoiceTab() {
               <SelectContent>
                 <SelectItem value="auto" data-testid="stt-device-auto">
                   {t("settings.voice.dictation.sttDeviceAuto")}
+                </SelectItem>
+                <SelectItem value="gpu" data-testid="stt-device-gpu">
+                  {t("settings.voice.dictation.sttDeviceGpu")}
                 </SelectItem>
                 <SelectItem value="cpu" data-testid="stt-device-cpu">
                   {t("settings.voice.dictation.sttDeviceCpu")}

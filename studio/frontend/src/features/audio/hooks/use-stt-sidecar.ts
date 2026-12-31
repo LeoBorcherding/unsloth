@@ -28,12 +28,13 @@ import {
 } from "../audio-page-policy";
 import {
   type AudioSttEngine,
-  sttEngineForRepoId,
   sttRepoIdForSidecarKey,
   sttSidecarKeyFor,
 } from "../catalog";
+import { npuSttModels } from "../npu-speech";
 import { isAudioSttEngine } from "../stt-artifacts";
 import type { AudioHostState } from "./audio-host-state";
+import { sttEngineOf } from "./use-audio-catalog";
 import { useSimpleMode } from "../stores/simple-mode";
 
 const MISSED_READS = 5;
@@ -56,6 +57,7 @@ export function useSttSidecar({
   const [downloadedSttArtifacts, setDownloadedSttArtifacts] = useState<
     SttDownloadedArtifact[]
   >([]);
+  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
   const [sttFetch, setSttFetch] = useState<{
     repoId: string;
     since: number;
@@ -84,7 +86,7 @@ export function useSttSidecar({
   );
   const sttEngineFor = useCallback(
     (repo: string): AudioSttEngine =>
-      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineForRepoId(repo),
+      sttEngines.current.get(repo.toLowerCase()) ?? sttEngineOf(repo),
     [],
   );
   const setLastSttRepo = useCallback(
@@ -119,6 +121,10 @@ export function useSttSidecar({
       );
       if (generation !== sttStatusRefreshGeneration.current) return;
       audioCppRuntime.current = stt.audio_cpp_runtime ?? null;
+      setNpuModels((current) => {
+        const next = npuSttModels(stt);
+        return next.join() === current.join() ? current : next;
+      });
       const nextDownloadedArtifacts = sttDownloadedArtifacts(
         stt,
         sttRepoIdForSidecarKey,
@@ -394,6 +400,7 @@ export function useSttSidecar({
     sttLoadedModel,
     sttLoadedEngine,
     downloadedSttArtifacts,
+    npuModels,
     selectedSttRepoRef,
     sttStatusRefreshGeneration,
     audioCppRuntime,

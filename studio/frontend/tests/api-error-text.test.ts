@@ -29,10 +29,12 @@ const dictation = loadWithStubs<
     import.meta.url,
   ),
   {
+    "@/config/env": {},
     "@/features/auth": { authFetch },
     "@/lib/format-fastapi-error": formatFastApiError,
     "@/features/hub/lib/hub-token-header": { hubTokenHeader: () => ({}) },
     "@/lib/model-lifecycle-events": {},
+    "../../audio/npu-speech": { isNpuSttModel: () => false },
     "../../audio/audio-cpp-catalog": {},
     "@/features/hub/inventory/api": {},
     "@/features/hub/stores/hf-token-store": {},

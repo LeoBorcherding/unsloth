@@ -12,6 +12,8 @@ import {
   audioWorkflowForAudioType,
   isAudioWorkflowId,
 } from "../audio/workflows.ts";
+import { loadedMediaName } from "../../lib/loaded-media-name.ts";
+import { engagedQuantLabel, storedPrecisionLabel } from "../../lib/resolved-precision.ts";
 import type { InferenceStatusResponse } from "@/features/chat/types/api";
 import type { DiffusionStatus } from "@/features/images/api";
 import type { VideoStatus } from "@/features/video/api";
@@ -31,7 +33,7 @@ export type LoadedModelSource =
   | "stt"
   | "embedding";
 
-export type SttEngine = "transformers" | "mtmd" | "gguf" | "audiocpp";
+export type SttEngine = "transformers" | "mtmd" | "gguf" | "audiocpp" | "npu";
 
 export type LoadedModelEntry = {
   id: string;
@@ -39,6 +41,8 @@ export type LoadedModelEntry = {
   source: LoadedModelSource;
   name: string;
   label?: string;
+  quant?: string | null;
+  full?: string;
   servingCheckpoint?: string;
   residentLoadId?: string;
   residentMib?: number;
@@ -63,6 +67,7 @@ export type SttStatusResponse = SttEngineStatus & {
   mtmd?: SttEngineStatus | null;
   gguf?: SttEngineStatus | null;
   audiocpp?: SttEngineStatus | null;
+  npu?: SttEngineStatus | null;
 };
 
 const STT_ENGINE_LABELS: Record<SttEngine, string> = {
@@ -70,6 +75,7 @@ const STT_ENGINE_LABELS: Record<SttEngine, string> = {
   mtmd: "llama.cpp",
   gguf: "whisper.cpp",
   audiocpp: "GGUF",
+  npu: "AMD NPU",
 };
 
 /** Where a row's model is used, by runtime holding the weights, not model kind. */
@@ -333,6 +339,13 @@ export function quantBackendLabel(
   return known[value.toLowerCase()] ?? value;
 }
 
+function mediaLabel(status: DiffusionStatus | VideoStatus) {
+  const named = loadedMediaName(status);
+  if (!named) return {};
+  const { name, quant, full } = named;
+  return { label: name, full, ...(quant ? { quant } : {}) };
+}
+
 export function describeDiffusionStatus(
   status: DiffusionStatus | null,
 ): LoadedModelEntry[] {
@@ -348,7 +361,7 @@ export function describeDiffusionStatus(
       source: "image",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
@@ -356,8 +369,9 @@ export function describeDiffusionStatus(
         // Dense fast paths swap the GGUF for a torchao build.
         isGguf && !status.transformer_quant ? "GGUF" : null,
         // `dtype` is compute dtype; prefer the quant.
-        precisionLabel(status.transformer_quant) ??
+        engagedQuantLabel(status) ??
           precisionLabel(status.gguf_variant) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -377,7 +391,7 @@ export function describeVideoStatus(
       source: "video",
       name: status.repo_id,
       ...(status.resident_load_id ? { residentLoadId: status.resident_load_id } : {}),
-      ...(status.display_repo_id ? { label: status.display_repo_id } : {}),
+      ...mediaLabel(status),
       ...residentMib(status.resident_mib),
       ...(status.device ? { residentOnGpu: status.device !== "cpu" } : {}),
       detail: joinDetail(
@@ -385,7 +399,8 @@ export function describeVideoStatus(
         status.model_kind === "gguf" || status.gguf_variant ? "GGUF" : null,
         // `dtype` is compute precision, so last.
         precisionLabel(status.gguf_variant) ??
-          precisionLabel(status.transformer_quant) ??
+          engagedQuantLabel(status) ??
+          storedPrecisionLabel(status.transformer_stored_precision) ??
           precisionLabel(status.dtype),
         quantBackendLabel(status.transformer_quant_backend),
         status.device,
@@ -409,7 +424,7 @@ export function describeSttStatus(
   status: SttStatusResponse | null,
 ): LoadedModelEntry[] {
   if (!status) return [];
-  const engines: SttEngine[] = ["transformers", "mtmd", "gguf", "audiocpp"];
+  const engines: SttEngine[] = ["transformers", "mtmd", "gguf", "audiocpp", "npu"];
   const entries: LoadedModelEntry[] = [];
   for (const engine of engines) {
     const block = sttEngineStatus(status, engine);
@@ -434,7 +449,8 @@ export function describeSttStatus(
       // audio.cpp reports its name as device.
       detail: joinDetail(
         STT_ENGINE_LABELS[engine],
-        engine === "audiocpp" && block.device?.startsWith("audio.cpp")
+        engine === "npu" ||
+          (engine === "audiocpp" && block.device?.startsWith("audio.cpp"))
           ? null
           : block.device,
       ),
@@ -558,6 +574,8 @@ export function sameLoadedModels(
       entry.source === other.source &&
       entry.name === other.name &&
       entry.label === other.label &&
+      entry.quant === other.quant &&
+      entry.full === other.full &&
       entry.detail === other.detail &&
       entry.inactive === other.inactive &&
       entry.loading === other.loading &&

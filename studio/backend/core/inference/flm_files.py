@@ -266,6 +266,8 @@ def download_files(
         for file in model.files:
             final = model.folder / file.name
             partial = _partial(final)
+            # Qwen3-TTS keeps some files in speech_tokenizer/.
+            final.parent.mkdir(parents = True, exist_ok = True)
             try:
                 have = final.stat().st_size
             except FileNotFoundError:

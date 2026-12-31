@@ -8,10 +8,6 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
-  isCloneAndConvertFamilyId,
-  isCloneOnlyFamilyId,
-  isConvertOnlyFamilyId,
-  isSpeakAndCloneFamilyId,
 } from "../../audio/audio-cpp-catalog";
 import { EDIT_ADAPTERS } from "../../audio/edit-adapters";
 import type {
@@ -92,7 +88,7 @@ export function audioApiExampleFor(workflow: AudioCppWorkflow): {
   ) {
     return { tab: workflow, run: null };
   }
-  return { tab: "workflows", run: workflow === "detect" ? null : workflow };
+  return { tab: "workflows", run: workflow };
 }
 
 const folder = (name: string) => `${AUDIO_CPP_REPO}/${name}`;
@@ -121,7 +117,6 @@ export function audioApiModelFits(
   return !!listed && canRun(listed, example);
 }
 
-// The row's advertised workflows decide; else the audio.cpp catalog, then family hints for unknown repos.
 function canRun(model: AudioApiModel, example: AudioApiExample): boolean {
   if (model.workflows?.length) return model.workflows.includes(example);
   if (example === "transcribe") {
@@ -129,19 +124,7 @@ function canRun(model: AudioApiModel, example: AudioApiExample): boolean {
   }
   if (model.task !== "text-to-speech") return false;
   const known = audioCppModelFor(model.id);
-  if (known) return audioCppWorkflowsFor(known).includes(example);
-  switch (example) {
-    case "speak":
-      return !isCloneOnlyFamilyId(model.id) && !isConvertOnlyFamilyId(model.id);
-    case "clone":
-      return isCloneOnlyFamilyId(model.id) || isSpeakAndCloneFamilyId(model.id);
-    case "convert":
-      return (
-        isCloneAndConvertFamilyId(model.id) || isConvertOnlyFamilyId(model.id)
-      );
-    default:
-      return false;
-  }
+  return known ? audioCppWorkflowsFor(known).includes(example) : example === "speak";
 }
 
 const CATALOG_ORDER = new Map(

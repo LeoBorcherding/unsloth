@@ -4,8 +4,8 @@
 // Free of app imports so the node test runner can load it directly.
 
 import { audioCppModelFor } from "./audio-cpp-catalog";
+import type { AudioTool } from "./model-tools";
 import { rowOnPage } from "./page-models";
-import type { AudioWorkflowId } from "./workflows";
 
 export interface AudioPickerRow {
   id?: string | null;
@@ -14,7 +14,7 @@ export interface AudioPickerRow {
   audioWorkflows?: readonly string[] | null;
 }
 
-export type AudioPickerWorkflow = AudioWorkflowId | "detect";
+export type AudioPickerWorkflow = AudioTool | "detect";
 
 const VAD_HUB_TASK = "voice-activity-detection";
 
