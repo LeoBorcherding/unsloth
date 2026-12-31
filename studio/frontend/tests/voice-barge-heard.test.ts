@@ -61,6 +61,7 @@ function storeWith(save: (record: unknown, options: unknown) => Promise<unknown>
     },
     "./research-message-sync": { RESEARCH_METADATA_KEYS: [] },
     "./saved-context-usage": { revisionOf: () => 0, withMessageRevision: (m: unknown) => m },
+    "../claude-steps": { withoutClaudeSteps: (m: unknown) => m },
     "../gemini-thought-replay": { withoutGeminiContinuationReplay: (m: unknown) => m },
     "../voice/voice-loop-bridge": { clearPendingHeardCut, noteWrittenHeardCut: () => {}, pendingHeardCut, setPendingHeardCut },
   });

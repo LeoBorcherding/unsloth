@@ -69,3 +69,8 @@ export function npuTtsRows(listing: NpuTtsListing | undefined, tool: string): Np
     .map(({ id }) => npuTtsModelFor(id))
     .filter((model): model is NpuTtsModel => model?.tool === tool);
 }
+
+/** Null for a model that does not run on the NPU. */
+export function npuSpeechName(id: string): string | null {
+  return isNpuSttModel(id) ? NPU_STT_MODEL_NAME : (npuTtsModelFor(id)?.name ?? null);
+}

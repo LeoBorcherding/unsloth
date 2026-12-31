@@ -5508,11 +5508,11 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
-      const current = useChatRuntimeStore.getState();
       noteContinuedText(
-        unstable_threadId ?? current.activeThreadId,
+        unstable_threadId ?? useChatRuntimeStore.getState().activeThreadId,
         readContinuationRequest(runConfig)?.partial ?? "",
       );
+      const current = useChatRuntimeStore.getState();
       const { draftEpoch } = current;
       const { activeThreadId: shownThreadId, activeThreadEpoch, localPick: pickAtSend } =
         pickerOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, current.activeThreadId)) ?? current;

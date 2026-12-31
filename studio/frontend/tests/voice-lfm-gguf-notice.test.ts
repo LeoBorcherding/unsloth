@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as npuSpeech from "../src/features/audio/npu-speech.ts";
 import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 
 const {
@@ -48,6 +49,8 @@ test("picking the chat model's voice on an LFM3 GGUF fails with the GGUF message
   const slot = loadWithStubs<typeof import("../src/features/chat/voice/voice-slot.ts")>(
     new URL("../src/features/chat/voice/voice-slot.ts", import.meta.url),
     {
+      "@/features/audio/npu-speech": npuSpeech,
+      "@/features/audio/npu-tts-download": {},
       "@/features/chat/api/chat-api": {
         getInferenceStatus: async () => ({ speaks: false, model_identifier: "LiquidAI/LFM3-Audio-2B-GGUF" }),
         loadModel: async () => ({}),

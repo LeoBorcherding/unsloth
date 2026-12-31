@@ -34,12 +34,14 @@ import {
   cutAbortsSpeechRequest,
   VOICE_CHAT_MODEL_VOICE,
   isChatModelVoice,
+  isNpuVoice,
   voiceSpeakerFor,
   voiceTtsCanClone,
   voiceVariesPerSentence,
 } from "../voice/voice-models";
 import { asideBlocked, createClipLedger, type ClipLedger } from "../voice/tts-clip-ledger";
 import { createWarmJoin } from "../voice/aside-warm";
+import { clipAroundPause, DROP_CLIP_AFTER_PAUSE_MS } from "../voice/clip-around-pause";
 
 export { splitStreaming };
 
@@ -317,7 +319,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     ): Promise<AudioBuffer | null> => {
       const ctx = getVoicePlayContext();
       if (!ctx) return null;
-      const request = async () => {
+      const requestClip = async () => {
         const { selectedVoiceModelId, selectedVoiceId, selectedVoiceSpeaker, params } =
           useChatRuntimeStore.getState();
         // Normalized for the request only; the reply and heard-cut log keep the original.
@@ -365,6 +367,17 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         onResponse?.(clip.timing);
         return clip.url;
       };
+      const request = () =>
+        isNpuVoice(useChatRuntimeStore.getState().selectedVoiceModelId)
+          ? clipAroundPause(
+              {
+                live: () => reqRef.current === reqId,
+                paused: () => pausedRef.current,
+                signal: () => abortRef.current?.signal,
+              },
+              requestClip,
+            )
+          : requestClip();
       // Owned per sentence so "switch model by request" can't swap the chat for it; retried while a new pick loads.
       for (let tries = 0; ; tries++) {
         const ensure = useChatRuntimeStore.getState().ensureVoiceSlotLoaded;
@@ -377,7 +390,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
         if (reqRef.current !== reqId) return null;
         if (useChatRuntimeStore.getState().voiceSlotLoaded) break;
       }
-      let url: string;
+      let url: string | null;
       try {
         url = await request();
       } catch (error) {
@@ -393,7 +406,7 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
           url = await request();
         }
       }
-      if (reqRef.current !== reqId) return null;
+      if (reqRef.current !== reqId || url === null) return null;
       const bytes = wavBytesFromDataUrl(url);
       let decoded: AudioBuffer;
       try {
@@ -752,6 +765,14 @@ export function useTtsPlayer(onPlaybackEnd?: () => void): {
     if (pausedRef.current || !streamRef.current) return;
     pausedRef.current = true;
     void getVoicePlayContext()?.suspend().catch(() => {});
+    if (!isNpuVoice(useChatRuntimeStore.getState().selectedVoiceModelId)) return;
+    const { current: reply } = abortRef;
+    setTimeout(() => {
+      if (!pausedRef.current || !reply || abortRef.current !== reply) return;
+      voiceTrace("tts.dropForPause", {});
+      abortRef.current = new AbortController();
+      reply.abort();
+    }, DROP_CLIP_AFTER_PAUSE_MS);
   }, [ledger]);
 
   const resumePlayback = useCallback(() => {

@@ -188,6 +188,7 @@ import {
   isAudioCppFolderId,
   listingForTool,
 } from "../../../audio/audio-cpp-catalog.ts";
+import { npuSpeechName } from "../../../audio/npu-speech.ts";
 import { audioPickSearch } from "../../../audio/route-search.ts";
 import { useChatPickerInventory } from "../../inventory/use-chat-picker-inventory";
 import { modelConfigTarget } from "../../model-config/model-config-handoff";
@@ -4760,7 +4761,7 @@ export function HubModelPicker({
       if (!label) {
         label = (catalog &&
           curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers)) ?? {
-          name: id,
+          name: npuSpeechName(id) ?? id,
           tags: [],
         };
         // What the repository stores, not what runs: Auto mostly loads INT8 or FP8 files.
@@ -7932,7 +7933,7 @@ export function HubModelPicker({
             meta={
               isLocalPath
                 ? (model.description ?? "Trained here")
-                : `${model.isGguf === true ? "GGUF" : "Safetensors"}${model.deviceSize ? ` · ${model.deviceSize}` : ""}`
+                : `${npuSpeechName(model.id) ? "NPU" : model.isGguf === true ? "GGUF" : "Safetensors"}${model.deviceSize ? ` · ${model.deviceSize}` : ""}`
             }
             quantChip={model.deviceQuant}
             selected={isSelected}

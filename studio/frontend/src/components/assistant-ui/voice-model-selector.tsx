@@ -4,7 +4,7 @@
 import { usePlatformStore } from "@/config/env";
 import { audioModelsForTask } from "@/features/audio/catalog";
 import { VoiceList } from "@/features/audio/components/voice-list";
-import { npuTtsRows } from "@/features/audio/npu-speech";
+import { npuTtsDownloaded, npuTtsRows } from "@/features/audio/npu-speech";
 import { pageModels } from "@/features/audio/page-models";
 import { audioRowMatchesWorkflow } from "@/features/audio/picker-filter";
 import { useAudioVoicesStore } from "@/features/audio/stores/audio-voices-store";
@@ -95,6 +95,9 @@ export const VoiceModelSelector: FC<VoiceModelSelectorProps> = ({
   const picker = (
     <ModelSelector
       models={[...npuModels, ...ggufModels]}
+      additionalOnDeviceModels={npuModels.filter(({ id }) =>
+        npuTtsDownloaded(npuStatus?.tts_models, id),
+      )}
       rowFilter={speakRow}
       value={value}
       activeGgufVariant={ggufVariant || undefined}

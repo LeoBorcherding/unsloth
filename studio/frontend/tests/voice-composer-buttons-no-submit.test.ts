@@ -66,5 +66,5 @@ test("the side chat never mounts a second voice loop, orb or Voice row, and keep
   assert.equal((thread.match(/const voiceAvailable = voiceLoopSupported\(\) && !inSideChat;/g) ?? []).length, 2);
   assert.match(thread, /if \(!inSideChat\) noteTypedSend\(\);/);
   const provider = readSrc("features/chat/runtime-provider.tsx");
-  assert.match(provider, /new StudioDictationAdapter\(\{ voiceLoop: !detached \}\)/);
+  assert.match(provider, /new StudioDictationAdapter\(\{[^}]*voiceLoop: !detached,/);
 });

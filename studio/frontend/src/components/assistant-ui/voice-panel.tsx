@@ -28,7 +28,7 @@ import { useVoiceSettingsStore, voiceTtsOptionsKey } from "@/features/settings";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import { downloadSttNow } from "@/features/settings/lib/stt-download-now";
 import { isTrackingSttDownload } from "@/features/settings/lib/stt-download-mirror";
-import { sttModelName, sttModelSize } from "@/features/settings/stores/stt-model-catalog";
+import { sttModelSize } from "@/features/settings/stores/stt-model-catalog";
 import {
   fetchSttStatus,
   sttEngineStatusFor,
@@ -63,7 +63,7 @@ import {
   type VoiceTagTone,
   voiceRoleTag,
 } from "@/features/chat/voice/voice-picker";
-import { isNpuSttModel, npuTtsModelFor } from "@/features/audio/npu-speech";
+import { npuSpeechName } from "@/features/audio/npu-speech";
 import { useVoicePickerStore } from "@/features/chat/voice/voice-picker-store";
 import { VoicePickerA, VoiceStackBody } from "./voice-picker-a";
 
@@ -111,7 +111,7 @@ function useVoicePanelProps(): Omit<VoicePanelProps, "anchor"> {
 }
 
 function shortName(id: string): string {
-  const npu = isNpuSttModel(id) ? sttModelName(id) : npuTtsModelFor(id)?.name;
+  const npu = npuSpeechName(id);
   if (npu) return npu;
   const leaf = id.split(/[\\/]/).filter(Boolean).pop() ?? id;
   return leaf.replace(/-GGUF$/i, "");

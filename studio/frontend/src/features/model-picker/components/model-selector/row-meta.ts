@@ -5,6 +5,7 @@ import {
   audioCppDisplayName,
   isAudioCppFolderId,
 } from "../../../audio/audio-cpp-catalog.ts";
+import { npuSpeechName } from "../../../audio/npu-speech.ts";
 import type { LoraModelOption } from "./types";
 
 export type FormatTone = "gguf" | "mlx" | "checkpoint" | "adapter" | "npu";
@@ -41,7 +42,7 @@ export function isUnslothOwner(owner: string | null | undefined): boolean {
 }
 
 export function onDeviceRepoLabel(id: string): string {
-  return isAudioCppFolderId(id) ? audioCppDisplayName(id) : id;
+  return isAudioCppFolderId(id) ? audioCppDisplayName(id) : (npuSpeechName(id) ?? id);
 }
 
 export function isFeaturedOnDeviceRepoId(id: string): boolean {

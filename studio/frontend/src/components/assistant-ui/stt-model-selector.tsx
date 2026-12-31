@@ -10,7 +10,7 @@ import {
   sttSidecarKeyFor,
 } from "@/features/audio/stt-artifacts";
 import { fetchSttStatusLight } from "@/features/chat/adapters/studio-model-dictation-adapter";
-import { ModelSelector } from "@/features/model-picker";
+import { type ModelOption, ModelSelector } from "@/features/model-picker";
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
   MTMD_STT_MODELS,
@@ -29,6 +29,8 @@ interface SttModelSelectorProps {
   ready?: boolean;
   onClose?: () => void;
 }
+
+const NO_NPU = { all: [], downloaded: [] };
 
 const transcribeRow = (row: Parameters<typeof audioRowMatchesWorkflow>[0]) =>
   audioRowMatchesWorkflow(row, "transcribe");
@@ -50,12 +52,19 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
   onClose,
 }) => {
   const t = useT();
-  const [npuModels, setNpuModels] = useState<readonly string[]>([]);
+  const [npu, setNpu] = useState<{ all: ModelOption[]; downloaded: ModelOption[] }>(NO_NPU);
   useEffect(() => {
     let cancelled = false;
     fetchSttStatusLight().then(
       (status) => {
-        if (!cancelled) setNpuModels(npuSttModels(status));
+        if (cancelled) return;
+        const all = npuSttModels(status).map((id) => ({
+          id,
+          name: sttModelName(id),
+          description: "Speech-to-text",
+        }));
+        const here = status.npu?.downloaded_models ?? [];
+        setNpu({ all, downloaded: all.filter(({ id }) => here.includes(id)) });
       },
       () => {},
     );
@@ -63,21 +72,12 @@ export const SttModelSelector: FC<SttModelSelectorProps> = ({
       cancelled = true;
     };
   }, []);
-  const models = useMemo(
-    () => [
-      ...npuModels.map((id) => ({
-        id,
-        name: sttModelName(id),
-        description: "Speech-to-text",
-      })),
-      ...audioModelsForTask("stt"),
-    ],
-    [npuModels],
-  );
+  const models = useMemo(() => [...npu.all, ...audioModelsForTask("stt")], [npu]);
   const repo = sttRepoForKey(value);
   return (
     <ModelSelector
       models={models}
+      additionalOnDeviceModels={npu.downloaded}
       rowFilter={transcribeRow}
       value={repo}
       activeGgufVariant={ggufVariant || undefined}

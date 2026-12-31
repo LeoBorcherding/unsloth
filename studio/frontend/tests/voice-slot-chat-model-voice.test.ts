@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as npuSpeech from "../src/features/audio/npu-speech.ts";
 import * as voiceModels from "../src/features/chat/voice/voice-models.ts";
 
 test("the chat model's voice is checked on the selected model, kept slot or primary", async () => {
@@ -12,6 +13,8 @@ test("the chat model's voice is checked on the selected model, kept slot or prim
   const slot = loadWithStubs<typeof import("../src/features/chat/voice/voice-slot.ts")>(
     new URL("../src/features/chat/voice/voice-slot.ts", import.meta.url),
     {
+      "@/features/audio/npu-speech": npuSpeech,
+      "@/features/audio/npu-tts-download": {},
       "@/features/chat/api/chat-api": {
         getInferenceStatus: async (_signal: unknown, model?: string) => {
           asked.push(model);
@@ -52,6 +55,8 @@ test("with the voice agent on, voice mode keeps the agent and never loads the pi
   const slot = loadWithStubs<typeof import("../src/features/chat/voice/voice-slot.ts")>(
     new URL("../src/features/chat/voice/voice-slot.ts", import.meta.url),
     {
+      "@/features/audio/npu-speech": npuSpeech,
+      "@/features/audio/npu-tts-download": {},
       "@/features/chat/api/chat-api": {
         getInferenceStatus: async () => ({ serving: ["unsloth/Kokoro-82M"] }),
         loadModel: async () => void calls.push("picked voice"),
@@ -78,4 +83,51 @@ test("with the voice agent on, voice mode keeps the agent and never loads the pi
   assert.deepEqual(calls, ["agent"]);
   loads = false;
   await assert.rejects(slot.loadVoice(agent));
+});
+
+test("an NPU voice downloads first, is never retried on the CPU, and keeps the pick beside a served voice", async () => {
+  const custom = "FastFlowLM/Qwen3-TTS-12Hz-1.7B-CustomVoice-NPU2";
+  const calls: string[] = [];
+  let downloaded = true;
+  let selectedVoiceModelId = custom;
+  const slot = loadWithStubs<typeof import("../src/features/chat/voice/voice-slot.ts")>(
+    new URL("../src/features/chat/voice/voice-slot.ts", import.meta.url),
+    {
+      "@/features/audio/npu-speech": npuSpeech,
+      "@/features/audio/npu-tts-download": {
+        downloadNpuTts: async () => {
+          calls.push("download");
+          return downloaded;
+        },
+      },
+      "@/features/chat/api/chat-api": {
+        getInferenceStatus: async () => ({ serving: [custom, voiceModels.VOICE_DEFAULT_TTS_MODEL] }),
+        loadModel: async ({ audio_device }: { audio_device: string }) => {
+          calls.push(`load ${audio_device}`);
+          throw new Error("out of memory");
+        },
+        unloadModel: async () => void calls.push("unload"),
+      },
+      "@/features/chat/stores/chat-runtime-store": {
+        useChatRuntimeStore: { getState: () => ({ params: { checkpoint: "x" }, selectedVoiceModelId }) },
+      },
+      "@/features/hub/stores/hf-token-store": { getHfToken: () => null, hfApiToken: () => null },
+      "@/i18n": { translate: (key: string) => key },
+      "./voice-agent-client": {
+        ensureVoiceAgentLoaded: async () => true,
+        voiceAgentModel: () => "LiquidAI/LFM3-Omni-2B",
+        voiceAgentOn: () => false,
+      },
+      "./voice-models": voiceModels,
+    },
+  );
+  await assert.rejects(slot.loadVoice(custom), /out of memory/);
+  assert.deepEqual(calls, ["download", "load auto"]);
+  downloaded = false;
+  await assert.rejects(slot.loadVoice(custom), /not downloaded/);
+  assert.equal(calls.filter((call) => call.startsWith("load")).length, 1);
+
+  assert.equal(await slot.servedVoice(), null);
+  selectedVoiceModelId = "audio-cpp/audio.cpp-gguf/PocketTTS-GGUF";
+  assert.equal(await slot.servedVoice(), voiceModels.VOICE_DEFAULT_TTS_MODEL);
 });
