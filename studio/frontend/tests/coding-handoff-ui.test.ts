@@ -447,6 +447,45 @@ test("the brief splits only where it was put together", () => {
   assert.deepEqual(handoff.briefParts("", blocks), []);
 });
 
+test("a sent brief shows under its labels, and nothing in it is lost", () => {
+  const text = "x".repeat(1190);
+  const source = {
+    native: { plan: { status: "review_pending", markdown: "# Plan\n\n1. Fix it" } },
+    rows: [
+      { id: "1", kind: "user", text: "```md\nintro\n\n**User**\n\nquoted\n```" },
+      { id: "2", kind: "assistant", text: "```py\n" + text + text },
+      { id: "3", kind: "user", text: "Now test it." },
+    ],
+  };
+  const sent = handoff.handoffContext(source as never);
+  const parts = handoff.sentBrief(sent);
+  assert.deepEqual(parts?.map(({ label }) => label),
+    [null, "Plan (review pending)", "Recent messages", "User", "Assistant", "User"],
+    "a label inside a code block is code; one after a block that was cut short is a label");
+  assert.equal(parts?.[3].text, source.rows[0].text);
+  assert.ok(parts?.[4].text.endsWith(" […]"));
+  assert.equal(parts?.[5].text, "Now test it.");
+  const edited = sent.replace("Continue this work from the following context.", "Only finish the tests.");
+  assert.equal(handoff.sentBrief(edited)?.[0].text, "Only finish the tests.");
+  const quoted = handoff.sentBrief("Continue this work from the following context.\n\n## Recent messages\n\n**User**\n\nLogs:\n\n**Assistant**\n\nhi");
+  assert.deepEqual(quoted?.at(-1), { label: "Assistant", text: "hi" }, "a quoted chat keeps its labels");
+  assert.equal(handoff.sentBrief("Fix the **User** page"), null);
+  assert.equal(handoff.sentBrief("**User**\n\nhi"), null);
+});
+
+test("a handed-over chat takes the source's name, numbered, within what may be saved", () => {
+  assert.equal(handoff.handoffTitle("Fix the tests"), "Fix the tests (2)");
+  assert.equal(handoff.handoffTitle("Fix the tests (2)"), "Fix the tests (3)");
+  assert.equal(handoff.handoffTitle("Report (2026)"), "Report (2026) (2)", "a year is part of the name");
+  assert.equal(handoff.handoffTitle("Fix the tests", ["Fix the tests", "Fix the tests (2)", null]), "Fix the tests (3)");
+  assert.equal(handoff.handoffTitle(null), null);
+  assert.equal(handoff.handoffTitle(" \u001b "), null);
+  // The harness lists a long first message as 160 characters and an ellipsis.
+  const long = handoff.handoffTitle("é".repeat(160) + "…")!;
+  assert.equal([...long].length, 160);
+  assert.ok(long.endsWith("é… (2)"));
+});
+
 test("models on this computer say so in plain words", () => {
   const { providerLabel } = targetsModule;
   assert.equal(providerLabel({ id: "studio-local", name: "Studio local" }), "On this device");

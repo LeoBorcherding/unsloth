@@ -10,6 +10,7 @@ import {
   Info,
   Lock,
   MessageCircleQuestionMark,
+  Shuffle,
 } from "lucide-react";
 import {
   createContext,
@@ -18,6 +19,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -26,6 +28,7 @@ import { boundedContentKeyDown } from "./bounded-content";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
 import { GoalEventRow, GoalTag } from "./goal-event-row";
+import { type SentBriefPart, sentBrief } from "./model-handoff";
 import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
@@ -49,6 +52,7 @@ import {
   type TranscriptBlock,
   noticeText,
 } from "./transcript-model";
+import { Chip } from "./ui";
 
 // Focus intent only, not another answer/history store. A native answer row can
 // mount one render after its question controls have disappeared.
@@ -140,6 +144,32 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
+// The usual code grey is the bubble's own, so code words take a wash of the text colour here.
+const briefProse = `${prose} [&_[data-streamdown=inline-code]]:coding-wash`;
+
+/** The brief a chat was handed over with, under the labels it was sent with. */
+function SentBrief({ parts, chip }: { parts: SentBriefPart[]; chip?: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div>
+        {chip}
+        <Chip variant="tag" icon={<Shuffle strokeWidth={2} aria-hidden={true} />}>
+          handoff
+        </Chip>
+      </div>
+      {parts.map(({ label, text }, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes.
+        <div key={index} className="min-w-0">
+          {label && (
+            <p className="text-ui-12 font-medium text-muted-foreground">{label}</p>
+          )}
+          {text && <MarkdownPreview markdown={text} className={briefProse} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function UserMessage({
   text,
   imageCount,
@@ -155,6 +185,7 @@ function UserMessage({
   clipped?: boolean;
   chip?: React.ReactNode;
 }) {
+  const brief = useMemo(() => sentBrief(text), [text]);
   return (
     <div
       className="flex justify-end pt-4 first:pt-0"
@@ -163,10 +194,14 @@ function UserMessage({
     >
       <div className="min-w-0 max-w-[85%] rounded-[18px] bg-muted px-4 py-2.5 text-ui-15 leading-6 dark:bg-accent">
         <Bounded text={text}>
-          <p className="whitespace-pre-wrap break-words">
-            {chip}
-            {text}
-          </p>
+          {brief ? (
+            <SentBrief parts={brief} chip={chip} />
+          ) : (
+            <p className="whitespace-pre-wrap break-words">
+              {chip}
+              {text}
+            </p>
+          )}
         </Bounded>
         {imageCount > 0 && (
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">

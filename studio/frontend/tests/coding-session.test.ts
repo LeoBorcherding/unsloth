@@ -596,6 +596,26 @@ test("handoff carries only reviewed text, target model, plan mode and permission
   assert.equal(session.getSnapshot().autoSend, false);
 });
 
+test("the chat a handoff opens is named after the source chat", async () => {
+  const changes: unknown[] = [];
+  const listed: CodingListedConversation[] = [
+    { id: "source", cwd: "/saved", title: "Fix the calculator tests", meta: unmarked, updated_at: 1 },
+  ];
+  const session = createCodingSession(nativeApi({
+    listConversations: async () => listed,
+    async changeChatMeta(id, change) {
+      if (change.title) changes.push([id, change.title]);
+      return { ...unmarked, ...change };
+    },
+  }));
+  await session.refreshConversations();
+  await session.openConversation("source");
+  const brief = "Continue this work from the following context.";
+  assert.equal(await session.handoff(handoffSource(), { provider: "external", model: "new" }, brief), true);
+  assert.deepEqual(changes, [["native-new", "Fix the calculator tests (2)"]]);
+  assert.equal(chatName(session.getSnapshot(), { id: "native-new", cwd: "/saved" }), "Fix the calculator tests (2)");
+});
+
 test("handoff keeps the source draft and declines busy or same-model handoffs", async () => {
   const session = createCodingSession(nativeApi());
   await session.openConversation("source");
