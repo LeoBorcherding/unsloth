@@ -21,7 +21,7 @@ import tempfile
 import uuid
 from typing import Any
 
-from core import coding_components, coding_install, coding_terminal
+from core import coding_components, coding_install, coding_log, coding_terminal
 from core.coding_summaries import SummaryBoard
 from state import active_generations
 from utils.account_context import AccountContext, OWNER_ACCOUNT_ID, current_account
@@ -31,6 +31,8 @@ MAX_FRAME = 32 * 1024 * 1024
 COMMAND_TIMEOUT = 60
 DRAIN_TIMEOUT = 30
 TERMINATE_TIMEOUT = 10
+# A process Mimir left behind can hold its stderr open.
+STDERR_TIMEOUT = 5
 PLUGIN_ID = coding_components.FRONTEND
 SUMMARIES = "summaries"
 # Undelivered view items are bounded by the memory they retain, never by count:
@@ -171,6 +173,7 @@ class CodingRuntime:
         self._restart_prepared = False
         self._component_task: asyncio.Task[coding_components.Setup] | None = None
         self._git_enabled = False
+        self._versions = ""
         account = current_account()
         self._account = account
         self._login_retired = False
@@ -431,6 +434,7 @@ class CodingRuntime:
                     "unavailable", setup.message or "Check the Code installation."
                 )
             self._git_enabled = setup.git_enabled
+            self._versions = setup.versions
             try:
                 environment = self._environment()
                 if self._owner_session:
@@ -466,10 +470,17 @@ class CodingRuntime:
                 if self._capability_directory is not None:
                     self._capability_directory.cleanup()
                     self._capability_directory = None
+                await asyncio.to_thread(
+                    coding_log.record_failure,
+                    coding_log.command(self.executable, "run", PLUGIN_ID),
+                    b"",
+                    f"Could not be started: {exc.strerror or type(exc).__name__}",
+                )
                 raise CodingRuntimeError(
                     "unavailable",
                     "Coding couldn't start its coding agent. Update or reinstall the Unsloth app, then try again.",
                 ) from exc
+            coding_log.next_attempt()
             self._connection_account = None
             self._connection_token = None
             self._connection_snapshot = []
@@ -482,10 +493,30 @@ class CodingRuntime:
             self._stderr = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:
-        assert self.process and self.process.stderr
-        # Discarded: stderr may carry configuration or credentials.
-        while await self.process.stderr.read(8192):
-            pass
+        process = self.process
+        assert process and process.stderr
+        engine_log = await asyncio.to_thread(
+            coding_log.CodingLog.open,
+            coding_log.command(self.executable, "run", PLUGIN_ID),
+            (
+                self.terminal_key,
+                getattr(self.local_serving, "key", ""),
+                *coding_log.keys_in(self._environment()),
+            ),
+        )
+        try:
+            if self._versions:
+                engine_log.write(self._versions)
+            while data := await process.stderr.read(8192):
+                engine_log.feed(data)
+            await process.wait()
+        finally:
+            code = process.returncode
+            engine_log.finish(
+                f"Exited with code {code}."
+                if code is not None
+                else "Stopped reading Mimir's output."
+            )
 
     def _fail(self, error: CodingRuntimeError) -> None:
         self._failure = error
@@ -1031,6 +1062,9 @@ class CodingRuntime:
                         await process.wait()
             else:
                 await process.wait()
+            if self._stderr:
+                # A crash gives its reason last.
+                await asyncio.wait({self._stderr}, timeout = STDERR_TIMEOUT)
             for task in (self._reader, self._stderr):
                 if task and task is not asyncio.current_task():
                     if not task.done():
