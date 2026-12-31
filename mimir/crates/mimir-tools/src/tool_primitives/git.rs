@@ -243,14 +243,7 @@ pub async fn repository_root(path: &Path) -> Result<std::path::PathBuf, GitError
 }
 
 /// What `status` and `diff` leave out: looking inside a submodule starts another Git, with that submodule's settings.
-pub async fn submodule_note(path: &Path) -> Option<&'static str> {
-    let root = repository_root(path).await.ok()?;
-    let index = git_cmd(&root, &["ls-files", "--stage"]).await.ok()?;
-    // 160000 is the mode of a submodule's entry.
-    index.lines().any(|entry| entry.starts_with("160000 ")).then_some(
-        "Uncommitted changes inside submodules are not listed here. Run `git status` in a submodule to see them.\n",
-    )
-}
+pub const SUBMODULE_NOTE: &str = "If this repository has submodules, uncommitted changes inside them are not listed here. Run `git status` in a submodule to see them.\n";
 
 pub async fn head(path: &Path) -> Result<String, GitError> {
     git_cmd(path, &["rev-parse", "HEAD"]).await
