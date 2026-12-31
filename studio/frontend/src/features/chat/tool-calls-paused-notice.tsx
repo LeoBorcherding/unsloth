@@ -38,8 +38,17 @@ export function ToolCallsPausedNotice({
   const anyToolOn = useChatRuntimeStore(
     (s) => s.toolsEnabled || codeToolsOn(s) || s.deepResearchEnabled || s.mcpEnabledForChat || createImageOn,
   );
+  useToolCallsPausedRefresh(anyToolOn);
+  if (!(paused && (toolsOn || createImageBlocked))) {
+    return null;
+  }
+  return <RemoteToolsPausedNotice createImage={createImageBlocked} />;
+}
+
+/** Keeps the paused state current while something on the page can run tools. */
+export function useToolCallsPausedRefresh(enabled: boolean): void {
   useEffect(() => {
-    if (!anyToolOn) return;
+    if (!enabled) return;
     const refresh = () => {
       if (document.visibilityState === "visible") void refreshToolCallsPaused();
     };
@@ -52,11 +61,7 @@ export function ToolCallsPausedNotice({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [anyToolOn]);
-  if (!(paused && (toolsOn || createImageBlocked))) {
-    return null;
-  }
-  return <RemoteToolsPausedNotice createImage={createImageBlocked} />;
+  }, [enabled]);
 }
 
 export function RemoteToolsPausedNotice({ createImage = false }: { createImage?: boolean }): ReactElement | null {

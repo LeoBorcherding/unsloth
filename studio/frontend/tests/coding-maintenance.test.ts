@@ -621,6 +621,7 @@ for (const ownerGeneration of [1, 2, 100]) {
       "./history-edge": historyEdge,
       "./plan-card": { PlanCard: "plan-card" },
       "./dock-strips": { DockStrips: "dock-strips" },
+      "./tools-paused-notice": { ToolsPausedNotice: () => null },
       "./status-card": {
         StatusCard: "status-card",
         useStatusCardPinned: () => false,

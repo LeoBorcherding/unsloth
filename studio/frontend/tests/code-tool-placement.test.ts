@@ -242,6 +242,15 @@ test("the tool-calls-paused notice counts only tools Unsloth runs, not the provi
   assert.equal(selectedToolsRunInStudio({ ...mcpOnly, supportsStudioTools: false }), false);
 });
 
+test("the Code composer shows chat's paused notice and keeps it current with no chat tool switched on", () => {
+  // On the landing and in a chat.
+  assert.equal(readSrc("features/coding/coding-surface.tsx").match(/<ToolsPausedNotice \/>\s+\{composer\}/g)?.length, 2);
+  assert.match(
+    readSrc("features/coding/tools-paused-notice.tsx"),
+    /useToolCallsPausedRefresh\(true\);[\s\S]*<RemoteToolsPausedNotice \/>/,
+  );
+});
+
 test("both the single and the compare composer show the tool-calls-paused notice", () => {
   assert.match(readSrc("components/assistant-ui/thread.tsx"), /<ToolCallsPausedNotice \/>/);
   assert.match(

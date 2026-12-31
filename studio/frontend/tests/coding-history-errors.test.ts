@@ -232,6 +232,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
         ComposerFooter: "footer",
       },
       "./dock-strips": { DockStrips: "dock-strips" },
+      "./tools-paused-notice": { ToolsPausedNotice: () => null },
       "./status-card": {
         StatusCard: "status-card",
         useStatusCardPinned: () => false,

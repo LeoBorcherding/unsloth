@@ -54,6 +54,14 @@ async def _coding_credential(request: Request, _ = Depends(get_current_credentia
         raise _http_error(exc) from exc
 
 
+def _tools_allowed():
+    """The agent works through tools, so nothing starts it while chat may run none. Running work goes on, as in chat."""
+    from state.tool_policy import get_tool_policy, tools_off_message
+    if get_tool_policy() is False:
+        raise HTTPException(403, tools_off_message(), headers = {"Cache-Control": "no-store"})
+
+
+_starts_work = [Depends(_tools_allowed)]
 # Only these four callbacks accept the private local-model lease. A lease
 # cannot be used to browse a project, join a session or change permissions.
 _local_models = APIRouter(dependencies = [Depends(get_current_credential)])
@@ -1466,7 +1474,7 @@ def stop_always_allowing(
     return {"project": project, "prefixes": set_allowed(project, prefix, False)}
 
 
-@_interactive.post("/conversations", status_code = 201)
+@_interactive.post("/conversations", status_code = 201, dependencies = _starts_work)
 async def create_conversation(body: ProjectSelection, request: Request):
     cwd = body.cwd
     generation = None
@@ -1656,7 +1664,9 @@ async def conversation_files(
     )
 
 
-@_interactive.post("/conversations/{conversation_id}/prompts", status_code = 202)
+@_interactive.post(
+    "/conversations/{conversation_id}/prompts", status_code = 202, dependencies = _starts_work
+)
 async def submit_prompt(
     conversation_id: str, body: PromptSubmission, request: Request, generation: Generation
 ):
@@ -1794,6 +1804,8 @@ async def set_permissions(
 async def decide_plan(
     conversation_id: str, body: PlanSelection, request: Request, generation: Generation
 ):
+    if body.decision != "save_and_stop":
+        await asyncio.to_thread(_tools_allowed)
     return await _command(
         request,
         "decide_plan",
@@ -1806,6 +1818,8 @@ async def decide_plan(
 async def change_goal(
     conversation_id: str, body: GoalChange, request: Request, generation: Generation
 ):
+    if body.action not in ("pause", "clear"):
+        await asyncio.to_thread(_tools_allowed)
     return await _command(
         request,
         "change_goal",
@@ -1843,6 +1857,9 @@ async def discover_commands(conversation_id: str, request: Request):
 async def invoke_command(
     conversation_id: str, body: CommandInvocation, request: Request, generation: Generation
 ):
+    # The page's own commands for the Changes panel and the permissions menu. Any other may start the agent.
+    if body.name not in (_GIT_WORKSPACE_COMMAND, _PERMISSIONS_COMMAND):
+        await asyncio.to_thread(_tools_allowed)
     params = {"conversation_id": conversation_id, **body.model_dump()}
     try:
         runtime = await _runtime(request)
@@ -2012,6 +2029,7 @@ async def _control_child(request: Request, method: str, params: dict, generation
 @_interactive.post(
     "/conversations/{conversation_id}/children/{handle}/attempts/{attempt}/messages",
     status_code = 202,
+    dependencies = _starts_work,
 )
 async def message_child(
     conversation_id: str,
