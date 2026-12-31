@@ -21,7 +21,10 @@ from models.auth import (
     AccountResponse,
     AccountSetupResponse,
     CreateAccountRequest,
+    RenameAccountRequest,
     OwnerLoginAliasRequest,
+    OwnerLoginAliasResponse,
+    OwnerNameSuggestion,
 )
 from hub.services.models import account_access
 from loggers import get_logger
@@ -218,10 +221,19 @@ def list_accounts():
     }
 
 
-@router.put("/owner/login-alias", response_model = OwnerLoginAliasRequest)
+@router.get("/owner/suggested-name", response_model = OwnerNameSuggestion)
+def suggest_owner_name():
+    return {"suggested": storage.suggested_owner_name()}
+
+
+@router.put("/owner/login-alias", response_model = OwnerLoginAliasResponse)
 def set_owner_login_alias(payload: OwnerLoginAliasRequest):
     with _account_errors():
-        return {"login_alias": storage.set_owner_login_alias(payload.login_alias)}
+        return {
+            "login_alias": storage.set_owner_login_alias(
+                payload.login_alias, only_if_unnamed = payload.only_if_unnamed
+            )
+        }
 
 
 @router.post("", response_model = AccountSetupResponse, status_code = status.HTTP_201_CREATED)
@@ -271,7 +283,7 @@ def set_account_active(account_id: str, payload: AccountActiveRequest):
 
 
 @router.put("/{account_id}/username", response_model = AccountResponse)
-def rename_account(account_id: str, payload: CreateAccountRequest):
+def rename_account(account_id: str, payload: RenameAccountRequest):
     with _account_errors():
         result = storage.rename_account(account_id, payload.username)
     account = AccountContext(result["account_id"], result["username"], result["role"])

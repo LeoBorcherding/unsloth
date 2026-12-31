@@ -1916,10 +1916,11 @@ export const sv = {
     accounts: {
       ownerPasswordDescription: "Välj installationsägarens lösenord innan du lägger till ett konto till. Du använder det för att logga in när installationen har flera konton.",
       signsInAs: "Loggar in som {username}",
-      signsInAsOwner: "Loggar in som {alias} eller {username}",
       signInName: "Ditt inloggningsnamn",
-      signInNameDescription: "Namnet du skriver för att logga in när installationen har mer än ett konto. unsloth fungerar alltid också. Lämna tomt för att bara använda unsloth.",
+      signInNameDescription: "Namnet du skriver för att logga in när installationen har mer än ett konto. Det ersätter unsloth. Lämna tomt för att få ett slumpat namn.",
       signInNameSave: "Spara namn",
+      signInNameNew: "Logga från och med nu in med det här namnet i stället för unsloth. Du kan ändra det.",
+      randomName: "Lämna tomt för ett slumpat namn",
       title: "Konton",
       description:
         "Skapa privata Unsloth-konton. Nya användare loggar in med en engångskod för konfiguration och väljer ett lösenord.",
@@ -8059,7 +8060,7 @@ export const sv = {
     setupCodeHint:
       "Första inloggningen? Klistra in konfigurationskoden du fick av administratören som lösenord.",
     ownerHint:
-      "Äger du installationen? Logga in som unsloth eller med inloggningsnamnet som visas under Inställningar > Konton.",
+      "Äger du installationen? Använd inloggningsnamnet som visas under Inställningar > Konton. Glömt det? Öppna den här sidan på datorn där Unsloth körs.",
     currentSetupCodeHint:
       "Klistra in konfigurationskoden du just loggade in med som nuvarande lösenord.",
     minLength: "Måste vara minst 8 tecken.",

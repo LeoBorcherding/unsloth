@@ -1864,10 +1864,11 @@ export const ptBR = {
     accounts: {
       ownerPasswordDescription: "Defina a senha do proprietário da instalação antes de adicionar outra conta. Você usará essa senha para entrar quando esta instalação tiver várias contas.",
       signsInAs: "Entra como {username}",
-      signsInAsOwner: "Entra como {alias} ou {username}",
       signInName: "Seu nome de login",
-      signInNameDescription: "O nome que você digita para entrar quando esta instalação tem mais de uma conta. unsloth também funciona sempre. Deixe vazio para usar só unsloth.",
+      signInNameDescription: "O nome que você digita para entrar quando esta instalação tem mais de uma conta. Ele substitui unsloth. Deixe vazio para receber um nome aleatório.",
       signInNameSave: "Salvar nome",
+      signInNameNew: "De agora em diante, entre com este nome em vez de unsloth. Você pode alterá-lo.",
+      randomName: "Deixe vazio para um nome aleatório",
       title: "Contas",
       description: "Crie contas privadas do Unsloth. Novos usuários entram com um código de configuração de uso único e escolhem uma senha.",
       username: "Nome de usuário",
@@ -7856,7 +7857,7 @@ export const ptBR = {
     setupCodeHint:
       "Primeiro acesso? Cole como senha o código de configuração que o administrador passou para você.",
     ownerHint:
-      "Proprietário da instalação? Entre como unsloth ou com o nome de login exibido em Configurações > Contas.",
+      "Proprietário da instalação? Use o nome de login exibido em Configurações > Contas. Esqueceu? Abra esta página no computador em que o Unsloth está em execução.",
     currentSetupCodeHint:
       "Cole como senha atual o código de configuração que você acabou de usar para entrar.",
     minLength: "Deve ter pelo menos 8 caracteres.",

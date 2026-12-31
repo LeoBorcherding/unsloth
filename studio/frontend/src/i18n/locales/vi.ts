@@ -1964,11 +1964,12 @@ export const vi = {
     accounts: {
       ownerPasswordDescription: "Đặt mật khẩu của chủ sở hữu bản cài đặt trước khi thêm tài khoản khác. Bạn sẽ dùng mật khẩu này để đăng nhập khi bản cài đặt có nhiều tài khoản.",
       signsInAs: "Đăng nhập với tên {username}",
-      signsInAsOwner: "Đăng nhập với tên {alias} hoặc {username}",
       signInName: "Tên đăng nhập của bạn",
       signInNameDescription:
-        "Tên bạn nhập để đăng nhập khi bản cài đặt này có nhiều tài khoản. Tên unsloth cũng luôn dùng được. Để trống để chỉ dùng unsloth.",
+        "Tên bạn nhập để đăng nhập khi bản cài đặt này có nhiều tài khoản. Tên này thay thế unsloth. Để trống để nhận một tên ngẫu nhiên.",
       signInNameSave: "Lưu tên",
+      signInNameNew: "Từ giờ hãy đăng nhập bằng tên này thay cho unsloth. Bạn có thể đổi tên.",
+      randomName: "Để trống để nhận tên ngẫu nhiên",
       title: "Tài khoản",
       description:
         "Tạo tài khoản Unsloth riêng tư. Người dùng mới đăng nhập bằng mã thiết lập dùng một lần và tự chọn mật khẩu.",
@@ -8211,7 +8212,7 @@ export const vi = {
     setupCodeHint:
       "Đăng nhập lần đầu? Hãy dán mã thiết lập mà quản trị viên đã cung cấp vào ô mật khẩu.",
     ownerHint:
-      "Bạn là chủ sở hữu bản cài đặt? Hãy đăng nhập bằng unsloth, hoặc tên đăng nhập hiển thị trong Cài đặt > Tài khoản.",
+      "Bạn là chủ sở hữu bản cài đặt? Hãy dùng tên đăng nhập hiển thị trong Cài đặt > Tài khoản. Quên tên? Hãy mở trang này trên máy tính đang chạy Unsloth.",
     currentSetupCodeHint:
       "Dán mã thiết lập bạn vừa dùng để đăng nhập vào ô mật khẩu hiện tại.",
     minLength: "Phải có ít nhất 8 ký tự.",

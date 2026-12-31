@@ -12,6 +12,7 @@ export type LoginMode = "single" | "multi";
 export type AuthStatusResponse = {
   initialized: boolean;
   proxy_username?: string;
+  owner_username?: string | null;
   requires_password_change: boolean;
   bootstrap_deadline_seconds?: number | null;
   login_mode?: LoginMode;
@@ -145,25 +146,21 @@ async function postLogin(path: string, body: Record<string, string>): Promise<To
   return response.json();
 }
 
-/** Only a rejected single-mode submit probes for an account created since page load. */
+/** The new status when accounts were added or removed since page load: the form asks for the wrong fields. */
 export async function loginFromForm(
   mode: LoginMode,
   username: string,
   password: string,
-): Promise<TokenResponse | null> {
+): Promise<TokenResponse | { modeChanged: AuthStatusResponse }> {
   try {
     return await loginWithPassword(
       mode === "single" ? "unsloth" : username,
       password,
     );
   } catch (error) {
-    if (
-      mode === "single" &&
-      error instanceof LoginError &&
-      error.status === 401
-    ) {
+    if (error instanceof LoginError && error.status === 401) {
       const status = await fetchAuthStatus().catch(() => null);
-      if (status?.login_mode === "multi") return null;
+      if (status?.login_mode && status.login_mode !== mode) return { modeChanged: status };
     }
     throw error;
   }

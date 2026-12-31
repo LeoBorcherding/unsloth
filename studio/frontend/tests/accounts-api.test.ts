@@ -65,8 +65,11 @@ test("creation sends normalized username and returns one-time code and expiry", 
     username: "alice",
     setup_code: "one-time-code",
     expires_at: "2026-09-06T13:00:00Z",
+    new_owner_name: "calm-fox-1000",
   };
-  const c = client(() => Response.json(backendSetup("one-time-code")));
+  const c = client(() =>
+    Response.json({ ...backendSetup("one-time-code"), new_owner_name: "calm-fox-1000" }),
+  );
   assert.deepEqual(await c.api.createAccount(" ALICE "), setup);
   assert.deepEqual(c.requests[0], {
     path: "/api/accounts",
@@ -85,6 +88,7 @@ test("regeneration is keyed by the account id, encoded as one path segment", asy
     username: "alice",
     setup_code: "new-code",
     expires_at: "2026-09-06T13:00:00Z",
+    new_owner_name: null,
   };
   const c = client(() => Response.json(backendSetup("new-code")));
   assert.deepEqual(await c.api.regenerateSetupCode("a/b?"), setup);

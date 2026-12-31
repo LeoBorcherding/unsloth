@@ -1861,10 +1861,11 @@ export const ja = {
     accounts: {
       ownerPasswordDescription: "別のアカウントを追加する前に、所有者のパスワードを設定してください。このインストール環境に複数のアカウントがある場合は、そのパスワードでサインインします。",
       signsInAs: "{username} としてサインイン",
-      signsInAsOwner: "{alias} または {username} としてサインイン",
       signInName: "サインイン名",
-      signInNameDescription: "このインストールに複数のアカウントがあるときにサインインで入力する名前です。unsloth も常に使えます。空欄にすると unsloth のみになります。",
+      signInNameDescription: "このインストールに複数のアカウントがあるときにサインインで入力する名前です。unsloth の代わりになります。空欄にするとランダムな名前になります。",
       signInNameSave: "名前を保存",
+      signInNameNew: "今後は unsloth の代わりにこの名前でサインインしてください。名前は変更できます。",
+      randomName: "空欄にするとランダムな名前になります",
       title: "アカウント",
       description: "個別の Unsloth アカウントを作成します。新しいユーザーは一度きりのセットアップコードでサインインし、パスワードを設定します。",
       username: "ユーザー名",
@@ -7746,7 +7747,7 @@ export const ja = {
     setupCodeHint:
       "初めてサインインしますか？管理者から受け取ったセットアップコードをパスワードとして貼り付けてください。",
     ownerHint:
-      "インストールの所有者ですか？unsloth、または 設定 > アカウント に表示されているサインイン名でサインインしてください。",
+      "インストールの所有者ですか？設定 > アカウント に表示されているサインイン名を使ってください。忘れた場合は、Unsloth を実行しているコンピューターでこのページを開いてください。",
     currentSetupCodeHint:
       "サインインに使ったセットアップコードを現在のパスワードとして貼り付けてください。",
     minLength: "8 文字以上で入力してください。",

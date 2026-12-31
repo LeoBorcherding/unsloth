@@ -44,6 +44,7 @@ from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
+from utils.client_ip import is_direct_local_request
 from utils.user_agent import describe_user_agent
 from auth.authentication import (
     authenticated_via_api_key,
@@ -465,10 +466,31 @@ def auth_status(request: Request = None, response: Response = None) -> AuthStatu
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if (
+        request is not None
+        and result.login_mode == policy.LOGIN_MODE_MULTI
+        and is_direct_local_request(request)
+        and _asked_by_our_own_page(request)
+    ):
+        # Whoever is at the host can look it up anyway, and forgetting it would lock them out.
+        if response is not None:
+            response.headers["Cache-Control"] = "no-store"
+        result.owner_username = storage.owner_login_alias() or storage.DEFAULT_ADMIN_USERNAME
     if request is not None and (account := proxy_account(request)):
         response.headers["Cache-Control"] = "no-store"
         result.proxy_username = account["username"]
     return result
+
+
+def _asked_by_our_own_page(request: Request) -> bool:
+    """CORS lets any site the host's browser has open read this. Only valid with a loopback Host."""
+    from utils.origin_policy import TAURI_ORIGINS, canonical_origin, origin_of
+
+    origin = request.headers.get("origin")
+    if origin is None:
+        return True
+    own = canonical_origin(request.url.scheme, request.url.netloc)
+    return origin_of(origin) in (own, *map(origin_of, TAURI_ORIGINS)) and own is not None
 
 
 def _login_failure_detail() -> str:
@@ -487,8 +509,8 @@ def _login_failure_detail() -> str:
 _login_check_pool = ThreadPoolExecutor(max_workers = 2, thread_name_prefix = "auth-login")
 
 
-def _check_login(username: str, password: str):
-    record = storage.get_user_and_secret(username)
+def _check_login(username: str | None, password: str):
+    record = storage.get_user_and_secret(username) if username is not None else None
     if record is None:
         # No shared unknown-user bucket: it would be an account existence oracle.
         hashing.equalize_login_work(password)
@@ -503,10 +525,15 @@ def _check_login(username: str, password: str):
 async def login(payload: AuthLoginRequest, request: Request) -> Token:
     """Login with username/password. Per-account + per-IP rate-limited."""
     username = payload.username
-    if policy.installation_is_multi_user():
-        # Resolve first so both owner sign-in names share one rate limit.
-        username = storage.resolve_login_username(username.casefold())
+    # Keyed on the typed name: sharing the owner's bucket would give its chosen name away.
     key = _bucket_key(request, username)
+    if policy.installation_is_multi_user():
+        username = username.casefold()
+        if username == storage.DEFAULT_ADMIN_USERNAME and storage.owner_login_alias():
+            # Fails like a name that does not exist.
+            username = None
+        else:
+            username = storage.resolve_login_username(username)
     unknown_key = _unknown_user_key(request)
     blocked_for = max(_login_blocked(key), _login_blocked(unknown_key))
     if blocked_for > 0:

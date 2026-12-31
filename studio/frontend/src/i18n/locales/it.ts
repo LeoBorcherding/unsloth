@@ -1615,10 +1615,11 @@ export const it = {
     accounts: {
       ownerPasswordDescription: "Imposta la password del proprietario dell'installazione prima di aggiungere un altro account. La userai per accedere quando questa installazione avrà più account.",
       signsInAs: "Accede come {username}",
-      signsInAsOwner: "Accede come {alias} o {username}",
       signInName: "Il tuo nome di accesso",
-      signInNameDescription: "Il nome da digitare per accedere quando questa installazione ha più di un account. Anche unsloth funziona sempre. Lascia vuoto per usare solo unsloth.",
+      signInNameDescription: "Il nome da digitare per accedere quando questa installazione ha più di un account. Sostituisce unsloth. Lascia vuoto per ottenere un nome casuale.",
       signInNameSave: "Salva nome",
+      signInNameNew: "Da ora in poi accedi con questo nome invece di unsloth. Puoi cambiarlo.",
+      randomName: "Lascia vuoto per un nome casuale",
       title: "Account",
       description: "Crea account Unsloth privati. I nuovi utenti accedono con un codice di configurazione monouso e scelgono una password.",
       username: "Nome utente",
@@ -7896,7 +7897,7 @@ export const it = {
     setupCodeHint:
       "Primo accesso? Incolla come password il codice di configurazione che ti ha dato l’amministratore.",
     ownerHint:
-      "Proprietario dell’installazione? Accedi come unsloth o con il nome di accesso mostrato in Impostazioni > Account.",
+      "Proprietario dell’installazione? Usa il nome di accesso mostrato in Impostazioni > Account. L’hai dimenticato? Apri questa pagina sul computer su cui è in esecuzione Unsloth.",
     currentSetupCodeHint:
       "Incolla come password attuale il codice di configurazione con cui hai appena effettuato l’accesso.",
     minLength: "Deve contenere almeno 8 caratteri.",

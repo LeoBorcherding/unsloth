@@ -28,11 +28,14 @@ export interface AccountSetupCode {
   username: string;
   setup_code: string;
   expires_at: string;
+  /** Set when adding this account gave the owner a sign-in name in place of unsloth. */
+  new_owner_name?: string | null;
 }
 interface AccountSetupResponse {
   account: StudioAccount;
   setup_code: string;
   setup_code_expires_at: string;
+  new_owner_name?: string | null;
 }
 function toSetupCode(payload: AccountSetupResponse): AccountSetupCode {
   return {
@@ -40,6 +43,7 @@ function toSetupCode(payload: AccountSetupResponse): AccountSetupCode {
     username: payload.account.username,
     setup_code: payload.setup_code,
     expires_at: payload.setup_code_expires_at,
+    new_owner_name: payload.new_owner_name ?? null,
   };
 }
 
@@ -129,13 +133,28 @@ export async function setAccountPermissions(
     body: JSON.stringify({ permissions }),
   });
 }
+/** Null unless the owner shares this installation and still signs in as unsloth. */
+export async function fetchSuggestedOwnerName(): Promise<string | null> {
+  const response = await accountsRequest("/owner/suggested-name");
+  return ((await response.json()) as { suggested: string | null }).suggested;
+}
+const ownerNameListeners = new Set<(name: string) => void>();
+/** Told when any part of the page saves the owner's sign-in name. */
+export function onOwnerNameSaved(listener: (name: string) => void): () => void {
+  ownerNameListeners.add(listener);
+  return () => void ownerNameListeners.delete(listener);
+}
+/** Returns the name now in use, which with onlyIfUnnamed may be one saved elsewhere meanwhile. */
 export async function setOwnerLoginAlias(
   alias: string | null,
-): Promise<string | null> {
+  onlyIfUnnamed = false,
+): Promise<string> {
   const response = await accountsRequest("/owner/login-alias", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ login_alias: alias?.trim() || null }),
+    body: JSON.stringify({ login_alias: alias?.trim() || null, only_if_unnamed: onlyIfUnnamed }),
   });
-  return ((await response.json()) as { login_alias: string | null }).login_alias;
+  const saved = ((await response.json()) as { login_alias: string }).login_alias;
+  for (const listener of ownerNameListeners) listener(saved);
+  return saved;
 }

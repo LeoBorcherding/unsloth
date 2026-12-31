@@ -434,7 +434,7 @@ _ACCOUNT_COLUMNS = (
     ("account_jwt_secret", "TEXT"),
     # JSON list of repo ids / ``org/*`` patterns; NULL = every model (#11650).
     ("model_allowlist", "TEXT"),
-    # Owner's extra sign-in name; NULL = "unsloth" only.
+    # Replaces "unsloth" as the owner's sign-in name; NULL = "unsloth" (one account, or never named).
     ("login_alias", "TEXT"),
     # NULL preserves existing grants on upgrade.
     ("denied_permissions", "TEXT"),
@@ -964,7 +964,9 @@ def issue_account_setup_code(
 
     if (username is None) == (account_id is None):
         raise ValueError("Specify either a username or an account id")
-    if username is not None:
+    creating = username is not None
+    owner_name = None
+    if username:
         username = validate_account_username(username)
     code = secrets.token_urlsafe(32)
     salt, pwd_hash = hash_password(code)
@@ -977,7 +979,8 @@ def issue_account_setup_code(
         try:
             with conn:
                 conn.execute("BEGIN IMMEDIATE")
-                if username is not None:
+                if creating:
+                    username = username or _unused_random_name(conn)
                     owner = conn.execute(
                         "SELECT must_change_password FROM auth_user WHERE role = 'owner'"
                     ).fetchone()
@@ -985,6 +988,15 @@ def issue_account_setup_code(
                         raise ValueError("Set the owner's password before adding an account.")
                     if _login_alias_taken(conn, username):
                         raise sqlite3.IntegrityError("Username is unavailable")
+                    # Only with the first account: an owner who already types "unsloth" keeps it.
+                    if not conn.execute("SELECT 1 FROM auth_user WHERE role = 'user'").fetchone():
+                        offered = _unused_random_name(conn, username)
+                        named = conn.execute(
+                            "UPDATE auth_user SET login_alias = ? "
+                            "WHERE role = 'owner' AND login_alias IS NULL",
+                            (offered,),
+                        )
+                        owner_name = offered if named.rowcount else None
                     account_id = uuid.uuid4().hex
                     legacy_salt, legacy_hash, legacy_secret = _legacy_dummies()
                     conn.execute(
@@ -1019,7 +1031,12 @@ def issue_account_setup_code(
                 account = _public_account(_managed_account(conn, account_id))
         finally:
             conn.close()
-    return {"account": account, "setup_code": code, "setup_code_expires_at": expires_at}
+    return {
+        "account": account,
+        "setup_code": code,
+        "setup_code_expires_at": expires_at,
+        "new_owner_name": owner_name,
+    }
 
 
 def _login_alias_taken(conn: sqlite3.Connection, name: str) -> bool:
@@ -1027,6 +1044,17 @@ def _login_alias_taken(conn: sqlite3.Connection, name: str) -> bool:
         conn.execute("SELECT 1 FROM auth_user WHERE login_alias = ?", (name,)).fetchone()
         is not None
     )
+
+
+def _unused_random_name(conn: sqlite3.Connection, *reserved: str) -> str:
+    from auth.random_names import random_name
+    while True:
+        name = random_name()
+        if name not in reserved and not (
+            conn.execute("SELECT 1 FROM auth_user WHERE username = ?", (name,)).fetchone()
+            or _login_alias_taken(conn, name)
+        ):
+            return name
 
 
 def resolve_login_username(username: str) -> str:
@@ -1045,22 +1073,50 @@ def resolve_login_username(username: str) -> str:
     return row["username"] if row else username
 
 
-def set_owner_login_alias(alias: Optional[str]) -> Optional[str]:
+def owner_login_alias() -> Optional[str]:
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT login_alias FROM auth_user WHERE username = ?", (DEFAULT_ADMIN_USERNAME,)
+        ).fetchone()
+    finally:
+        conn.close()
+    return row["login_alias"] if row else None
+
+
+def suggested_owner_name() -> Optional[str]:
+    """For an owner who shares the installation but still signs in as "unsloth"; saves nothing."""
+    from auth import policy
+
+    if not policy.installation_is_multi_user() or owner_login_alias():
+        return None
+    conn = get_connection()
+    try:
+        return _unused_random_name(conn)
+    finally:
+        conn.close()
+
+
+def set_owner_login_alias(alias: Optional[str], *, only_if_unnamed: bool = False) -> str:
+    """The name now in use. Empty picks a random one."""
     alias = (alias or "").strip()
-    alias = (
-        None
-        if alias.casefold() in ("", DEFAULT_ADMIN_USERNAME)
-        else validate_account_username(alias)
-    )
+    if alias:
+        alias = validate_account_username(alias)
     conn = get_connection()
     try:
         with conn:
             conn.execute("BEGIN IMMEDIATE")
+            if only_if_unnamed:
+                row = conn.execute(
+                    "SELECT login_alias FROM auth_user WHERE username = ?",
+                    (DEFAULT_ADMIN_USERNAME,),
+                ).fetchone()
+                if row and row["login_alias"]:
+                    return row["login_alias"]
             # Same write lock as account creation, so neither can take a name the other just took.
-            if (
-                alias is not None
-                and conn.execute("SELECT 1 FROM auth_user WHERE username = ?", (alias,)).fetchone()
-            ):
+            if not alias:
+                alias = _unused_random_name(conn)
+            elif conn.execute("SELECT 1 FROM auth_user WHERE username = ?", (alias,)).fetchone():
                 raise sqlite3.IntegrityError("Username is unavailable")
             conn.execute(
                 "UPDATE auth_user SET login_alias = ? WHERE username = ?",

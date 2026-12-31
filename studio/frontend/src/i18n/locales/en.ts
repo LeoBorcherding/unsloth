@@ -1871,10 +1871,11 @@ export const en = {
     accounts: {
       ownerPasswordDescription: "Choose the owner's password before adding another account. You will use it to sign in once this installation has multiple accounts.",
       signsInAs: "Signs in as {username}",
-      signsInAsOwner: "Signs in as {alias} or {username}",
       signInName: "Your sign-in name",
-      signInNameDescription: "The name you type to sign in when this installation has more than one account. unsloth always works too. Leave empty to use only unsloth.",
+      signInNameDescription: "The name you type to sign in when this installation has more than one account. It replaces unsloth. Leave empty for a random name.",
       signInNameSave: "Save name",
+      signInNameNew: "From now on, sign in with this name instead of unsloth. You can change it.",
+      randomName: "Leave empty for a random name",
       title: "Accounts",
       description: "Create private Unsloth accounts. New users sign in with a one-time setup code and choose a password.",
       username: "Username",
@@ -7883,7 +7884,7 @@ export const en = {
     setupCodeHint:
       "First sign in? Paste the setup code your administrator gave you as the password.",
     ownerHint:
-      "Installation owner? Sign in as unsloth, or the sign-in name shown in Settings > Accounts.",
+      "Installation owner? Use the sign-in name from Settings > Accounts. Forgot it? Open this page on the computer Unsloth runs on.",
     currentSetupCodeHint:
       "Paste the setup code you just signed in with as the current password.",
     minLength: "Must be at least 8 characters.",

@@ -1859,10 +1859,11 @@ export const ko = {
     accounts: {
       ownerPasswordDescription: "다른 계정을 추가하기 전에 설치 소유자의 비밀번호를 설정하세요. 이 설치에 계정이 여러 개 있으면 이 비밀번호로 로그인하게 됩니다.",
       signsInAs: "{username}(으)로 로그인",
-      signsInAsOwner: "{alias} 또는 {username}(으)로 로그인",
       signInName: "로그인 이름",
-      signInNameDescription: "이 설치에 계정이 둘 이상일 때 로그인할 때 입력하는 이름입니다. unsloth도 항상 사용할 수 있습니다. 비워 두면 unsloth만 사용합니다.",
+      signInNameDescription: "이 설치에 계정이 둘 이상일 때 로그인할 때 입력하는 이름입니다. unsloth를 대체합니다. 비워 두면 무작위 이름이 지정됩니다.",
       signInNameSave: "이름 저장",
+      signInNameNew: "이제부터 unsloth 대신 이 이름으로 로그인하세요. 이름은 변경할 수 있습니다.",
+      randomName: "비워 두면 무작위 이름이 지정됩니다",
       title: "계정",
       description: "개별 Unsloth 계정을 만듭니다. 새 사용자는 일회용 설정 코드로 로그인한 뒤 비밀번호를 정합니다.",
       username: "사용자 이름",
@@ -7783,7 +7784,7 @@ export const ko = {
     setupCodeHint:
       "처음 로그인하시나요? 관리자에게 받은 설정 코드를 비밀번호로 붙여 넣으세요.",
     ownerHint:
-      "설치 소유자인가요? unsloth 또는 설정 > 계정에 표시된 로그인 이름으로 로그인하세요.",
+      "설치 소유자인가요? 설정 > 계정에 표시된 로그인 이름을 사용하세요. 잊으셨나요? Unsloth가 실행 중인 컴퓨터에서 이 페이지를 여세요.",
     currentSetupCodeHint:
       "방금 로그인할 때 사용한 설정 코드를 현재 비밀번호로 붙여 넣으세요.",
     minLength: "8자 이상이어야 합니다.",

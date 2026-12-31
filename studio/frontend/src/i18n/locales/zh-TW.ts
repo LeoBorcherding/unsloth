@@ -1906,11 +1906,12 @@ export const zhTW = {
     accounts: {
       ownerPasswordDescription: "新增其他帳戶前，請先設定此安裝實例擁有者的密碼。此安裝實例有多個帳戶後，你將使用該密碼登入。",
       signsInAs: "以 {username} 登入",
-      signsInAsOwner: "以 {alias} 或 {username} 登入",
       signInName: "您的登入名稱",
       signInNameDescription:
-        "此安裝有多個帳號時，登入所輸入的名稱。unsloth 也一律可以使用。留空則只使用 unsloth。",
+        "此安裝有多個帳號時，登入所輸入的名稱。它會取代 unsloth。留空則使用隨機名稱。",
       signInNameSave: "儲存名稱",
+      signInNameNew: "從現在起，請使用此名稱代替 unsloth 登入。你可以變更它。",
+      randomName: "留空則使用隨機名稱",
       title: "帳號",
       description:
         "建立私人 Unsloth 帳號。新使用者以一次性設定碼登入，並自行設定密碼。",
@@ -7869,7 +7870,7 @@ export const zhTW = {
     confirmPassword: "確認密碼",
     setupCodeHint: "第一次登入？請將管理員提供的設定碼貼上作為密碼。",
     ownerHint:
-      "安裝擁有者？請以 unsloth 或「設定 > 帳號」中顯示的登入名稱登入。",
+      "安裝擁有者？請使用「設定 > 帳號」中顯示的登入名稱。忘記了？請在執行 Unsloth 的電腦上開啟此頁面。",
     currentSetupCodeHint: "請將剛才用來登入的設定碼貼上作為目前的密碼。",
     minLength: "至少須有 8 個字元。",
     ensureMatch: "請確認兩次輸入的密碼相符。",

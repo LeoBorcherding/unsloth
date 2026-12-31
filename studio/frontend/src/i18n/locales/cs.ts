@@ -1966,11 +1966,12 @@ export const cs = {
     accounts: {
       ownerPasswordDescription: "Před přidáním dalšího účtu nastavte heslo vlastníka instalace. Až bude mít instalace více účtů, budete ho používat k přihlášení.",
       signsInAs: "Přihlašuje se jako {username}",
-      signsInAsOwner: "Přihlašuje se jako {alias} nebo {username}",
       signInName: "Vaše přihlašovací jméno",
       signInNameDescription:
-        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Jméno unsloth funguje vždy. Pokud chcete používat jen unsloth, ponechte pole prázdné.",
+        "Jméno, které zadáváte při přihlášení, když má tato instalace více než jeden účet. Nahrazuje jméno unsloth. Pokud pole necháte prázdné, vybere se náhodné jméno.",
       signInNameSave: "Uložit jméno",
+      signInNameNew: "Odteď se místo unsloth přihlašujte tímto jménem. Můžete si ho změnit.",
+      randomName: "Prázdné pole = náhodné jméno",
       title: "Účty",
       description:
         "Vytvářejte soukromé účty Unsloth. Noví uživatelé se přihlásí pomocí jednorázového kódu nastavení a zvolí si heslo.",
@@ -8235,7 +8236,7 @@ export const cs = {
     setupCodeHint:
       "Přihlašujete se poprvé? Jako heslo vložte kód nastavení, který vám dal správce.",
     ownerHint:
-      "Jste vlastník instalace? Přihlaste se jako unsloth nebo pod přihlašovacím jménem uvedeným v Nastavení > Účty.",
+      "Jste vlastník instalace? Použijte přihlašovací jméno z Nastavení > Účty. Zapomněli jste ho? Otevřete tuto stránku na počítači, na kterém běží Unsloth.",
     currentSetupCodeHint:
       "Jako aktuální heslo vložte kód nastavení, kterým jste se právě přihlásili.",
     minLength: "Musí mít alespoň 8 znaků.",

@@ -5270,7 +5270,7 @@ def reset_password(
     finally:
         conn.close()
 
-    signs_in_as = f" (also signs in as '{alias}')" if alias else ""
+    signs_in_as = f" (signs in as '{alias}')" if alias else ""
     typer.echo(f"New password for '{target}'{signs_in_as}: {new_password}")
     typer.echo(
         "Sessions and API keys revoked. A running Unsloth takes it on the next request, "

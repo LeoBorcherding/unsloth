@@ -60,6 +60,9 @@ class AuthStatusResponse(BaseModel):
 
     proxy_username: Optional[str] = Field(None, description = "Account offered by the trusted proxy")
     initialized: bool = Field(..., description = "True if the auth database contains a login user")
+    owner_username: Optional[str] = Field(
+        None, description = "The owner's sign-in name, told only to a browser on the host itself"
+    )
     default_username: str = Field(
         "unsloth",
         description = "Default admin username for first-boot UI prefill.",
@@ -183,13 +186,22 @@ class ApiKeyListResponse(BaseModel):
     api_keys: list[ApiKeyResponse]
 
 
-class CreateAccountRequest(BaseModel):
+class RenameAccountRequest(BaseModel):
     username: str
 
     @field_validator("username")
     @classmethod
     def validate_username(cls, value: str) -> str:
         return validate_account_username(value)
+
+
+class CreateAccountRequest(BaseModel):
+    username: str = Field("", description = "Empty picks a random name")
+
+    @field_validator("username")
+    @classmethod
+    def validate_username(cls, value: str) -> str:
+        return validate_account_username(value) if value.strip() else ""
 
 
 class AccountActiveRequest(BaseModel):
@@ -238,7 +250,20 @@ class AccountResponse(BaseModel):
 
 class OwnerLoginAliasRequest(BaseModel):
     login_alias: Optional[str] = Field(
-        None, description = 'Owner sign-in name; null, empty or "unsloth" clears it'
+        None, description = 'Replaces "unsloth" at sign-in; null or empty picks a random name'
+    )
+    only_if_unnamed: bool = Field(
+        False, description = "Keep, and return, a name that was saved since the caller last looked"
+    )
+
+
+class OwnerLoginAliasResponse(BaseModel):
+    login_alias: str
+
+
+class OwnerNameSuggestion(BaseModel):
+    suggested: Optional[str] = Field(
+        None, description = "Null once the owner has a name, or while there is one account"
     )
 
 
@@ -250,3 +275,6 @@ class AccountSetupResponse(BaseModel):
     account: AccountResponse
     setup_code: str
     setup_code_expires_at: str
+    new_owner_name: Optional[str] = Field(
+        None, description = "The owner's sign-in name, when adding this account gave them one"
+    )
