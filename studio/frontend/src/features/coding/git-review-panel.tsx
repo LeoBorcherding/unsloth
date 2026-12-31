@@ -210,7 +210,7 @@ function NewWorktree({
           <Button
             type="submit"
             size="sm"
-            variant="dark"
+            variant="primary"
             disabled={busy || !id.trim()}
           >
             {busy && <LoaderCircle className="animate-spin" />} Open worktree
@@ -367,7 +367,7 @@ export function GitReviewPanel({
                   <button
                     type="button"
                     aria-label={`Compare: ${comparisons[comparison].label}`}
-                    className="flex h-6.5 items-center gap-1.25 rounded-full bg-secondary px-2.5 font-heading text-ui-12 font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="coding-glass coding-glass-edge flex h-6.5 items-center gap-1.25 rounded-full bg-secondary px-2.5 font-heading text-ui-12 font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {comparisons[comparison].label}
                     <ChevronDown className="size-3" aria-hidden />

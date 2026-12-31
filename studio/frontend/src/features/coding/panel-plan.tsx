@@ -335,8 +335,8 @@ function RevisionRow({
         className={cn(
           "grid h-5 w-6.5 shrink-0 place-items-center rounded-[6px] text-ui-11 font-semibold",
           current
-            ? "bg-action text-background"
-            : "bg-secondary text-chat-icon-fg",
+            ? "coding-glass-on bg-card text-foreground ring-1 ring-ring-strong ring-inset"
+            : "coding-glass bg-secondary text-chat-icon-fg",
         )}
       >
         v{revision.version}

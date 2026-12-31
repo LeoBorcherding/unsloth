@@ -166,8 +166,8 @@ export function DisplayOptions({
                     "coding-glass-chip h-6.5 rounded-full px-2.5 text-ui-12p5 font-medium transition-colors",
                     FOCUS,
                     pressed
-                      ? "coding-glass-on bg-action text-background"
-                      : "coding-glass bg-secondary text-nav-fg hover:bg-nav-surface-hover",
+                      ? "coding-glass-on bg-wash-10 text-foreground ring-1 ring-ring-strong ring-inset"
+                      : "coding-glass text-muted-foreground ring-1 ring-border ring-inset hover:text-foreground",
                   )}
                 >
                   {label}

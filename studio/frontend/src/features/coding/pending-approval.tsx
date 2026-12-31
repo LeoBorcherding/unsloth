@@ -184,7 +184,7 @@ function ApprovalDecision({
               type="button"
               onClick={() => panel.open({ kind: "file", path, line: preview.line })}
               title="Open in panel"
-              className="flex h-6.5 items-center gap-1.5 rounded-full bg-secondary px-2.5 font-medium text-foreground hover:bg-chat-icon-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="coding-glass coding-glass-edge flex h-6.5 items-center gap-1.5 rounded-full bg-secondary px-2.5 font-medium text-foreground hover:bg-chat-icon-bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <PanelRight
                 aria-hidden="true"

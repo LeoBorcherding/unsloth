@@ -354,7 +354,7 @@ function GoalDraftForm({
             {...trackFocus}
             aria-busy={busy || undefined}
             aria-disabled={busy || undefined}
-            className="ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-action pr-2 pl-3.5 font-heading text-ui-13 font-medium text-background transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-primary pr-2 pl-3.5 font-heading text-ui-13 font-medium text-primary-foreground transition-colors hover:bg-primary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => {
               if (ready) host.submit(values);
               else if (!busy) objective.current?.focus();
@@ -363,7 +363,7 @@ function GoalDraftForm({
             {busy ? (action === "start" ? "Starting…" : "Saving…") : label}
             <span
               aria-hidden={true}
-              className="grid h-5 place-items-center rounded-[6px] bg-background/16 px-1.25 font-sans text-ui-11"
+              className="grid h-5 place-items-center rounded-[6px] bg-primary-foreground/16 px-1.25 font-sans text-ui-11"
             >
               ↵
             </span>
@@ -380,7 +380,7 @@ export const goalDraftDecision: DecisionView<"goal_draft"> = {
 };
 
 const PILL =
-  "inline-flex h-7.5 shrink-0 items-center rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-secondary-foreground";
+  "coding-glass coding-glass-edge inline-flex h-7.5 shrink-0 items-center rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-secondary-foreground";
 
 const limitLabel = (turns: number | null) =>
   turns === null ? "No turn limit" : `${turns} turns max`;

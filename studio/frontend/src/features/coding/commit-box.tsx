@@ -176,7 +176,7 @@ export function CommitBox({
       <form
         aria-label="Commit"
         aria-busy={running}
-        className="flex flex-col gap-1 rounded-[18px] border border-coding-border bg-card pt-3 pr-2 pb-2 pl-3.5 shadow-(--composer-shadow) dark:border-transparent"
+        className="coding-glass-panel flex flex-col gap-1 rounded-[18px] border border-coding-border bg-card pt-3 pr-2 pb-2 pl-3.5 shadow-(--composer-shadow) dark:border-transparent"
         onSubmit={(event) => {
           event.preventDefault();
           void run(primary);
@@ -269,14 +269,14 @@ export function CommitBox({
                 : ""}
           </span>
           <span className="flex-1" />
-          <div className="flex shrink-0 rounded-full bg-action font-heading text-background">
+          <div className="flex shrink-0 rounded-full bg-primary font-heading text-primary-foreground">
             <button
               type="submit"
               className="flex h-8 items-center gap-2 rounded-full pr-2 pl-3.5 text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {running && <LoaderCircle className="size-3.5 animate-spin" />}
               {primary.label}
-              <kbd className="grid h-5 place-items-center rounded-md bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))] px-1.25 font-mono text-ui-10p5 dark:bg-[rgb(0_0_0_/_calc(0.10*var(--contrast-wash-gain,1)))]">
+              <kbd className="grid h-5 place-items-center rounded-md bg-[rgb(255_255_255_/_calc(0.16*var(--contrast-wash-gain,1)))] px-1.25 font-mono text-ui-10p5">
                 {mod}⏎
               </kbd>
             </button>
@@ -289,7 +289,7 @@ export function CommitBox({
                 <button
                   type="button"
                   aria-label="More ways to commit"
-                  className="grid h-8 w-7.5 place-items-center rounded-r-full border-l border-white/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:border-black/14"
+                  className="grid h-8 w-7.5 place-items-center rounded-r-full border-l border-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <ChevronDown className="size-3.5" aria-hidden />
                 </button>

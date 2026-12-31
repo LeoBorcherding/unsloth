@@ -608,7 +608,6 @@ html.client-mac {
 	--coding-amber-border: rgb(245 158 11 / 0.35);
 	--coding-green-text: #0b7d5c;
 	--coding-red-text: #b42318;
-	--coding-destructive: #c8322b;
 	--coding-sidebar-muted: #75736c;
 	--coding-border: #ebebea;
 	--coding-rule: #e6e6e5;
@@ -628,7 +627,6 @@ html.client-mac {
 	--coding-amber-border: rgb(245 181 74 / 0.35);
 	--coding-green-text: #3fcf9f;
 	--coding-red-text: #f2827a;
-	--coding-destructive: #c8322b;
 	--coding-sidebar-muted: #b0b0b0;
 	--coding-border: #303030;
 	--coding-rule: #3a3a3a;
@@ -648,7 +646,6 @@ html.client-mac {
 	--color-coding-amber-border: var(--coding-amber-border);
 	--color-coding-green-text: var(--coding-green-text);
 	--color-coding-red-text: var(--coding-red-text);
-	--color-coding-destructive: var(--coding-destructive);
 	--color-coding-sidebar-muted: var(--coding-sidebar-muted);
 	--color-coding-border: var(--coding-border);
 	--color-coding-rule: var(--coding-rule);
@@ -9237,6 +9234,10 @@ html.dark[data-glass-clear] .coding-glass-on:is(*, :hover) {
 }
 html[data-glass-clear] .coding-glass-on:not(:focus-visible) {
   outline: 1px solid color-mix(in srgb, var(--foreground) var(--element-outline, 14%), transparent);
+  outline-offset: -1px;
+}
+html[data-glass-clear] .coding-glass-chip:not(.coding-glass-on, :focus-visible) {
+  outline: 1px solid color-mix(in srgb, var(--foreground) calc(var(--element-outline, 14%) * .5), transparent);
   outline-offset: -1px;
 }
 /* macOS glass sees the window through every page */

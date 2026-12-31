@@ -192,7 +192,7 @@ export function NumberedOptionCard({
                   className={cn(
                     "grid size-5.5 shrink-0 place-items-center rounded-[7px] text-ui-12 font-semibold tabular-nums",
                     isSelected || option.checked
-                      ? "coding-glass-on bg-action text-background"
+                      ? "coding-glass-on bg-card text-foreground ring-1 ring-ring-strong ring-inset"
                       : "coding-glass bg-secondary text-chat-icon-fg",
                   )}
                 >
