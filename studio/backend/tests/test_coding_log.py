@@ -238,6 +238,18 @@ async def test_a_failure_that_comes_back_after_a_working_setup_is_logged_again(m
 
 
 @pytest.mark.asyncio
+async def test_a_failure_is_logged_once_its_log_can_be_opened(monkeypatch):
+    launch(monkeypatch, says(["Error: the plugin folder can't be read"], 1))
+    with monkeypatch.context() as patch:
+        patch.setattr(coding_log.ManagedEngineLog, "open", lambda _engine: None)
+        await components.prepare("mimir", {}, None)
+    assert logs() == []
+    for _ in range(3):
+        await components.prepare("mimir", {}, None)
+    assert len(logs()) == 1
+
+
+@pytest.mark.asyncio
 async def test_two_steps_that_keep_failing_are_each_logged_once(monkeypatch, tmp_path):
     bundle = development_bundle(tmp_path)
 

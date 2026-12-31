@@ -159,10 +159,11 @@ def record_failure(
 ) -> None:
     """A step that failed before Code was running. Its page asks again and again, so a repeat is skipped."""
     failure = (command, output, last_line)
-    repeated = failure in _failures or failure in _failures_before
-    _failures.add(failure)
-    if repeated:
+    if failure in _failures or failure in _failures_before:
+        _failures.add(failure)
         return
     log = CodingLog.open(command, hidden)
+    if log._file is not None:
+        _failures.add(failure)
     log.feed(output)
     log.finish(last_line)
