@@ -205,15 +205,10 @@ async fn cancellation_after_accepted_plan_start_preserves_user_turn() {
         .await
     });
 
-    for _ in 0..20 {
-        if provider.calls() > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 1).await;
 
     agent.cancel();
-    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+    let joined = tokio::time::timeout(WAIT_LIMIT, run)
         .await
         .expect("active cancel should unblock run")
         .expect("runner task should not panic");
@@ -251,15 +246,10 @@ async fn cancellation_after_tool_result_preserves_completed_tool_history() {
             async move { run_agent(&running_agent, RunInput::new("use the fast tool")).await },
         );
 
-    for _ in 0..50 {
-        if provider.calls() > 1 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 2).await;
 
     agent.cancel();
-    let joined = tokio::time::timeout(Duration::from_millis(200), run)
+    let joined = tokio::time::timeout(WAIT_LIMIT, run)
         .await
         .expect("active cancel should unblock run")
         .expect("runner task should not panic");
@@ -298,12 +288,7 @@ async fn stream_cancel_during_main_model_preserves_observed_usage_once() {
     );
     let mut stream = agent.run_stream(RunInput::new("cancel during inference"));
 
-    for _ in 0..20 {
-        if provider.calls() > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 1).await;
     assert_eq!(provider.calls(), 1);
     tokio::task::yield_now().await;
     stream.control().cancel();
@@ -357,12 +342,7 @@ async fn stream_cancel_before_first_token_persists_empty_cancelled_assistant() {
     );
     let mut stream = agent.run_stream(RunInput::new("cancel before token"));
 
-    for _ in 0..20 {
-        if provider.calls() > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 1).await;
     stream.control().cancel();
 
     let output = wait_for_stream_completion(&mut stream, "cancelled completion").await;
@@ -403,12 +383,7 @@ async fn owner_release_records_parent_cancelled_but_a_cancel_request_stays_user_
                 .expect("agent should build"),
         );
         let mut stream = agent.run_stream(RunInput::new("wait for the owner"));
-        for _ in 0..20 {
-            if provider.calls() > 0 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        wait_for_calls(|| provider.calls(), 1).await;
         if by_owner {
             stream.control().cancel_as_owner();
         } else {
@@ -443,12 +418,7 @@ async fn stream_cancel_after_stream_open_preserves_requested_model_metadata() {
     );
     let mut stream = agent.run_stream(RunInput::new("cancel after stream opens"));
 
-    for _ in 0..20 {
-        if provider.calls() > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 1).await;
     assert_eq!(provider.calls(), 1);
     stream.control().cancel();
 
@@ -1148,12 +1118,7 @@ async fn concurrent_runs_return_already_running() {
     let first_run =
         tokio::spawn(async move { run_agent(&running_agent, RunInput::new("first")).await });
 
-    for _ in 0..20 {
-        if provider.calls() > 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_for_calls(|| provider.calls(), 1).await;
 
     let second_run = run_agent(&agent, RunInput::new("second"))
         .await
@@ -1161,7 +1126,7 @@ async fn concurrent_runs_return_already_running() {
     assert!(matches!(second_run, MimirError::AlreadyRunning));
 
     agent.cancel();
-    let first_result = tokio::time::timeout(Duration::from_millis(200), first_run)
+    let first_result = tokio::time::timeout(WAIT_LIMIT, first_run)
         .await
         .expect("active cancel should unblock first run")
         .expect("first run task should not panic");

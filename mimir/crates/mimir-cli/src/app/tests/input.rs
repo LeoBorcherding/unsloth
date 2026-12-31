@@ -40,13 +40,20 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     attach_ask_user_agent(&mut app, calls.clone());
     app.submit_prompt(prompt_submission("ask me")).await;
 
+    // The question can show before it is tied to its tool, and Enter needs both.
+    let ready = |app: &App| {
+        app.state
+            .transcript
+            .active_user_request()
+            .is_some_and(|request| request.request_id().is_some_and(|id| id != request.id()))
+    };
     for _ in 0..32 {
-        if app.state.transcript.active_user_request().is_some() {
+        if ready(&app) {
             break;
         }
-        handle_next_session_event(&mut app, "ask_user should emit a start event").await;
+        handle_next_session_event(&mut app, "ask_user should emit its ready event").await;
     }
-    assert!(app.state.transcript.active_user_request().is_some());
+    assert!(ready(&app));
     let user_turns_before = app
         .state
         .transcript

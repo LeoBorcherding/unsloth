@@ -29,6 +29,8 @@ use super::*;
 
 const TEST_CONTEXT_WINDOW: u64 = 128_000;
 const STREAM_EVENT_TIMEOUT: Duration = Duration::from_secs(1);
+/// Only a stuck run reaches this: reaching the model takes disk writes, which a busy machine can hold up.
+const WAIT_LIMIT: Duration = Duration::from_secs(10);
 
 fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
     crate::PromptCommandSubagentCompletion::new(
@@ -38,6 +40,16 @@ fn completed_subagent() -> crate::PromptCommandSubagentCompletion {
         crate::SubagentRunStatus::Completed,
         "Found the call graph",
     )
+}
+
+async fn wait_for_calls(calls: impl Fn() -> usize, wanted: usize) {
+    tokio::time::timeout(WAIT_LIMIT, async {
+        while calls() < wanted {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the run should reach the model");
 }
 
 async fn next_stream_event(stream: &mut crate::AgentStream, context: &str) -> SessionEvent {
