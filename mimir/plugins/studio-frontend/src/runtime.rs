@@ -280,10 +280,7 @@ fn native_error(error: api::SessionError) -> Error {
         api::SessionError::Invalid(message)
             if message == "selected model does not accept image input" =>
         {
-            (
-                "image_unsupported",
-                "The selected model does not accept image input. Choose a vision-capable model or remove the attachments.",
-            )
+            ("image_unsupported", projection::IMAGE_UNSUPPORTED)
         }
         api::SessionError::Invalid(_) => (
             "invalid",

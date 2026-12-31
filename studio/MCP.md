@@ -923,6 +923,10 @@ model-visible resources, including their MIME types. MCP app widgets stay in
 Chat. The bridge rejects further calls if the saved
 connection changes or is disabled. Open a new conversation to use updated settings.
 
+An app's [permission](#permissions) applies in Coding as it does in chats, using the
+conversation's own permission mode. In Plan mode, **Run automatically** and **Full
+access** ask like **Approve for me**. A changed permission takes effect at once.
+
 Coding also discovers enabled Studio skills from their original directories, so
 relative references work. Mimir resolves name collisions with its built-in,
 project and other native skill sources. Managed-account and API-key runtimes do

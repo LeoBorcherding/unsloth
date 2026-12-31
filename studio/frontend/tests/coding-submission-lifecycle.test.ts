@@ -184,6 +184,12 @@ async function harness(
         position: ++position,
         event: { type: "state", state: native(requests) },
       }),
+    completed: (request_id: string, stop_reason: string, error: string | null) =>
+      deliver({
+        subscription: `view-${subscription}`,
+        position: ++position,
+        event: { type: "completed", request_id, stop_reason, error },
+      }),
     holdSubmissions() {
       hold = true;
     },
@@ -368,6 +374,39 @@ test("acceptance confirmed by ordered native state never clears the newer draft 
   assert.equal(draft.getSnapshot().mentions.length, 1);
   h.run.detach();
 });
+
+for (const delivery of [undefined, "queue"] as const)
+  test(`a ${delivery ?? "sent"} image the loaded model cannot read is given back`, async () => {
+    const h = await harness({ images: memoryImageStorage() });
+    const images = [{ mime_type: "image/png", data: btoa("image-a") }];
+    assert.equal(await h.run.send("What is this?", { images }, delivery), true);
+    assert.equal(h.run.getSnapshot().rejectedSubmission, null);
+    await h.state([
+      { id: "r-key-a", status: "failed", submission_key: "key-a" },
+      { id: "r-next", status: "running", submission_key: "next" },
+    ]);
+    await h.completed("r-key-a", "image_unsupported", "No image input.");
+    const { rejectedSubmission, error } = h.run.getSnapshot();
+    assert.equal(rejectedSubmission?.text, "What is this?");
+    assert.deepEqual(rejectedSubmission?.images, images);
+    assert.equal(error, "No image input.");
+    h.run.clearRejectedSubmission();
+    await h.completed("r-key-a", "image_unsupported", "No image input.");
+    assert.equal(h.run.getSnapshot().rejectedSubmission, null);
+    h.run.detach();
+  });
+
+for (const reason of ["error", "cancelled", "end_turn"])
+  test(`an image prompt that ends with ${reason} is not given back`, async () => {
+    const h = await harness({ images: memoryImageStorage() });
+    await h.run.send("What is this?", {
+      images: [{ mime_type: "image/png", data: btoa("image-a") }],
+    });
+    await h.state([{ id: "r-key-a", status: "failed", submission_key: "key-a" }]);
+    await h.completed("r-key-a", reason, null);
+    assert.equal(h.run.getSnapshot().rejectedSubmission, null);
+    h.run.detach();
+  });
 
 test("a new composer shows the text of a draft it takes over; rerenders never reset later edits", async () => {
   const typed = "Fix the é bug ";

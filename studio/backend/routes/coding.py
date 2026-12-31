@@ -64,6 +64,8 @@ Generation = Annotated[int, Header(alias = "X-Mimir-Runtime-Generation", ge = 1,
 
 
 _STREAM_LOGIN_INTERVAL = 3.0
+# WebKit can hold the last updates until more bytes arrive, so the first keepalive follows soon.
+_FIRST_KEEPALIVE = 0.1
 _stream_logins: dict[tuple, _StreamLogin] = {}
 
 
@@ -940,6 +942,13 @@ async def local_checkouts(path: str = Query(min_length = 1, max_length = 32768))
     return await asyncio.to_thread(_local_checkouts, path)
 
 
+@_interactive.get("/projects/sandbox")
+async def folder_sandbox(path: str = Query(min_length = 1, max_length = 32768)):
+    """Whether this folder's commands run in the sandbox. A home or system folder's cannot."""
+    _project_text(path, 32768)
+    return {"sandboxed": await asyncio.to_thread(coding_terminal.contains, path)}
+
+
 @_interactive.get("/projects/branches")
 async def local_branches(path: str = Query(min_length = 1, max_length = 32768)):
     _project_text(path, 32768)
@@ -1419,6 +1428,13 @@ class CommandAllowance(BaseModel):
 ProjectFolder = Annotated[str, Query(min_length = 1, max_length = 32768)]
 
 
+def _command_policy(command: str, project: str) -> dict:
+    policy = classify(command, project)
+    if coding_terminal.uncontained(project):
+        policy["always_allow"] = None
+    return policy
+
+
 def _project_folder(project: str) -> str:
     # The terminal helper keys its lookup by its working directory, which is always the real path.
     if not os.path.isabs(project) or not os.path.isdir(project):
@@ -1436,7 +1452,7 @@ def command_allowlist(project: ProjectFolder, response: Response):
 @_interactive.post("/command-allowlist")
 def always_allow_command(body: CommandAllowance):
     project = _project_folder(body.project)
-    prefix = classify(body.command, project)["always_allow"]
+    prefix = _command_policy(body.command, project)["always_allow"]
     if prefix is None:
         raise HTTPException(409, "This command can't be always allowed.")
     return {"project": project, "prefixes": set_allowed(project, prefix, True)}
@@ -2115,8 +2131,9 @@ def _attach_command_policy(event) -> None:
         except (AttributeError, KeyError, TypeError):
             continue
         if launch and isinstance(command, str) and isinstance(cwd, str):
-            approval["policy"] = classify(command, cwd)
+            approval["policy"] = _command_policy(command, cwd)
             approval["where"] = _home_relative(cwd)
+            approval["sandbox"] = coding_terminal.contains(cwd)
 
 
 def _home_relative(path: str) -> str:
@@ -2220,12 +2237,15 @@ async def conversation_events(conversation_id: str, request: Request, generation
             handoff = metas.get(conversation_id, coding_chats.DEFAULT_META)["plan_handoff"]
             # An event the harness split, until its last part; a new view starts without one.
             parts: list[dict] = []
+            quiet = _FIRST_KEEPALIVE
             while not await request.is_disconnected():
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                    item = await asyncio.wait_for(queue.get(), timeout = quiet)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+                    quiet = min(quiet * 2, 10)
                     continue
+                quiet = _FIRST_KEEPALIVE
                 if isinstance(item, CodingRuntimeError):
                     yield _disconnected(item)
                     return
@@ -2275,12 +2295,15 @@ async def conversation_summaries(request: Request):
     async def events():
         queue = runtime.summaries.watch()
         try:
+            quiet = _FIRST_KEEPALIVE
             while not await request.is_disconnected():
                 try:
-                    item = await asyncio.wait_for(queue.get(), timeout = 10)
+                    item = await asyncio.wait_for(queue.get(), timeout = quiet)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+                    quiet = min(quiet * 2, 10)
                     continue
+                quiet = _FIRST_KEEPALIVE
                 if isinstance(item, CodingRuntimeError):
                     yield (
                         "event: disconnected\ndata: "

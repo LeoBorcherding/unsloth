@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 
 pub const MAX_TEXT: usize = 16 * 1024;
+pub const IMAGE_UNSUPPORTED: &str = "The selected model does not accept image input. Choose a vision-capable model or remove the attachments.";
 pub use mimir_plugin_sdk::public_rows::entry;
 use mimir_plugin_sdk::public_rows::{
     ToolIdentity, answer_row, argument, outcome, output, output_profile, prefix, revision, row,
@@ -343,6 +344,7 @@ impl Projection {
             "deadline" => "The request ran out of time.",
             "content_filter" => "The model provider blocked the reply.",
             "quota_exceeded" => "Your usage limit has been reached. Try again after it resets.",
+            "image_unsupported" => IMAGE_UNSUPPORTED,
             "context_overflow" => "This request exceeds the model’s context window. Shorten your message or choose a model with a larger window.",
             _ => "The request failed. Studio's runtime diagnostics have the details.",
         });

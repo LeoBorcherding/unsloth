@@ -6,6 +6,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::{ShellLaunch, ShellLaunchPolicy, ShellLauncher, ShellTool};
+use crate::tool_primitives::shell::{
+    DetectedShell, STATE_FILE_ENV, ShellKind, wrap_launched_state_command,
+};
 use crate::{Tool, ToolContext, ToolResult, ToolRetryPolicy};
 
 struct Policy {
@@ -94,9 +97,7 @@ async fn a_launched_server_yields_streams_and_dies_on_terminate() {
 
     let request: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&request).unwrap()).unwrap();
-    let state_file = request["env"][crate::tool_primitives::shell::STATE_FILE_ENV]
-        .as_str()
-        .unwrap();
+    let state_file = request["env"][STATE_FILE_ENV].as_str().unwrap();
     assert_eq!(request["env"]["NO_COLOR"], "1");
     assert_eq!(
         request["writable"],
@@ -135,14 +136,64 @@ async fn a_launched_server_yields_streams_and_dies_on_terminate() {
     );
 }
 
+#[test]
+fn every_launched_shell_drops_removed_variables() {
+    let removed = ["PATH", "GONE", "1BAD", "BAD;NAME"].map(String::from);
+    for (kind, command, unset) in [
+        (ShellKind::Sh, "echo \"[$GONE]\"", "unset GONE\n"),
+        (
+            ShellKind::PowerShell,
+            "\"[$env:GONE]\"",
+            "Remove-Item Env:GONE -ErrorAction SilentlyContinue\n",
+        ),
+        (ShellKind::Cmd, "echo [%GONE%]", "set \"GONE=\"\n"),
+    ] {
+        let script = wrap_launched_state_command(kind, command, &removed);
+        assert_eq!(script.matches(unset).count(), 1, "{script}");
+        assert!(script.starts_with(unset), "{script}");
+        assert!(!script.contains("BAD"), "{script}");
+        assert!(!script.contains("PATH"), "the wrapper needs it: {script}");
+        let program = match kind {
+            ShellKind::Sh => "sh",
+            ShellKind::PowerShell => "pwsh",
+            _ => continue,
+        };
+        let state = tempfile::tempdir().unwrap();
+        let Ok(output) = std::process::Command::new(program)
+            .args(DetectedShell::new(kind, program).command_args(&script))
+            .env(STATE_FILE_ENV, state.path().join("state"))
+            .env("GONE", "still here")
+            .output()
+        else {
+            continue; // PowerShell 7 is optional locally.
+        };
+        let shown = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(shown.trim(), "[]", "{output:?}");
+    }
+}
+
 #[tokio::test]
 async fn launched_commands_keep_cd_and_exports_across_commands() {
     let workspace = tempfile::tempdir().unwrap();
     std::fs::create_dir(workspace.path().join("sub")).unwrap();
-    let (ctx, policy) = launched_ctx(
-        workspace.path(),
-        Ok(Some(sh_launcher(r#"cat >/dev/null; exec "$@""#, &[]))),
-    );
+    let seen = workspace.path().join("seen");
+    let launcher = ShellLauncher {
+        program: "python3".into(),
+        arguments: vec![
+            "-c".into(),
+            r#"
+import json, os, sys
+with open(sys.argv[1], "w") as seen:
+    seen.write(os.environ.get("LAUNCH_EXPORT", "not exported to the launcher"))
+    seen.write(", HOME kept" if "HOME" in os.environ else ", HOME lost")
+os.environ.update(json.load(sys.stdin)["env"])
+os.execvp(sys.argv[2], sys.argv[2:])
+"#
+            .into(),
+            seen.to_str().unwrap().into(),
+        ],
+    };
+    let (ctx, policy) = launched_ctx(workspace.path(), Ok(Some(launcher)));
 
     let (first, _) = run(
         &ctx,
@@ -152,11 +203,21 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
     assert!(!first.is_error, "{}", first.content);
     let (second, _) = run(
         &ctx,
-        serde_json::json!({"command": "pwd; echo \"export=$LAUNCH_EXPORT\""}),
+        serde_json::json!({"command": "pwd; echo \"export=$LAUNCH_EXPORT\"; unset HOME"}),
     )
     .await;
     assert!(second.content.contains("/sub\n"), "{}", second.content);
     assert!(second.content.contains("export=kept"), "{}", second.content);
+    let (third, _) = run(
+        &ctx,
+        serde_json::json!({"command": "echo \"home=${HOME-unset}\""}),
+    )
+    .await;
+    assert!(third.content.contains("home=unset"), "{}", third.content);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "not exported to the launcher, HOME kept"
+    );
 
     let offered = policy.offered.lock().unwrap().clone();
     assert_eq!(
@@ -167,6 +228,26 @@ async fn launched_commands_keep_cd_and_exports_across_commands() {
         )
     );
     assert!(offered[1].1.ends_with("sub"), "{offered:?}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_launch_names_the_folder_a_link_leads_to() {
+    use std::os::unix::fs::symlink;
+
+    let (root, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    std::fs::create_dir_all(root.path().join("real/sub")).unwrap();
+    symlink(outside.path(), root.path().join("real/link")).unwrap();
+    let project = root.path().join("project");
+    symlink(root.path().join("real"), &project).unwrap();
+    let (ctx, policy) = launched_ctx(&project, Ok(None));
+    for command in ["cd sub", "cd ../link", "true"] {
+        run(&ctx, serde_json::json!({"command": command})).await;
+    }
+    let folders = policy.offered.lock().unwrap().clone();
+    assert_eq!(folders[0].1, project);
+    assert_eq!(folders[1].1, project.join("sub"));
+    assert_eq!(folders[2].1, outside.path().canonicalize().unwrap());
 }
 
 #[tokio::test]

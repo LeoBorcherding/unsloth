@@ -76,6 +76,7 @@ pub(crate) enum PromptError {
     InvalidInput(String),
     InvalidState(String),
     NoModel,
+    ImageUnsupported,
     Configuration(super::config::ConfigurationError),
     RunFailed {
         message: String,
@@ -109,6 +110,9 @@ impl std::fmt::Display for PromptError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoModel => formatter.write_str("No model selected for this session"),
+            Self::ImageUnsupported => {
+                formatter.write_str("selected model does not accept image input")
+            }
             Self::Configuration(error) => error.fmt(formatter),
             Self::InvalidInput(message)
             | Self::InvalidState(message)
@@ -1174,9 +1178,7 @@ impl SessionController {
                 .current_model()
                 .is_some_and(|model| model.supports_images)
         {
-            return Err(PromptError::InvalidInput(
-                "selected model does not accept image input".into(),
-            ));
+            return Err(PromptError::ImageUnsupported);
         }
         let prompt_mode = execution.configuration.effective().mode;
         let root_goal_id = match input.task_intent() {
