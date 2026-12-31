@@ -8,6 +8,7 @@ import json
 import sys
 import threading
 import time
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
@@ -49,6 +50,7 @@ def ready(npu, monkeypatch):
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
     monkeypatch.setattr(inf, "release_chat_gpu_claim", lambda: True)
     monkeypatch.setattr(nb, "_LIST_WAIT_S", 30.0, raising = False)
+    monkeypatch.setattr(nb, "_FIRST_LIST_WAIT_S", 30.0, raising = False)
     npu.enable()
     return npu
 
@@ -120,6 +122,7 @@ def test_a_running_load_neither_blocks_nor_empties_the_list(ready, studio_rows, 
     thread.start()
     try:
         _wait_until(lambda: ready.loading_model is not None)
+        monkeypatch.setattr(nb, "_LIST_WAIT_S", 0.05, raising = False)
         started = time.monotonic()
         assert _choices() == before
         assert time.monotonic() - started < 10
@@ -132,7 +135,7 @@ def test_a_slow_list_does_not_hold_up_an_unload(ready, monkeypatch):
     _load(ready, TOOLS)
     reading, release = threading.Event(), threading.Event()
 
-    def slow(server = None):
+    def slow():
         reading.set()
         release.wait(60)
         return []
@@ -153,10 +156,10 @@ def test_a_slow_list_does_not_hold_up_a_message(ready, studio_rows, monkeypatch)
     before, rows = _choices(), ready._rows
     reads, release = [], threading.Event()
 
-    def slow(server = None):
+    def slow():
         reads.append(1)
         release.wait(60)
-        return [row for row in rows(server) if row["id"] == "qwen3-it-4b-FLM"]
+        return [row for row in rows() if row["id"] == "qwen3-it-4b-FLM"]
 
     monkeypatch.setattr(ready, "_rows", slow)
     monkeypatch.setattr(nb, "_LIST_WAIT_S", 0.05)
@@ -170,12 +173,46 @@ def test_a_slow_list_does_not_hold_up_a_message(ready, studio_rows, monkeypatch)
     _wait_until(lambda: [choice["api_model"] for choice in _choices()] == [TOOLS])
 
 
+@pytest.mark.parametrize("stage", ["_rows", "_ensure_running"])
+def test_a_slow_first_list_is_cut_short_except_for_the_model_it_would_show(
+    ready, studio_rows, monkeypatch, stage
+):
+    known = {choice["api_model"]: choice["id"] for choice in _choices()}
+    ready._listed, stalled, release = None, getattr(ready, stage), threading.Event()
+
+    def slow():
+        with ready._lock if stage == "_ensure_running" else nullcontext():
+            release.wait(60)
+            return stalled()
+
+    monkeypatch.setattr(ready, stage, slow)
+    monkeypatch.setattr(nb, "_LIST_WAIT_S", 0.05)
+    monkeypatch.setattr(nb, "_FIRST_LIST_WAIT_S", 0.05, raising = False)
+    seen, found = [], []
+    picked = threading.Thread(
+        target = lambda: found.append(asyncio.run(local.resolve_local_choice(known[TOOLS]))),
+        daemon = True,
+    )
+    try:
+        for _ in range(3):
+            _returns_promptly(lambda: seen.append(_choices()))
+        assert seen == [[]] * 3
+        picked.start()
+        picked.join(timeout = 0.5)
+        assert picked.is_alive()
+    finally:
+        release.set()
+    picked.join(timeout = 30)
+    assert [row.id for row in found] == [TOOLS]
+    assert {choice["api_model"] for choice in _choices()} == set(known)
+
+
 def test_a_failing_runtime_keeps_the_last_list_and_is_not_retried_at_once(
     ready, studio_rows, monkeypatch
 ):
     before, calls = _choices(), []
 
-    def fail(server = None):
+    def fail():
         calls.append(1)
         raise LemonadeUnavailable("lemond is gone")
 

@@ -75,6 +75,7 @@ _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 _VALIDATED_MARKER = "npu_validated.json"
 _LIST_RETRY_S = 30.0
 _LIST_WAIT_S = 0.25
+_FIRST_LIST_WAIT_S = 5.0
 
 # Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
@@ -511,7 +512,9 @@ class LemonadeNpuBackend:
         self._flm_version_cache: Optional[tuple[tuple[str, int, int], Optional[str]]] = None
         self._last_versions: dict[str, Optional[str]] = {"lemonade": None, "fastflowlm": None}
         self._listed: Optional[list[NpuModel]] = None
+        self._list_lock = threading.Lock()
         self._list_read: Optional[threading.Thread] = None
+        self._first_list_late = False
         self._list_retry_at = 0.0
 
     @property
@@ -970,8 +973,8 @@ class LemonadeNpuBackend:
                 self._state = "idle"
             self._closing.clear()
 
-    def _rows(self, server: Optional[LemonadeServer] = None) -> list[dict[str, Any]]:
-        server = server or self._ensure_running()
+    def _rows(self) -> list[dict[str, Any]]:
+        server = self._ensure_running()
         try:
             response = server.request("GET", "/v1/models?show_all=true", timeout = 60.0)
         except LemonadeUnavailable as exc:
@@ -1016,8 +1019,8 @@ class LemonadeNpuBackend:
             )
         return models
 
-    def catalog(self, server: Optional[LemonadeServer] = None) -> list[NpuModel]:
-        all_rows = self._rows(server)
+    def catalog(self) -> list[NpuModel]:
+        all_rows = self._rows()
         rows = [row for row in all_rows if row.get("recipe") == FLM_RECIPE]
         models: list[NpuModel] = []
         flm_binary = self._flm_binary()
@@ -1065,48 +1068,48 @@ class LemonadeNpuBackend:
         )
         return sorted(models, key = lambda model: (not model.downloaded, model.id))
 
-    def ready_models(self) -> list[NpuModel]:
-        """Downloaded models that can load now, for lists read while the NPU works.
+    def ready_models(self, *, wait_first: bool = False) -> list[NpuModel]:
+        """Downloaded models that can load now. Never installs or upgrades the runtime.
 
-        Never installs or upgrades the runtime, and repeats the last answer rather than wait for a load.
+        Code lists before every message, so this repeats the last answer rather than wait for a load, a
+        start or a slow server. ``wait_first`` waits when there is no answer yet.
         """
         if not self.hardware().get("supported"):
             return []
-        while not self._lock.acquire(timeout = 0.05):
-            if self._loading is not None or self._state not in ("idle", "ready", "failed"):
-                return list(self._listed or ())
-        try:
-            binary = self._installed_lemond()
-            if binary is None or (
-                self._state != "ready" and self._validated_install() != str(binary)
-            ):
-                return []
-            if time.monotonic() < self._list_retry_at:
-                return list(self._listed or ())
+        with self._list_lock:
             read, wait = self._list_read, 0.0
             if read is None or not read.is_alive():
-                server = self._ensure_running()
-                # Off the lock: a slow answer must not hold up a load or an unload.
+                if time.monotonic() < self._list_retry_at:
+                    return list(self._listed or ())
                 read = self._list_read = threading.Thread(
                     target = contextvars.copy_context().run,
-                    args = (self._read_list, server),
+                    args = (self._read_list,),
                     daemon = True,
                     name = "npu-model-list",
                 )
                 read.start()
                 wait = _LIST_WAIT_S
-        except NpuError as exc:
-            self._list_failed(exc)
-            return list(self._listed or ())
-        finally:
-            self._lock.release()
-        # Code lists before every message, so a slow answer is left for the next list to show.
-        read.join(None if self._listed is None else wait)
+        if self._listed is None:
+            if wait_first:
+                wait = None
+            elif not self._first_list_late:
+                wait = _FIRST_LIST_WAIT_S
+        read.join(wait)
+        if self._listed is None and read.is_alive():
+            self._first_list_late = True
         return list(self._listed or ())
 
-    def _read_list(self, server: LemonadeServer) -> None:
+    def _read_list(self) -> None:
         try:
-            models = self.catalog(server)
+            with self._lock:
+                binary = self._installed_lemond()
+                if binary is None or (
+                    self._state != "ready" and self._validated_install() != str(binary)
+                ):
+                    self._listed = None
+                    return
+                self._ensure_running()
+            models = self.catalog()
         except (NpuError, LemonadeUnavailable, ValueError) as exc:
             self._list_failed(exc)
             return
