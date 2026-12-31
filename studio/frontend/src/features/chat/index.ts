@@ -446,6 +446,7 @@ export {
 } from "./hooks/use-chat-model-runtime";
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
+export { LastUsedModelNotice } from "./components/last-used-model-notice";
 export { ModelLoadDescription } from "./components/model-load-status";
 export { chatModelLoaded } from "./lib/chat-model-loaded";
 export type { ChatModelLoadedInput } from "./lib/chat-model-loaded";

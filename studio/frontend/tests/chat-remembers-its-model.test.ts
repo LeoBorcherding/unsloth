@@ -274,7 +274,7 @@ test("a model pick does not overwrite compare or a known variant with an unknown
 test("the notice never loads a model on its own", () => {
   // Opening a chat must not evict what is resident.
   assert.doesNotMatch(notice, /loadModel|setCheckpoint/);
-  assert.match(notice, /onClick=\{\(\) => onSwitch\(switchTarget\)\}/);
+  assert.match(notice, /onSwitch=\{\(\) => onSwitch\(switchTarget\)\}/);
   const body = notice.slice(notice.indexOf("export function ChatModelNotice"));
   assert.match(body, /chatModelAutoSwitchTarget\(\s*createdModel,\s*loadedModels,\s*selectableModelIds,?\s*\)/);
   assert.match(
@@ -711,7 +711,7 @@ test("the original-model control sits in the chat header", () => {
     notice,
     /const createdModel = useChatCreatedModel\(threadId\);[\s\S]*?if \(!active\) return null;/,
   );
-  assert.match(notice, /<Popover key=\{threadId\}>/);
+  assert.match(notice, /<LastUsedModelNotice\s+key=\{threadId\}/);
   assert.match(notice, /useNpuDisplayName\(active \? createdModel\?\.modelId : null\)/);
 });
 

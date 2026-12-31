@@ -9,4 +9,6 @@ export const ComposerFeedbackHost = createContext<HTMLElement | null>(null);
 export const CodingLayoutHosts = createContext<{
   settingsPanel: HTMLElement | null;
   settingsTrigger: HTMLElement | null;
-}>({ settingsPanel: null, settingsTrigger: null });
+  /** Beside the title of an open chat; null on the landing page. */
+  modelNotice: HTMLElement | null;
+}>({ settingsPanel: null, settingsTrigger: null, modelNotice: null });
