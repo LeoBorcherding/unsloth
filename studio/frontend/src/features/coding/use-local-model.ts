@@ -18,7 +18,7 @@ import {
   syncKeepModelsLoaded,
   type InferenceStatusResponse,
 } from "@/features/chat";
-import { showCarveoutAdvice } from "@/features/igpu-carveout";
+import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/igpu-carveout";
 import { listOpenAIModels } from "@/features/settings";
 import { subscribeInventory } from "@/features/hub";
 import { codingLocalModels, type CodingLocalModel } from "./api";
@@ -58,7 +58,7 @@ export function useLocalModel(
   const residents = useRef<LoadedModelSummary[]>([]);
   const [unloading, setUnloading] = useState(false);
   const [models, setModels] = useState<CodingLocalModel[]>([]);
-  const names = useRef(new Map<string, string>());
+  const known = useRef(new Map<string, CodingLocalModel>());
   const [snapshot, setSnapshot] = useState<{
     id: string;
     status: InferenceStatusResponse | null;
@@ -90,8 +90,9 @@ export function useLocalModel(
         })
           .then((response) => {
             untold.delete(id);
-            showCarveoutAdvice(response.carveout_advice, response.model);
-            showLoadNotice(names.current.get(id) ?? response.model, response);
+            const model = known.current.get(id);
+            showCarveoutAdvice(response.carveout_advice, response.model, model?.group, id);
+            showLoadNotice(model?.name ?? response.model, response);
           })
           .finally(notifyChatSlotChanged),
       (id, error) => {
@@ -225,13 +226,13 @@ export function useLocalModel(
     if (!loaded || loading) {
       untold.add(id);
     } else if (status && untold.delete(id)) {
-      showLoadNotice(names.current.get(id) ?? status.active_model ?? id, status);
+      showLoadNotice(known.current.get(id)?.name ?? status.active_model ?? id, status);
     }
   }
 
   async function refresh(signal: AbortSignal) {
     const inventory = await codingLocalModels.inventory(signal);
-    names.current = new Map(inventory.map((model) => [model.id, model.name]));
+    known.current = new Map(inventory.map((model) => [model.id, model]));
     if (mounted.current && !signal.aborted) setModels(inventory);
     return inventory;
   }
@@ -266,7 +267,10 @@ export function useLocalModel(
     setUnloading(true);
     try {
       if (target) await unloadModel({ model_path: target });
-      else if (id) await codingLocalModels.unload(id, requestId);
+      else if (id) {
+        await codingLocalModels.unload(id, requestId);
+        dismissCarveoutAdviceForModel(id);
+      }
       notifyChatSlotChanged(checkpoint ? {
         checkpoint,
         ggufVariant: served?.gguf_variant ?? resident?.quant ?? null,

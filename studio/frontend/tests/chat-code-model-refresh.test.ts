@@ -53,7 +53,7 @@ function codeModel(load: () => Promise<void> = async () => {}) {
         syncKeepModelsLoaded() {},
         resolveInferenceCheckpointId: (status: { model_identifier: string }) => status.model_identifier,
       },
-      "@/features/igpu-carveout": { showCarveoutAdvice() {} },
+      "@/features/igpu-carveout": { showCarveoutAdvice() {}, dismissCarveoutAdviceForModel() {} },
       "@/features/settings": {},
       "@/features/hub": { subscribeInventory: () => () => {} },
       "./local-model-preload": preloader,

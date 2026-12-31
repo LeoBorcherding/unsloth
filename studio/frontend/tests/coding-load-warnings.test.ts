@@ -31,6 +31,7 @@ function code(t: test.TestContext, load: () => Promise<object> = async () => FIT
   t.mock.timers.enable({ apis: ["setTimeout"] });
   calls.length = 0;
   const tips: unknown[] = [];
+  let tipFor: unknown[] = [];
   const chat = {
     ...offload,
     ...fallback,
@@ -46,14 +47,22 @@ function code(t: test.TestContext, load: () => Promise<object> = async () => FIT
     "@/hooks/use-gpu-info": { ensureGpuDeviceCache: async () => {} },
     "@/features/model-picker": residents,
     "@/features/chat": chat,
-    "@/features/igpu-carveout": { showCarveoutAdvice: (advice: unknown) => tips.push(advice) },
+    "@/features/igpu-carveout": {
+      showCarveoutAdvice(advice: unknown, ...models: unknown[]) {
+        tips.push(advice);
+        tipFor = models;
+      },
+      dismissCarveoutAdviceForModel(model: unknown) {
+        if (tipFor.includes(model)) tipFor = [];
+      },
+    },
     "@/features/loaded-models": { loadedModelLabel: ({ name }: { name: string }) => name },
     "@/features/settings": {},
     "@/features/hub": { subscribeInventory: () => () => {} },
     "./local-model-preload": preloader,
     "./api": {
       codingLocalModels: {
-        inventory: async () => [{ id: "id", name: "Model" }],
+        inventory: async () => [{ id: "id", name: "Model", group: "/models/a" }],
         state: async () => state,
         load: async () => {
           const response = await load();
@@ -84,6 +93,8 @@ function code(t: test.TestContext, load: () => Promise<object> = async () => FIT
   t.after(() => view.close());
   return {
     tips,
+    tipFor: () => tipFor,
+    unload: () => local.unload(),
     told: () => calls.filter((call) => call.kind === "warning").map((call) => call.title),
     settle: () => view.settle(),
     /** Sending the first message swaps the start page's picker for the chat's own. */
@@ -140,6 +151,15 @@ test("a load that finishes while the picker is swapped is still told, unless Cha
     c.set(loaded(SPLIT));
   });
   assert.equal(c.told().length, 1);
+});
+
+test("the memory tip goes when its model is ejected, by any of its names", async (t) => {
+  const c = code(t, async () => ({ ...FITS, carveout_advice: { current_gb: 8 } }));
+  await c.settle();
+  await c.preload();
+  assert.deepEqual(c.tipFor(), ["org/model", "/models/a", "id"]);
+  await c.unload();
+  assert.deepEqual(c.tipFor(), []);
 });
 
 test("a GPU engine that did not work is named", async (t) => {
