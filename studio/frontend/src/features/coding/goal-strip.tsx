@@ -43,7 +43,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
     );
   const actions = goalActions(state);
   const model = goalStripModel(goal, actions);
-  // The open card repeats the strip, except the text a verified or unexplained blocked goal has only here.
+  // The open card repeats this text, except for a verified or unexplained blocked goal.
   const inCard =
     goal.status !== "verified" && !(goal.status === "blocked" && !goal.reason);
   const close = () => {
@@ -69,7 +69,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
         body={open && inCard ? null : model.body}
         trailing={
           <>
-            {!open && model.progress && (
+            {model.progress && (
               <span className="@max-[380px]:sr-only">
                 <ProgressSegments
                   total={model.progress.total}
@@ -79,7 +79,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
                 />
               </span>
             )}
-            {!open && model.count && (
+            {model.count && (
               <span className="shrink-0 whitespace-nowrap text-ui-12 text-muted-foreground tabular-nums">
                 {model.count}
               </span>
@@ -88,7 +88,7 @@ export const goalStrip: StripView<"goal"> = ({ strip, state, run }) => {
               <output className="shrink-0 whitespace-nowrap px-2 text-ui-12 text-muted-foreground">
                 {pending}
               </output>
-            ) : open ? null : model.action === "pause" ? (
+            ) : model.action === "pause" ? (
               <PillButton
                 variant="secondary"
                 onClick={() => void changeGoal(run, state, "pause")}
