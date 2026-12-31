@@ -99,19 +99,24 @@ export const TimingBadge: FC<{
   );
 };
 
-export const MessageTiming: FC<{
+interface TimingProps {
   className?: string;
   side?: "top" | "right" | "bottom" | "left";
-}> = ({ className, side = "right" }) => {
+}
+
+export const MessageTiming: FC<TimingProps> = (props) => {
   const timing = useMessageTiming();
   const message = useMessage();
-  const t = useT();
-
   if (timing?.totalStreamTime === undefined) return null;
-
   const custom = (
     message.metadata as Record<string, unknown> | undefined
-  )?.custom as
+  )?.custom as ReplyTimingProps["custom"];
+  return <ReplyTiming {...props} timing={timing} custom={custom} />;
+};
+
+interface ReplyTimingProps extends TimingProps {
+  timing: Partial<NonNullable<ReturnType<typeof useMessageTiming>>>;
+  custom:
     | {
         serverTimings?: Record<string, number>;
         contextUsage?: {
@@ -122,6 +127,11 @@ export const MessageTiming: FC<{
         incomplete?: { reason?: unknown };
       }
     | undefined;
+}
+
+/** Shared with Code, which knows only the server's timings. */
+export const ReplyTiming: FC<ReplyTimingProps> = ({ className, side = "right", timing, custom }) => {
+  const t = useT();
   const st = custom?.serverTimings;
   const stopReason = stopReasonLabel(t, custom?.stopReason, custom?.incomplete?.reason);
   const draftN = st?.draft_n ?? 0;
@@ -152,6 +162,7 @@ export const MessageTiming: FC<{
   // Hidden or summarized reasoning: the speed covers the answer, Tokens the whole reply.
   const answerTokens = hasPredicted ? studioAnswerTokens(st, timing.tokenCount) : null;
 
+  if (predictedRate == null && timing.totalStreamTime === undefined) return null;
   const badgeText = predictedRate != null
     ? `${predictedRate.toFixed(1)} tok/s`
     : formatTimingMs(timing.totalStreamTime);
@@ -264,9 +275,13 @@ export const MessageTiming: FC<{
               {cacheWrites > 0 && (
                 <Row label={t("generationStats.timing.cacheWrites")}>{formatNumber(cacheWrites)}</Row>
               )}
-              <div className="my-0.5 border-t border-border/40" />
-              <Row label={t("generationStats.timing.total")}>{formatTimingMs(timing.totalStreamTime)}</Row>
-              <Row label={t("generationStats.timing.chunks")}>{timing.totalChunks}</Row>
+              {timing.totalStreamTime !== undefined && (
+                <>
+                  <div className="my-0.5 border-t border-border/40" />
+                  <Row label={t("generationStats.timing.total")}>{formatTimingMs(timing.totalStreamTime)}</Row>
+                  <Row label={t("generationStats.timing.chunks")}>{timing.totalChunks}</Row>
+                </>
+              )}
               {stopReason !== null && (
                 <Row label={t("generationStats.timing.stopReason")} plain>{stopReason}</Row>
               )}

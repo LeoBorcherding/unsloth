@@ -222,6 +222,17 @@ fn public_blocks(blocks: &[agent::ContentBlock], image_labels: bool) -> String {
     }
     text
 }
+/// The model server's own timings. Other provider data stays private.
+fn timings(usage: &agent::Usage) -> Option<Value> {
+    let mut usage = json::decode(usage.provider_usage.clone()).ok()?;
+    // A server that repeats its usage reports the final timings last.
+    let last = usage.get_mut("last_provider_usage").map(Value::take);
+    let mut timings = last.unwrap_or(usage).get_mut("timings")?.take();
+    timings
+        .as_object_mut()?
+        .retain(|_, value| value.is_number() || value.is_boolean() || value == "studio");
+    Some(timings)
+}
 #[must_use]
 pub fn message(
     id: &str,
@@ -258,7 +269,11 @@ pub fn message(
             let reply = |key: &str, text: &str| {
                 let mut reply = row(key, "assistant", text, entry, request);
                 if let Some(usage) = &value.usage {
-                    reply["response_output_tokens"] = json!(usage.output_tokens);
+                    reply["response_output_tokens"] =
+                        json!(usage.output_tokens.saturating_add(usage.reasoning_tokens));
+                    if let Some(timings) = timings(usage) {
+                        reply["timings"] = timings;
+                    }
                 }
                 reply
             };

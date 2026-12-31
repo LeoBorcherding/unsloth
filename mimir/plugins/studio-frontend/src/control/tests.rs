@@ -280,8 +280,8 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
     assert!(!diagnostics.event(&responding(2), start + Duration::from_secs(1), 11_000));
     let usage = agent::Usage {
         input_tokens: 50,
-        output_tokens: 400,
-        reasoning_tokens: 0,
+        output_tokens: 300,
+        reasoning_tokens: 100,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         total_tokens: 450,
@@ -299,6 +299,7 @@ fn usage_reports_execution_start_duration_and_last_response_generation() {
     };
     let unreported = agent::Usage {
         output_tokens: 0,
+        reasoning_tokens: 0,
         ..usage.clone()
     };
     assert!(diagnostics.event(

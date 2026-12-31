@@ -874,16 +874,28 @@ fn saved_assistant_blocks_keep_chronology_and_tool_generation_with_only_the_comm
     };
     reply.usage = Some(agent::Usage {
         input_tokens: 5,
-        output_tokens: 9,
-        reasoning_tokens: 0,
+        output_tokens: 6,
+        reasoning_tokens: 3,
         cache_read_tokens: 0,
         cache_write_tokens: 0,
         total_tokens: 14,
-        provider_usage: null(),
+        provider_usage: mimir_plugin_sdk::json::encode(json!({
+            "openai": {"id": "PRIVATE_ID"},
+            "timings": {"predicted_n": 1},
+            "last_provider_usage": {"timings": {
+                "predicted_n": 9, "predicted_per_second": 46.5, "source": "studio",
+                "note": "PRIVATE_NOTE", "more": {"id": "PRIVATE_ID"}
+            }}
+        })),
     });
     let measured = entry(&measured);
     assert_eq!(measured[2]["response_output_tokens"], 9);
+    assert_eq!(
+        measured[2]["timings"],
+        json!({"predicted_n": 9, "predicted_per_second": 46.5, "source": "studio"})
+    );
     assert!(measured[1].get("response_output_tokens").is_none());
+    assert!(rows[2].get("timings").is_none());
     assert_eq!(rows[0]["text"], "before");
     assert_eq!(rows[2]["text"], "after");
     assert_eq!(rows[1]["tool"]["invocation_id"], "invocation");

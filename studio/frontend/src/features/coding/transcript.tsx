@@ -25,7 +25,7 @@ import { boundedContentKeyDown } from "./bounded-content";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
 import { GoalEventRow, GoalTag } from "./goal-event-row";
-import { CopyText, LatestResponseTiming, ReadReply } from "./message-actions";
+import { CopyText, LatestResponseTiming, ReadReply, ReplySpeed } from "./message-actions";
 import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
@@ -247,6 +247,7 @@ function ProseBlock({
           <CopyText text={reply} kind="reply" />
           {block.row.entry_id && <ReadReply text={reply} />}
           {actions}
+          {block.row.timings && <ReplySpeed timings={block.row.timings} />}
         </div>
       )}
     </div>
@@ -692,7 +693,7 @@ export function TranscriptBlocks({
   const tail = isReplyReasoning(last, blocks.at(-2)) ? blocks.at(-2) : last;
   const actionsAt = (key: string) => {
     if (!turnActions || key !== latestTurn || tailPlan) return undefined;
-    if (pendingPrompt || tail?.kind !== "prose" || tail.key !== key || !tail.row.entry_id || !ending?.native)
+    if (pendingPrompt || tail?.kind !== "prose" || tail.key !== key || !tail.row.entry_id || tail.row.timings || !ending?.native)
       return turnActions;
     return (
       <>
