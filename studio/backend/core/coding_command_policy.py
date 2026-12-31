@@ -714,10 +714,12 @@ _OUTPUT = {
 }
 # With one of these `curl` saves in the current folder, and `wget` doesn't.
 _SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
-# `wget --spider` saves nothing with only these. Others, such as `-r` or `-b`, still write.
+# `wget --spider` saves nothing with only these. Others, such as `-r`, `-b` or `--no-spider`, can still write.
 _WGET_CHECKS = re.compile(
-    r"--(spider|quiet|no-verbose|server-response|(timeout|tries)=\d+)|-(nv|[qvS]+|[tT]\d*)"
+    r"--(spider|quiet|no-verbose|server-response|(timeout|tries)=\d+|directory-prefix(=.*)?)"
+    r"|-(nv|[qvS]+|[qvS]*P.*|[tT]\d*)"
 )
+_WGET_TAKES_NEXT = re.compile(r"-([qvS]*P|[tT])|--directory-prefix")
 # With only `--output-dir` and none of these `curl` just prints. A config can hold any option.
 _CURL_SAVES = re.compile(
     r"-[\w#]*[oOKcD]|--(output(?!-d)|remote-n|config|dump|cookie-j|trace|stderr|etag-s|libcurl|hsts|alt)"
@@ -743,10 +745,12 @@ _COPIES = {
         re.compile(r"--(exclude|include)(-from)?"),
         re.compile(
             r"-[aAcghHklLnoOpPqrStuvWxXz]+|--((exclude|include)(-from)?=.*|archive|recursive|verbose|quiet"
-            r"|delete(-\w+)?|dry-run|progress|stats|checksum|compress|update|times|perms|links)?"
+            r"|delete(-\w+)?|dry-run|list-only|progress|stats|checksum|compress|update|times|perms|links)?"
         ),
     ),
 }
+# With one of these `rsync` only says what it would do.
+_RSYNC_CHECKS = re.compile(r"-[a-zA-Z]*n[a-zA-Z]*|--(dry-run|list-only)")
 # The value of these options is a file that is only read, or a number.
 _ONLY_READ = {
     "chmod": re.compile(r"--ref[a-z]*=?(.*)"),
@@ -813,8 +817,9 @@ def _without_read(option: re.Pattern, rest: list[str]) -> list[str]:
 def _copy_target(program: str, rest: list[str]) -> list[str]:
     """Where the copy goes, or every word when an option isn't known."""
     to, takes_value, known = _COPIES[program]
-    words, plain, targets = iter(rest), [], []
+    words, plain, targets, checks = iter(rest), [], [], False
     for word in words:
+        checks |= program == "rsync" and bool(_RSYNC_CHECKS.fullmatch(word))
         if word[:1] != "-":
             plain.append(word)
         elif to and (found := to.fullmatch(word)):
@@ -826,6 +831,8 @@ def _copy_target(program: str, rest: list[str]) -> list[str]:
     # On a Mac, `install -D` takes a folder that goes in front of the target.
     if program == "install" and len(plain) > 2 and re.search(r"(^| )-\w*D", " ".join(rest)):
         return rest
+    if checks:
+        return []
     if program == "rsync":
         # It only lists a single path, unless that stands for several.
         return plain[-1:] if len(plain) > 1 or _GLOB.search("".join(plain)) else []
@@ -868,20 +875,22 @@ def _may_write(words: list[str | None]) -> list[str]:
         return named
     if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
         return []
+    if (
+        program == "wget"
+        and any(
+            word == "--spider" and not _WGET_TAKES_NEXT.fullmatch(before)
+            for before, word in zip(["", *rest], rest)
+        )
+        and all(word[:1] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest)
+    ):
+        return []
     if option := _OUTPUT.get(program):
         named = [
             found[1] or following
             for word, following in zip(rest, [*rest[1:], ""])
             if (found := option.fullmatch(word))
         ]
-        only_checks = "--spider" in rest and all(
-            word[:1] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest
-        )
-        if (
-            program != "sort"
-            and any(map(_SAVE_AS.match, rest)) == (program == "curl")
-            and not (program == "wget" and only_checks)
-        ):
+        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
             named.append(".")
         return named
     if unclear or None in words:
