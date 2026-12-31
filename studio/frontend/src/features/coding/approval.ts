@@ -81,7 +81,7 @@ export function approvalOptions(
                 ? "Runs without a sandbox, so any change is real"
                 : approval.effect === "deletes"
                   ? "The sandbox blocks deleting outside the project"
-                  : "Opens the paths it names to this command",
+                  : "Lets this command use the paths it names",
         },
         deny("Selected by default here"),
       ],

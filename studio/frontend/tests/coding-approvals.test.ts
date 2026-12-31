@@ -219,7 +219,7 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
   );
   assert.equal(
     approvalOptions(look, ask).options[0].detail,
-    "Opens the paths it names to this command",
+    "Lets this command use the paths it names",
   );
   // Windows, macOS and a folder the sandbox can't hold.
   const direct = { ...rm, sandboxed: false };
