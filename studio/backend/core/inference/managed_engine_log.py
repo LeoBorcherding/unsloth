@@ -27,6 +27,7 @@ _OUTPUT_TAIL_BYTES = 256 * 1024
 # Masking takes about 0.2 s per MB, and callers hold locks: more than this goes to a thread.
 _MASK_AT_ONCE_BYTES = 256 * 1024
 _FOLLOW_SECONDS = 1.0
+_CUT_LINE = "Managed engine log size limit reached: the middle was left out.\n"
 
 
 class ManagedEngineLog:
@@ -125,15 +126,27 @@ class ManagedEngineLog:
             return b""
 
     def follow(self, process: subprocess.Popen) -> None:
-        """Finishes the log of a child that dies by itself or outlives its owner's stop."""
+        """Keeps a running child's log within the limit, and finishes it if the owner does not."""
 
         def wait() -> None:
             while (code := process.poll()) is None:
                 time.sleep(_FOLLOW_SECONDS)
+                self._cut()
             self.finish(code)
 
         with suppress(RuntimeError):  # no new thread once Python is exiting
             threading.Thread(target = wait, name = "engine-log-follow", daemon = True).start()
+
+    def _cut(self) -> None:
+        with self._lock, suppress(OSError, ValueError):
+            if os.path.getsize(self.path) <= _LOG_LIMIT_BYTES:
+                return
+            with open(self.path, "rb") as file:
+                start = file.read(_LOG_LIMIT_BYTES // 2).rfind(b"\n") + 1
+            # The child has this same open file, so it goes on writing from here too.
+            os.lseek(self._stream.fileno(), start, os.SEEK_SET)
+            os.ftruncate(self._stream.fileno(), start)
+            self._stream.write(_CUT_LINE)
 
     def finish(self, returncode: int | None) -> None:
         """Masks and trims the log. None, a child still running, leaves that to follow()."""
@@ -157,29 +170,23 @@ class ManagedEngineLog:
 
     def _mask(self) -> None:
         """Rewrites the log without credentials, and without its middle past the size limit."""
-        copy = None
+        copy = f"{self.path}.tmp"
+        OPEN_LOGS.add(copy)
         try:
-            path = Path(self.path)
             with (
-                open(path, "rb") as file,
-                tempfile.NamedTemporaryFile(
-                    prefix = f"{path.name}-", suffix = ".tmp", dir = path.parent, delete = False
-                ) as out,
+                open(self.path, "rb") as file,
+                open(copy, "xb", opener = lambda path, flags: os.open(path, flags, 0o600)) as out,
             ):
-                copy = Path(out.name)
-                OPEN_LOGS.add(str(copy))
                 out.writelines(_masked(line) for line in _kept_lines(file))
-            _replace(copy, path)
+            _replace(copy, self.path)
         except Exception as exc:  # noqa: BLE001 -- the old file stays, and the engine's owner goes on
             get_logger(__name__).warning(
                 "Could not mask the managed engine log: %s", type(exc).__name__
             )
         finally:
-            OPEN_LOGS.discard(self.path)
-            if copy is not None:
-                OPEN_LOGS.discard(str(copy))
-                with suppress(OSError):
-                    copy.unlink(missing_ok = True)
+            with suppress(OSError):  # already in place, unless something failed
+                os.unlink(copy)
+            OPEN_LOGS.difference_update((self.path, copy))
 
 
 def _kept_lines(file: BinaryIO) -> Iterator[bytes]:
@@ -192,7 +199,7 @@ def _kept_lines(file: BinaryIO) -> Iterator[bytes]:
     half = (_LOG_LIMIT_BYTES - 200) // 2
     # Whole lines only: the rest of a cut line could be the rest of a credential.
     yield from io.BytesIO(file.read(half).rpartition(b"\n")[0])
-    yield b"Managed engine log size limit reached: the middle was left out."
+    yield _CUT_LINE.encode()
     file.seek(-half, os.SEEK_END)
     yield from io.BytesIO(file.read().partition(b"\n")[2])
 
@@ -212,7 +219,7 @@ def _masked(line: bytes) -> bytes:
     return text.encode("utf-8", "replace") + b"\n"
 
 
-def _replace(source: Path, target: Path) -> None:
+def _replace(source: str, target: str) -> None:
     # Someone reading the log on Windows briefly denies this.
     deadline = time.monotonic() + 1.0
     while True:
