@@ -140,7 +140,8 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
     from core.inference import os_sandbox, tools
 
     found, home = [], os.path.expanduser("~")
-    for path, written in command_policy.outside_paths(command, root):
+    named, relative = command_policy.outside_paths(command, root)
+    for path, written in named:
         if any(os_sandbox._is_within(path, shown) for shown in _SHOWN):
             continue
         opened = tools._vetted_host_grant(path, written) if approvable else None
@@ -153,6 +154,9 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
             # `~` is the project in the sandbox, but the person read it as their home folder.
             if "~/" in command and os_sandbox._is_within(opened, os.path.realpath(home)):
                 found.insert(0, f"--home={home}")
+    if found and relative:
+        # The shell may have moved to another folder since, which only the launcher sees.
+        found.insert(0, f"--from={root}")
     return list(dict.fromkeys(found))[:_MAX_OUTSIDE]
 
 

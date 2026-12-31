@@ -318,14 +318,20 @@ def test_only_the_approved_outside_paths_open(tmp_path):
         (folder / "note").write_text(folder.name)
     script = "cat ../shared/note ../private/note; touch ../shared/made; echo; ls ../shared"
 
-    def launch(*outside, session = "build"):
+    def launch(
+        *outside,
+        session = "build",
+        folder = root,
+    ):
         shell = ("/bin/sh", "-c", script)
         stdin = json.dumps({"env": {}, "writable": []})
-        return helper(tmp_path, root, "ask", session, root, *outside, *shell, stdin = stdin)
+        return helper(tmp_path, folder, "ask", session, root, *outside, *shell, stdin = stdin)
 
     closed = launch(f"--hidden={shared / 'note'}")
     assert closed.stdout == "\n" and f"does not open {shared / 'note'}" in closed.stderr
     assert launch(f"--read={shared}").stdout == "shared\nnote\n"
+    named = f"--from={root}", f"--read={shared}"
+    assert launch(*named).stdout == "shared\nnote\n"
     planned = launch(f"--write={shared}", session = "plan")
     assert planned.stdout == "shared\nnote\n", "Plan opens it for reading only"
     opened = launch(f"--write={shared}")
@@ -336,6 +342,13 @@ def test_only_the_approved_outside_paths_open(tmp_path):
     script = "cat ../alias/note ~/shared/note"
     named = f"--read={shared / 'note'}", f"--link={tmp_path / 'alias' / 'note'}"
     assert launch(*named, f"--home={tmp_path}").stdout == "sharedshared"
+
+    # A shell that moved to a subfolder means other files by the same words.
+    (root / "sub").mkdir()
+    script = f"cat ../note ../../shared/note {shared / 'note'}"
+    moved = launch(f"--from={root}", f"--read={shared}", folder = root / "sub")
+    assert moved.stdout == "checkout" and "Name every path in full" in moved.stderr
+    assert launch(f"--read={shared}", folder = root / "sub").stdout == "checkoutsharedshared"
 
 
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")

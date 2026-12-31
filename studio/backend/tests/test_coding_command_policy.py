@@ -193,7 +193,24 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
     ],
 )
 def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expected):
-    assert outside_paths(command, PROJECT) == expected
+    assert outside_paths(command, PROJECT)[0] == expected
+
+
+@pytest.mark.parametrize(
+    ("command", "relative"),
+    [
+        ("cat ../x", True),
+        ("cd sub && cat ../../x", True),
+        ("cat /data/x > ../y", True),
+        ("bash -c 'cat ../x'", True),
+        ("cat /data/x a.py", False),
+        ("cat ~/x", False),
+        ("cd /data && cat x ../y", False),
+        ("cat a.py", False),
+    ],
+)
+def test_tells_whether_an_outside_path_depends_on_the_folder(command, relative):
+    assert outside_paths(command, PROJECT)[1] is relative
 
 
 @pytest.mark.parametrize(

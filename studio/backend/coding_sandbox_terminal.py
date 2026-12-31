@@ -147,6 +147,15 @@ def launch(
             file = sys.stderr,
             flush = True,
         )
+    if outside.get("from", (start,)) != (start,):
+        # Studio judged paths such as ../file from another folder, so they mean something else here.
+        outside = {}
+        print(
+            f"Studio terminal: this command starts in {start}, so the sandbox opens nothing outside "
+            "the project to it. Name every path in full to open those.",
+            file = sys.stderr,
+            flush = True,
+        )
     for path in outside.get("hidden", ()):
         print(
             f"Studio terminal: the sandbox does not open {path} to this command.",
@@ -237,7 +246,7 @@ def with_links(argv: tuple[str, ...], named: tuple[str, ...]) -> tuple[str, ...]
     return (*argv[:readonly], *early, *argv[readonly:separator], *late, *argv[separator:])
 
 
-_OUTSIDE = re.compile(r"--(read|write|hidden|link|home)=(/.*)", re.DOTALL)
+_OUTSIDE = re.compile(r"--(from|read|write|hidden|link|home)=(/.*)", re.DOTALL)
 
 
 def outside_paths(command: list[str]) -> dict[str, tuple[str, ...]]:

@@ -84,9 +84,15 @@ def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owne
     (project / "link").symlink_to(shared)
 
     def outside(command, mode = "ask"):
-        return run_as(OWNER, coding_terminal.decide, mode, command, str(project))["outside"]
+        found = run_as(OWNER, coding_terminal.decide, mode, command, str(project))["outside"]
+        # These hold only for a shell that is still in the project folder.
+        assert (f"--from={project}" in found) is (
+            found != [] and ("../" in command or "link/" in command)
+        )
+        return [path for path in found if path != f"--from={project}"]
 
     assert outside("cat a.py") == []
+    assert outside(f"cat a.py {shared / 'a.csv'}") == [f"--read={shared / 'a.csv'}"]
     assert outside("cat ../shared/a.csv") == [f"--read={shared / 'a.csv'}"]
     assert outside("ls ../shared") == [f"--read={shared}"]
     assert outside("cat link/a.csv") == [f"--read={shared / 'a.csv'}"]

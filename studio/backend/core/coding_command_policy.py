@@ -569,14 +569,17 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
     return None if unknown else False
 
 
-def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
-    """The paths outside the project that a command names, each with whether the command writes there."""
+def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]:
+    """The paths outside the project that a command names, each with whether the command writes there.
+
+    Also whether any of them depends on the folder the command starts in, which this takes to be cwd.
+    """
     found: dict[str, bool] = {}
-    folder = cwd
+    folder, relative = "", False
     try:
         parts = list(_with_scripts(_parse(command) or [], cwd))
     except RecursionError:
-        return []
+        return [], False
     for part in parts:
         operands, writes = part.words[1:], part.writes + _targets(part.words)
         named = [
@@ -588,13 +591,15 @@ def outside_paths(command: str, cwd: str) -> list[tuple[str, bool]]:
         for word in named + part.paths + writes:
             if not word:
                 continue
-            path = os.path.normpath(os.path.join(folder, os.path.expanduser(word)))
+            named_from = os.path.join(folder, os.path.expanduser(word))
+            path = os.path.normpath(os.path.join(cwd, named_from))
             if not _escapes(path, cwd):
                 continue
+            relative = relative or not os.path.isabs(named_from)
             found[path] = found.get(path, False) or word in writes
         if _command(part.words)[:1] == ["cd"] and operands and operands[-1]:
             folder = os.path.join(folder, os.path.expanduser(operands[-1]))
-    return list(found.items())
+    return list(found.items()), relative
 
 
 # These write every path they name, and the others only the last.
