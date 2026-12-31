@@ -462,6 +462,11 @@ import {
   toolPaneScope,
   toolThreadScope,
 } from "../tool-output-scope";
+import {
+  LIVE_BLOCKS_EXCEPTION,
+  liveRepliesForRun,
+  liveRequestFieldsFor,
+} from "../live/live-replies";
 import type { ModelType, ThreadRecord } from "../types";
 import { isMultimodalResponse } from "../types/api";
 import type {
@@ -2605,6 +2610,8 @@ export async function buildLocalTokenCountHistory(
 ): Promise<{
   messages: OpenAIChatMessage[];
   studio_tool_history?: true;
+  live_replies?: true;
+  live_pages?: "offline" | "network";
   rolling: boolean;
 }> {
   const runtimeState = useChatRuntimeStore.getState();
@@ -2633,12 +2640,22 @@ export async function buildLocalTokenCountHistory(
   if (combinedSystemPrompt) {
     prependSystemPrompt(outboundMessages, combinedSystemPrompt);
   }
+  const live = liveRepliesForRun({
+    on: runtimeState.liveRepliesEnabled,
+    characterRun,
+    deepResearchArmed:
+      runtimeState.deepResearchEnabled &&
+      runtimeState.supportsTools &&
+      !(threadId && useResearchRunStore.getState().claimedThreadIds[threadId]),
+    hasAudio: false,
+  });
 
   return {
     messages: outboundMessages as OpenAIChatMessage[],
     ...studioToolHistoryRequestFieldsAfterReplay(
       survivingMessages as unknown as ToolHistoryMessage[],
     ),
+    ...liveRequestFieldsFor(live, runtimeState.allowArtifactNetworkAccess),
     rolling: characterRun != null,
   };
 }
@@ -2936,7 +2953,7 @@ function displayModelName(id: string | null | undefined): string | undefined {
   return id.split(/[\\/]/).filter(Boolean).pop() ?? id;
 }
 
-export function projectInstructionsFor(threadId: string, systemPrompt = ""): Promise<string> {
+export function projectInstructionsFor(threadId: string | undefined, systemPrompt = ""): Promise<string> {
   return withProjectInstructions(threadId, systemPrompt, undefined, { agentsMd: true });
 }
 
@@ -6400,6 +6417,21 @@ export function createOpenAIStreamAdapter(
         );
       }
 
+      // A newly staged clip would move a continuation to the uncontinuable audio path.
+      const audioBase64 = findLatestUserAudioBase64(
+        survivingMessages,
+        !queuedRunSettings && !continuation,
+      );
+      const liveMark = liveRepliesForRun({
+        on: runtime.liveRepliesEnabled,
+        characterRun,
+        deepResearchArmed,
+        hasAudio: Boolean(audioBase64),
+        continued: continuation,
+      });
+      const liveRequestFields = liveRequestFieldsFor(liveMark, runtime.allowArtifactNetworkAccess);
+      const liveMarkCustom = liveMark ? { liveReplies: liveMark } : {};
+
       const resumedThought = continuation
         ? carriedThought(continuation, {
             resumesThought: resumesThought({
@@ -6603,6 +6635,9 @@ export function createOpenAIStreamAdapter(
             "inform the user that you do not have access to these capabilities. " +
             "Do not return tool-call syntax inside your response.";
         }
+        if (disabledToolGuard && liveMark && !codeExecEnabledForThisTurn) {
+          disabledToolGuard += ` ${LIVE_BLOCKS_EXCEPTION[liveMark]}`;
+        }
       }
       type OutboundMessage = (typeof outboundMessages)[number];
       function addSystemInstruction(
@@ -6638,11 +6673,6 @@ export function createOpenAIStreamAdapter(
         .find((message) => message.role === "user");
       // Scan post-prune history so a refused turn's media cannot leak forward.
       const imageBase64 = findLatestUserImageBase64(survivingMessages);
-      // A newly staged clip would move a continuation to the uncontinuable audio path.
-      const audioBase64 = findLatestUserAudioBase64(
-        survivingMessages,
-        !queuedRunSettings && !continuation,
-      );
       const videoBase64 = findLatestUserVideoBase64(survivingMessages);
 
       addSystemInstruction(outboundMessages, disabledToolGuard);
@@ -7072,6 +7102,7 @@ export function createOpenAIStreamAdapter(
         generationInterrupted: generationDecision !== "durable",
         ...generationCustom(),
         ...roleplayCustom,
+        ...liveMarkCustom,
       });
       let incompleteReason: IncompleteReason | null = null;
       let requestedMaxTokens: number | undefined;
@@ -8041,6 +8072,7 @@ export function createOpenAIStreamAdapter(
                   :
                     { enable_tools: false }),
               ...(deepResearchArmed ? { deep_research_armed: true } : {}),
+              ...liveRequestFields,
               ...(await buildExternalRoutingFields(
                 {
                   provider: externalProvider,
@@ -8167,6 +8199,7 @@ export function createOpenAIStreamAdapter(
               : { confirm_tool_calls: permissionMode === "ask" }),
             bypass_permissions: bypassPermissions,
             ...(deepResearchArmed ? { deep_research_armed: true } : {}),
+            ...liveRequestFields,
             ...(supportsTools &&
               (toolsEnabled ||
                 codeToolsEnabled ||
@@ -10267,6 +10300,7 @@ export function createOpenAIStreamAdapter(
               timing: finalTiming,
               ...generationCustom(),
               ...roleplayCustom,
+              ...liveMarkCustom,
             },
           },
         };
@@ -10449,6 +10483,7 @@ export function createOpenAIStreamAdapter(
                 resumeTiming: passSoFar ? addPass(priorTiming, passSoFar()) : priorTiming,
                 ...generationCustom(),
                 ...roleplayCustom,
+                ...liveMarkCustom,
               },
             },
           };

@@ -309,6 +309,11 @@ import {
   attachLibraryChatFiles,
   useLibraryChatHandoffStore,
 } from "@/features/library/chat-handoff-store";
+import { closeLiveBlocks } from "@/features/chat/live/live-closing";
+import { livePages } from "@/features/chat/live/live-pages";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
+import { LiveReplyProvider } from "@/features/chat/live/live-reply";
+import { LiveRepliesMenuItem, LiveRepliesPill } from "@/features/chat/live/lazy-composer-toggle";
 import { resumesThought } from "@/features/model-picker";
 import { isNpuModelId } from "@/features/npu";
 import { cancelResearchRun } from "@/features/chat/api/research-api";
@@ -6559,6 +6564,7 @@ const Composer: FC<{
         <WebSearchToggle />
         <CodeToolsToggle />
         <CreateImagePill />
+        <LiveRepliesPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <BrowserAgentPill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <ComputerUsePill glyph={(icon) => <PillGlyph>{icon}</PillGlyph>} />
         <KnowledgeBaseComposerButton side={effectiveMenuSide} />
@@ -7639,6 +7645,7 @@ const ComposerToolsMenu: FC<{
       </DropdownMenuItem>
     ) : null,
     createImage: <CreateImageMenuItem />,
+    liveReplies: <LiveRepliesMenuItem />,
     browserUse: <BrowserAgentMenuItem />,
     computerUse: <ComputerUseMenuItem />,
     chatWithFiles: (
@@ -8765,6 +8772,8 @@ function useContinuation() {
     };
     const priorTiming = priorPassTiming(metadata);
     if (priorTiming) request.priorTiming = priorTiming;
+    const liveReplies = liveMarkOf(metadata);
+    if (liveReplies) request.liveReplies = liveReplies;
     return aui.thread().startRun({
       parentId: parent,
       runConfig: {
@@ -9024,9 +9033,15 @@ function AssistantImagePart() {
   return <MessagePartPrimitive.Image data-chat-image-part={index} />;
 }
 
+const ReplyText: FC = () => (
+  <LiveReplyProvider>
+    <MarkdownText />
+  </LiveReplyProvider>
+);
+
 /** Module scope: components.tools is compared by identity, so entries must stay stable. */
 const ASSISTANT_PART_COMPONENTS = {
-  Text: MarkdownText,
+  Text: ReplyText,
   Image: AssistantImagePart,
   Reasoning: Reasoning,
   ReasoningGroup: settledRound(ReasoningGroup),
@@ -9332,8 +9347,9 @@ const useForkMessageAction = (messageId: string | undefined) => {
     }
     setPending(true);
     try {
-      // The fork copies settings_json from the row, so flush pending setting saves first.
+      // The fork copies settings_json and live pages from the server, so flush their pending saves first.
       try {
+        await livePages.settle(remoteId);
         await settleThreadScopedSettingsForCopy(remoteId);
       } catch {
         toast.error(translate("messageActions.toast.forkFailed"), {
@@ -9525,7 +9541,7 @@ function useDeleteMessage() {
 
     const remoteId = aui.threadListItem().getState().remoteId;
     try {
-      await deleteThreadMessage({
+      const deleted = await deleteThreadMessage({
         thread: {
           export: () => thread.export(),
           import: (data) => thread.import(data),
@@ -9534,7 +9550,8 @@ function useDeleteMessage() {
         remoteId,
       });
       if (remoteId) {
-        useBookmarkedTurnsStore.getState().forgetTurns(remoteId, [messageId]);
+        livePages.discard(remoteId, deleted);
+        useBookmarkedTurnsStore.getState().forgetTurns(remoteId, deleted);
       }
     } catch (error) {
       console.error("Failed to delete message", error);
@@ -9650,11 +9667,11 @@ const RewindMessageButton: FC = () => {
 function replyText(
   message: ReturnType<ReturnType<typeof useAui>["message"]>,
 ): string {
-  const cited = citationsByNumber(
-    numberedCitations(message.getState().parts as MessageParts),
-  );
+  const { parts, role } = message.getState();
+  const written = message.getCopyText();
+  const cited = citationsByNumber(numberedCitations(parts as MessageParts));
   return withoutSourceMarks(
-    stripSearchImageTokens(message.getCopyText()),
+    stripSearchImageTokens(role === "assistant" ? closeLiveBlocks(written) : written),
     [...cited].map(([number, { text }]) => ({ number, text })),
   );
 }
@@ -9823,7 +9840,7 @@ const EditAssistantMessageMenuItem: FC = () => {
 async function exportMessageMarkdown(content: string): Promise<void> {
   try {
     await downloadFile(
-      stripSearchImageTokens(content),
+      stripSearchImageTokens(closeLiveBlocks(content)),
       `message-${Date.now()}.md`,
       "text/markdown",
     );
