@@ -24,12 +24,11 @@ _KNOWN = re.compile(
     r"|missing field `[\w-]+`$"
     r"|fatal runtime error: |memory allocation of \d+ bytes failed"
     r"|thread '[^']*'(?: \(\d+\))? has overflowed its stack"
-    # Only the place. The message on the next line can hold anything.
-    r"|thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$"
     r"|dyld\[\d+\]: |  Referenced from: |  Reason: "
     r"|.+: (?:error while loading shared libraries|symbol lookup error): "
     r"|.+: version `[\w.]+' not found \(required by "
 )
+_PANIC = re.compile(r"thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$")
 # Rust quotes the value it failed on, which can be part of a prompt, a file or a setting.
 _QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|(?<=\bof )`.*|(?<=\bvariant )`[^`]*(?:`|$)')
 # The folders of a full path: they name the user and their projects. A name may hold single spaces.
@@ -65,6 +64,7 @@ class CodingLog:
         self._hidden = [text for text in hidden if text]
         self._pending = b""
         self._oversized = False
+        self._panicked = False
         self._left_out = 0
 
     @classmethod
@@ -98,7 +98,10 @@ class CodingLog:
         line = raw.decode("utf-8", "replace").rstrip()
         if not line:
             return
-        if oversized or not _KNOWN.match(line):
+        # A panic's message can hold anything and nothing marks its end, so only places follow one.
+        panic = _PANIC.match(line) is not None
+        self._panicked = self._panicked or panic
+        if oversized or not (panic or (_KNOWN.match(line) and not self._panicked)):
             self._left_out += 1
             return
         self._count_left_out()

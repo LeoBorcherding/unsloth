@@ -42,7 +42,8 @@ PANIC = [
     f"and the {PRIVATE} goes on`",
     "",
     "thread 'main' (4126) panicked at crates/mimir-cli/src/main.rs:3:9:",
-    f"{PRIVATE} without quotes",
+    f"Error: {PRIVATE} without quotes",
+    f"Plugin warning: {PRIVATE} on the next line",
     "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
 ]
 
@@ -150,15 +151,15 @@ async def test_a_panic_leaves_its_place_but_not_its_message(monkeypatch):
         PANIC[1],
         "(2 more lines not shown)",
         PANIC[5],
-        "(2 more lines not shown)",
+        "(3 more lines not shown)",
         "Exited with code 101.",
     ]
 
 
 @pytest.mark.asyncio
 async def test_nothing_private_reaches_the_log(monkeypatch):
-    text = await crash(monkeypatch, [*NEVER_SHOWN, *PANIC, "Error: the last line"])
-    assert "Error: the last line" in text
+    text = await crash(monkeypatch, [*NEVER_SHOWN, "Error: kept", *PANIC])
+    assert "Error: kept" in text
     for private in ("purple", "walrus", KEY, "EfGhEfGh"):
         assert private not in text
 
