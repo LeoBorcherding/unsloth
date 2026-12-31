@@ -632,7 +632,9 @@ def _runtime_paths_under(workdir: str) -> tuple[str, ...]:
     return tuple(inside)
 
 
-def _validate_workdir(workdir: str, admitted_root: str | None = None) -> tuple[str, tuple[str, ...]]:
+def _validate_workdir(
+    workdir: str, admitted_root: str | None = None
+) -> tuple[str, tuple[str, ...]]:
     """os.path.ismount misses a same-filesystem bind mount, so read the mount table."""
     resolved = os.path.realpath(workdir)
     if not os.path.isdir(resolved) or os.path.dirname(resolved) == resolved:
