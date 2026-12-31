@@ -5274,7 +5274,8 @@ def reset_password(
     typer.echo(f"New password for '{target}'{signs_in_as}: {new_password}")
     typer.echo(
         "Sessions and API keys revoked. A running Unsloth takes it on the next request, "
-        "though repeated failed logins can hold the rate limit shut for up to a minute."
+        "though repeated failed logins can hold sign-in shut for up to an hour. Restarting it "
+        "clears that."
     )
 
 
