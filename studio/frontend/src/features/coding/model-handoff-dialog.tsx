@@ -13,17 +13,27 @@ import {
 } from "@/components/ui/dialog";
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { NonModalDropdownMenu } from "@/components/ui/non-modal-dropdown-menu";
+import { Spinner } from "@/components/ui/spinner";
+import { Textarea } from "@/components/ui/textarea";
+import { useComposerTextFade } from "@/hooks/use-composer-text-fade";
+import { useScrollFades } from "@/hooks/use-scroll-fades";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
+import { cn } from "@/lib/utils";
+import { ArrowRight02Icon, Edit03Icon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { Ellipsis, Shuffle } from "lucide-react";
 import {
-  ArrowRight,
-  ChevronDown,
-  Ellipsis,
-  LoaderCircle,
-  Pencil,
-  Shuffle,
-} from "lucide-react";
-import { useId, useRef, useState, useSyncExternalStore } from "react";
+  type ReactNode,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
+  type BriefPart,
+  briefParts,
   handoffBlockedReason,
+  handoffBlocks,
   handoffContext,
   handoffContextError,
   MAX_HANDOFF_BYTES,
@@ -40,6 +50,70 @@ import { codingSession } from "./shared-session";
 
 const utf8 = new TextEncoder();
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
+
+// The brief's own headings stay below the dialog title.
+const briefProse =
+  "max-h-none overflow-visible rounded-none border-0 bg-transparent p-0 text-sm leading-relaxed [&_:is(h1,h2,h3,h4)]:text-sm [&_:is(h1,h2,h3,h4)]:font-semibold";
+
+function BriefBlock({ part }: { part: BriefPart }) {
+  if (part.kind === "heading")
+    return (
+      <h4 className="pt-1 text-ui-12 font-medium text-muted-foreground">
+        {part.text}
+      </h4>
+    );
+  const prose = <MarkdownPreview markdown={part.text} className={briefProse} />;
+  if (part.kind === "text") return prose;
+  const user = part.kind === "user";
+  return (
+    <div
+      className={cn(
+        user && "ml-auto w-fit max-w-[85%] rounded-xl bg-wash-5 px-4 py-2.5",
+      )}
+    >
+      <span className="sr-only">{user ? "User" : "Assistant"}</span>
+      {prose}
+    </div>
+  );
+}
+
+function BriefEditor({
+  id,
+  value,
+  invalid,
+  autoFocus,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  invalid: boolean;
+  autoFocus: boolean;
+  onChange: (value: string) => void;
+}) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  useComposerTextFade(field, value);
+  return (
+    <div className="h-full px-7 pb-5">
+      {/* Squircle on the wrapper: Chrome leaves a scroll area's own corners square. */}
+      <div className="corner-squircle h-full overflow-hidden rounded-xl border border-border transition-colors focus-within:border-ring dark:border-transparent dark:bg-wash-5 dark:focus-within:border-transparent">
+        <Textarea
+          ref={field}
+          id={id}
+          aria-labelledby={`${id}-label`}
+          aria-describedby={`${id}-note`}
+          aria-invalid={invalid}
+          value={value}
+          autoFocus={autoFocus}
+          placeholder="Describe what the new model should pick up."
+          onChange={(event) => onChange(event.currentTarget.value)}
+          fieldSizing="fixed"
+          className="composer-text-fade h-full overflow-y-auto rounded-none border-0 bg-transparent leading-relaxed focus-visible:ring-0 dark:bg-transparent dark:focus-visible:bg-transparent"
+          data-testid="coding-handoff-brief-editor"
+        />
+      </div>
+    </div>
+  );
+}
 
 /** Quiet actions under the latest finished reply or plan. */
 export function ReplyMenu({ state }: { state: CodingRunState }) {
@@ -88,6 +162,17 @@ export function ReplyMenu({ state }: { state: CodingRunState }) {
   );
 }
 
+const routePillClass =
+  "flex h-control w-full min-w-0 items-center justify-start gap-2 rounded-full px-3.5 text-sm";
+
+function ProviderName({ children }: { children: ReactNode }) {
+  return children ? (
+    <span className="hidden max-w-[45%] shrink-0 truncate text-ui-12 text-muted-foreground sm:inline">
+      {children}
+    </span>
+  ) : null;
+}
+
 function HandoffDialog({
   state,
   onClose,
@@ -100,6 +185,7 @@ function HandoffDialog({
   const origin = native?.configuration ?? null;
   const targets = useCodingTargets(native?.info.id ?? null, origin);
   const [seed] = useState(() => handoffContext(state));
+  const [blocks] = useState(() => handoffBlocks(state));
   const [brief, setBrief] = useState(seed);
   // Read first; the raw text opens only on request, or when there is nothing to read.
   const [editing, setEditing] = useState(!seed.trim());
@@ -108,6 +194,11 @@ function HandoffDialog({
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const targetButton = useRef<HTMLButtonElement>(null);
+  const {
+    attach: attachBrief,
+    onScroll: onBriefScroll,
+    className: briefFadeClass,
+  } = useScrollFades();
   const session = useSyncExternalStore(
     codingSession.subscribe,
     codingSession.getSnapshot,
@@ -151,14 +242,15 @@ function HandoffDialog({
       }}
     >
       <DialogContent
-        className="gap-5 sm:max-w-xl"
+        className="corner-squircle dialog-soft-surface gap-0 p-0 max-sm:grid-rows-[auto_auto_minmax(0,1fr)_auto] sm:max-w-3xl"
+        overlayClassName="bg-black/20 backdrop-blur-none"
         data-testid="coding-handoff-dialog"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           targetButton.current?.focus();
         }}
       >
-        <DialogHeader>
+        <DialogHeader className="px-7 pt-7 pr-14">
           <DialogTitle>Hand off to another model</DialogTitle>
           <DialogDescription>
             Starts a new conversation{native?.info.cwd ? " in this project" : ""}{" "}
@@ -168,24 +260,30 @@ function HandoffDialog({
         <div
           role="group"
           aria-label="Handoff route"
-          className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-2"
+          className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-end gap-3 px-7 pt-5 pb-6"
         >
-          <div className="grid min-w-0 gap-1">
-            <span className="text-xs text-muted-foreground">From</span>
+          <div className="grid min-w-0 gap-1.5">
+            <span className="text-ui-12 text-muted-foreground">From</span>
             <span
-              className="flex h-9 min-w-0 items-center truncate px-0.5 text-sm text-muted-foreground"
+              className={cn(routePillClass, "bg-wash-5")}
               data-testid="coding-handoff-origin"
               title={targets.originName}
             >
-              {friendlyModelName(targets.originName)}
+              <span className="min-w-0 flex-1 truncate font-medium">
+                {friendlyModelName(targets.originName)}
+              </span>
+              <ProviderName>
+                {targets.providers.find(({ id }) => id === origin?.provider)?.name}
+              </ProviderName>
             </span>
           </div>
-          <ArrowRight
-            className="mb-2.5 size-4 shrink-0 text-muted-foreground/70"
-            aria-hidden="true"
+          <HugeiconsIcon
+            icon={ArrowRight02Icon}
+            strokeWidth={1.75}
+            className="mb-2.5 size-4 shrink-0 text-muted-foreground"
           />
-          <div className="grid min-w-0 gap-1">
-            <span className="text-xs text-muted-foreground">To</span>
+          <div className="grid min-w-0 gap-1.5">
+            <span className="text-ui-12 text-muted-foreground">To</span>
             <ModelTargetPicker
               targets={targets}
               origin={origin}
@@ -199,9 +297,10 @@ function HandoffDialog({
               includeOrigin={false}
               label="Search models to hand off to"
             >
-              <button
+              <Button
                 ref={targetButton}
                 type="button"
+                variant="picker"
                 aria-label={
                   target
                     ? `Hand off to ${exactTargetName(target)}, change model`
@@ -209,37 +308,39 @@ function HandoffDialog({
                 }
                 data-testid="coding-handoff-target"
                 title={target ? exactTargetName(target) : undefined}
-                className="flex h-9 min-w-0 items-center gap-2 rounded-lg border border-border/60 px-2.5 text-left text-sm transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted/60"
+                className={cn(routePillClass, "font-normal")}
               >
                 <span
-                  className={`min-w-0 flex-1 truncate ${target ? "font-medium" : "text-muted-foreground"}`}
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-left",
+                    target ? "font-medium" : "text-muted-foreground",
+                  )}
                 >
                   {target ? friendlyModelName(target.name) : "Choose a model"}
                 </span>
-                {target && (
-                  <span className="hidden max-w-[40%] shrink truncate text-xs text-muted-foreground sm:inline">
-                    {target.providerName}
-                  </span>
-                )}
-                <ChevronDown
+                {target && <ProviderName>{target.providerName}</ProviderName>}
+                <HugeiconsIcon
+                  icon={ChevronDownStandardIcon}
                   className="size-4 shrink-0 text-muted-foreground"
-                  aria-hidden="true"
                 />
-              </button>
+              </Button>
             </ModelTargetPicker>
           </div>
         </div>
-        <section aria-labelledby={`${briefId}-label`} className="grid min-w-0 gap-1.5">
-          <div className="flex min-h-6 items-center justify-between gap-2">
+        <section
+          aria-labelledby={`${briefId}-label`}
+          className="flex min-h-0 min-w-0 flex-col border-t border-border"
+        >
+          <div className="flex shrink-0 items-center justify-between gap-2 px-7 pt-3 pb-2">
             <h3 id={`${briefId}-label`} className="text-sm font-medium">
               Brief
             </h3>
-            <div className="flex items-center gap-1">
+            <div className="-mr-3 flex items-center gap-1">
               {brief !== seed && (
                 <Button
                   type="button"
                   variant="ghost"
-                  size="xs"
+                  size="sm"
                   className="text-muted-foreground"
                   onClick={() => setBrief(seed)}
                 >
@@ -249,89 +350,104 @@ function HandoffDialog({
               <Button
                 type="button"
                 variant="ghost"
-                size="xs"
+                size="sm"
                 aria-pressed={editing}
                 data-testid="coding-handoff-edit"
-                className="gap-1 text-muted-foreground"
+                className="gap-1.5 text-muted-foreground"
                 disabled={editing && Boolean(briefError)}
                 onClick={() => setEditing(!editing)}
               >
-                {!editing && <Pencil className="size-3" aria-hidden="true" />}
+                {!editing && (
+                  <HugeiconsIcon
+                    icon={Edit03Icon}
+                    strokeWidth={1.75}
+                    className="size-3.5"
+                  />
+                )}
                 {editing ? "Done" : "Edit"}
               </Button>
             </div>
           </div>
-          {editing ? (
-            <textarea
-              id={briefId}
-              aria-labelledby={`${briefId}-label`}
-              aria-describedby={`${briefId}-note`}
-              aria-invalid={Boolean(briefError)}
-              value={brief}
-              autoFocus={Boolean(seed.trim())}
-              placeholder="Describe what the new model should pick up."
-              onChange={(event) => setBrief(event.currentTarget.value)}
-              rows={12}
-              className="max-h-[45dvh] min-h-48 w-full resize-y rounded-xl border border-border/60 bg-background p-3.5 text-sm leading-relaxed text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-card"
-              data-testid="coding-handoff-brief-editor"
-            />
-          ) : (
-            <div
-              id={briefId}
-              aria-describedby={`${briefId}-note`}
-              className="max-h-[45dvh] min-h-24 overflow-y-auto rounded-xl border border-border/60 bg-muted/30 px-3.5 py-3 dark:bg-card"
-              data-testid="coding-handoff-brief"
-            >
-              <MarkdownPreview
-                markdown={brief}
-                className="max-h-none overflow-visible rounded-none border-0 bg-transparent p-0 text-sm leading-relaxed"
+          {/* One height for both, so the buttons stay under the pointer. */}
+          <div className="h-[min(calc(24rem*var(--ui-space-scale,1)),46dvh)] min-h-32 max-sm:h-auto max-sm:flex-1">
+            {editing ? (
+              <BriefEditor
+                id={briefId}
+                value={brief}
+                invalid={Boolean(briefError)}
+                autoFocus={Boolean(seed.trim())}
+                onChange={setBrief}
               />
-            </div>
-          )}
-          <div
-            id={`${briefId}-note`}
-            aria-live="polite"
-            className="flex items-baseline justify-between gap-3 text-xs"
-          >
-            <p className={briefError ? "text-destructive" : "text-muted-foreground"}>
-              {briefError ??
-                "The new model sees only this brief. Tool output, reasoning and images stay here."}
-            </p>
-            <span
-              className={`shrink-0 tabular-nums ${bytes > MAX_HANDOFF_BYTES ? "text-destructive" : "text-muted-foreground/70"}`}
-            >
-              {kib(bytes)}
-            </span>
+            ) : (
+              <div
+                ref={attachBrief}
+                onScroll={onBriefScroll}
+                id={briefId}
+                aria-describedby={`${briefId}-note`}
+                className={cn(
+                  "model-list-scroll mr-0 h-full overflow-y-auto overflow-x-hidden px-7",
+                  briefFadeClass,
+                )}
+                data-testid="coding-handoff-brief"
+              >
+                <div className="flex flex-col gap-4 pt-1 pb-6">
+                  {briefParts(brief, blocks).map((part, index) => (
+                    <BriefBlock key={index} part={part} />
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
-        {(error ?? unavailable) && (
-          <p role="alert" className="text-xs text-destructive">
-            {error ?? unavailable}
-          </p>
-        )}
-        <DialogFooter>
-          <Button
-            type="button"
-            variant="ghost"
-            disabled={sending}
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button
-            type="button"
-            variant="primary"
-            disabled={Boolean(blocked) || sending}
-            title={blocked ?? undefined}
-            data-testid="coding-handoff-confirm"
-            onClick={() => void confirm()}
-          >
-            {sending && (
-              <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-            )}
-            {target ? `Hand off to ${friendlyModelName(target.name)}` : "Hand off"}
-          </Button>
-        </DialogFooter>
+        <div className="grid gap-3 border-t border-border px-7 pt-4 pb-5">
+          {(error ?? unavailable) && (
+            <p role="alert" className="text-ui-13 text-destructive">
+              {error ?? unavailable}
+            </p>
+          )}
+          <DialogFooter className="sm:items-center sm:justify-between sm:gap-6">
+            <p
+              id={`${briefId}-note`}
+              aria-live="polite"
+              className={cn(
+                "min-w-0 text-balance text-ui-12",
+                briefError ? "text-destructive" : "text-muted-foreground",
+              )}
+            >
+              {briefError ??
+                "Tool output, reasoning and images stay here."}
+              {bytes > MAX_HANDOFF_BYTES * 0.75 && (
+                <span className="tabular-nums">
+                  {` ${kib(bytes)} of ${kib(MAX_HANDOFF_BYTES)} used.`}
+                </span>
+              )}
+            </p>
+            <div className="flex min-w-0 shrink-0 justify-end gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={sending}
+                onClick={onClose}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="dark"
+                className="min-w-0 max-w-72"
+                disabled={Boolean(blocked) || sending}
+                title={blocked ?? undefined}
+                data-testid="coding-handoff-confirm"
+                onClick={() => void confirm()}
+              >
+                {sending && <Spinner className="size-4" />}
+                <span className="truncate">
+                  {target ? `Hand off to ${friendlyModelName(target.name)}` : "Hand off"}
+                </span>
+              </Button>
+            </div>
+          </DialogFooter>
+        </div>
       </DialogContent>
     </Dialog>
   );
