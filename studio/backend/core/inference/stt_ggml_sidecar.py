@@ -839,6 +839,8 @@ class GgmlSttSidecar:
                         log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
                         log.close()
                     raise
+                if log is not None:
+                    log.follow(process)
                 with self._load_state_lock:
                     self._starting_process = process
                 adopt_pid(process.pid)
