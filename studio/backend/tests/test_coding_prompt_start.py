@@ -4,6 +4,7 @@ import asyncio
 import os
 import stat
 import sys
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -11,7 +12,8 @@ import pytest
 from starlette.requests import Request
 
 from core import coding_prompt_start as prompt_start
-from core.inference import llama_keepwarm
+from core.inference import chat_swap_kv, llama_cpp, llama_keepwarm
+from models.inference import UnloadRequest
 from routes import coding, inference
 from utils import paths
 
@@ -37,7 +39,7 @@ def body(
 def backend(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "studio_root", lambda: tmp_path)
     monkeypatch.setattr(prompt_start, "_saved", {})
-    monkeypatch.setattr(prompt_start, "_reading", None)
+    monkeypatch.setattr(prompt_start, "_readings", {})
     monkeypatch.setattr(llama_keepwarm, "inference_in_flight", lambda: False)
     return SimpleNamespace(
         _gguf_path = "/models/a.gguf",
@@ -166,35 +168,90 @@ async def test_a_restored_conversation_is_not_replaced(backend, server):
     assert not server.sent
 
 
+@pytest.fixture
+def llama(monkeypatch, tmp_path, backend):
+    """A loaded model that keeps its chat over an unload. `saves` lists what llama-server was asked."""
+    from .test_active_generations import _stub_unload_backends
+    from .test_llama_cpp_slot_resume import _Resp, _fake_disk, _resume_backend
+
+    real = _resume_backend(tmp_path)
+    real._model_identifier, real.saves = "org/a", []
+
+    def save(url, **_):
+        real.saves.append(url)
+        return _Resp(200, {"n_saved": 0})
+
+    _fake_disk(monkeypatch)
+    monkeypatch.setattr(real, "_slot_tokens", backend._slot_tokens)
+    monkeypatch.setattr(llama_cpp.httpx, "post", save)
+    _stub_unload_backends(monkeypatch, llama = real, backend = None)
+    monkeypatch.setattr(chat_swap_kv, "_keep_kv", lambda *_: True)
+    monkeypatch.setattr(chat_swap_kv, "_unload_account", chat_swap_kv._account_id)
+    monkeypatch.setattr(chat_swap_kv, "_switch_busy", lambda _: False)
+    return real
+
+
+async def eject(llama):
+    await inference.unload_model(UnloadRequest(model_path = llama.model_identifier), "unsloth")
+    assert not llama.is_loaded
+
+
+async def switch(llama):
+    """What every load does to the model it replaces."""
+    await chat_swap_kv.save_chat_kv_before_unload(counted = True)
+    await asyncio.to_thread(llama._kill_process)
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("by", ["load", "load elsewhere", "unload"])
-async def test_a_load_or_unload_stops_the_read_first(monkeypatch, backend, server, by):
-    """It would otherwise wait for all of it."""
-
-    def go_on(*_, **__):
-        assert not prompt_start.reading(backend)
-        raise LookupError
-
-    async def request_for(*_, **__):
-        go_on()
-
-    monkeypatch.setattr("core.coding_local_models.local_load_request", request_for)
-    monkeypatch.setattr(inference, "_loads_shutting_down", False)
-    monkeypatch.setattr(inference, "_raise_if_sidecar_swap_in_progress", go_on)
-    await prompt_start.remember(backend, body())
-    await prompt_start.read_ahead(backend)
+@pytest.mark.parametrize("unload", [eject, switch])
+async def test_an_unload_does_not_wait_for_the_read(llama, server, unload):
+    await prompt_start.remember(llama, body())
+    await prompt_start.read_ahead(llama)
     await asyncio.wait_for(server.started.wait(), 5)
-    load = inference.LoadRequest(model_path = "org/b", max_seq_length = 0)
-    call = {
-        "load": lambda: coding.browser_load_model(
-            "local-b", coding.LocalModelLoad(load_request_id = "one"), None
-        ),
-        "load elsewhere": lambda: inference.load_model_gated(load, None, "unsloth"),
-        "unload": lambda: coding.browser_unload_model("local-a"),
-    }[by]
-    with pytest.raises(LookupError):
-        await asyncio.wait_for(call(), 5)
-    assert server.read == 0 and not prompt_start.reading(backend)
+    await asyncio.wait_for(unload(llama), 10)
+    assert not llama.saves, "llama-server answers a save once it has read everything"
+    async with asyncio.timeout(5):
+        while prompt_start.reading(llama):
+            await asyncio.sleep(0.01)
+    assert server.read == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unload", [eject, switch])
+async def test_an_unload_still_saves_a_restored_conversation(monkeypatch, llama, server, unload):
+    checking, checked = threading.Event(), threading.Event()
+
+    def slot_tokens():
+        checking.set()
+        checked.wait(5)
+        return {0: 9000}
+
+    monkeypatch.setattr(llama, "_slot_tokens", slot_tokens)
+    await prompt_start.remember(llama, body())
+    await prompt_start.read_ahead(llama)
+    assert await asyncio.to_thread(checking.wait, 5)
+    asyncio.get_running_loop().call_later(0.2, checked.set)
+    await asyncio.wait_for(unload(llama), 10)
+    assert len(llama.saves) == 1 and not server.sent
+
+
+@pytest.mark.asyncio
+async def test_models_side_by_side_each_read_their_own(backend, server):
+    other = SimpleNamespace(**vars(backend))
+    for model in (backend, other):
+        await prompt_start.remember(model, body())
+        await prompt_start.read_ahead(model)
+    async with asyncio.timeout(5):
+        while len(server.sent) < 2:
+            await asyncio.sleep(0.01)
+    prompt_start.stop(other)
+    async with asyncio.timeout(5):
+        while prompt_start.reading(other):
+            await asyncio.sleep(0.01)
+    assert prompt_start.reading(backend)
+    server.finish.set()
+    await asyncio.wait_for(prompt_start.settle(backend, body()), 5)
+    assert server.read == 1
 
 
 @pytest.mark.asyncio

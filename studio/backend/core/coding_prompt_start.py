@@ -9,6 +9,7 @@ would otherwise only read once the first message is sent."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -36,9 +37,11 @@ class _Reading:
     start: dict
     task: asyncio.Task | None = None
     waiting: int = 0
+    sent: bool = False
 
 
-_reading: _Reading | None = None
+# By the id of its backend: models kept side by side each read their own.
+_readings: dict[int, _Reading] = {}
 # Per model, not per account: only the owner can use Code.
 _saved: dict[str, dict] = {}
 
@@ -130,6 +133,7 @@ async def _run(reading: _Reading) -> None:
     # A conversation restored with the model is worth more than the start.
     if tokens is None or any(tokens.values()):
         return
+    reading.sent = True
     post = asyncio.create_task(_post(backend, reading.start))
     busy = 0.0
     try:
@@ -147,20 +151,17 @@ async def _run(reading: _Reading) -> None:
 
 async def read_ahead(backend) -> None:
     """Start reading in the background. Returns at once."""
-    global _reading
     gguf = getattr(backend, "_gguf_path", None)
     if not gguf or not getattr(backend, "is_loaded", False) or backend._prompt_cache_off():
         return
     start = _saved.get(str(gguf)) or await asyncio.to_thread(_load, str(gguf))
-    if start is None or (_reading is not None and _reading.backend is backend):
+    if start is None or id(backend) in _readings:
         return
-    reading = _reading = _Reading(backend, start)
+    reading = _readings[id(backend)] = _Reading(backend, start)
     reading.task = asyncio.create_task(_run(reading))
 
     def done(task) -> None:
-        global _reading
-        if _reading is reading:
-            _reading = None
+        _readings.pop(id(backend), None)
         if not task.cancelled() and task.exception() is not None:
             logger.debug("Code's prompt start wasn't read ahead: %s", task.exception())
 
@@ -168,23 +169,29 @@ async def read_ahead(backend) -> None:
 
 
 def reading(backend) -> bool:
-    return _reading is not None and _reading.backend is backend
+    return id(backend) in _readings
 
 
-async def stop() -> None:
-    """For a load or unload, which would wait until the model has gone quiet."""
-    current = _reading
+def holds_only_the_start(backend) -> bool:
+    """A read is only sent to a model that holds no conversation."""
+    current = _readings.get(id(backend))
+    return current is not None and current.sent
+
+
+def stop(backend) -> None:
+    """For a model that is being unloaded. From any thread."""
+    current = _readings.get(id(backend))
     if current is not None and current.task is not None:
-        current.task.cancel()
-        await asyncio.wait({current.task})
+        with contextlib.suppress(RuntimeError):  # the app is closing
+            current.task.get_loop().call_soon_threadsafe(current.task.cancel)
 
 
 async def settle(backend, body: dict) -> None:
     """Let a request that needs the same start have all of it, and stop for any other.
 
     llama-server would give a request that comes meanwhile another slot, and read the start twice."""
-    current = _reading
-    if current is None or current.backend is not backend or current.task is None:
+    current = _readings.get(id(backend))
+    if current is None or current.task is None:
         return
     wants_it = start_of(body) == current.start
     if not wants_it:
