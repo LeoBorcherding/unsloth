@@ -13132,7 +13132,8 @@ def _loaded_satisfies(requested: str) -> bool:
         if not looks_like_quant(variant):
             return True
         return (getattr(llama_backend, "hf_variant", None) or "").lower() == variant.lower()
-    backend = get_inference_backend()
+    # A backend nobody built has no model, and building one waits for hardware detection.
+    backend = _peek_inference_backend()
     active = getattr(backend, "active_model_name", None)
     if not active or not _managed_engine_alive(backend):
         return False

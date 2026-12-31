@@ -627,3 +627,14 @@ async def test_a_managed_account_never_shares_a_scan(scans, monkeypatch):
     await local_catalog()
     await local_catalog()
     assert scans.count == 2
+
+
+def test_listing_models_never_builds_the_backend_that_waits_for_hardware(monkeypatch):
+    from core.inference import orchestrator
+    from routes import inference
+
+    monkeypatch.setattr(orchestrator, "_inference_backend", None)
+    monkeypatch.setattr(
+        orchestrator, "InferenceOrchestrator", lambda: pytest.fail("the backend was built")
+    )
+    assert inference._loaded_satisfies("unsloth/a-GGUF:Q4_K_M") is False
