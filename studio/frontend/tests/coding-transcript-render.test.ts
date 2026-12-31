@@ -15,6 +15,7 @@ import type * as ToolReport from "../src/features/coding/tool-report.tsx";
 import type { CodingRow } from "../src/features/coding/run-types.ts";
 import * as transcriptModel from "../src/features/coding/transcript-model.ts";
 import * as fileChanges from "../src/features/coding/file-changes.ts";
+import * as handoff from "../src/features/coding/model-handoff.ts";
 import * as format from "../src/features/coding/format.ts";
 import type * as FileReport from "../src/features/coding/file-change-report.tsx";
 import * as planTypes from "../src/features/coding/plan-types.ts";
@@ -51,6 +52,7 @@ const stubs: Record<string, unknown> = {
   "./panel-controller": { useCodingPanel: () => ({ shown: null, open: () => {} }) },
   "./file-changes": fileChanges,
   "./plan-card": { PlanCard: () => null },
+  "./model-handoff": handoff,
   "./goal-event-row": { GoalEventRow: () => null, GoalTag: () => null },
   "./plan-types": planTypes,
   "./question-flow": questionFlow,
@@ -75,6 +77,7 @@ stubs["./format"] = format;
 stubs["./subagent"] = subagent;
 stubs["./workspace-model"] = workspaceModel;
 stubs["./ui"] = {
+  Chip: ({ children }: { children?: React.ReactNode }) => React.createElement("b", null, children),
   StatusIcon: ({ kind }: { kind: string }) =>
     React.createElement("i", { "data-icon": kind }),
 };
@@ -460,6 +463,41 @@ test("accepted input uses the user bubble without a loading banner or native ide
   assert.match(markup, /1 image/);
   assert.match(markup, /data-reading-key="pending-user:request"/);
   assert.doesNotMatch(markup, /data-native-entry|Message accepted|loading model/);
+});
+
+test("a handed-over brief or plan reads as one, and any other message stays as typed", () => {
+  const render = (text: string) => renderToStaticMarkup(
+    React.createElement(transcript.PendingUserBlock, { message: { key: "k", text, imageCount: 0 }, handedOver: true }));
+  const brief = render("Continue this work from the following context.\n\n## Recent messages\n\n**User**\n\nFix `divide`.");
+  assert.match(brief, />handoff</);
+  assert.match(brief, />Recent messages<.*>User<.*data-markdown="true"[^>]*>Fix `divide`\.</s);
+  assert.doesNotMatch(brief, /##|\*\*User/);
+  const plan = render("Implement the following reviewed plan.\n\n# Add undo\n\n## Recent messages\n\n**User**\n\n1. Add it");
+  assert.match(plan, />handoff</);
+  assert.match(plan, /data-markdown="true"[^>]*>Implement the following reviewed plan\.\n\n# Add undo\n\n## Recent messages\n\n\*\*User\*\*\n\n1\. Add it</,
+    "a plan is one document, whatever headings it has");
+  assert.doesNotMatch(render("Implement the following reviewed plan."), />handoff</);
+  const typed = render("## Recent messages\n\nadd this heading to the README");
+  assert.match(typed, /## Recent messages/);
+  assert.doesNotMatch(typed, />handoff</);
+});
+
+test("only the message that opened a handed-over chat reads as a handoff", () => {
+  const plan = "Implement the following reviewed plan.\n\n1. Add `undo()`";
+  const brief = "Continue this work from the following context.\n\n## Recent messages\n\n**User**\n\nhi";
+  const rows = [plan, brief].map((text, index) => ({ id: String(index), entry_id: String(index), kind: "user", text }));
+  const blocks = projectTranscript(rows as never, latestWindow(null));
+  const render = (handedOver?: boolean) => renderToStaticMarkup(
+    React.createElement(transcript.TranscriptBlocks, { blocks, run: null, handedOver }));
+  const ordinary = render();
+  assert.doesNotMatch(ordinary, />handoff<|data-markdown/, "the same words typed in any other chat stay as typed");
+  assert.match(ordinary, />Implement the following reviewed plan\.\n\n1\. Add `undo\(\)`<\/p>/);
+  const handed = render(true);
+  assert.equal(handed.match(/>handoff</g)?.length, 1);
+  assert.match(handed, /data-markdown="true"[^>]*>Implement the following/);
+  assert.match(handed, /whitespace-pre-wrap break-words">Continue this work/, "a later message stays as typed");
+  const pending = renderToStaticMarkup(React.createElement(transcript.PendingUserBlock, { message: { key: "k", text: plan, imageCount: 0 } }));
+  assert.doesNotMatch(pending, />handoff</);
 });
 
 test("file reports distinguish a reported zero from an unknown count", () => {

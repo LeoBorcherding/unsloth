@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { handoffContext, MAX_HANDOFF_BYTES } from "../src/features/coding/model-handoff.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
-import { chatName, createCodingSession } from "../src/features/coding/session.ts";
+import { chatHandedOver, chatName, createCodingSession } from "../src/features/coding/session.ts";
 import type {
   CodingApi,
   CodingChatMeta,
@@ -594,6 +594,28 @@ test("handoff carries only reviewed text, target model, plan mode and permission
   assert.equal(await session.handoff(source, target, "Stale dialog"), false);
   await session.openConversation("source");
   assert.equal(session.getSnapshot().autoSend, false);
+});
+
+test("the chat a handoff opens is named after the source chat", async () => {
+  const changes: unknown[] = [];
+  const listed: CodingListedConversation[] = [
+    { id: "source", cwd: "/saved", title: "Fix the calculator tests", meta: unmarked, updated_at: 1 },
+  ];
+  const session = createCodingSession(nativeApi({
+    listConversations: async () => listed,
+    async changeChatMeta(id, change) {
+      if (change.handed_over) changes.push([id, change]);
+      return { ...unmarked, title: change.title ?? null, handed_over: change.handed_over };
+    },
+  }));
+  await session.refreshConversations();
+  await session.openConversation("source");
+  const brief = "Continue this work from the following context.";
+  assert.equal(await session.handoff(handoffSource(), { provider: "external", model: "new" }, brief), true);
+  assert.deepEqual(changes, [["native-new", { title: "Fix the calculator tests (2)", handed_over: true }]]);
+  assert.equal(chatHandedOver(session.getSnapshot(), "native-new"), true, "at once, before the list has the chat");
+  assert.equal(chatHandedOver(session.getSnapshot(), "source"), false);
+  assert.equal(chatName(session.getSnapshot(), { id: "native-new", cwd: "/saved" }), "Fix the calculator tests (2)");
 });
 
 test("handoff keeps the source draft and declines busy or same-model handoffs", async () => {

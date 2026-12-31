@@ -10,6 +10,7 @@ import {
   Info,
   Lock,
   MessageCircleQuestionMark,
+  Shuffle,
 } from "lucide-react";
 import {
   createContext,
@@ -18,6 +19,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -26,6 +28,7 @@ import { boundedContentKeyDown } from "./bounded-content";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
 import { GoalEventRow, GoalTag } from "./goal-event-row";
+import { type SentBriefPart, sentBrief } from "./model-handoff";
 import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
@@ -49,6 +52,7 @@ import {
   type TranscriptBlock,
   noticeText,
 } from "./transcript-model";
+import { Chip } from "./ui";
 
 // Focus intent only, not another answer/history store. A native answer row can
 // mount one render after its question controls have disappeared.
@@ -140,6 +144,33 @@ function CopyText({ text }: { text: string }) {
   );
 }
 
+// Headings stay at text size in a bubble. The usual code grey is the bubble's own, so code
+// words take a wash of the text colour here.
+const briefProse = `${prose} [&_:is(h1,h2,h3,h4)]:text-ui-15 [&_[data-streamdown=inline-code]]:coding-wash`;
+
+/** The brief or plan a chat was handed over with, under the labels it was sent with. */
+function SentBrief({ parts, chip }: { parts: SentBriefPart[]; chip?: React.ReactNode }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-2">
+      <div>
+        {chip}
+        <Chip variant="tag" icon={<Shuffle strokeWidth={2} aria-hidden={true} />}>
+          handoff
+        </Chip>
+      </div>
+      {parts.map(({ label, text }, index) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: a sent message never changes.
+        <div key={index} className="min-w-0">
+          {label && (
+            <p className="text-ui-12 font-medium text-muted-foreground">{label}</p>
+          )}
+          {text && <MarkdownPreview markdown={text} className={briefProse} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function UserMessage({
   text,
   imageCount,
@@ -147,6 +178,7 @@ function UserMessage({
   nativeEntry,
   clipped = false,
   chip,
+  handedOver = false,
 }: {
   text: string;
   imageCount: number;
@@ -154,7 +186,10 @@ function UserMessage({
   nativeEntry?: string;
   clipped?: boolean;
   chip?: React.ReactNode;
+  /** The message a handed-over chat opened with. */
+  handedOver?: boolean;
 }) {
+  const brief = useMemo(() => (handedOver ? sentBrief(text) : null), [handedOver, text]);
   return (
     <div
       className="flex justify-end pt-4 first:pt-0"
@@ -163,10 +198,14 @@ function UserMessage({
     >
       <div className="min-w-0 max-w-[85%] rounded-[18px] bg-muted px-4 py-2.5 text-ui-15 leading-6 dark:bg-accent">
         <Bounded text={text}>
-          <p className="whitespace-pre-wrap break-words">
-            {chip}
-            {text}
-          </p>
+          {brief ? (
+            <SentBrief parts={brief} chip={chip} />
+          ) : (
+            <p className="whitespace-pre-wrap break-words">
+              {chip}
+              {text}
+            </p>
+          )}
         </Bounded>
         {imageCount > 0 && (
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -186,7 +225,8 @@ const userTags = { plan: <PlanRequestChip />, goal: <GoalTag /> };
 
 function UserBlock({
   block,
-}: { block: Extract<TranscriptBlock, { kind: "user" }> }) {
+  handedOver,
+}: { block: Extract<TranscriptBlock, { kind: "user" }>; handedOver?: boolean }) {
   return (
     <UserMessage
       text={block.row.text ?? ""}
@@ -195,16 +235,21 @@ function UserBlock({
       nativeEntry={block.row.id}
       clipped={block.row.clipped}
       chip={block.tag && userTags[block.tag]}
+      handedOver={handedOver}
     />
   );
 }
 
-export function PendingUserBlock({ message }: { message: PendingUserMessage }) {
+export function PendingUserBlock({
+  message,
+  handedOver,
+}: { message: PendingUserMessage; handedOver?: boolean }) {
   return (
     <UserMessage
       text={message.text}
       imageCount={message.imageCount}
       readingKey={message.key}
+      handedOver={handedOver}
     />
   );
 }
@@ -593,14 +638,16 @@ const BlockView = memo(function BlockView({
   block,
   run,
   actions,
+  handedOver,
 }: {
   block: TranscriptBlock;
   run: CodingRun | null;
   actions?: React.ReactNode;
+  handedOver?: boolean;
 }) {
   switch (block.kind) {
     case "user":
-      return <UserBlock block={block} />;
+      return <UserBlock block={block} handedOver={handedOver} />;
     case "prose":
       return <ProseBlock block={block} actions={actions} />;
     case "answer":
@@ -643,6 +690,7 @@ export function TranscriptBlocks({
   currentPlan,
   turnActions,
   ending = null,
+  handedOver = false,
 }: {
   blocks: readonly TranscriptBlock[];
   /** The chat's run, for live subagents and their pending requests. */
@@ -652,6 +700,8 @@ export function TranscriptBlocks({
   turnActions?: React.ReactNode;
   /** How the turns shown ended, for a notice a turn leaves when it ends early. */
   ending?: RunEnd;
+  /** These blocks start with the message that handed the chat over. */
+  handedOver?: boolean;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
   // block is that slot unless the native text differs (a revision not yet saved).
@@ -666,6 +716,7 @@ export function TranscriptBlocks({
     if ((block.kind === "prose" && block.turnEnd) || block.kind === "plan")
       latestTurn = block.key;
   }
+  const opening = handedOver ? blocks.find(({ kind }) => kind === "user")?.key : undefined;
   useArrivalBaseline(blocks.length > 0);
   const tailPlan = currentPlan && !currentKey ? currentPlan : null;
   const actionsAt = (key: string) =>
@@ -688,6 +739,7 @@ export function TranscriptBlocks({
           block={block}
           run={run}
           actions={actionsAt(block.key)}
+          handedOver={block.key === opening}
         />
       ))}
       {tailPlan && (

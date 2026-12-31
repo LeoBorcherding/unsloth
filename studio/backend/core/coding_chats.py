@@ -25,6 +25,8 @@ class ChatMeta(TypedDict):
     unread: bool
     seen_at: int | None
     plan_handoff: PlanHandoff | None
+    # Another chat's brief or plan opened this one, so its first message is that.
+    handed_over: bool
 
 
 DEFAULT_META: ChatMeta = {
@@ -34,6 +36,7 @@ DEFAULT_META: ChatMeta = {
     "unread": False,
     "seen_at": None,
     "plan_handoff": None,
+    "handed_over": False,
 }
 _update_lock = threading.Lock()
 

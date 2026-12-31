@@ -25,13 +25,19 @@ export function handoffContextError(context: string): string | null {
   return null;
 }
 
+const OPENING = "Continue this work from the following context.";
+/** Opens the message that hands a reviewed plan to a fresh chat. */
+export const PLAN_OPENING = "Implement the following reviewed plan.";
+const RECENT = "Recent messages";
+/** Ends text that was cut short. */
+const CUT = " […]";
+
 function excerpt(text: string, maxBytes: number, clipped = false): string {
   const bytes = utf8.encode(text);
   if (bytes.length <= maxBytes && !clipped) return text;
-  const mark = " […]";
-  const prefix = bytes.subarray(0, maxBytes - utf8.encode(mark).length);
+  const prefix = bytes.subarray(0, maxBytes - utf8.encode(CUT).length);
   // Streaming decode leaves an incomplete UTF-8 scalar at the cut undisplayed.
-  return new TextDecoder().decode(prefix, { stream: true }) + mark;
+  return new TextDecoder().decode(prefix, { stream: true }) + CUT;
 }
 
 export type BriefPart = {
@@ -53,7 +59,7 @@ export function handoffBlocks(state: HandoffSource): BriefBlock[] {
   if (plan?.markdown && plan.status !== "abandoned")
     blocks.push(
       heading(`Plan (${plan.status.replaceAll("_", " ")})`),
-      text(`${plan.markdown}${plan.clipped ? " […]" : ""}`),
+      text(`${plan.markdown}${plan.clipped ? CUT : ""}`),
     );
   const messages = state.rows.filter((row) =>
     (row.kind === "user" || row.kind === "assistant") && row.text?.trim(),
@@ -62,8 +68,8 @@ export function handoffBlocks(state: HandoffSource): BriefBlock[] {
     const said = excerpt(row.text ?? "", 1200, row.clipped);
     return { kind, text: said, source: `**${kind === "user" ? "User" : "Assistant"}**\n\n${said}` };
   });
-  if (messages.length) blocks.push(heading("Recent messages"), ...messages);
-  return blocks.length ? [text("Continue this work from the following context."), ...blocks] : [];
+  if (messages.length) blocks.push(heading(RECENT), ...messages);
+  return blocks.length ? [text(OPENING), ...blocks] : [];
 }
 
 /** Seed the editable first message with visible conversation text. */
@@ -98,4 +104,65 @@ function blockStart(brief: string, source: string, from: number): number {
     if ((!at || brief.startsWith("\n\n", at - 2)) && (!rest || rest.startsWith("\n\n"))) return at;
   }
   return -1;
+}
+
+/** A stretch of a sent brief under one of its labels. */
+export type SentBriefPart = { label: string | null; text: string };
+
+const LABEL = /^(?:## (Recent messages|Plan \([a-z ]+\))|\*\*(User|Assistant)\*\*)$/;
+const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+
+/** A handed-over chat's first message as a brief or a reviewed plan, or null when it was
+ * rewritten into neither. Only its text is saved, so each
+ * label stays visible: a message that quotes a chat reads the same as it was sent. */
+export function sentBrief(message: string): SentBriefPart[] | null {
+  // A plan is one document: nothing in it is a label of ours.
+  if (message.startsWith(`${PLAN_OPENING}\n\n`)) return [{ label: null, text: message }];
+  const lines = message.split("\n");
+  const label = (index: number) => {
+    const found = LABEL.exec(lines[index]);
+    return found && !lines[index - 1] && lines[index + 1] === "" ? (found[1] ?? found[2]) : null;
+  };
+  if (!message.startsWith(`${OPENING}\n\n`) &&
+      !lines.some((_, index) => label(index) === RECENT && label(index + 2)))
+    return null;
+  const parts: SentBriefPart[] = [];
+  let current: { label: string | null; lines: string[] } = { label: null, lines: [] };
+  let fence: string | null = null;
+  const flush = () => {
+    const text = current.lines.join("\n").trim();
+    if (text || current.label) parts.push({ label: current.label, text });
+  };
+  lines.forEach((line, index) => {
+    const next = label(index);
+    // A label inside a code block is that code, unless the message was cut before the block closed.
+    if (next && (!fence || current.lines.join("\n").trimEnd().endsWith(CUT))) {
+      flush();
+      current = { label: next, lines: [] };
+      fence = null;
+      return;
+    }
+    const [, ticks, rest] = FENCE.exec(line) ?? [];
+    if (ticks && !fence) fence = ticks;
+    else if (ticks && fence && ticks.startsWith(fence) && !rest.trim()) fence = null;
+    current.lines.push(line);
+  });
+  flush();
+  return parts;
+}
+
+/** The most characters the server saves in a chat's name. */
+const MAX_TITLE = 160;
+
+/** The source chat's name, numbered, for the chat that continues it: "Fix the tests (2)". */
+export function handoffTitle(name: string | null, taken: readonly (string | null)[] = []): string | null {
+  const base = (name ?? "").replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ").replace(/ \(\d{1,2}\)\s*$/, "").trim();
+  if (!base) return null;
+  const chars = [...base];
+  for (let copy = 2; ; copy++) {
+    const number = ` (${copy})`;
+    const room = MAX_TITLE - number.length;
+    const title = (chars.length > room ? `${chars.slice(0, room - 1).join("").trimEnd()}…` : base) + number;
+    if (title !== name && !taken.includes(title)) return title;
+  }
 }

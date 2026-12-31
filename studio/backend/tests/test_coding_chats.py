@@ -21,6 +21,7 @@ DEFAULT = {
     "unread": False,
     "seen_at": None,
     "plan_handoff": None,
+    "handed_over": False,
 }
 LIST = "/api/coding/conversations"
 
@@ -239,6 +240,20 @@ async def test_seen_stamps_server_time_and_unread_round_trips(chats_app):
         assert (await listed_meta(chats))["first"] == unread.json()
         read = await chats.patch(meta("first"), json = {"unread": False})
         assert read.json() == seen
+
+
+@pytest.mark.asyncio
+async def test_a_handed_over_chat_stays_marked(chats_app):
+    app, owner, _ = chats_app
+    async with client(app, owner) as chats:
+        marked = {**DEFAULT, "title": "Fix the tests (2)", "handed_over": True}
+        response = await chats.patch(
+            meta("first"), json = {"title": "Fix the tests (2)", "handed_over": True}
+        )
+        assert response.json() == marked
+        undone = await chats.patch(meta("first"), json = {"handed_over": False})
+        assert undone.status_code == 422
+        assert await listed_meta(chats) == {"first": marked, "second": DEFAULT}
 
 
 @pytest.mark.asyncio

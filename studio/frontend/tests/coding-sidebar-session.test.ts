@@ -282,7 +282,7 @@ function client(response: (path: string, init?: RequestInit) => Response) {
 }
 
 test("chat marks are read from the list and changed one chat at a time", async () => {
-  const meta = { ...unmarked, title: "Mine", seen_at: 7 };
+  const meta = { ...unmarked, title: "Mine", seen_at: 7, handed_over: true as const };
   const c = client((_, init) =>
     init?.method === "PATCH"
       ? Response.json({ ...meta, pinned: true })
