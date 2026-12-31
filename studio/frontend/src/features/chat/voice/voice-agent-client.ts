@@ -9,7 +9,7 @@ import { silentWavBase64 } from "../utils/wav-chunks";
 import { completeChat, getInferenceStatus, loadModel, streamChatCompletions } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
 import { createEarlyWords } from "./early-words";
-import { inventedTranscript, MIN_SPEECH_MS, speechMs } from "./clip-speech";
+import { inventedTranscript, MIN_SPEECH_MS, speechMs, tooManyWords } from "./clip-speech";
 import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
 import {
   BUSY_PROMPT,
@@ -166,17 +166,20 @@ async function writeDown(audio: string, signal: AbortSignal, onText: (text: stri
     },
     signal,
   );
+  const ms = clipMs(audio);
   for await (const chunk of stream) {
     const more = chunk.choices?.[0]?.delta?.content;
     if (typeof more !== "string" || !more) continue;
     firstMs ??= Math.round(performance.now() - at);
     text += more;
+    // Answering instead of writing down: stop before it reaches the chat as the user's words.
+    if (tooManyWords(text, ms)) break;
     const shown = partialTranscript(text);
-    if (shown && !inventedTranscript(shown)) onText(shown);
+    if (shown && !inventedTranscript(shown, ms)) onText(shown);
   }
   const words = plainTranscript(text);
-  const invented = inventedTranscript(words);
-  voiceTrace("agent.wroteDown", { clipMs: clipMs(audio), loudMs, firstMs, ms: Math.round(performance.now() - at), invented });
+  const invented = inventedTranscript(words, ms);
+  voiceTrace("agent.wroteDown", { clipMs: ms, loudMs, firstMs, ms: Math.round(performance.now() - at), invented });
   return invented ? "" : words;
 }
 

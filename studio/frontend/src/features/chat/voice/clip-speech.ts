@@ -37,9 +37,20 @@ const INVENTED = [
   /\b(?:share|provide|send|upload)\b[^.?!]*\b(?:audio|recording|file)\b/i,
   /\b(?:I'd|I would|I'll|I will|I can|happy to)\b[^.?!]*\btranscri/i,
   /\b(?:no|any) (?:speech|words?) (?:in|was heard|detected)\b/i,
+  /^the (?:audio|clip|recording) (?:contains|has|is)\b/i,
 ];
 
+// Fast speech is about four words a second; more than this in a clip is the model answering it.
+const WORDS_PER_SECOND = 5;
+
+/** True when there are more words than the clip could hold. */
+export function tooManyWords(text: string, clipMs: number): boolean {
+  if (!(clipMs > 0)) return false;
+  const words = text.trim().split(/\s+/).filter(Boolean).length;
+  return words > 3 + (clipMs / 1000) * WORDS_PER_SECOND;
+}
+
 /** True when the "transcript" is the speech model talking, not words it heard. */
-export function inventedTranscript(text: string): boolean {
-  return INVENTED.some((re) => re.test(text.trim()));
+export function inventedTranscript(text: string, clipMs = Infinity): boolean {
+  return tooManyWords(text, clipMs) || INVENTED.some((re) => re.test(text.trim()));
 }

@@ -42,3 +42,11 @@ test("real requests, even about transcribing, are kept", () => {
     "Add a test for the audio file loader.",
   ]) assert.equal(inventedTranscript(line), false, line);
 });
+
+test("an answer with more words than the clip could hold is not the user's words", () => {
+  const egypt = "Here's a fun fact about Egypt: The Great Pyramid of Giza is the oldest and largest of the seven Great Pyramids, and it was built around 2560 BCE using over 2.3 million limestone blocks.";
+  assert.ok(inventedTranscript(egypt, 2000));
+  assert.ok(inventedTranscript("The audio contains no speech, just a brief, soft rustling sound.", 1877));
+  assert.equal(inventedTranscript("Tell me something about Egypt.", 2000), false);
+  assert.equal(inventedTranscript("Can you write me a Python function that reverses a string, and add a test for it?", 4500), false);
+});
