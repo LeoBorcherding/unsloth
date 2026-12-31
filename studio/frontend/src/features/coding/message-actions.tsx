@@ -23,7 +23,8 @@ import type { CodingRow, NativeState } from "./run-types";
 import { IconButton } from "./ui";
 import { toTurnTiming } from "./workspace-model";
 
-const button = "mt-1 size-8 pointer-coarse:size-11 [&>svg]:size-4";
+export const messageActionButton =
+  "size-8 hover:text-chat-icon-fg-hover [&>svg]:size-[var(--icon-size)]";
 
 export function CopyText({
   text,
@@ -42,7 +43,7 @@ export function CopyText({
     <IconButton
       label={label}
       title={label}
-      className={button}
+      className={messageActionButton}
       onClick={async () => {
         const ok = await copyToClipboard(text);
         setCopied(ok);
@@ -65,7 +66,7 @@ export function EditPrompt({
     <IconButton
       label={label}
       title={label}
-      className={button}
+      className={messageActionButton}
       onClick={() => {
         const current = draft.getSnapshot();
         if (
@@ -121,7 +122,8 @@ export function ReadReply({ text }: { text: string }) {
       ref={ref}
       label={label}
       title={label}
-      className={button}
+      className={messageActionButton}
+      data-speaking={reading ? true : undefined}
       onClick={() => {
         if (reading) {
           reading.cancel();
@@ -171,7 +173,7 @@ export function LatestResponseTiming({
   return (
     <TimingBadge
       side="top"
-      className="mt-1 h-8 px-2 pointer-coarse:h-11"
+      className="h-8 rounded-full px-2"
       badgeText={speed}
     >
       <strong>Latest model response</strong>

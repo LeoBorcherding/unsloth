@@ -37,6 +37,10 @@ const react = {
 const stubs: Record<string, unknown> = {
   react,
   "@/lib/copy-to-clipboard": { copyToClipboard: async () => true },
+  "@/components/assistant-ui/use-action-bar-focus-reveal": { focusMessageOnTouch: () => undefined },
+  "@/components/assistant-ui/user-message-time": {
+    UserMessageTimestamp: ({ createdAt }: { createdAt: number }) => React.createElement("time", null, createdAt),
+  },
   "react/jsx-runtime": jsxRuntime,
   "lucide-react": lucide,
   "@/components/markdown/markdown-preview": {
@@ -507,6 +511,25 @@ test("saved prompt actions exclude pending and empty rows and replies wait for t
   assert.deepEqual(names, ["Copy prompt", "Copy prompt", "Edit as new message", "Copy reply",
     "messageActions.readAloud", "Copy prompt", "Edit as new message"]);
   assert.doesNotMatch(render(false), /Edit as new message/);
+});
+
+test("only the latest reply actions stay visible and invalid prompt times are omitted", () => {
+  const rows: CodingRow[] = ["u1", "a1", "u2", "a2"].map((id) => ({
+    id, entry_id: id, kind: id.startsWith("u") ? "user" : "assistant", text: id,
+    at: id === "u1" ? "invalid" : "2026-01-01T00:00:00Z",
+  }));
+  rows.push({ id: "notice", kind: "notice", text: "Connection restored" });
+  const render = (pendingPrompt: boolean) => renderToStaticMarkup(React.createElement(transcript.TranscriptBlocks, {
+    blocks: projectTranscript(rows, latestWindow()), run: null, turnActions: "More", pendingPrompt,
+  }));
+  const html = render(false);
+  assert.deepEqual(html.match(/<time>.*?<\/time>/g), [`<time>${Date.UTC(2026, 0, 1)}</time>`]);
+  const entries = html.split("data-native-entry=").slice(1, 5);
+  assert.ok(render(true).split("data-native-entry=")[4].includes("pointer-events-none opacity-0"));
+  assert.deepEqual(entries.map((s) => s.includes("pointer-events-none opacity-0")), [true, true, true, false]);
+  for (const mode of ["group-hover", "group-focus-within"]) {
+    assert.ok(entries.slice(0, 3).every((entry) => entry.includes(`${mode}/message:opacity-100`)));
+  }
 });
 
 test("multipart reply actions use all visible prose of the saved entry", () => {
