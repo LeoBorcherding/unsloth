@@ -8272,6 +8272,8 @@ html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-windows-gl
 html[data-glass="frosted"][data-chat-wallpaper-workspace-ready] [data-slot="sidebar-inner"],
 html[data-glass="frosted"] :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-ready][data-wallpaper-ready] :is(.unsloth-composer-surface, .unsloth-files-panel),
 html[data-glass="frosted"] .wallpaper-preview-composer,
+html[data-glass="frosted"]:not([data-glass-plain]) .coding-glass-panel:not([data-slot]),
+html[data-glass="frosted"][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel,
 html[data-glass="frosted"][data-glass-menus] :is(.toast-surface, .glass-card) {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .07 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
@@ -9187,6 +9189,43 @@ html[data-glass] .coding-glass-on:is(*, :hover) {
 }
 html[data-glass] .coding-glass-on:not(:focus-visible) {
   box-shadow: var(--coding-glass-edge);
+}
+/* A chip has no track around it, so off keeps a faint edge and on doubles the pill. */
+html[data-glass] .coding-glass-chip:not(.coding-glass-on, :focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) calc(var(--element-outline, 14%) * .5), transparent);
+}
+html[data-glass] .coding-glass-chip.coding-glass-on {
+  background-image: linear-gradient(var(--glass-control-pill, var(--glass-hover)), var(--glass-control-pill, var(--glass-hover)));
+}
+html[data-glass] .coding-glass-chip.coding-glass-on:not(:focus-visible) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) calc(var(--element-outline, 14%) * 1.7), transparent);
+}
+/* Heavier without changing the width, so toggling moves nothing. */
+html:is([data-glass], [data-glass-clear]) .coding-glass-chip.coding-glass-on {
+  -webkit-text-stroke: .35px currentColor;
+}
+html:is([data-glass], [data-glass-clear]) .coding-glass-chip:not(.coding-glass-on) {
+  color: var(--muted-foreground);
+}
+/* Over a wallpaper these are the message box's own glass; without one they keep their page look. */
+html[data-glass]:not([data-glass-plain]) .coding-glass-panel:not([data-slot]),
+html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel {
+  border-color: transparent;
+  background-color: color-mix(in srgb, var(--glass-composer-fill) min(96%, calc(max(calc(var(--glass-tint) + 14%), var(--glass-read-floor, 0%), var(--glass-composer-floor)) * var(--glass-opacity, 1))), transparent);
+  background-clip: padding-box;
+  box-shadow: var(--coding-glass-edge);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+html[data-glass^="liquid"]:not([data-glass-plain]) .coding-glass-panel:not([data-slot]),
+html[data-glass^="liquid"][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel {
+  background-image: var(--glass-sheen);
+}
+/* The base popover shadow is !important in this layer. */
+@layer utilities {
+html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel[data-slot="popover-content"] {
+  box-shadow: var(--coding-glass-edge) !important;
+}
 }
 /* Transparent glass drops every shadow, so "on" takes a real outline there. */
 html[data-glass-clear] .coding-glass-on:is(*, :hover) {

@@ -544,6 +544,8 @@ function StatusPill({
       className={cn(
         "pointer-events-auto flex h-8.5 w-fit max-w-full items-center gap-2.5 rounded-full pr-2 pl-3 font-heading text-ui-12p5 text-nav-fg",
         amber && "bg-coding-amber-tint",
+        // A blocked goal is a warning, so it stays solid.
+        pill.kind === "waiting" && "coding-glass-panel",
       )}
     >
       {segments}

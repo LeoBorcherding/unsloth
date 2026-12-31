@@ -31,7 +31,7 @@ export function SegmentedToggle<T extends string>({
     <fieldset
       aria-label={label}
       className={cn(
-        "coding-glass coding-glass-edge min-w-0 rounded-full bg-secondary p-0.5 font-heading",
+        "coding-glass min-w-0 rounded-full bg-secondary p-0.5 font-heading",
         size === "sm" ? "inline-flex" : "grid auto-cols-fr grid-flow-col",
       )}
     >

@@ -502,10 +502,21 @@ test("Code's picked options are an outlined glass pill, not a black button", () 
 	assert.match(css, /html\[data-glass\] \.coding-glass-on:is\(\*, :hover\) \{\n  background-color: var\(--glass-control-pill, var\(--glass-hover\)\);\n  color: var\(--foreground\);/);
 	assert.match(css, /html\[data-glass\] \.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: var\(--coding-glass-edge\);/);
 	assert.match(css, /html\[data-glass-clear\] \.coding-glass-on:not\(:focus-visible\) \{\n  outline: 1px solid /);
+	// Off chips keep a shape of their own, and both edges follow the Element outline setting.
+	assert.match(css, /\.coding-glass-chip:not\(\.coding-glass-on, :focus-visible\) \{\n  box-shadow: [^;]*calc\(var\(--element-outline, 14%\) \* \.5\)/);
+	assert.match(css, /\.coding-glass-chip\.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: [^;]*calc\(var\(--element-outline, 14%\) \* 1\.7\)/);
 	for (const file of ["ui/numbered-option-card.tsx", "coding-sidebar/display-options.tsx"]) {
 		const source = readFileSync(new URL(`../src/features/coding/${file}`, import.meta.url), "utf8");
 		assert.doesNotMatch(source, /"bg-action/, file);
 	}
+});
+
+test("Code's plan, Display options and waiting pill share the message box's fill over a wallpaper", () => {
+	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+	const panel = /html\[data-glass\]:not\(\[data-glass-plain\]\) \.coding-glass-panel:not\(\[data-slot\]\),\nhtml\[data-glass\]\[data-glass-menus\]:not\(\[data-glass-plain\]\) \.coding-glass-panel \{\n([^}]*)\}/.exec(css)?.[1] ?? "";
+	assert.match(panel, /background-color: color-mix\(in srgb, var\(--glass-composer-fill\) [^;]*var\(--glass-composer-floor\)/);
+	assert.doesNotMatch(panel, /--glass-menu-floor/);
+	assert.match(panel, /  backdrop-filter: blur\(var\(--glass-blur\)\)/);
 });
 
 test("light glass draws no grey outlines outside the composer", () => {
