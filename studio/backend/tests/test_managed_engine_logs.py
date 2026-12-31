@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,6 +279,24 @@ def test_all_retained_attempts_are_resolvable_alongside_existing_sources(engine_
         assert debug_log_sources.resolve_source_id(source.id) == Path(source.realpath)
 
 
+def test_an_open_log_outlives_the_launches_after_it(engine_name):
+    from utils.log_retention import DEFAULT_KEEP, OPEN_LOGS
+
+    live = managed_engine_log.ManagedEngineLog.open(engine_name)
+    os.utime(live.path, (1, 1))
+    for _ in range(DEFAULT_KEEP + 1):
+        managed_engine_log.ManagedEngineLog.open(engine_name).close()
+    assert len(list(Path(live.path).parent.glob("*.log"))) == DEFAULT_KEEP
+    assert live.write_redacted("still here") and "still here" in Path(live.path).read_text()
+    # More open logs than slots: they all stay, and no closed one does.
+    others = [managed_engine_log.ManagedEngineLog.open(engine_name) for _ in range(DEFAULT_KEEP)]
+    left = {str(path) for path in Path(live.path).parent.glob("*.log")}
+    assert left == {log.path for log in (live, *others)}
+    for log in (live, *others):
+        log.close()
+    assert live.path not in OPEN_LOGS
+
+
 def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
     # Strata prints its masked key with U+2022; a cp932 pipe made it exit (#22399).
     import psutil  # noqa: F401  (refuses to import once sys.platform reads win32)
@@ -328,3 +347,202 @@ def test_windows_strata_launch_gets_utf8_stdio(monkeypatch, tmp_path):
 
     assert captured["command"][4].endswith("strata.py")
     assert captured["env"]["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monkeypatch):
+    import subprocess
+
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    monkeypatch.setattr(managed_engine_log, "_OUTPUT_TAIL_BYTES", 30)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    # A cut by size alone lands inside one of the two-byte characters.
+    script = "import sys; sys.stdout.buffer.write(('first\\n' + '\u00e9' * 2500 + '\\nlast\\n').encode())"
+    child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
+    assert log.output().split()[-1] == b"last" and len(log.output()) == 30
+    log.finish(child.returncode)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text.startswith("Starting managed engine.\nfirst\nManaged engine log size limit")
+    assert text.endswith("was left out.\nlast\nExited with code 0.\n")
+    log.finish(child.returncode)
+    assert Path(log.path).read_text(encoding = "utf-8") == text
+    # Quoted in errors, so without the line finish() added.
+    assert log.output().split()[-1] == b"last"
+
+
+@pytest.mark.parametrize("last_write_fails", [False, True])
+def test_a_line_the_child_never_ended_keeps_the_log_readable(
+    engine_name, monkeypatch, last_write_fails
+):
+    import subprocess
+
+    def run(count):
+        log = managed_engine_log.ManagedEngineLog.open(engine_name)
+        script = f"import sys; sys.stdout.buffer.write(('\u00e9' * {count}).encode() + b'.')"
+        child = subprocess.run([sys.executable, "-c", script], stdout = log.hand_over())
+        if last_write_fails:
+            log.close()
+        log.finish(child.returncode)
+        return Path(log.path).read_text(encoding = "utf-8")
+
+    exited = "" if last_write_fails else "Exited with code 0.\n"
+    assert run(3) == f"Starting managed engine.\n\u00e9\u00e9\u00e9.\n{exited}"
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 400)
+    assert run(2500).endswith(f"the middle was left out.\n{exited}")
+
+
+def _written_by_a_child(engine_name, output: bytes):
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    child = subprocess.run(
+        [sys.executable, "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"],
+        input = output,
+        stdout = log.hand_over(),
+    )
+    return log, child.returncode
+
+
+_SECRET = "hf_" + "EfGh" * 9
+
+
+def test_a_line_that_cannot_be_read_stops_no_other_from_being_masked(engine_name):
+    lines = [b"caf\xe9 " + _SECRET.encode(), _SECRET.encode("utf-16-le"), b"x" * 40_000]
+    lines += [b"\x00" * 50 + b"after a gap", b"last"]
+    log, code = _written_by_a_child(engine_name, b"\r\n".join([_SECRET.encode(), *lines]))
+    log.finish(code)
+    assert Path(log.path).read_text(encoding = "utf-8").splitlines() == [
+        "Starting managed engine.",
+        "hf_<redacted>",
+        "caf\ufffd hf_<redacted>",
+        "[log record omitted: not UTF-8 text the redactor can mask]",
+        "[oversized log record omitted]",
+        "after a gap",
+        "last",
+        "Exited with code 0.",
+    ]
+    if os.name != "nt":
+        assert os.stat(log.path).st_mode & 0o777 == 0o600
+
+
+def test_a_failed_rewrite_keeps_the_whole_log_and_says_nothing_of_it(engine_name, monkeypatch):
+    log, code = _written_by_a_child(engine_name, _SECRET.encode())
+    said = []
+    monkeypatch.setattr(
+        managed_engine_log,
+        "get_logger",
+        lambda _name: SimpleNamespace(warning = lambda *args: said.append(args)),
+    )
+
+    def fail(_source, _target):
+        raise OSError(28, f"No space left for {_SECRET}")
+
+    monkeypatch.setattr(managed_engine_log, "_replace", fail)
+    log.finish(code)
+    assert f"{_SECRET}\nExited with code 0.\n" in Path(log.path).read_text(encoding = "utf-8")
+    assert len(said) == 1 and _SECRET not in str(said)
+    assert [path.name for path in Path(log.path).parent.iterdir()] == [Path(log.path).name]
+
+
+def test_a_child_that_dies_by_itself_or_outlives_its_stop_still_gets_a_masked_log(
+    engine_name, monkeypatch
+):
+    monkeypatch.setattr(managed_engine_log, "_FOLLOW_SECONDS", 0.05)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = f"print({_SECRET!r}, flush=True); __import__('sys').stdin.read(); raise SystemExit(9)"
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin = subprocess.PIPE, stdout = log.hand_over()
+    ) as child:
+        log.follow(child)
+        # What an owner says when its stop timed out.
+        log.finish(child.poll())
+        assert log.path in managed_engine_log.OPEN_LOGS
+    deadline = time.monotonic() + 30
+    while log.path in managed_engine_log.OPEN_LOGS and time.monotonic() < deadline:
+        time.sleep(0.02)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text == "Starting managed engine.\nhf_<redacted>\nExited with code 9.\n"
+
+
+def test_a_running_child_cannot_grow_its_log_past_the_limit(engine_name, monkeypatch):
+    monkeypatch.setattr(managed_engine_log, "_FOLLOW_SECONDS", 0.05)
+    monkeypatch.setattr(managed_engine_log, "_LOG_LIMIT_BYTES", 2000)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = """if True:
+        for turn in range(3):
+            for i in range(300):
+                print("turn", turn, "line", i)
+            print("end of turn", turn, flush = True)
+            input()
+        print("last")"""
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin = subprocess.PIPE, stdout = log.hand_over()
+    ) as child:
+        log.follow(child)
+        for turn in range(3):
+            deadline = time.monotonic() + 30
+            text = ""
+            while not text.endswith("left out.\n") and time.monotonic() < deadline:
+                time.sleep(0.02)
+                text = Path(log.path).read_text(encoding = "utf-8")
+            assert len(text) <= 2000 and text.endswith("left out.\n"), turn
+            child.stdin.write(b"\n")
+            child.stdin.flush()
+    log.finish(child.returncode)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text.startswith("Starting managed engine.\nturn 0 line 0\nturn 0 line 1\n")
+    assert text.endswith("left out.\nlast\nExited with code 0.\n") and "\x00" not in text
+
+
+def test_a_launch_leaves_the_rewrites_of_other_logs_alone(engine_name, monkeypatch):
+    replace, left = managed_engine_log._replace, []
+
+    def launch_three_then_replace(source, target):
+        monkeypatch.setattr(managed_engine_log, "_replace", replace)
+        for _ in range(3):
+            log, code = _written_by_a_child(engine_name, _SECRET.encode())
+            log.finish(code)
+        left.append(os.path.exists(source))
+        replace(source, target)
+
+    first, code = _written_by_a_child(engine_name, _SECRET.encode())
+    # Left by crashes, and newer, so not the ones the pruner would pick first.
+    stale = [Path(f"{first.path}-{i}.tmp") for i in range(3)]
+    for path in stale:
+        path.write_bytes(b"")
+        os.utime(path, (time.time() + 100,) * 2)
+    monkeypatch.setattr(managed_engine_log, "_replace", launch_three_then_replace)
+    first.finish(code)
+    assert left == [True] and _SECRET not in Path(first.path).read_text(encoding = "utf-8")
+    assert sum(path.exists() for path in stale) <= 1
+
+
+def test_a_large_log_is_masked_without_holding_up_its_owner(engine_name, monkeypatch):
+    monkeypatch.setattr(managed_engine_log, "_MASK_AT_ONCE_BYTES", 10)
+    log, code = _written_by_a_child(engine_name, _SECRET.encode())
+    go, mask = threading.Event(), managed_engine_log.ManagedEngineLog._mask
+    monkeypatch.setattr(
+        managed_engine_log.ManagedEngineLog, "_mask", lambda self: go.wait(30) and mask(self)
+    )
+    log.finish(code)
+    # Still open for the pruner, or the newer logs could push it out halfway.
+    assert log.path in managed_engine_log.OPEN_LOGS
+    go.set()
+    for thread in threading.enumerate():
+        if thread.name == "engine-log-mask":
+            thread.join(30)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert _SECRET not in text and text.endswith("Exited with code 0.\n")
+    assert log.path not in managed_engine_log.OPEN_LOGS
+
+
+def test_a_child_starts_when_the_disk_fills_after_its_log_opened(engine_name, monkeypatch):
+    import subprocess
+
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+
+    def full(_text):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(log._stream, "write", full, raising = False)
+    assert not log.write_redacted("the command")
+    child = subprocess.run([sys.executable, "-c", "print('up')"], stdout = log.hand_over())
+    log.finish(child.returncode)
+    assert child.returncode == 0 and log.output() == b""
