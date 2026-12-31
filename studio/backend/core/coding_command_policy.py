@@ -581,6 +581,16 @@ _SHOWS_VERSION = {prefix[0] for prefix in _PROJECT_RUNS} | set(
 _PROJECT_ARGUMENT = re.compile(r"[\w@%+=:,./-]+")
 _RUN_PREFIXES = {("uv", "run"), ("poetry", "run"), ("pipenv", "run")}
 _PROJECT_PROGRAM = re.compile(r"(?:\./)?(?:\.?venv/(?:bin|scripts)|node_modules/\.bin)/([\w.-]+)")
+# Packages come from the internet and can run their own code while they install.
+_INSTALLS = {
+    key
+    for key, effect in _EFFECTS.items()
+    if effect == "writes" and key[0] in ("bun", "npm", "pip", "pnpm", "uv", "yarn")
+}
+# Options that make a build or test run start another program.
+_STARTS_ANOTHER = re.compile(
+    r"cargo --config.*|\S+ --?(exec|toolexec|vettool|script-shell)(=.*)?", re.DOTALL
+)
 _PYTHON = re.compile(r"python(\d(\.\d+)?)?|py")
 _SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 
@@ -598,7 +608,9 @@ def _runs_project(part: _Part) -> bool:
 
 
 def _is_known(part: _Part) -> bool:
-    if part.assigns or None in part.words:
+    if part.assigns or None in part.words or _key(part.words) in _INSTALLS:
+        return False
+    if any(_STARTS_ANOTHER.fullmatch(f"{part.words[0]} {word}") for word in part.words[1:]):
         return False
     if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
