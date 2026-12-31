@@ -9165,6 +9165,13 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] [data-page-model-header] [data-slot="api-toolbar-fade"] {
   display: none;
 }
+/* Code marks the picked option with this grey; at 60% it blends into a light card, so start darker. */
+html[data-glass]:not(.dark) [data-coding-greys],
+html[data-glass-clear][data-glass-plain]:not(.dark) #root [data-coding-greys],
+html.tauri.client-windows[data-glass-clear][data-glass-menus]:not(.dark) [data-slot="popover-content"][data-coding-greys] {
+  --secondary: color-mix(in srgb, color-mix(in srgb, var(--foreground) 8%, var(--glass-page-secondary)) var(--clear-alpha, 60%), transparent);
+  --color-secondary: var(--secondary);
+}
 /* macOS glass sees the window through every page */
 html[data-glass="macos"] [data-slot="sidebar-inset"] :is(.library-header-row.sticky:not([data-stuck]), [data-page-model-header], .hub-page .hub-detail-bar:not([data-scrolled])),
 html:not([data-glass]) [data-wallpaper-workspace][data-wallpaper-ready][data-wallpaper-ready] > [data-slot="sidebar-inset"] :is(.library-header-row.sticky:not([data-stuck]), [data-page-model-header]) {
