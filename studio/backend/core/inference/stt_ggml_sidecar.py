@@ -44,6 +44,7 @@ from typing import Iterator, Optional
 
 from loggers import get_logger
 
+from core.inference.managed_engine_log import ManagedEngineLog
 from core.inference.stt_sidecar import (
     STT_KEEP_ALIVE_SECONDS,
     SttAudioDecodeError,
@@ -69,6 +70,7 @@ from core.inference.stt_sidecar import (
     normalize_whisper_language,
 )
 from utils import gpu_stop
+from utils.log_redaction import redact_log_text
 from utils.native_parts import is_installed
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
@@ -550,6 +552,7 @@ class GgmlSttSidecar:
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
         self._process: Optional[subprocess.Popen] = None
+        self._log: Optional[ManagedEngineLog] = None
         self._port: Optional[int] = None
         # Secret route prefix: a web page that finds the loopback port cannot reach whisper-server.
         self._route = ""
@@ -634,6 +637,12 @@ class GgmlSttSidecar:
         if process is not None:
             forget_pid(process.pid)
             gpu_stop.wake_card_if_it_worked(process.pid)
+            self._finish_log(process)
+
+    def _finish_log(self, process: subprocess.Popen) -> None:
+        log, self._log = self._log, None
+        if log is not None:
+            log.finish(process.poll())
 
     def _holds_expected_model(self, expected: Optional[str]) -> bool:
         """Compared under the lock: another surface may switch the model before the release arrives."""
@@ -812,14 +821,26 @@ class GgmlSttSidecar:
                     raise SttLoadCancelledError(
                         "Unsloth is shutting down; not starting whisper-server."
                     )
-                process = subprocess.Popen(
-                    command,
-                    stdout = subprocess.DEVNULL,
-                    stderr = subprocess.DEVNULL,
-                    stdin = subprocess.DEVNULL,
-                    env = _whisper_server_child_env(binary),
-                    **child_popen_kwargs(),
-                )
+                log = self._log = ManagedEngineLog.open("whisper.cpp")
+                if log is not None:
+                    shown = ("<secret>" if part == route else part for part in command)
+                    log.write_redacted(redact_log_text(" ".join(shown)))
+                try:
+                    process = subprocess.Popen(
+                        command,
+                        stdout = subprocess.DEVNULL if log is None else log.hand_over(),
+                        stderr = subprocess.STDOUT,
+                        stdin = subprocess.DEVNULL,
+                        env = _whisper_server_child_env(binary),
+                        **child_popen_kwargs(),
+                    )
+                except BaseException as exc:
+                    if log is not None:
+                        log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
+                        log.close()
+                    raise
+                if log is not None:
+                    log.follow(process)
                 with self._load_state_lock:
                     self._starting_process = process
                 adopt_pid(process.pid)
@@ -828,6 +849,7 @@ class GgmlSttSidecar:
                         process.kill()
                         process.wait(timeout = 10)
                     forget_pid(process.pid)
+                    self._finish_log(process)
                     raise SttLoadCancelledError(
                         "Unsloth is shutting down; not starting whisper-server."
                     )
@@ -838,6 +860,7 @@ class GgmlSttSidecar:
                         process.kill()
                         process.wait(timeout = 10)
                     forget_pid(process.pid)
+                    self._finish_log(process)
                     raise
                 self._process = process
                 self._port = port

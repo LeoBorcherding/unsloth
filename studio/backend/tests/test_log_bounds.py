@@ -101,6 +101,7 @@ class TestFamiliesAreBounded:
             "lemonade",
             "sglang",
             "vllm",
+            "whisper.cpp",
             "maya",
             "strata",
             "tabbyapi",

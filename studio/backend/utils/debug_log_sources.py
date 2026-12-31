@@ -26,6 +26,7 @@ def _server_engine_log_families() -> dict:
 MANAGED_ENGINE_LOG_FAMILIES = {
     "sglang": ("logs/sglang", "sglang-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
+    "whisper.cpp": ("logs/whisper.cpp", "whisper.cpp-*.log"),
     **_server_engine_log_families(),
 }
 # backend-* is Tauri's stdout capture, the only log if the backend dies before disk logging.
