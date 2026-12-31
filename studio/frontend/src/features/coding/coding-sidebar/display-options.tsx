@@ -86,7 +86,6 @@ export function DisplayOptions({
         sideOffset={4}
         container={container}
         aria-label="Display options"
-        data-coding-greys=""
         className="w-70 gap-3.5 rounded-2xl border border-black/6 px-3.5 pt-2 pb-3 font-heading shadow-[var(--popup-shadow)] dark:border-white/6"
       >
         <h2 className="flex h-7 items-center text-ui-13p5 font-semibold">
@@ -123,7 +122,7 @@ export function DisplayOptions({
             <DropdownMenuTrigger
               aria-label={`Order by ${order?.label ?? ""}`}
               className={cn(
-                "flex h-6.5 items-center gap-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-secondary pr-2 pl-2.5 text-ui-12p5 font-medium text-secondary-foreground",
+                "coding-glass coding-glass-edge flex h-6.5 items-center gap-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-secondary pr-2 pl-2.5 text-ui-12p5 font-medium text-secondary-foreground",
                 FOCUS,
               )}
             >
@@ -167,8 +166,8 @@ export function DisplayOptions({
                     "h-6.5 rounded-full px-2.5 text-ui-12p5 font-medium transition-colors",
                     FOCUS,
                     pressed
-                      ? "bg-action text-background"
-                      : "bg-secondary text-nav-fg hover:bg-nav-surface-hover",
+                      ? "coding-glass-on bg-action text-background"
+                      : "coding-glass bg-secondary text-nav-fg hover:bg-nav-surface-hover",
                   )}
                 >
                   {label}

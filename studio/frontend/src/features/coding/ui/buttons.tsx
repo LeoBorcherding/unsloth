@@ -14,7 +14,8 @@ const pillHeight: Record<ControlSize, string> = {
 
 const pillVariant = {
   primary: "bg-action text-background hover:opacity-85",
-  secondary: "bg-secondary text-secondary-foreground hover:bg-accent",
+  secondary:
+    "coding-glass coding-glass-edge bg-secondary text-secondary-foreground hover:bg-accent",
 } as const;
 
 export function PillButton({

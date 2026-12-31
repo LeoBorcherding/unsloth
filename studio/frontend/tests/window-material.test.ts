@@ -497,6 +497,17 @@ test("light glass outlines model buttons and the status chip, but not the sideba
 	assert.match(css, /  --glass-light-edge: inset 0 0 0 1px color-mix\(in srgb, var\(--foreground\) var\(--element-outline, 12%\), transparent\), var\(--glass-light-inner\);/);
 });
 
+test("Code's picked options are an outlined glass pill, not a black button", () => {
+	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+	assert.match(css, /html\[data-glass\] \.coding-glass-on:is\(\*, :hover\) \{\n  background-color: var\(--glass-control-pill, var\(--glass-hover\)\);\n  color: var\(--foreground\);/);
+	assert.match(css, /html\[data-glass\] \.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: var\(--coding-glass-edge\);/);
+	assert.match(css, /html\[data-glass-clear\] \.coding-glass-on:not\(:focus-visible\) \{\n  outline: 1px solid /);
+	for (const file of ["ui/numbered-option-card.tsx", "coding-sidebar/display-options.tsx"]) {
+		const source = readFileSync(new URL(`../src/features/coding/${file}`, import.meta.url), "utf8");
+		assert.doesNotMatch(source, /"bg-action/, file);
+	}
+});
+
 test("light glass draws no grey outlines outside the composer", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const block = (selector: string) => {

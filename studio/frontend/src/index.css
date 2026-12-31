@@ -9165,12 +9165,40 @@ html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace]
 html[data-glass][data-chat-wallpaper-workspace-ready] [data-wallpaper-workspace][data-wallpaper-route="page"] [data-page-model-header] [data-slot="api-toolbar-fade"] {
   display: none;
 }
-/* Code marks the picked option with this grey; at 60% it blends into a light card, so start darker. */
-html[data-glass]:not(.dark) [data-coding-greys],
-html[data-glass-clear][data-glass-plain]:not(.dark) #root [data-coding-greys],
-html.tauri.client-windows[data-glass-clear][data-glass-menus]:not(.dark) [data-slot="popover-content"][data-coding-greys] {
-  --secondary: color-mix(in srgb, color-mix(in srgb, var(--foreground) 8%, var(--glass-page-secondary)) var(--clear-alpha, 60%), transparent);
-  --color-secondary: var(--secondary);
+/* Code's own controls on glass. "On" is the brighter pill with an outline, never a solid black button. */
+html[data-glass]:not(.dark) {
+  --coding-glass-edge: var(--glass-light-edge);
+}
+html.dark[data-glass] {
+  --coding-glass-edge: inset 0 0 0 1px color-mix(in srgb, var(--foreground) var(--element-outline, 14%), transparent), inset 0 1px 0 rgb(255 255 255 / .072);
+}
+html[data-glass] .coding-glass {
+  background-color: var(--glass-control, var(--glass-field));
+}
+html[data-glass] :is(button.coding-glass, .coding-glass-row):hover {
+  background-color: var(--glass-control-hover, var(--glass-hover));
+}
+html[data-glass] .coding-glass-edge:not(:focus-visible) {
+  box-shadow: var(--coding-glass-edge);
+}
+html[data-glass] .coding-glass-on:is(*, :hover) {
+  background-color: var(--glass-control-pill, var(--glass-hover));
+  color: var(--foreground);
+}
+html[data-glass] .coding-glass-on:not(:focus-visible) {
+  box-shadow: var(--coding-glass-edge);
+}
+/* Transparent glass drops every shadow, so "on" takes a real outline there. */
+html[data-glass-clear] .coding-glass-on:is(*, :hover) {
+  background-color: var(--card);
+  color: var(--foreground);
+}
+html.dark[data-glass-clear] .coding-glass-on:is(*, :hover) {
+  background-color: var(--accent);
+}
+html[data-glass-clear] .coding-glass-on:not(:focus-visible) {
+  outline: 1px solid color-mix(in srgb, var(--foreground) var(--element-outline, 14%), transparent);
+  outline-offset: -1px;
 }
 /* macOS glass sees the window through every page */
 html[data-glass="macos"] [data-slot="sidebar-inset"] :is(.library-header-row.sticky:not([data-stuck]), [data-page-model-header], .hub-page .hub-detail-bar:not([data-scrolled])),
