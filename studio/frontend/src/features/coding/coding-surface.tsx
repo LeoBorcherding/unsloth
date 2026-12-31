@@ -52,6 +52,7 @@ import {
 } from "./run-session";
 import type { CodingRuntimeStatus } from "./runtime-maintenance";
 import { DisclosureMemory } from "./tool-report";
+import { ToolsPausedNotice } from "./tools-paused-notice";
 import {
   AnswerFocus,
   PendingUserBlock,
@@ -596,6 +597,7 @@ export function CodingSurface({
               </h1>
             </div>
             <div ref={composerColumn} className="flex w-full max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width))] shrink-0 flex-col gap-2">
+              <ToolsPausedNotice />
               {composer}
             </div>
             <div aria-hidden className="basis-0 grow-(--welcome-bottom)" />
@@ -764,6 +766,7 @@ export function CodingSurface({
             >
               <div ref={composerColumn} className="mx-auto flex min-h-0 w-full min-w-0 max-w-[var(--custom-chat-shell-max-width,var(--thread-content-max-width))] flex-col gap-2">
                 {state && run && <DockStrips state={state} run={run} />}
+                <ToolsPausedNotice />
                 {composer}
                 {state && (
                   <output
