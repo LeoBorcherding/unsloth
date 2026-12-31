@@ -7,7 +7,7 @@ text is present. Large images with little selectable body text are treated as
 possible scans, so illustrated pages can also require OCR. Chat has a separate
 figure-captioning setting.
 
-Chat first uses the loaded local vision GGUF model when available, then tries local
+Chat first uses the loaded local vision model (GGUF, MLX or AMD NPU) when available, then tries local
 Tesseract OCR for scanned pages that were not transcribed. Data Recipes uses local
 Tesseract OCR without requiring a loaded chat model.
 Recipe PDF extraction runs in separate worker processes so OCR does not block
