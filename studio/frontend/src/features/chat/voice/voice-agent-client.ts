@@ -9,6 +9,7 @@ import { silentWavBase64 } from "../utils/wav-chunks";
 import { completeChat, getInferenceStatus, loadModel, streamChatCompletions } from "../api/chat-api";
 import type { OpenAIChatCompletionsRequest, OpenAIChatMessage } from "../types/api";
 import { createEarlyWords } from "./early-words";
+import { inventedTranscript, MIN_SPEECH_MS, speechMs } from "./clip-speech";
 import { holdsHeardTurn, isHeardTurn, writeHeard } from "./heard-turn";
 import {
   BUSY_PROMPT,
@@ -129,6 +130,7 @@ async function ask(
 }
 
 const SAY_MAX_TOKENS = 200;
+const NO_WORDS = "(The user made a sound but no words were made out. Say briefly that you didn't catch that.)";
 
 const WAV_HEADER_BYTES = 44;
 // 16 kHz mono 16-bit, as turn-audio writes it.
@@ -138,6 +140,12 @@ async function writeDown(audio: string, signal: AbortSignal, onText: (text: stri
   const at = performance.now();
   let text = "";
   let firstMs: number | null = null;
+  // Given a clip with no words, the speech model makes some up ("Please transcribe this audio.").
+  const loudMs = speechMs(audio);
+  if (loudMs < MIN_SPEECH_MS) {
+    voiceTrace("agent.noSpeech", { clipMs: clipMs(audio), loudMs });
+    return "";
+  }
   // Asking for a model that was unloaded meanwhile could swap the chat model out.
   if (!(await voiceAgentServing(signal))) throw new Error("The voice agent is not loaded.");
   const stream = streamChatCompletions(
@@ -164,10 +172,12 @@ async function writeDown(audio: string, signal: AbortSignal, onText: (text: stri
     firstMs ??= Math.round(performance.now() - at);
     text += more;
     const shown = partialTranscript(text);
-    if (shown) onText(shown);
+    if (shown && !inventedTranscript(shown)) onText(shown);
   }
-  voiceTrace("agent.wroteDown", { clipMs: clipMs(audio), firstMs, ms: Math.round(performance.now() - at) });
-  return plainTranscript(text);
+  const words = plainTranscript(text);
+  const invented = inventedTranscript(words);
+  voiceTrace("agent.wroteDown", { clipMs: clipMs(audio), loudMs, firstMs, ms: Math.round(performance.now() - at), invented });
+  return invented ? "" : words;
 }
 
 const early = createEarlyWords(writeDown);
@@ -256,7 +266,7 @@ export function applyVoiceHop(
     messages: [
       { role: "system", content: SAY_PROMPT },
       ...voiceHistory(withHeardTurns(payload.messages, hop.said).slice(0, -1)),
-      { role: "user", content: hop.words || hop.heard || "(spoken request)" },
+      { role: "user", content: hop.words || NO_WORDS },
     ],
     stream: true,
     stream_options: payload.stream_options,
@@ -265,7 +275,6 @@ export function applyVoiceHop(
     temperature: 0.6,
     enable_thinking: false,
     enable_tools: false,
-    ...(hop.words ? {} : { audio_base64: hop.audio }),
   };
 }
 

@@ -36,8 +36,10 @@ export const SUMMARY_PROMPT =
 
 // Appended to the chat model's instructions on a handed-off turn.
 export const AGENT_NOTE =
-  "This request was spoken and relayed by a voice assistant. Do the work with your tools as usual; " +
-  "your answer stays in the chat and the assistant summarizes it aloud, so end with a plain one-line result.";
+  "The user is talking to you by voice. Their message is what speech recognition wrote down, so it may have small mistakes: " +
+  "read it for what they meant. You get their words as text, never audio, so never say you cannot hear or process audio. " +
+  "If the words make no sense, ask briefly what they meant. Do the work with your tools as usual; " +
+  "your answer stays in the chat and a voice summarizes it aloud, so end with a plain one-line result.";
 
 // Set once the speech model answers: until then (or if it won't fit) the picked voice keeps speaking.
 let ready = false;

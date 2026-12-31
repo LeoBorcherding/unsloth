@@ -18,6 +18,7 @@ import { createTurnAudio } from "../src/features/chat/voice/turn-audio.ts";
 import * as voiceAgent from "../src/features/chat/voice/voice-agent.ts";
 import * as turnRules from "../src/features/chat/voice/voice-turn-rules.ts";
 import * as earlyWords from "../src/features/chat/voice/early-words.ts";
+import * as clipSpeech from "../src/features/chat/voice/clip-speech.ts";
 import { partialTranscript } from "../src/features/chat/voice/voice-agent.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -157,6 +158,7 @@ function client(serving: () => boolean) {
         },
       },
       "./early-words": earlyWords,
+      "./clip-speech": clipSpeech,
       "./heard-turn": heardTurn,
       "./voice-agent": voiceAgent,
       "./voice-turn-rules": turnRules,
@@ -190,4 +192,15 @@ test("a clip heard ahead is asked for once, streams into its own turn, and is no
   mod.hearAhead("later clip");
   await new Promise((r) => setTimeout(r));
   assert.equal(sent.length, 1);
+});
+
+test("a clip with no speech in it is never sent to be written down", async () => {
+  const { mod, sent } = client(() => true);
+  voiceAgent.setVoiceAgentReady(true);
+  const silent = btoa(String.fromCharCode(...new Uint8Array(44 + 16000 * 2)));
+  voiceAgent.stashAgentTurn(silent, HEARD_TURN_TEXT);
+  const hop = await mod.decideVoiceTurn({ messages: [{ role: "user", content: HEARD_TURN_TEXT }] } as never, undefined);
+  assert.equal(sent.length, 0);
+  assert.equal(hop?.decision.kind, "say");
+  assert.equal(hop?.words, "");
 });
