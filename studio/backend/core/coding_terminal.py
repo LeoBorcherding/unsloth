@@ -99,7 +99,7 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
     """
     from core.inference import os_sandbox, tools
 
-    found, home = [], os.path.realpath(os.path.expanduser("~"))
+    found, home = [], os.path.expanduser("~")
     for path, written in command_policy.outside_paths(command, root):
         if any(os_sandbox._is_within(path, shown) for shown in _SHOWN):
             continue
@@ -111,7 +111,7 @@ def _outside(command: str, root: str, approvable: bool) -> list[str]:
             if os.path.realpath(path) != path and not os_sandbox._is_within(path, root):
                 found.append(f"--link={path}")
             # `~` is the project in the sandbox, but the person read it as their home folder.
-            if "~/" in command and os_sandbox._is_within(opened, home):
+            if "~/" in command and os_sandbox._is_within(opened, os.path.realpath(home)):
                 found.insert(0, f"--home={home}")
     return list(dict.fromkeys(found))[:_MAX_OUTSIDE]
 
