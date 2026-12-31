@@ -101,6 +101,7 @@ class TestFamiliesAreBounded:
             "lemonade",
             "sglang",
             "vllm",
+            "mimir",
             "maya",
             "strata",
             "tabbyapi",

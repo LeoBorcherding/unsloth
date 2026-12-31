@@ -6,11 +6,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import anyio
 from packaging.version import InvalidVersion, Version
+
+from core import coding_log
 
 FRONTEND = "studio.frontend"
 TERMINAL = "studio.sandbox-terminal"
@@ -29,6 +32,8 @@ class Setup:
     state: str
     message: str | None = None
     git_enabled: bool = False
+    # For Mimir's log.
+    versions: str = field(default = "", compare = False)
 
 
 def _supports(value: str, minimum: str) -> bool:
@@ -77,21 +82,61 @@ def check_catalog(catalog: dict, *, allow_git: bool = True) -> Setup:
     return Setup("ready", git_enabled = git_enabled)
 
 
+def _versions(catalog: dict) -> str:
+    packages = {p["id"]: p for p in catalog["packages"]}
+    found = [f"Mimir {catalog.get('runtime_version')}"]
+    for plugin_id in PLUGINS:
+        plugin = packages.get(plugin_id)
+        if not plugin:
+            found.append(f"{plugin_id} not installed")
+            continue
+        state = "" if plugin.get("compatible") is True else " not compatible"
+        found.append(f"{plugin_id} {plugin.get('version')}{state}")
+    return ", ".join(found)
+
+
+async def _failed(
+    command: str,
+    reason: str,
+    output: bytes = b"",
+    hidden: Iterable[str] = (),
+) -> None:
+    await asyncio.to_thread(coding_log.record_failure, command, output, reason, hidden)
+
+
 async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
     # First-time Wasm compilation may take several minutes. Only explicit
-    # development packages are installed. Never surface process logs or paths.
+    # development packages are installed. The page never shows process logs or paths.
     install = args[0] == "install"
-    proc = await asyncio.create_subprocess_exec(
-        executable,
-        "plugin",
-        *args,
-        stdin = asyncio.subprocess.DEVNULL,
-        stdout = asyncio.subprocess.DEVNULL if install else asyncio.subprocess.PIPE,
-        stderr = asyncio.subprocess.DEVNULL,
-        env = env,
-    )
+    command = coding_log.command(executable, *args)
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout = 600 if install else 120)
+        proc = await asyncio.create_subprocess_exec(
+            executable,
+            "plugin",
+            *args,
+            stdin = asyncio.subprocess.DEVNULL,
+            stdout = asyncio.subprocess.DEVNULL if install else asyncio.subprocess.PIPE,
+            stderr = asyncio.subprocess.PIPE,
+            env = env,
+        )
+    except OSError as exc:
+        await _failed(command, f"Could not be started: {exc.strerror or type(exc).__name__}")
+        raise
+    stderr = bytearray()
+    try:
+        _, _, *stdout = await asyncio.wait_for(
+            asyncio.gather(
+                coding_log.keep_last_lines(proc.stderr, stderr),
+                proc.wait(),
+                *(() if install else (proc.stdout.read(),)),
+            ),
+            timeout = 600 if install else 120,
+        )
+    except asyncio.TimeoutError:
+        # Without the last line, which could be cut inside a credential.
+        said = bytes(stderr[: stderr.rfind(b"\n") + 1])
+        await _failed(command, "Stopped: it took too long.", said, coding_log.keys_in(env))
+        raise
     finally:
         if proc.returncode is None:
             with anyio.CancelScope(shield = True):
@@ -99,8 +144,11 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
                     proc.kill()
                 await proc.communicate()
     if proc.returncode:
+        await _failed(
+            command, f"Exited with code {proc.returncode}.", bytes(stderr), coding_log.keys_in(env)
+        )
         raise ValueError("Mimir rejected the package or catalog")
-    return stdout or b""
+    return b"".join(stdout)
 
 
 def _development_package(root: Path, plugin_id: str) -> Path:
@@ -123,14 +171,19 @@ def _development_package(root: Path, plugin_id: str) -> Path:
 
 
 async def prepare(executable: str, env: dict[str, str], bundle: str | None) -> Setup:
+    coding_log.next_attempt()
     allow_git = True
     if bundle:
         root = Path(bundle)
         try:
-            packages = [
-                await asyncio.to_thread(_development_package, root, plugin_id)
-                for plugin_id in (FRONTEND, TERMINAL)
-            ]
+            packages = []
+            for plugin_id in (FRONTEND, TERMINAL):
+                try:
+                    package = await asyncio.to_thread(_development_package, root, plugin_id)
+                except (ImportError, OSError, ValueError) as exc:
+                    await _failed(f"Checking {plugin_id}", f"{type(exc).__name__}: {exc}")
+                    raise
+                packages.append(package)
             for package in packages:
                 await _run(executable, env, "install", str(package))
         except (ImportError, OSError, ValueError, asyncio.TimeoutError):
@@ -146,7 +199,18 @@ async def prepare(executable: str, env: dict[str, str], bundle: str | None) -> S
             allow_git = False
     try:
         data = await _run(executable, env, "list", "--json")
-        return check_catalog(json.loads(data), allow_git = allow_git)
+        command = coding_log.command(executable, "list", "--json")
+        try:
+            catalog = json.loads(data)
+            setup = replace(
+                check_catalog(catalog, allow_git = allow_git), versions = _versions(catalog)
+            )
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            await _failed(command, f"Its plugin list can't be read ({type(exc).__name__}).")
+            raise
+        if setup.state != "ready":
+            await _failed(command, f"{setup.versions}. {setup.message}")
+        return setup
     except FileNotFoundError:
         return Setup("missing", "Studio couldn't find Mimir. Check the coding agent installation.")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError):

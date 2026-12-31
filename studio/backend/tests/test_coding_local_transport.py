@@ -361,9 +361,12 @@ async def test_private_bootstrap_pipe_never_exports_key_and_closes_on_every_spaw
         if args[2] in {"install", "list"}:
             assert "MIMIR_STUDIO_LOCAL_FD" not in environment
             assert not kwargs.get("pass_fds")
+            stdout, stderr = asyncio.StreamReader(), asyncio.StreamReader()
+            stdout.feed_data(json.dumps(catalog()).encode())
+            stdout.feed_eof()
+            stderr.feed_eof()
             return SimpleNamespace(
-                communicate = AsyncMock(return_value = (json.dumps(catalog()).encode(), None)),
-                returncode = 0,
+                stdout = stdout, stderr = stderr, returncode = 0, wait = AsyncMock(return_value = 0)
             )
         number = int(environment["MIMIR_STUDIO_LOCAL_FD"])
         if os.name == "nt":
