@@ -101,7 +101,7 @@ export function DeleteChatDialog({
         container={container}
         position={container ? "absolute" : "fixed"}
         showCloseButton={false}
-        className="flex w-70 flex-col gap-2 rounded-2xl px-4 py-3.5 font-heading shadow-[var(--popup-shadow)] max-sm:h-auto sm:max-w-70"
+        className="flex w-70 flex-col gap-2 rounded-2xl px-4 py-3.5 font-heading shadow-[var(--popup-shadow)] max-sm:inset-0 max-sm:m-auto max-sm:h-fit max-sm:w-70 max-sm:rounded-2xl sm:max-w-70"
       >
         <DialogTitle className="text-ui-14p5 font-semibold">
           {titles[step]}
