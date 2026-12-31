@@ -141,6 +141,84 @@ async def test_catalog_reuses_current_downloaded_inventory_and_exact_identity(mo
     assert missing.value.code == "unavailable"
 
 
+@pytest.mark.asyncio
+async def test_a_custom_folder_lists_and_loads_each_quant_the_menu_offers(monkeypatch, tmp_path):
+    from core.coding_local_models import local_load_request, model_inventory
+    from hub.services.models import gguf_variants
+    from hub.services.models.common import _classify_local_path
+    from utils.models.model_config import _find_local_gguf_by_variant
+
+    # Real folders and the real quant listing: only reading the GGUF header is stood in for.
+    listing = gguf_variants.get_gguf_variants_answer
+    cached_gguf(monkeypatch)
+    monkeypatch.setattr(gguf_variants, "get_gguf_variants_answer", listing)
+    monkeypatch.setattr(gguf_variants, "_complete_with_servable", lambda _id, _ready, _all: None)
+    monkeypatch.setattr(gguf_variants, "_will_serve", bool)
+    expected = {
+        "one": {"Q8_0": "model-Q8_0.gguf"},
+        "no-quant": {"model": "model.gguf"},
+        "two": {"Q4_K_M": "model-Q4_K_M.gguf", "Q8_0": "model-Q8_0.gguf"},
+        "split": {"Q4_K_M": "model-Q4_K_M-00001-of-00002.gguf"},
+        "vision": {"Q4_K_M": "model-Q4_K_M.gguf"},
+    }
+    files = [f"{folder}/{name}" for folder, quants in expected.items() for name in quants.values()]
+    for name in (*files, "split/model-Q4_K_M-00002-of-00002.gguf", "vision/mmproj-F16.gguf"):
+        path = tmp_path / name
+        path.parent.mkdir(exist_ok = True)
+        path.write_bytes(b"GGUF")
+    loose = tmp_path / "loose-Q4_K_M.gguf"
+    loose.write_bytes(b"GGUF")
+    # A load reads a path ending in .gguf as the file, so this folder must not offer quants.
+    named = tmp_path / "folder.gguf"
+    named.mkdir()
+    for name in ("model-Q4_K_M.gguf", "model-Q8_0.gguf"):
+        (named / name).write_bytes(b"GGUF")
+    paths = [tmp_path / folder for folder in expected] + [loose, named]
+    inventory(monkeypatch, [row for path in paths for row in _classify_local_path(path, "custom")])
+
+    models = await model_inventory()
+    menu = {
+        (str(tmp_path / folder), quant): str(tmp_path / folder / name)
+        for folder, quants in expected.items()
+        for quant, name in quants.items()
+    }
+    assert {(model["group"], model["quant"]) for model in models} == {
+        *menu,
+        (str(loose), "Q4_K_M"),
+        (str(named), None),
+    }
+    assert len({model["id"] for model in models}) == len(models)
+    catalog = {model["id"]: model for model in (await local_catalog())["models"]}
+    for model in models:
+        request = await local_load_request(model["id"])
+        if model["group"] in (str(loose), str(named)):
+            assert (request.model_path, request.gguf_variant) == (model["group"], None)
+            continue
+        assert (request.model_path, request.gguf_variant) == (model["group"], model["quant"])
+        file = _find_local_gguf_by_variant(request.model_path, request.gguf_variant)
+        assert file == menu[model["group"], model["quant"]]
+        assert catalog[model["id"]]["api_model"] == f"{model['group']}:{model['quant']}"
+        assert catalog[model["id"]]["supports_vision"] is model["group"].endswith("vision")
+
+
+@pytest.mark.asyncio
+async def test_a_folder_whose_quants_cannot_be_listed_keeps_its_row(monkeypatch):
+    from hub.services.models import gguf_variants
+
+    async def refused(*_args, **_options):
+        raise PermissionError("no access")
+
+    cached_gguf(monkeypatch)
+    monkeypatch.setattr(gguf_variants, "get_gguf_variants_answer", refused)
+    folder = row(
+        load_id = "/models/folder",
+        capabilities = SimpleNamespace(can_chat = True, supports_vision = False, requires_variant = True),
+    )
+    inventory(monkeypatch, [folder, row("semantic-b", id = "wire-b", load_id = "/models/b.gguf")])
+    names = [model["api_model"] for model in (await local_catalog())["models"]]
+    assert names == ["/models/folder", "/models/b.gguf"]
+
+
 def test_identity_survives_label_changes_and_never_encodes_credentials():
     choice = local_choice(row())
     assert choice["id"] == local_choice(row(display_name = "renamed"))["id"]

@@ -150,6 +150,45 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
     return rows, {repo["repo_id"] for repo in repos}
 
 
+async def _folder_gguf_rows(rows) -> list:
+    """The same rows, with each GGUF folder split into the quants the model menu offers for it."""
+    from hub.services.models.gguf_variants import get_gguf_variants_answer
+
+    folders = [
+        row
+        for row in rows
+        if row.model_format == "gguf"
+        and getattr(row.capabilities, "requires_variant", False)
+        # A load takes a .gguf path for the file itself and drops the quant.
+        and not (row.load_id or row.id).lower().endswith(".gguf")
+    ]
+    answers = await asyncio.gather(
+        *(get_gguf_variants_answer(row.load_id or row.id, offline = True) for row in folders),
+        return_exceptions = True,
+    )
+    quants = {}
+    for row, answer in zip(folders, answers):
+        if isinstance(answer, BaseException):
+            continue
+        quants[id(row)] = [
+            SimpleNamespace(
+                inventory_id = f"{row.inventory_id or row.load_id or row.id}:{variant.quant}",
+                id = row.id,
+                load_id = row.load_id,
+                model_format = "gguf",
+                display_name = f"{row.display_name} · {variant.display_label or variant.quant}",
+                format_variant = variant.quant,
+                partial = False,
+                capabilities = SimpleNamespace(
+                    can_chat = True, supports_vision = answer.response.has_vision
+                ),
+            )
+            for variant in answer.response.variants
+            if variant.downloaded and not variant.partial
+        ]
+    return [quant for row in rows for quant in quants.get(id(row)) or [row]]
+
+
 async def downloaded_rows():
     from hub.services.models.local_inventory import list_local_models_response
 
@@ -165,7 +204,7 @@ async def downloaded_rows():
         and row.id not in gguf_repos
         and not (row.source == "hf_cache" and row.model_format in ("gguf", "unknown"))
     ]
-    return gguf_rows + others
+    return gguf_rows + await _folder_gguf_rows(others)
 
 
 async def local_catalog(subject: str | None = None) -> dict:

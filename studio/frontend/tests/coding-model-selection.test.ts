@@ -93,13 +93,18 @@ test("Studio picker identities map by exact load target and quant, never labels"
   const inventory = [
     { id: "native-q4", group: "org/model@revision", quant: "Q4" },
     { id: "native-q8", group: "org/model@revision", quant: "Q8" },
-    { id: "native-file", group: "/models/same.gguf", quant: null },
+    { id: "native-file", group: "/models/same.gguf", quant: "Q4" },
+    { id: "folder-q4", group: "/models/folder", quant: "Q4" },
   ];
   assert.equal(findLocalPickerChoice(inventory, "org/model", { loadId: "org/model@revision", ggufVariant: "Q8" })?.id, "native-q8");
   assert.equal(findLocalPickerChoice(inventory, "org/model", { ggufVariant: "Q8" }), undefined);
   assert.equal(findLocalPickerChoice(inventory, "org/model@revision", {}), undefined);
   assert.equal(findLocalPickerChoice(inventory, "/models/same.gguf", {})?.id, "native-file");
+  assert.equal(findLocalPickerChoice(inventory, "/models/same.gguf", { ggufVariant: "Q8" }), undefined);
   assert.equal(findLocalPickerChoice(inventory, "/models/SAME.gguf", {}), undefined);
+  assert.equal(findLocalPickerChoice(inventory, "/models/folder", { ggufVariant: "Q4" })?.id, "folder-q4");
+  assert.equal(findLocalPickerChoice(inventory, "/models/folder", { ggufVariant: "Q8" }), undefined);
+  assert.equal(findLocalPickerChoice(inventory, "/models/folder", {}), undefined);
 });
 
 test("resident adoption uses the exact checkpoint and quant, including loose files", () => {
