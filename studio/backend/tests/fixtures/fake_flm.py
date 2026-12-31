@@ -33,7 +33,7 @@ def field(body: bytes, name: str) -> str | None:
 
 def serve(args: list[str]) -> None:
     asr = args[args.index("--asr") + 1] if "--asr" in args else None
-    record(serve = args)
+    record(serve = args, pid = os.getpid())
     if asr and (STATE / "asr_fails").exists():
         print("[ERROR]  Failed to load ASR model: out of NPU memory", flush = True)
         sys.exit(1)

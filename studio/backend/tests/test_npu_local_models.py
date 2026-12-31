@@ -437,9 +437,9 @@ def test_auto_context_sizes_a_conversion_from_its_staged_folder(runtime, monkeyp
     planned = []
     real = nb.plan_context
 
-    def plan(model, files, requested):
+    def plan(model, files, *rest):
         planned.append(files)
-        return real(model, files, requested)
+        return real(model, files, *rest)
 
     monkeypatch.setattr(nb, "plan_context", plan)
     _converted()
