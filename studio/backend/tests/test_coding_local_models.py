@@ -14,7 +14,12 @@ def no_resident(monkeypatch):
     async def status(*args):
         return None
 
+    async def loaded(*args):
+        return False
+
     monkeypatch.setattr("core.coding_local_models._resident_status", status)
+    monkeypatch.setattr("core.coding_local_models._is_loaded", loaded)
+    monkeypatch.setattr("core.coding_local_models._scanned_rows", None)
 
 
 def row(identity = "semantic-a", **changes):
@@ -135,10 +140,10 @@ async def test_catalog_reuses_current_downloaded_inventory_and_exact_identity(mo
     assert a["api_model"] == "/models/a.gguf"
     assert await resolve_local_choice(a["id"]) is rows[0]
     rows.pop(0)
-    assert (await local_catalog())["models"] == [b]
     with pytest.raises(CodingRuntimeError) as missing:
         await resolve_local_choice(a["id"])
     assert missing.value.code == "unavailable"
+    assert (await local_catalog())["models"] == [b]
 
 
 @pytest.mark.asyncio
@@ -521,3 +526,104 @@ async def test_browser_state_checks_model_access_before_residency(monkeypatch):
     with pytest.raises(HTTPException) as error:
         await coding_local_models.local_model_state("exact-id", "other-account")
     assert error.value.status_code == 403
+
+
+@pytest.fixture
+def scans(monkeypatch):
+    """One cached quant and one custom file, with every full scan counted."""
+    from core import coding_local_models as local
+    from core.inference import local_model_resolver
+    from hub.services.models import account_access
+    from hub.utils import inventory_scan
+
+    quants = [SimpleNamespace(quant = "Q4_K_M", display_label = None, downloaded = True, partial = False)]
+    repo = dict(repo_id = "org/A-GGUF", load_id = "org/A-GGUF", capabilities = {"can_chat": True})
+    cached_gguf(monkeypatch, [repo], {"org/A-GGUF": quants})
+    inventory(monkeypatch, [row("custom")])
+    state = SimpleNamespace(count = 0, generation = 0, quants = quants, now = 1000.0)
+    scan = local.downloaded_rows
+
+    async def counted():
+        state.count += 1
+        return await scan()
+
+    monkeypatch.setattr(local, "downloaded_rows", counted)
+    monkeypatch.setattr(local.time, "monotonic", lambda: state.now)
+    monkeypatch.setattr(account_access, "managed_account", lambda: False)
+    monkeypatch.setattr(inventory_scan, "hf_cache_scans_epoch", lambda: state.generation)
+    monkeypatch.setattr(local_model_resolver, "index_generation", lambda: 0)
+    return state
+
+
+@pytest.mark.asyncio
+async def test_one_message_reads_the_downloads_once(scans):
+    # Create the chat, refresh its models, reserve the model, read what it can do.
+    quant = (await local_catalog())["models"][0]
+    await local_catalog()
+    assert (await resolve_local_choice(quant["id"])).format_variant == "Q4_K_M"
+    await local_catalog()
+    assert scans.count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_loaded_custom_model_is_not_looked_for_again(scans, monkeypatch):
+    custom = (await local_catalog())["models"][1]
+    await resolve_local_choice(custom["id"])
+    assert scans.count == 2
+
+    async def loaded(api_model):
+        return api_model == custom["api_model"]
+
+    monkeypatch.setattr("core.coding_local_models._is_loaded", loaded)
+    await resolve_local_choice(custom["id"])
+    assert scans.count == 2
+
+
+@pytest.mark.asyncio
+async def test_a_quant_deleted_outside_studio_is_refused_not_loaded(scans):
+    quant = (await local_catalog())["models"][0]
+    scans.quants.clear()
+    with pytest.raises(CodingRuntimeError) as missing:
+        await resolve_local_choice(quant["id"])
+    assert missing.value.code == "unavailable"
+    assert quant not in (await local_catalog())["models"]
+
+
+@pytest.mark.asyncio
+async def test_a_studio_download_and_the_picker_always_scan(scans):
+    from core.coding_local_models import model_inventory
+
+    await local_catalog()
+    scans.generation += 1
+    await local_catalog()
+    assert scans.count == 2
+    await model_inventory()
+    assert scans.count == 3
+    await local_catalog()
+    assert scans.count == 3
+
+
+@pytest.mark.asyncio
+async def test_an_older_list_answers_at_once_and_is_rescanned_behind_it(scans):
+    from core import coding_local_models as local
+
+    before = (await local_catalog())["models"]
+    scans.quants.clear()
+    scans.now += local._ROWS_FRESH_S + 1
+    assert (await local_catalog())["models"] == before
+    await local._rows_refresh
+    assert scans.count == 2
+    assert len((await local_catalog())["models"]) == 1
+    scans.now += local._ROWS_MAX_STALE_S + 1
+    await local_catalog()
+    assert scans.count == 3
+
+
+@pytest.mark.asyncio
+async def test_a_managed_account_never_shares_a_scan(scans, monkeypatch):
+    from hub.services.models import account_access
+
+    monkeypatch.setattr(account_access, "managed_account", lambda: True)
+    await local_catalog()
+    await local_catalog()
+    assert scans.count == 2

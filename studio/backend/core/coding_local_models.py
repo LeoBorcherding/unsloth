@@ -103,7 +103,6 @@ def local_choice(row) -> dict:
 async def _cached_gguf_rows() -> tuple[list, set[str]]:
     """One row per fully downloaded quant, as Chat's On Device list shows them."""
     from hub.services.models.cache_inventory import list_cached_gguf_response
-    from hub.services.models.gguf_variants import get_gguf_variants_answer
     from hub.utils.gguf_sources import CHAT_GGUF_TASKS
 
     repos = [
@@ -112,6 +111,12 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
         # Picture, video and speech repositories say can_chat too.
         if (repo.get("capabilities") or {}).get("can_chat") and repo.get("task") in CHAT_GGUF_TASKS
     ]
+    return await _quant_rows(repos), {repo["repo_id"] for repo in repos}
+
+
+async def _quant_rows(repos: list[dict]) -> list:
+    from hub.services.models.gguf_variants import get_gguf_variants_answer
+
     answers = await asyncio.gather(
         *(
             get_gguf_variants_answer(
@@ -151,6 +156,7 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
                     display_name = f"{repo_id.split('/')[-1]} · {variant.display_label or variant.quant}",
                     format_variant = variant.quant,
                     partial = False,
+                    cached_repo = repo,
                     capabilities = SimpleNamespace(
                         can_chat = True,
                         supports_vision = repo["capabilities"].get("supports_vision", False),
@@ -162,7 +168,7 @@ async def _cached_gguf_rows() -> tuple[list, set[str]]:
     )
     for row, reasoning in zip(rows, controls):
         row.reasoning = reasoning
-    return rows, {repo["repo_id"] for repo in repos}
+    return rows
 
 
 async def _folder_gguf_rows(rows) -> list:
@@ -222,11 +228,73 @@ async def downloaded_rows():
     return gguf_rows + await _folder_gguf_rows(others)
 
 
+@dataclass(frozen = True)
+class _ScannedRows:
+    rows: list
+    generation: tuple[int, int]
+    at: float
+
+
+# A scan reads every download, 1 to 2 s with a large library, and one message needs the list four times.
+_ROWS_FRESH_S = 30.0
+_ROWS_MAX_STALE_S = 300.0
+_scanned_rows: _ScannedRows | None = None
+_rows_refresh: asyncio.Task | None = None
+
+
+def _rows_generation() -> tuple[int, int]:
+    """Moves when Studio downloads or deletes a model, or its scan folders change."""
+    from core.inference.local_model_resolver import index_generation
+    from hub.utils.inventory_scan import hf_cache_scans_epoch
+
+    return index_generation(), hf_cache_scans_epoch()
+
+
+async def _scan_rows() -> list:
+    """Always reads the disk, and keeps the result for `_last_scan`."""
+    from hub.services.models import account_access
+
+    global _scanned_rows
+    generation = _rows_generation()
+    rows = await downloaded_rows()
+    # A managed account sees its own subset, and access can be withdrawn at any moment.
+    if not account_access.managed_account() and generation == _rows_generation():
+        _scanned_rows = _ScannedRows(rows, generation, time.monotonic())
+    return rows
+
+
+def _last_scan() -> _ScannedRows | None:
+    """The last scan, unless Studio changed something since; an older one is rescanned behind the caller."""
+    from hub.services.models import account_access
+
+    global _rows_refresh
+    scanned = _scanned_rows
+    if (
+        scanned is None
+        or account_access.managed_account()
+        or scanned.generation != _rows_generation()
+    ):
+        return None
+    age = time.monotonic() - scanned.at
+    if age > _ROWS_MAX_STALE_S:
+        return None
+    if age > _ROWS_FRESH_S and (
+        _rows_refresh is None
+        or _rows_refresh.done()
+        or _rows_refresh.get_loop() is not asyncio.get_running_loop()
+    ):
+        _rows_refresh = asyncio.create_task(_scan_rows())
+        # A failed rescan leaves the last list in place, and the next caller tries again.
+        _rows_refresh.add_done_callback(lambda task: task.cancelled() or task.exception())
+    return scanned
+
+
 async def local_catalog(subject: str | None = None) -> dict:
     from utils.account_context import current_account_id
 
     models = []
-    for row in await downloaded_rows():
+    scanned = _last_scan()
+    for row in scanned.rows if scanned else await _scan_rows():
         choice = local_choice(row)
         status = await _resident_status(choice["api_model"], subject or current_account_id())
         if status is not None:
@@ -255,10 +323,24 @@ async def local_catalog(subject: str | None = None) -> dict:
     return {"id": PROVIDER_ID, "name": PROVIDER_NAME, "models": models}
 
 
+def _row_named(rows: list, identifier: str):
+    return next((row for row in rows if local_choice(row)["id"] == identifier), None)
+
+
 async def resolve_local_choice(identifier: str):
-    for row in await downloaded_rows():
-        if local_choice(row)["id"] == identifier:
+    """The model as it is on disk now: a load must not start from files that are gone."""
+    scanned = _last_scan()
+    if scanned and (row := _row_named(scanned.rows, identifier)) is not None:
+        repo = getattr(row, "cached_repo", None)
+        if repo is not None:
+            row = _row_named(await _quant_rows([repo]), identifier)
+        elif not await _is_loaded(local_choice(row)["api_model"]):
+            row = None
+        if row is not None:
             return row
+    row = _row_named(await _scan_rows(), identifier)
+    if row is not None:
+        return row
     raise CodingRuntimeError(
         "unavailable", "This model is no longer downloaded. Pick another model."
     )
@@ -274,7 +356,7 @@ async def model_inventory() -> list[dict]:
             "is_lora": row.model_format == "adapter",
             "is_gguf": row.model_format == "gguf",
         }
-        for row in await downloaded_rows()
+        for row in await _scan_rows()
     ]
 
 
@@ -334,17 +416,21 @@ async def local_load_request(
     return LoadRequest(**launch)
 
 
-async def _resident_status(requested: str, subject: str):
-    from models.inference import InferenceStatusResponse
-    from routes.inference import _loaded_satisfies, get_status, model_slots, routed_slot
-
-    loaded = await asyncio.to_thread(
+async def _is_loaded(requested: str) -> bool:
+    from routes.inference import _loaded_satisfies, model_slots
+    return await asyncio.to_thread(
         lambda: any(
             model_slots.in_slot(slot, lambda: _loaded_satisfies(requested))
             for slot in (None, *model_slots.visible())
         )
     )
-    if not loaded:
+
+
+async def _resident_status(requested: str, subject: str):
+    from models.inference import InferenceStatusResponse
+    from routes.inference import _loaded_satisfies, get_status, routed_slot
+
+    if not await _is_loaded(requested):
         return None
     previous = routed_slot.set(None)
     try:
