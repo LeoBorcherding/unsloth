@@ -1,0 +1,229 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+"""Mimir's log in Settings: it keeps why Mimir stopped, and nothing a person or a model wrote."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import sys
+import time
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from core import coding_components as components
+from core import coding_log
+from core.coding_runtime import CodingRuntime, CodingRuntimeError
+from utils import debug_log_export, debug_log_reader, debug_log_sources
+
+from .coding_component_fixtures import catalog
+
+PRIVATE = "purple walrus"
+KEY = "Zq3vX9_madeUpKey" * 3
+NEVER_SHOWN = [
+    f"{PRIVATE} as a line of its own",
+    f'{{"role":"user","content":"{PRIVATE}"}}',
+    f"  left: {PRIVATE!r}",
+    f'Error: invalid type: string "{PRIVATE}", expected a map at line 1 column 5',
+    f"Error: unknown variant `{PRIVATE}`, expected one of `ask`, `auto`",
+    f'Plugin warning: said "{PRIVATE} \\"twice\\" {PRIVATE}',
+    f"Error: refused with Authorization: Bearer {KEY}",
+    "Error: download failed for hf_" + "EfGh" * 9,
+    f"Error: GET https://leo:{KEY}@example.com/x",
+    f"Error: {PRIVATE} " + "x" * coding_log._MAX_LINE_BYTES,
+]
+PANIC = [
+    "",
+    "thread 'tokio-runtime-worker' (4127) panicked at crates/mimir-cli/src/ui.rs:12:5:",
+    f"byte index 9 is not a char boundary; it is inside 'é' (bytes 8..10) of `{PRIVATE} é",
+    f"and the {PRIVATE} goes on`",
+    "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+]
+
+
+def logs() -> list[str]:
+    """Each Mimir log, newest first, after checking that the screen and the export show the same."""
+    sources = [s for s in debug_log_sources.list_sources() if s.family == "mimir"]
+    texts = [Path(source.realpath).read_text(encoding = "utf-8") for source in sources]
+    with zipfile.ZipFile(debug_log_export.build_log_archive()) as archive:
+        exported = "\n".join(
+            archive.read(name).decode() for name in archive.namelist() if name.startswith("mimir")
+        )
+    for source, text in zip(sources, texts):
+        assert debug_log_reader.read_tail(Path(source.realpath)).lines == text.splitlines()
+        assert all(line in exported for line in text.splitlines())
+    return texts
+
+
+def messages(text: str) -> list[str]:
+    return [re.sub(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d ", "", line) for line in text.splitlines()]
+
+
+def launch(monkeypatch, code: str) -> None:
+    """Every Mimir process becomes this Python program."""
+    spawn = asyncio.create_subprocess_exec
+
+    async def child(*_args, **options):
+        return await spawn(sys.executable, "-c", code, **options)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", child)
+
+
+def says(lines: list[str], code: int) -> str:
+    output = "\n".join(lines).encode()
+    return f"import sys; sys.stderr.buffer.write({output!r}); sys.stderr.flush(); sys.exit({code})"
+
+
+async def crash(
+    monkeypatch,
+    lines: list[str],
+    code: int = 1,
+) -> str:
+    async def ready(*_args):
+        return components.Setup("ready", versions = "Mimir 0.2.55")
+
+    monkeypatch.setattr(components, "prepare", ready)
+    launch(monkeypatch, says(lines, code))
+    runtime = CodingRuntime("mimir")
+    try:
+        await runtime.start()
+        await asyncio.wait_for(runtime._reader, 10)
+        await asyncio.wait_for(runtime._shutdown_task, 10)
+    finally:
+        await runtime.close()
+    (text,) = logs()
+    return text
+
+
+@pytest.mark.asyncio
+async def test_a_crash_at_start_leaves_its_reason(monkeypatch):
+    # What Mimir 0.2.55 prints for a plugin with a broken manifest: it shows the file's own lines.
+    reason = (
+        "Error: frontend studio.frontend must be installed, enabled, headless-eligible, and "
+        "runtime-lifetime: /plugins/x · manifest: invalid strict manifest: TOML parse error at line 1, column 1"
+    )
+    excerpt = ["  |", f'1 | id = "{PRIVATE}"', "  | ^^^^^^^^"]
+    text = await crash(monkeypatch, [reason, *excerpt, "missing field `manifest_version`"])
+    assert messages(text) == [
+        "Starting managed engine.",
+        "mimir plugin run studio.frontend",
+        "Mimir 0.2.55",
+        reason,
+        "(3 more lines not shown)",
+        "missing field `manifest_version`",
+        "Exited with code 1.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_crash_faster_than_the_disk_still_leaves_its_reason(monkeypatch):
+    opened = coding_log.ManagedEngineLog.open
+
+    def slowly(engine):
+        time.sleep(1)
+        return opened(engine)
+
+    monkeypatch.setattr(coding_log.ManagedEngineLog, "open", slowly)
+    text = await crash(monkeypatch, ["Error: gone at once"])
+    assert messages(text)[-2:] == ["Error: gone at once", "Exited with code 1."]
+
+
+@pytest.mark.asyncio
+async def test_a_panic_leaves_its_place_but_not_the_text_it_quotes(monkeypatch):
+    text = await crash(monkeypatch, PANIC, 101)
+    assert messages(text)[3:] == [
+        PANIC[1],
+        "byte index 9 is not a char boundary; it is inside 'é' (bytes 8..10) of <not shown>",
+        "(2 more lines not shown)",
+        "Exited with code 101.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_nothing_private_reaches_the_log(monkeypatch):
+    text = await crash(monkeypatch, [*NEVER_SHOWN, *PANIC, "Error: the last line"])
+    assert "Error: the last line" in text
+    for private in ("purple", "walrus", KEY, "EfGhEfGh"):
+        assert private not in text
+
+
+@pytest.mark.asyncio
+async def test_the_keys_given_to_mimir_are_masked_in_any_shape(monkeypatch):
+    monkeypatch.setattr("secrets.token_urlsafe", lambda _size: "plain words as a key")
+    text = await crash(monkeypatch, ["Error: refused plain words as a key"])
+    assert "Error: refused <redacted>" in text and "plain words" not in text
+
+
+@pytest.mark.parametrize("size", [1, 7, 8192])
+def test_a_line_split_between_reads_is_judged_whole(size):
+    log = coding_log.CodingLog.open("mimir")
+    output = "\n".join([*NEVER_SHOWN, "Error: kept"]).encode()
+    for start in range(0, len(output), size):
+        log.feed(output[start : start + size])
+    log.finish("Exited with code 1.")
+    (text,) = logs()
+    assert messages(text)[-2:] == ["Error: kept", "Exited with code 1."]
+    for private in ("purple", "walrus", KEY, "EfGhEfGh"):
+        assert private not in text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_setup_step_is_logged_once(monkeypatch):
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    launch(monkeypatch, says(["Error: the plugin folder can't be read", PRIVATE], 1))
+    for _ in range(3):
+        assert (await components.prepare("mimir", {}, None)).state == "incompatible"
+    (text,) = logs()
+    assert messages(text)[1:] == [
+        "mimir plugin list --json",
+        "Error: the plugin folder can't be read",
+        "(1 more line not shown)",
+        "Exited with code 1.",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_wrong_set_of_plugins_is_logged_with_its_versions(monkeypatch):
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    found = catalog()
+    found["packages"][1].update(version = "0.5.0", compatible = False)
+    del found["packages"][2]
+    launch(monkeypatch, f"print({json.dumps(found)!r})")
+    setup = await components.prepare("mimir", {}, None)
+    (text,) = logs()
+    frontend = components.PLUGINS[components.FRONTEND][1]
+    assert messages(text)[-1] == (
+        f"Mimir {components.HOST}, studio.frontend {frontend}, studio.sandbox-terminal 0.5.0 not compatible, "
+        f"dev.mimir.git-workspace not installed. {setup.message}"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_mimir_that_cannot_be_started_is_logged(monkeypatch, tmp_path):
+    async def ready(*_args):
+        return components.Setup("ready")
+
+    monkeypatch.setattr(components, "prepare", ready)
+    monkeypatch.setattr(coding_log, "_last_failure", None)
+    runtime = CodingRuntime(str(tmp_path / "gone"))
+    with pytest.raises(CodingRuntimeError):
+        await runtime.start()
+    await runtime.close()
+    (text,) = logs()
+    assert messages(text)[2].startswith("Could not be started: ")
+    assert "No such file" in text or "cannot find" in text
+
+
+@pytest.mark.asyncio
+async def test_code_works_when_the_log_cannot_be_opened(monkeypatch):
+    monkeypatch.setattr(coding_log.ManagedEngineLog, "open", lambda _engine: None)
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, "-c", says(["Error: x"], 0), stderr = asyncio.subprocess.PIPE
+    )
+    runtime = CodingRuntime("mimir")
+    runtime.process = process
+    await asyncio.wait_for(runtime._drain_stderr(), 10)
+    assert process.returncode == 0 and logs() == []

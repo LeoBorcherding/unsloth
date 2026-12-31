@@ -6,11 +6,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import anyio
 from packaging.version import InvalidVersion, Version
+
+from core import coding_log
 
 FRONTEND = "studio.frontend"
 TERMINAL = "studio.sandbox-terminal"
@@ -29,6 +31,8 @@ class Setup:
     state: str
     message: str | None = None
     git_enabled: bool = False
+    # For Mimir's log.
+    versions: str = field(default = "", compare = False)
 
 
 def _supports(value: str, minimum: str) -> bool:
@@ -77,21 +81,40 @@ def check_catalog(catalog: dict, *, allow_git: bool = True) -> Setup:
     return Setup("ready", git_enabled = git_enabled)
 
 
+def _versions(catalog: dict) -> str:
+    packages = {p["id"]: p for p in catalog["packages"]}
+    found = [f"Mimir {catalog.get('runtime_version')}"]
+    for plugin_id in PLUGINS:
+        plugin = packages.get(plugin_id)
+        if not plugin:
+            found.append(f"{plugin_id} not installed")
+            continue
+        state = "" if plugin.get("compatible") is True else " not compatible"
+        found.append(f"{plugin_id} {plugin.get('version')}{state}")
+    return ", ".join(found)
+
+
 async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
     # First-time Wasm compilation may take several minutes. Only explicit
-    # development packages are installed. Never surface process logs or paths.
+    # development packages are installed. The page never shows process logs or paths.
     install = args[0] == "install"
+    command = f"{executable} plugin {' '.join(args)}"
     proc = await asyncio.create_subprocess_exec(
         executable,
         "plugin",
         *args,
         stdin = asyncio.subprocess.DEVNULL,
         stdout = asyncio.subprocess.DEVNULL if install else asyncio.subprocess.PIPE,
-        stderr = asyncio.subprocess.DEVNULL,
+        stderr = asyncio.subprocess.PIPE,
         env = env,
     )
     try:
-        stdout, _ = await asyncio.wait_for(proc.communicate(), timeout = 600 if install else 120)
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout = 600 if install else 120)
+    except asyncio.TimeoutError:
+        await asyncio.to_thread(
+            coding_log.record_failure, command, b"", "Stopped: it took too long."
+        )
+        raise
     finally:
         if proc.returncode is None:
             with anyio.CancelScope(shield = True):
@@ -99,6 +122,12 @@ async def _run(executable: str, env: dict[str, str], *args: str) -> bytes:
                     proc.kill()
                 await proc.communicate()
     if proc.returncode:
+        await asyncio.to_thread(
+            coding_log.record_failure,
+            command,
+            stderr or b"",
+            f"Exited with code {proc.returncode}.",
+        )
         raise ValueError("Mimir rejected the package or catalog")
     return stdout or b""
 
@@ -146,7 +175,16 @@ async def prepare(executable: str, env: dict[str, str], bundle: str | None) -> S
             allow_git = False
     try:
         data = await _run(executable, env, "list", "--json")
-        return check_catalog(json.loads(data), allow_git = allow_git)
+        catalog = json.loads(data)
+        setup = replace(check_catalog(catalog, allow_git = allow_git), versions = _versions(catalog))
+        if setup.state != "ready":
+            await asyncio.to_thread(
+                coding_log.record_failure,
+                f"{executable} plugin list --json",
+                b"",
+                f"{setup.versions}. {setup.message}",
+            )
+        return setup
     except FileNotFoundError:
         return Setup("missing", "Studio couldn't find Mimir. Check the coding agent installation.")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, asyncio.TimeoutError):

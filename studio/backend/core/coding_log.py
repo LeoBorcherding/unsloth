@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+"""Mimir's stderr in a log of its own, without anything a person or a model wrote."""
+
+from __future__ import annotations
+
+import re
+import time
+from collections.abc import Iterable
+
+from core.inference.managed_engine_log import ManagedEngineLog
+from utils.log_redaction import REDACTED, redact_log_text
+
+LOG_FAMILY = "mimir"
+_MAX_LINE_BYTES = 16 * 1024
+# Mimir's own messages, then the system loader's when a library is missing.
+_KNOWN = re.compile(
+    r"Error: |Plugin warning: |Session configuration warning: "
+    r"|The server is still loading its model\."
+    r"|missing field `[\w-]+`$"
+    r"|fatal runtime error: |memory allocation of \d+ bytes failed"
+    r"|thread '[^']*'(?: \(\d+\))? has overflowed its stack"
+    r"|dyld\[\d+\]: |  Referenced from: |  Reason: "
+    r"|.+: (?:error while loading shared libraries|symbol lookup error): "
+    r"|.+: version `[\w.]+' not found \(required by "
+)
+_PANIC = re.compile(r"thread '[^']*'(?: \(\d+\))? panicked at .+:\d+:\d+:$")
+# Rust quotes the value it failed on, which can be part of a prompt, a file or a setting.
+_QUOTED = re.compile(r'"(?:[^"\\]|\\.)*(?:"|$)|(?<=\bof )`.*|(?<=\bvariant )`[^`]*(?:`|$)')
+
+_last_failure: tuple | None = None
+
+
+class CodingLog:
+    def __init__(
+        self,
+        file: ManagedEngineLog | None,
+        hidden: Iterable[str] = (),
+    ):
+        self._file = file
+        self._hidden = [text for text in hidden if text]
+        self._pending = b""
+        self._oversized = False
+        self._panicked = False
+        self._left_out = 0
+
+    @classmethod
+    def open(
+        cls,
+        command: str,
+        hidden: Iterable[str] = (),
+    ) -> CodingLog:
+        log = cls(ManagedEngineLog.open(LOG_FAMILY), hidden)
+        log.write(command)
+        return log
+
+    def feed(self, data: bytes) -> None:
+        *lines, rest = (self._pending + data).split(b"\n")
+        for line in lines:
+            self._line(line)
+        # The rest of a cut line could be the rest of a credential, so a long one goes as a whole.
+        self._oversized = self._oversized or len(rest) > _MAX_LINE_BYTES
+        self._pending = b"" if self._oversized else rest
+
+    def finish(self, last_line: str) -> None:
+        if self._pending or self._oversized:
+            self._line(self._pending)
+        self._count_left_out()
+        self.write(last_line)
+        if self._file is not None:
+            self._file.close()
+
+    def _line(self, raw: bytes) -> None:
+        oversized, self._oversized = self._oversized or len(raw) > _MAX_LINE_BYTES, False
+        line = raw.decode("utf-8", "replace").rstrip()
+        message, self._panicked = self._panicked, False
+        if not line:
+            return
+        if oversized or not (message or _KNOWN.match(line) or _PANIC.match(line)):
+            self._left_out += 1
+            return
+        self._panicked = _PANIC.match(line) is not None
+        self._count_left_out()
+        self.write(line if self._panicked else _QUOTED.sub("<not shown>", line))
+
+    def _count_left_out(self) -> None:
+        count, self._left_out = self._left_out, 0
+        if count:
+            self.write(f"({count} more line{'' if count == 1 else 's'} not shown)")
+
+    def write(self, line: str) -> None:
+        if self._file is None:
+            return
+        for text in self._hidden:
+            line = line.replace(text, REDACTED)
+        try:
+            line = redact_log_text(line)
+        except Exception:  # noqa: BLE001 -- never the raw line, and never stop reading Mimir
+            return
+        self._file.write_redacted(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {line}")
+
+
+def record_failure(command: str, output: bytes, last_line: str) -> None:
+    """A step that failed before Code was running. Its page asks again and again, so a repeat is skipped."""
+    global _last_failure
+    failure = (command, output, last_line)
+    if failure == _last_failure:
+        return
+    _last_failure = failure
+    log = CodingLog.open(command)
+    log.feed(output)
+    log.finish(last_line)

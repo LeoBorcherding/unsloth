@@ -177,7 +177,11 @@ def ok(response):
 
 
 @contextlib.contextmanager
-def conversation(client, **selection):
+def conversation(
+    client,
+    text = "Go",
+    **selection,
+):
     """A chat that got its first prompt, with its live updates."""
     selection["configuration"] = {"provider": "studio-connection-lab", "model": "scripted"}
     chat = ok(client.post("/conversations", json = selection))
@@ -187,7 +191,7 @@ def conversation(client, **selection):
         assert events.status_code == 200
         views = (json.loads(line[6:]) for line in events.iter_lines() if line[:6] == "data: ")
         subscription = next(views)["subscription"]
-        ok(client.post(url + "/prompts", json = {"submission_key": "one", "text": "Go"}))
+        ok(client.post(url + "/prompts", json = {"submission_key": "one", "text": text}))
         yield url, subscription, views
 
 
@@ -275,3 +279,13 @@ def test_the_terminal_agent_uses_studios_models(studio, provider):
         raise AssertionError(terminal.communicate()[0]) from error
     assert terminal.returncode == 0 and "Hello from Studio" in output, output
     assert httpx.get(studio.base + "/held").json() == 0
+
+
+def test_the_log_in_settings_holds_nothing_from_a_chat(studio, client):
+    with conversation(client, "purple-prompt", cwd = str(studio.project)):
+        request = studio.provider.request(120)
+        request.tool("safe", "shell", {"command": "echo purple-output; echo purple-error >&2"})
+        studio.provider.request(120).text("purple-reply")
+    texts = [path.read_text() for path in (studio.home / "logs" / "mimir").glob("mimir-*.log")]
+    assert len(texts) == 1 and "plugin run studio.frontend" in texts[0]
+    assert "purple" not in texts[0] and "it-ran" not in texts[0], texts[0]

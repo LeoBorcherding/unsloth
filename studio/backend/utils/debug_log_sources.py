@@ -27,6 +27,7 @@ MANAGED_ENGINE_LOG_FAMILIES = {
     "sglang": ("logs/sglang", "sglang-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
     **_server_engine_log_families(),
+    "mimir": ("logs/mimir", "mimir-*.log"),
 }
 # backend-* is Tauri's stdout capture, the only log if the backend dies before disk logging.
 FAMILIES: dict[str, tuple[str, str]] = {
