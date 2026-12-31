@@ -3429,7 +3429,7 @@ test("durable submission recovery survives a lost stream and Stop without replay
   h.run.detach();
 });
 
-test("a saved result keeps its saved call's command argument", async () => {
+test("a saved result keeps its saved call's command argument and model figures", async () => {
   const h = harness();
   const tool = {
     invocation_id: "invocation",
@@ -3444,12 +3444,14 @@ test("a saved result keeps its saved call's command argument", async () => {
     row_group: null,
     historical: true,
   };
+  const reply = { stop_reason: "tool_calls", tokens: 9, timings: { predicted_n: 9 } };
   h.setRows([
     {
       id: "entry:1",
       entry_id: "entry",
       kind: "tool",
       historical: true,
+      reply,
       tool: { ...tool, argument: "cargo test -p mimir" },
     },
     {
@@ -3466,6 +3468,7 @@ test("a saved result keeps its saved call's command argument", async () => {
   assert.equal(rows[0].tool?.status, "completed");
   assert.equal(rows[0].tool?.output, "ok");
   assert.equal(rows[0].tool?.argument, "cargo test -p mimir");
+  assert.deepEqual(rows[0].reply, reply);
   h.run.detach();
 });
 

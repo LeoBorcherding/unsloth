@@ -125,11 +125,8 @@ pub fn argument(input: &Value) -> Option<String> {
 
 #[must_use]
 pub fn saved_argument(input: &json::JsonValue) -> Option<String> {
-    let json::JsonNode::Object(fields) = input.nodes.get(input.root as usize)? else {
-        return None;
-    };
-    let field = fields.iter().find(|field| field.key == "command")?;
-    let json::JsonNode::StringValue(command) = input.nodes.get(field.value as usize)? else {
+    let command = field(input, input.root, "command")?;
+    let json::JsonNode::StringValue(command) = input.nodes.get(command as usize)? else {
         return None;
     };
     argument(&json!({ "command": command }))
@@ -228,6 +225,70 @@ fn message_text(content: &agent::MessageContent) -> String {
         agent::MessageContent::Blocks(blocks) => public_blocks(blocks),
     }
 }
+fn field(input: &json::JsonValue, node: u32, key: &str) -> Option<u32> {
+    let json::JsonNode::Object(fields) = input.nodes.get(node as usize)? else {
+        return None;
+    };
+    Some(fields.iter().find(|field| field.key == key)?.value)
+}
+
+const TIMING_FIELDS: [&str; 12] = [
+    "cache_n",
+    "prompt_n",
+    "prompt_ms",
+    "prompt_per_second",
+    "predicted_n",
+    "predicted_ms",
+    "predicted_per_second",
+    "draft_n",
+    "draft_n_accepted",
+    "first_token_ms",
+    "chunks",
+    "source",
+];
+
+/// Null unless the model server timed the reply; other provider data stays private.
+fn timings(usage: &agent::Usage) -> Value {
+    let input = &usage.provider_usage;
+    // A server that repeats its usage reports the final figures last.
+    let Some(node) = field(input, input.root, "last_provider_usage")
+        .and_then(|last| field(input, last, "timings"))
+        .or_else(|| field(input, input.root, "timings"))
+    else {
+        return Value::Null;
+    };
+    TIMING_FIELDS
+        .iter()
+        .filter_map(|key| {
+            let value = match input.nodes.get(field(input, node, key)? as usize)? {
+                json::JsonNode::Unsigned(value) => json!(value),
+                json::JsonNode::Signed(value) => json!(value),
+                json::JsonNode::Float(value) => json!(value),
+                json::JsonNode::StringValue(value) if value == "studio" => json!(value),
+                _ => return None,
+            };
+            Some(((*key).to_string(), value))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// One model request's own figures, on the last row of the message it wrote.
+fn reply(value: &agent::AssistantMessage) -> Value {
+    let stop_reason = match value.stop_reason {
+        Some(agent::StopReason::EndTurn | agent::StopReason::StopSequence) => Some("stop"),
+        Some(agent::StopReason::MaxTokens) => Some("length"),
+        Some(agent::StopReason::ToolUse) => Some("tool_calls"),
+        Some(agent::StopReason::ContentFilter) => Some("content_filter"),
+        Some(agent::StopReason::Cancelled) => Some("cancelled"),
+        _ => None,
+    };
+    let usage = value.usage.as_ref();
+    json!({"stop_reason":stop_reason,
+        "tokens":usage.map(|usage| usage.output_tokens.saturating_add(usage.reasoning_tokens)),
+        "timings":usage.map_or(Value::Null, timings)})
+}
+
 #[must_use]
 pub fn message(
     id: &str,
@@ -256,13 +317,15 @@ pub fn message(
         }
         agent::Message::Assistant(value) => {
             let agent::MessageContent::Blocks(blocks) = &value.content else {
-                return vec![row(
+                let mut row = row(
                     id,
                     "assistant",
                     &message_text(&value.content),
                     entry,
                     request,
-                )];
+                );
+                row["reply"] = reply(value);
+                return vec![row];
             };
             let mut rows = Vec::new();
             for (index, block) in blocks.iter().enumerate() {
@@ -304,6 +367,9 @@ pub fn message(
                 if let Some(next) = next {
                     rows.push(next);
                 }
+            }
+            if let Some(last) = rows.last_mut() {
+                last["reply"] = reply(value);
             }
             rows
         }
