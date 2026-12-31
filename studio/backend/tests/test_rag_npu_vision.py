@@ -121,6 +121,26 @@ def test_a_switch_mid_document_does_not_reach_the_new_model(serve):
     assert [body["model"] for body in _chats(npu)] == [_VISION]
 
 
+def test_a_switch_as_the_request_leaves_drops_the_new_models_answer(serve, monkeypatch):
+    npu, real = serve(_VISION), httpx.stream  # noqa: F811
+
+    def switched(method, url, *, json, headers, **kwargs):  # noqa: A002
+        npu.load(_TEXT)
+        # As flm_host does: the resident model answers, whatever the request named.
+        now = npu.upstream()
+        return real(
+            method,
+            f"{now.base_url}/chat/completions",
+            json = {**json, "model": now.model},
+            headers = {"Authorization": f"Bearer {now.api_key}"},
+            **kwargs,
+        )
+
+    monkeypatch.setattr(httpx, "stream", switched)
+    assert captioner.ocr_pages({1: b"\x89PNG"}) == {}
+    assert [body["model"] for body in _chats(npu)] == [_TEXT]
+
+
 def test_a_chat_waits_behind_one_image_only(serve, monkeypatch):
     """Two documents at once still leave one request in FastFlowLM's queue."""
     serve(_VISION)

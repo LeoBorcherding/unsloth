@@ -256,8 +256,9 @@ def _npu_vision_complete(
 
         from storage.api_usage_db import note_app_usage
 
+        npu = get_npu_backend()
         with _npu_turn:
-            upstream = get_npu_backend().upstream()
+            upstream = npu.upstream()
             # After a switch the old name would reach the new model, or make lemond load the old one.
             if upstream.model != model:
                 return None
@@ -292,6 +293,10 @@ def _npu_vision_complete(
                     if time.monotonic() > deadline:
                         raise TimeoutError("the NPU took too long to read an image")
             note_app_usage("/v1/chat/completions", upstream.public_model, relay.usage)
+            # FastFlowLM answers any name with the model it holds, and that one may not read images.
+            now = npu.loaded_model
+            if now is None or now.id != model:
+                return None
         if relay.error is not None or relay.finish_reason is None:
             logger.debug("NPU vision request failed: %s", relay.error)
             return None
