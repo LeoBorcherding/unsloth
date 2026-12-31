@@ -40,20 +40,7 @@ async fn answered_user_request_becomes_tool_transcript_and_resumes_agent() {
     attach_ask_user_agent(&mut app, calls.clone());
     app.submit_prompt(prompt_submission("ask me")).await;
 
-    // The question can show before it is tied to its tool, and Enter needs both.
-    let ready = |app: &App| {
-        app.state
-            .transcript
-            .active_user_request()
-            .is_some_and(|request| request.request_id().is_some_and(|id| id != request.id()))
-    };
-    for _ in 0..32 {
-        if ready(&app) {
-            break;
-        }
-        handle_next_session_event(&mut app, "ask_user should emit its ready event").await;
-    }
-    assert!(ready(&app));
+    wait_for_question(&mut app).await;
     let user_turns_before = app
         .state
         .transcript
@@ -535,12 +522,7 @@ async fn ctrl_c_arms_quit_after_an_answered_user_request() {
     let mut app = App::new_with_events(EventHandler::new_for_test());
     attach_ask_user_agent(&mut app, calls.clone());
     app.submit_prompt(prompt_submission("ask me")).await;
-    for _ in 0..32 {
-        if app.state.transcript.active_user_request().is_some() {
-            break;
-        }
-        handle_next_session_event(&mut app, "ask_user should emit a start event").await;
-    }
+    wait_for_question(&mut app).await;
     app.handle_key_events(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE))
         .await
         .unwrap();
