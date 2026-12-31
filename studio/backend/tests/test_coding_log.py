@@ -16,6 +16,7 @@ import pytest
 
 from core import coding_components as components
 from core import coding_log
+from core.coding_log import CodingLog
 from core.coding_runtime import CodingRuntime, CodingRuntimeError
 from utils import debug_log_export, debug_log_reader, debug_log_sources
 
@@ -198,7 +199,7 @@ async def test_the_keys_given_to_a_setup_step_are_masked(monkeypatch, step):
 
 @pytest.mark.parametrize("size", [1, 7, 8192])
 def test_a_line_split_between_reads_is_judged_whole(size):
-    log = coding_log.CodingLog.open("mimir")
+    log = CodingLog.open("mimir")
     output = "\n".join([*NEVER_SHOWN, "Error: kept"]).encode()
     for start in range(0, len(output), size):
         log.feed(output[start : start + size])
@@ -376,7 +377,7 @@ def test_a_path_keeps_its_file_but_not_its_folders(monkeypatch, home, line, show
 )
 def test_a_path_next_to_a_quote_or_a_key_leaves_no_half_of_it(monkeypatch, line, shown):
     monkeypatch.setattr(coding_log.os.path, "expanduser", lambda _path: "/home/me")
-    log = coding_log.CodingLog.open("mimir", ["Secret/Client"])
+    log = CodingLog.open("mimir", ["Secret/Client"])
     log.feed(f"Error: {line}\n".encode())
     log.finish("Exited with code 1.")
     (text,) = logs()
