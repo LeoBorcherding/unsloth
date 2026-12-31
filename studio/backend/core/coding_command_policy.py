@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import fnmatch
+import glob
 import os
 import re
+import shlex
 import threading
-from typing import Literal, NamedTuple, TypedDict
+from typing import Iterator, Literal, NamedTuple, TypedDict
 
 from core.inference.tools import _command_references_sensitive
 
@@ -226,7 +228,10 @@ def _word(text: str, i: int, nested: list) -> tuple[str | None, int]:
                     raise _Unreadable
                 if text[i] == '"':
                     break
-                if text[i] in "$`":
+                if text.startswith("$?", i):
+                    chars.append("0")
+                    i += 2
+                elif text[i] in "$`":
                     known = False
                     i = _expansion(text, i, nested, True)
                 elif text[i] == "\\" and text[i + 1 : i + 2] in ("$", "`", '"', "\\", "\n"):
@@ -236,6 +241,9 @@ def _word(text: str, i: int, nested: list) -> tuple[str | None, int]:
                     chars.append(text[i])
                     i += 1
             i += 1
+        elif text.startswith("$?", i):
+            chars.append("0")
+            i += 2
         elif ch in "$`<>":
             known = False
             i = _expansion(text, i, nested, False)
@@ -382,38 +390,134 @@ def _reads_credentials(part: _Part) -> bool:
     return any(map(_command_references_sensitive, filter(None, named + part.paths)))
 
 
-def _escapes(path: str, cwd: str) -> bool:
+_MAX_NAMES = 2000
+
+
+def _escapes(
+    path: str,
+    cwd: str,
+    root: str | None = None,
+) -> bool | None:
+    """Whether a path leads out of the project. None means it cannot tell."""
+    root = root or cwd
     if path.startswith("~"):
         return True
     if path == "/dev/null":
         return False
     # A glob such as `.*` can match `..`.
-    names = [
+    path = "/".join(
         ".." if name[:1] == "." and fnmatch.fnmatchcase("..", name) else name
         for name in path.split("/")
-    ]
-    resolved = os.path.normcase(os.path.normpath(os.path.join(cwd, "/".join(names))))
-    root = os.path.normcase(cwd)
-    return resolved != root and not resolved.startswith(root.rstrip(os.sep) + os.sep)
+    )
+    if not _within(os.path.normpath(os.path.join(cwd, path)), root):
+        return True
+    # Also where it really leads: a link inside the project can point anywhere.
+    places = _matches(path, cwd)
+    if places is None:
+        return None
+    try:
+        return not all(_within(os.path.realpath(place), os.path.realpath(root)) for place in places)
+    except ValueError:
+        # A null character.
+        return True
+
+
+def _matches(
+    path: str,
+    cwd: str,
+    hidden: bool = True,
+) -> list[str] | None:
+    """The paths a pattern may name, or None if finding them means reading too many folder entries."""
+    drive, rest = os.path.splitdrive(path)
+    places, left = [drive + os.sep if rest[:1] == "/" else cwd], _MAX_NAMES
+    for name in rest.split("/"):
+        if "**" in name:
+            # zsh also looks in every folder below.
+            return None
+        # The pattern itself stays, for a program that is given it as text.
+        found = [os.path.join(place, name) for place in places]
+        if glob.has_magic(name):
+            for place in places:
+                try:
+                    entries = os.listdir(place)
+                except (OSError, ValueError):
+                    continue
+                left -= 1 + len(entries)
+                if left < 0:
+                    return None
+                # On Windows this ignores case, as PowerShell does.
+                matching = fnmatch.filter(entries, name.replace("[^", "[!"))
+                found += [
+                    os.path.join(place, entry)
+                    for entry in matching
+                    if hidden or name[:1] == "." or entry[:1] != "."
+                ]
+        places = found
+    return places
+
+
+def _within(path: str, root: str) -> bool:
+    path, root = os.path.normcase(path), os.path.normcase(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _with_folders(parts: list[_Part], cwd: str) -> Iterator[tuple[_Part, list[str]]]:
+    """Each command with every folder it may start in, since a `cd` can fail or sit in a subshell."""
+    folders = [cwd]
+    for part in parts:
+        yield part, folders
+        if part.words[:1] == ["cd"]:
+            targets = [word for word in part.words[1:] if word and word[:1] != "-"]
+            folders = folders + [os.path.join(old, new) for old in folders for new in targets]
+
+
+# These reach files the command doesn't name: links found in a folder can lead anywhere, and so can a list of files.
+_OPENS_UNNAMED = {
+    "cp": re.compile(r"-\w*[RrLH]|--((?i:r)|der)"),
+    "diff": re.compile(r"-\w*r|--rec"),
+    "du": re.compile(r"-\w*L|--(der|fil)"),
+    "file": re.compile(r"-\w*f|--f"),
+    "find": re.compile(r"-\w*L|-follow|-files0"),
+    "grep": re.compile(r"-\w*[RS]|--der"),
+    # Its programs can load files and print the environment, which holds secrets.
+    "jq": re.compile(r"-\w*f|--fr|.*((?<![.\w\"])(import|include|env)\b|\$ENV)", re.DOTALL),
+    "ls": re.compile(r"-\w*L|--der|--(?i:fol)"),
+    "md5sum": re.compile(r"-\w*c|--c"),
+    "rg": re.compile(r"-\w*L|--follow|--in0?(=|$)|--hostname-bin"),
+    "sha256sum": re.compile(r"-\w*c|--c"),
+    "shasum": re.compile(r"-\w*c|--c"),
+    "sort": re.compile("--(fil|co)"),
+    "tree": re.compile(r"-\w*l"),
+    "wc": re.compile("--f"),
+}
+
+
+def _opens_unnamed(words: list[str | None]) -> bool:
+    opens = _OPENS_UNNAMED.get(_name(words[0])) if words else None
+    return bool(opens) and any(map(opens.match, filter(None, words[1:])))
+
+
+def _values(word: str) -> tuple[str, ...]:
+    # The value of `--opt=value` and of a short option written as `-o/tmp/x` is a path too.
+    short = word[2:] if word[:1] == "-" and word[1:2] != "-" else ""
+    return word, word.partition("=")[2], short
 
 
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
-    unknown = False
-    for part in parts:
+    unknown = any(_opens_unnamed(part.words) for part in parts)
+    for part, folders in _with_folders(parts, cwd):
         if part.words[:1] == ["cd"] and (len(part.words) == 1 or "-" in part.words):
             return True
+        if len(folders) > 16:
+            return None
         for word in part.words[1:] + part.paths:
             if word is None:
                 unknown = True
                 continue
-            # The value of `--opt=value` and of a short option written as `-o/tmp/x` is a path too.
-            values = (
-                word,
-                word.partition("=")[2],
-                word[2:] if word[:1] == "-" and word[1:2] != "-" else "",
-            )
-            if any(_escapes(value, cwd) for value in values):
+            found = {_escapes(value, folder, cwd) for value in _values(word) for folder in folders}
+            if True in found:
                 return True
+            unknown |= None in found
     return None if unknown else False
 
 
@@ -467,47 +571,283 @@ def reads_only_inside(command: str, cwd: str) -> bool:
     return policy["effect"] == "read_only" and policy["outside_project"] is False
 
 
-# Mimir runs PowerShell on Windows, where Studio's risk check only knows POSIX and cmd names.
-_PS_COMMAND = re.compile(
-    r"(?:^|[;|&({\n]|\$[\w:]+\s*=)\s*(?:[.&]\s+)?([a-z_%?][\w.\\:-]*)", re.IGNORECASE
+# Without a sandbox, a command runs unasked only when all of it is in _TABLE or below and names project paths.
+_HARMLESS = set(
+    "basename cmp cut date dirname exit false file jq md5sum nl realpath seq sha256sum shasum sleep sort "
+    "test tr tree true uname uniq whoami [".split()
 )
-_PS_RISKY_VERBS = set(
-    "add clear copy disable dismount enable export import install invoke mount move new register "
-    "remove rename reset restart set start stop suspend uninstall unregister update".split()
+# These run the project's own code, as its tests and Git hooks do. No check can tell what that code does.
+_PROJECT_RUNS = {
+    tuple(prefix.split())
+    for prefix in (
+        "npm run,npm start,pnpm run,pnpm build,yarn run,yarn build,bun run,make,cargo run,cargo check,"
+        "cargo clippy,cargo fmt,go vet,go fmt,ruff,mypy,pyright,black,isort,flake8,tsc,eslint,prettier,"
+        "git branch,git switch,git checkout,git stash,git init,git describe,git remote -v,node --test"
+    ).split(",")
+}
+_SHOWS_VERSION = {prefix[0] for prefix in _PROJECT_RUNS} | set(
+    "bash clang cmake deno docker dotnet g++ gcc gh java javac jest php pip pip3 pytest ruby rustc uv zsh".split()
 )
-_PS_SAFE = set(
-    "clear-host import-csv invoke-restmethod invoke-webrequest set-location set-strictmode start-sleep".split()
+_PROJECT_ARGUMENT = re.compile(r"[\w@%+=:,./-]+")
+_RUN_PREFIXES = {("uv", "run"), ("poetry", "run"), ("pipenv", "run")}
+_PROJECT_PROGRAM = re.compile(r"(?:\./)?(?:\.?venv/(?:bin|scripts)|node_modules/\.bin)/([\w.-]+)")
+# Packages come from the internet and can run their own code while they install.
+_INSTALLS = {
+    key
+    for key, effect in _EFFECTS.items()
+    if effect == "writes" and key[0] in ("bun", "npm", "pip", "pnpm", "uv", "yarn")
+}
+# Options that make a build or test run start another program.
+_STARTS_ANOTHER = re.compile(
+    r"cargo --config.*|\S+ --?(exec|toolexec|vettool|script-shell)(=.*)?", re.DOTALL
 )
-# These change files, which the agent may do inside the project without asking.
-_PS_WRITES = set(
-    "add-content copy-item export-csv move-item new-item out-file rename-item set-content tee-object "
-    "ac copy cp cpi md mi mkdir move mv ni ren rni sc tee".split()
-)
-_PS_RISKY = set(
-    "bitsadmin certutil clc cmd cscript del diskpart erase format format-volume icacls icm iex kill "
-    "mshta net netsh powershell pwsh rd reg regsvr32 ri rm rmdir rundll32 runas saps sc.exe schtasks "
-    "shutdown spps spsv start sudo takeown taskkill winget wmic wscript".split()
-)
-# A drive, a parent, the home folder, a registry or environment path, or a value only known when it runs.
-_PS_ELSEWHERE = re.compile(r"(?:^|[\s'\"=,(])(?:[a-z]+:|[\\/~]|\.\.)|\$", re.IGNORECASE)
-# A call through a string or variable and a .NET member hide what runs.
-_PS_HIDDEN = re.compile(r"(?:^|[\s;|&({])[&.]\s*['\"$(]|::")
+_PYTHON = re.compile(r"python(\d(\.\d+)?)?|py")
+_SED_PRINT = re.compile(r"(\d+|\$)(,(\d+|\$))?p")
 
 
-def powershell_is_risky(command: str) -> bool:
-    """Whether PowerShell may delete, run something hidden, write outside the project or change the system."""
-    if _PS_HIDDEN.search(command):
+def _runs_project(part: _Part) -> bool:
+    """Whether this runs the project's tests or tools."""
+    program, *rest = part.words
+    if _PYTHON.fullmatch(program):
+        # Any other run can load a project file, whose name may even be that of a built-in module.
+        return rest[:2] in (["-m", "pytest"], ["-m", "unittest"])
+    return _effect(part) == "runs_tests" or (
+        any(tuple(part.words[:n]) in _PROJECT_RUNS for n in (1, 2, 3))
+        and all(map(_PROJECT_ARGUMENT.fullmatch, part.words))
+    )
+
+
+def _is_known(part: _Part) -> bool:
+    if part.assigns or None in part.words or _key(part.words) in _INSTALLS:
+        return False
+    if any(_STARTS_ANOTHER.fullmatch(f"{part.words[0]} {word}") for word in part.words[1:]):
+        return False
+    if _effect(part) in ("read_only", "runs_tests", "writes"):
         return True
-    for word in _PS_COMMAND.findall(command):
-        name = word.lower().rsplit("\\", 1)[-1]
-        if name in _PS_WRITES:
-            if _PS_ELSEWHERE.search(command):
+    program, *rest = part.words
+    # The project decides what these start, whatever the name, so only its tests and tools run unasked.
+    # A venv's python is itself a link out of the project, and could do no more than a conftest.py can.
+    if found := _PROJECT_PROGRAM.fullmatch(program):
+        return _runs_project(part._replace(words = [found[1], *rest]))
+    if (program, *rest[:1]) in _RUN_PREFIXES and len(rest) > 1:
+        return _runs_project(part._replace(words = rest[1:]))
+    if program == "sed":
+        options = [word for word in rest if word[:1] == "-"]
+        return options == ["-n"] == rest[:1] and bool(_SED_PRINT.fullmatch("".join(rest[1:2])))
+    if program in _HARMLESS:
+        return True
+    if rest == ["--version"] and (program in _SHOWS_VERSION or _PYTHON.fullmatch(program)):
+        return True
+    return _runs_project(part)
+
+
+def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
+    """The command as POSIX for Studio's risk check, or None unless every part is known and stays in the project."""
+    try:
+        parts = _parse_powershell(command, cwd) if powershell else _parse(command)
+        if (
+            not parts
+            or _outside(parts, os.path.normpath(cwd)) is not False
+            or any(map(_reads_credentials, parts))
+            or not all(map(_is_known, parts))
+        ):
+            return None
+    except (OSError, RecursionError):
+        return None
+    return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
+
+
+# A script passed as `<<EOF` can't be parsed, but the file it is written to can be seen.
+_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
+
+
+def _in_git_folder(path: str, folder: str, root: str) -> bool:
+    # A shell's `*` leaves out hidden names.
+    places = _matches(path, folder, hidden = False) or [os.path.join(folder, path)]
+    return any(
+        ".git" in os.path.relpath(place, root).casefold().split(os.sep)
+        for found in places
+        # A link or a Windows short name can lead there too.
+        for place in (os.path.normpath(found), os.path.realpath(found))
+    )
+
+
+def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
+    """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
+    try:
+        parts = _parse_powershell(command, cwd) if powershell else _parse(command)
+        if parts is None:
+            return bool(_WRITES_GIT_FOLDER.search(command))
+        for part, folders in _with_folders(parts, cwd):
+            words = part.words
+            # Git keeps its own files in order.
+            writes = words[:1] != ["git"] and (
+                _EFFECTS.get(_key(words)) == "writes" or words[:1] in (["sort"], ["uniq"])
+            )
+            named = (part.paths if writes or part.writes else []) + (words[1:] if writes else [])
+            if any(
+                _in_git_folder(value, folder, cwd)
+                for word in filter(None, named)
+                for value in filter(None, _values(word))
+                for folder in folders
+            ):
                 return True
-        elif name in _PS_RISKY or name.removesuffix(".exe") in _PS_RISKY:
-            return True
-        elif name not in _PS_SAFE and "-" in name and name.split("-", 1)[0] in _PS_RISKY_VERBS:
-            return True
+    except (OSError, RecursionError, ValueError):
+        # The other checks judge a path that can't be read.
+        pass
     return False
+
+
+# The PowerShell commands that may run unasked, by the name _TABLE has for what each does.
+_PS_COMMANDS = {
+    name: known
+    for known, names in {
+        "ls": "get-childitem gci ls dir get-item gi resolve-path rvpa test-path",
+        "cat": "get-content gc cat type get-filehash",
+        "grep": "select-string sls",
+        "cd": "set-location cd chdir sl push-location pushd",
+        # None of these opens a path it is given.
+        "echo": "write-output write-host echo write out-string out-null out-host get-location gl pwd "
+        "pop-location popd select-object select sort-object sort measure-object measure group-object "
+        "group where-object where ? format-table ft format-list fl compare-object compare diff "
+        "convertfrom-json convertto-json get-command gcm get-date split-path start-sleep sleep "
+        "clear-host exit",
+        "cp": "copy-item copy cp cpi",
+        "mv": "move-item move mv mi rename-item ren rni",
+        "touch": "new-item ni mkdir md set-content sc add-content ac out-file tee-object tee export-csv",
+    }.items()
+    for name in names.split()
+}
+_PS_OPERATOR = re.compile(r"\r?\n|;|&&|\|\|?|[\d*]?>&\d|[\d*]?>>?")
+# An escape, a .NET member, and the typographic quotes and dashes PowerShell reads as plain ones.
+_PS_UNREADABLE = re.compile("[`\x00\u2013-\u2015\u2018-\u201e]|--%|::|\r(?!\n)")
+_PS_VARIABLE = re.compile(
+    r"\$(?:(?:null|true|false|lastexitcode)\b|\?)(?![\w:.\[(])", re.IGNORECASE
+)
+_PS_EXPANDS = re.compile(r"\$[\w({:?^$]")
+_PS_WORD_END = " \t\r\n;|>"
+# A drive, the registry, the environment, a share or the home folder. Programs know only the one-letter drives.
+_PS_ELSEWHERE = re.compile(r"[^/]*:(?!\s)|[/~]")
+_PS_PROGRAM_ELSEWHERE = re.compile(r"[a-z]:|[/~]", re.IGNORECASE)
+_PS_SWITCH = re.compile(r"/[a-z]", re.IGNORECASE)
+# cmd.exe reads these again in the arguments of an npm.cmd.
+_BATCH_SYNTAX = re.compile('[&|<>^%"]')
+# Windows installs these as .cmd files. Any other .cmd is a script this knows nothing about.
+_CMD_PROGRAMS = {"npm", "pnpm", "yarn", "tsc", "eslint", "prettier"}
+_NOT_BATCH = {"git", "python", "py", "cargo", "go", "rg", "grep"}
+
+
+def _ps_tokens(text: str) -> list[tuple[str, str]]:
+    """("op" | "word" | "quoted", text) for PowerShell whose words are all literal."""
+    if _PS_UNREADABLE.search(text):
+        raise _Unreadable
+    tokens, i = [], 0
+    while i < len(text):
+        if text[i] in " \t,":
+            i += 1
+            continue
+        if found := _PS_OPERATOR.match(text, i):
+            tokens.append(("op", found[0]))
+            i = found.end()
+            continue
+        if text[i] in "#@":
+            raise _Unreadable
+        kind, chars = "quoted" if text[i] in "'\"" else "word", []
+        while i < len(text) and text[i] not in _PS_WORD_END:
+            ch = text[i]
+            if ch in "'\"":
+                end = text.find(ch, i + 1)
+                inside = text[i + 1 : end]
+                if end < 0 or ch == '"' and _PS_EXPANDS.search(_PS_VARIABLE.sub("", inside)):
+                    raise _Unreadable
+                i = end + 1
+                chars.append(inside)
+                if text[i : i + 1] == ch:
+                    # A doubled quote stands for one, and its second half opens the rest.
+                    chars.append(ch)
+                elif kind == "quoted":
+                    if text[i : i + 1] not in _PS_WORD_END + ",":
+                        raise _Unreadable
+                    break
+            elif found := _PS_VARIABLE.match(text, i):
+                chars.append(found[0])
+                i = found.end()
+            elif ch in "$&(){}<" or not ch.isprintable() or ch.isspace():
+                raise _Unreadable
+            else:
+                chars.append(ch)
+                i += 1
+        tokens.append((kind, "".join(chars)))
+    return tokens
+
+
+def _ps_path(word: str, root: str) -> str:
+    """The word with `/` between names, relative if it starts with the project folder."""
+    path, root = word.replace("\\", "/"), root.replace("\\", "/").rstrip("/")
+    inside = (path + "/").casefold().startswith(root.casefold() + "/")
+    return "." + path[len(root) :] if inside else path
+
+
+def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
+    """The commands of simple PowerShell, named as in _TABLE. None if anything in it is hidden or leads elsewhere."""
+    try:
+        stream = iter(_ps_tokens(command))
+    except _Unreadable:
+        return None
+    parts: list[_Part] = []
+    part, cmdlet, piped, listed = _Part([], [], False, False), False, False, False
+    for kind, text in stream:
+        if kind == "op" and ">" not in text:
+            if part.words or part.paths:
+                parts.append(part)
+            piped = text == "|"
+            listed = piped and (listed or part.words[:1] == ["ls"])
+            part = _Part([], [], False, False)
+        elif kind == "op" and "&" in text:
+            continue
+        elif kind == "op":
+            kind, target = next(stream, ("op", ""))
+            target = _ps_path(target, cwd)
+            if kind == "op" or _PS_ELSEWHERE.match(target):
+                return None
+            if target.lower() != "$null":
+                part.paths.append(target)
+                part = part._replace(writes = True)
+        elif not part.words:
+            name = _ps_path(text, cwd).lower()
+            # A value on its own is printed.
+            value = kind == "quoted" or _PS_VARIABLE.fullmatch(text)
+            cmdlet = bool(value) or name in _PS_COMMANDS
+            plain = name.removesuffix(".exe")
+            if name.removesuffix(".cmd") in _CMD_PROGRAMS:
+                plain = name.removesuffix(".cmd")
+            known = "echo" if value else _PS_COMMANDS.get(name, plain)
+            # What is piped to these names the paths they open, and a listed one can be a link that leads elsewhere.
+            if cmdlet and (
+                piped and known in ("ls", "cat", "cd", "cp", "mv") or listed and known == "grep"
+            ):
+                return None
+            part.words.append(known)
+        elif part.words != ["echo"] or not cmdlet:
+            for word in [text] if kind == "quoted" else text.split(","):
+                path = _ps_path(word, cwd)
+                # cmd's `dir /s /b`: PowerShell only says that it finds no such folder, unless the drive has one.
+                if part.words[0] in ("ls", "tree") and _PS_SWITCH.fullmatch(path):
+                    if os.path.lexists(os.path.join(cwd, path)):
+                        return None
+                    continue
+                value = re.split("[:=]", path, maxsplit = 1)[-1] if path[:1] == "-" else path
+                if (_PS_ELSEWHERE if cmdlet else _PS_PROGRAM_ELSEWHERE).match(value):
+                    return None
+                if not cmdlet and part.words[0] not in _NOT_BATCH and _BATCH_SYNTAX.search(path):
+                    return None
+                # A cmdlet's options are whole words, unlike the letters of `-rf`.
+                part.words.append("-" + path if cmdlet and path[:1] == "-" else path)
+                if value != path:
+                    part.paths.append(value)
+    if part.words or part.paths:
+        parts.append(part)
+    return parts
 
 
 def allows(command: str, cwd: str, prefixes: list[str]) -> bool:

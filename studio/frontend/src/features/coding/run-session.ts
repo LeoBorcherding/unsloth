@@ -224,6 +224,7 @@ export function createCodingRun(
   let runtimeLost = false;
   let saved: CodingRow[] = [];
   let provisional: CodingRow[] = [];
+  const sentImages = new Map<string, CodingInput>();
   let contentAbort = new AbortController();
   let liveInvocations = new Set<string>();
   let cut: JournalCut | null = null;
@@ -396,8 +397,18 @@ export function createCodingRun(
       });
     }
   };
+  const returnUnsupportedImage = () => {
+    const { completion } = state;
+    const input = completion && sentImages.get(completion.request_id);
+    if (!input) return;
+    sentImages.delete(completion.request_id);
+    if (completion.stop_reason === "image_unsupported")
+      update({ rejectedSubmission: input, error: completion.error });
+  };
   const acceptSubmission = (key: string, requestId: string) => {
     const input = state.uncertainSubmission;
+    if (input?.key === key && input.images?.length)
+      sentImages.set(requestId, { ...pendingInput(input), images: input.images });
     update({
       acceptedSubmissionKey: key,
       error: null,
@@ -407,6 +418,7 @@ export function createCodingRun(
     });
     clearPending(key);
     settleAcceptedSubmission();
+    returnUnsupportedImage();
   };
   const settleAcceptedSubmission = () => {
     const accepted = state.acceptedSubmission;
@@ -801,6 +813,7 @@ export function createCodingRun(
           state.retryStop === completion.request_id ? null : state.retryStop,
         error: stopped ? null : state.error,
       });
+      returnUnsupportedImage();
     } else throw new Error("Studio received an update it couldn't read. Reconnect to load the chat again.");
   }
   async function consume(

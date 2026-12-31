@@ -2,13 +2,14 @@
 """Serve one saved Studio connection to Mimir over its owned stdio transport."""
 
 import asyncio
+import json
 import os
 import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 
-async def serve(server_id, revision):
+async def serve(server_id, config):
     import mcp_types as types
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
@@ -20,7 +21,7 @@ async def serve(server_id, revision):
 
     def connection():
         row = mcp_servers_db.get_server(server_id)
-        if not shared_http_server(row) or row["updated_at"] != revision:
+        if not shared_http_server(row) or mcp_servers_db.config_digest(row) != config:
             raise ValueError("This connection changed. Open a new Coding conversation.")
         return row
 
@@ -40,6 +41,11 @@ async def serve(server_id, revision):
             if exc.error.code != types.METHOD_NOT_FOUND:
                 raise
             remote_tools = []
+        # coding_mcp_check.py reads the hints. Chat restores the rest from the same record.
+        saved = json.loads(mcp_servers_db.saved_tools(row) or "{}")
+        listed = [tool.model_dump(mode = "json", exclude_none = True) for tool in remote_tools]
+        saved = {"resources": None, "instructions": None, **saved, "tools": listed}
+        mcp_servers_db.save_tools(row, json.dumps(saved))
         tools = [
             tool
             for tool in remote_tools
@@ -93,6 +99,6 @@ async def serve(server_id, revision):
 if __name__ == "__main__":
     # -I excludes the project and user site from this host-owned interpreter.
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    home, server_id, revision = sys.argv[1:]
+    home, server_id, config = sys.argv[1:]
     os.environ["UNSLOTH_STUDIO_HOME"] = home
-    asyncio.run(serve(server_id, revision))
+    asyncio.run(serve(server_id, config))

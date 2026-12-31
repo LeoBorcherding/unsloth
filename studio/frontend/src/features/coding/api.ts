@@ -231,6 +231,14 @@ export async function revealCodingProject(path: string): Promise<void> {
   });
 }
 
+/** Whether commands in this folder run in Studio's sandbox. A home or system folder's do not. */
+export async function readFolderSandbox(path: string, signal: AbortSignal): Promise<boolean> {
+  const query = new URLSearchParams({ path });
+  const response = await codingRequest(`/projects/sandbox?${query}`, { signal, cache: "no-store" });
+  const data: { sandboxed?: unknown } = await response.json();
+  return data.sandboxed !== false;
+}
+
 /** Best effort: null when the chat is not hosted or its checkout cannot be read. */
 export async function readChatGit(id: string): Promise<CodingChatGit | null> {
   const response = await codingRequest(

@@ -788,6 +788,45 @@ async fn studio_local_busy_retry_refresh_and_lost_admission_reply() {
 }
 
 #[tokio::test]
+async fn a_message_does_not_wait_for_the_model_list_download() {
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        let mut server = Server::new().await;
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        let (started, downloading) = tokio::sync::oneshot::channel();
+        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let refresh = controller.refresh_models_from(async move {
+            started.send(()).unwrap();
+            finished.await.unwrap();
+            Ok(None)
+        });
+        let message = async {
+            downloading.await.unwrap();
+            let mut request = controller
+                .submit(mimir_agent::RunInput::new("hello"), InputDelivery::Start)
+                .await
+                .unwrap();
+            server.event("inference").await;
+            server.inference.add_permits(1);
+            assert!(request.completion.outcome().await.unwrap().is_ok());
+            finish.send(()).unwrap();
+        };
+        let (refreshed, ()) = tokio::join!(refresh, message);
+        assert!(
+            refreshed
+                .unwrap()
+                .iter()
+                .any(|provider| provider.id == "studio-local")
+        );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn studio_local_child_inference_and_cleanup_retains_root_protection() {
     use crate::subagents::runs::CleanupBarrier;
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -1055,6 +1094,43 @@ async fn studio_local_first_inference_uses_protected_resident_capabilities() {
 }
 
 #[tokio::test]
+async fn studio_local_older_thinking_controls_survive_a_newer_catalog() {
+    let server = Server::new().await;
+    let mut auth = mimir_provider::registry::AuthStore::default();
+    let older = server.studio.catalog().await.unwrap();
+    server.evidence.lock().unwrap().resident_model = Some(json!({
+        "id":"first", "name":"Same local label", "api_model":"studio/first",
+        "supports_vision":false,
+        "reasoning":{"thinking":true,"toggle":true,"levels":[],"preserve":true}
+    }));
+    // Another chat reads the catalog once the model has loaded.
+    let newer = server.studio.catalog().await.unwrap();
+    assert_ne!(older.models, newer.models);
+    server
+        .studio
+        .authenticate_native(&older, &mut auth)
+        .unwrap();
+    server
+        .studio
+        .authenticate_native(&newer, &mut auth)
+        .unwrap();
+
+    let mut models = older.models.to_vec();
+    models[0].thinking_toggle = true;
+    models[0].preserve_thinking_default = None;
+    let edited = mimir_provider::registry::ProviderSpec {
+        models: models.into(),
+        ..older
+    };
+    assert!(
+        server
+            .studio
+            .authenticate_native(&edited, &mut auth)
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn studio_local_invalid_resident_catalog_releases_without_inference() {
     tokio::time::timeout(std::time::Duration::from_secs(20), async {
         let mut server = Server::new().await;
@@ -1113,6 +1189,8 @@ async fn studio_local_image_submission_uses_protected_vision_after_loading() {
             let (runtime, attachment) = server.controller(directory.path()).await;
             let controller = &attachment.controller;
             let session = runtime.current("local-boundary").unwrap();
+            let mut view = controller.open_view(api::ViewDetail::Full).unwrap();
+            view.next().await.unwrap();
             assert_eq!(controller.input_context().unwrap().1, !loaded_vision);
             let mut png = std::io::Cursor::new(Vec::new());
             image::DynamicImage::new_rgb8(1, 1)
@@ -1155,10 +1233,18 @@ async fn studio_local_image_submission_uses_protected_vision_after_loading() {
                 let error = completion.outcome().await.unwrap().unwrap_err();
                 assert!(error.to_string().contains("does not accept image input"));
                 assert!(server.evidence.lock().unwrap().inference.is_empty());
+                let completed = loop {
+                    if let api::ViewItem::Completed(value) = view.next().await.unwrap().item {
+                        break value;
+                    }
+                };
+                assert_eq!(completed.request_id, request);
+                assert_eq!(completed.stop_reason, "image_unsupported");
             }
             assert_eq!(controller.input_context().unwrap().1, loaded_vision);
             assert!(server.studio.protection("local-boundary").is_none());
             assert_eq!(server.evidence.lock().unwrap().releases.len(), 1);
+            drop(view);
             drop(session);
             attachment.release().await.unwrap();
             runtime.shutdown().await.unwrap();
