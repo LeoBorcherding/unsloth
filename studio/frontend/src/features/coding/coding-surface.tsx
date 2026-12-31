@@ -73,6 +73,9 @@ import { endedChanges, toTurnTiming } from "./workspace-model";
 const notice = "text-xs text-muted-foreground";
 const alert =
   "text-xs text-destructive";
+/** The normal chat's failed-reply block. */
+const failure =
+  "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-sm text-destructive dark:bg-destructive/5 dark:text-red-200";
 
 function StatusNotices({
   state,
@@ -85,6 +88,7 @@ function StatusNotices({
 }) {
   const completion = codingRunCompletion(state);
   const preparation = state.native?.execution_preparation;
+  const loadFailed = preparation?.phase === "failed";
   return (
     <>
       {state.disconnected && (
@@ -137,17 +141,24 @@ function StatusNotices({
       {preparation && preparation.phase !== "loading" && (
         <div
           data-testid="coding-local-preparation"
-          className={`${notice} flex flex-wrap items-center gap-2 break-words`}
+          className={
+            loadFailed
+              ? failure
+              : `${notice} flex flex-wrap items-center gap-2 break-words`
+          }
         >
-          <p role="alert" className="min-w-0 flex-1">
-            {preparation.message ?? "The local model needs attention."}
-          </p>
+          <div role="alert" className="min-w-0 flex-1 break-words">
+            {loadFailed && <p className="font-medium">The model didn't load</p>}
+            <p className="whitespace-pre-wrap">
+              {preparation.message ?? "The local model needs attention."}
+            </p>
+          </div>
           {preparation.retryable &&
             ["busy", "failed"].includes(preparation.phase) && (
               <Button
                 variant="ghost"
                 size="sm"
-                className="h-7 rounded-full"
+                className={`h-7 rounded-full ${loadFailed ? "btn-fill" : ""}`}
                 disabled={!canAct || Boolean(state.native?.active_request)}
                 onClick={() => void run?.configure({}).catch(() => {})}
               >
