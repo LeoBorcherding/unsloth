@@ -43,6 +43,7 @@ import {
   stubJsxRuntime,
   type StubElement,
 } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 import { memorySubmissionStorage } from "./coding-storage-fixture.ts";
 
 const running = (generation = 1): CodingRuntimeStatus => ({
@@ -72,8 +73,7 @@ const composer = loadWithStubs<typeof Composer>(
   new URL("../src/features/coding/coding-composer.tsx", import.meta.url),
   {
     "@/lib/surface-registry": { useSurfaceRef: (_key: string, ref: unknown) => ref },
-    "./coding-layout-context": { ComposerFeedbackHost: { Provider: "feedback-host" } },
-    "./inline-feedback": { InlineFeedback: "feedback" },
+    "./problem-toast": problemToasts().module,
     "react/jsx-runtime": stubJsxRuntime(),
     "@/components/ui/button": { Button: "button" },
     "@/components/ui/dialog": {
@@ -564,6 +564,8 @@ for (const ownerGeneration of [1, 2, 100]) {
       "@/features/chat": { useExternalProvidersStore: () => [] },
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "@/components/assistant-ui/composer-column-inset": columnInset,
+      "@/components/assistant-ui/reply-error": { ReplyErrorBlock: "reply-error", ReplyErrorRetry: "reply-retry" },
+      "./problem-toast": problemToasts().module,
       "@/lib/toast-offset": { watchComposerClearance() {} },
       "./model-selection": modelSelection,
       "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },

@@ -4,6 +4,7 @@
 import type { GoalDraftValues } from "./goal";
 import { useExternalProvidersStore } from "@/features/chat";
 import { composerColumnInset, readViewportBox } from "@/components/assistant-ui/composer-column-inset";
+import { ReplyErrorBlock, ReplyErrorRetry, replyErrorMessageClass } from "@/components/assistant-ui/reply-error";
 import { Button } from "@/components/ui/button";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { watchComposerClearance } from "@/lib/toast-offset";
@@ -39,6 +40,7 @@ import { type CodingConfiguration, type CodingConfigurationChange, studioConnect
 import { ProjectOverlapDialog } from "./project-overlap-dialog";
 import { CodingRecoveryControls } from "./recovery-controls";
 import { useCodingPanel } from "./panel-controller";
+import { useFailedReplyToast, useProblemToast } from "./problem-toast";
 import { StatusCard, useStatusCardPinned } from "./status-card";
 import { codingRunAdapter } from "./run-runtime";
 import {
@@ -48,6 +50,7 @@ import {
   codingRunCompletion,
   codingRunLabel,
   codingSendBlockedReason,
+  failedTurnInput,
   createCodingRun,
 } from "./run-session";
 import type { CodingRuntimeStatus } from "./runtime-maintenance";
@@ -85,11 +88,29 @@ function StatusNotices({
 }) {
   const completion = codingRunCompletion(state);
   const preparation = state.native?.execution_preparation;
+  const refused = Boolean(preparation && ["busy", "failed"].includes(preparation.phase));
+  useFailedReplyToast(state.connection === "connected", completion, refused);
+  // Another line or block already says these.
+  const saidElsewhere =
+    state.disconnected ||
+    state.uncertainSubmission ||
+    state.retryStop ||
+    state.reconcilingAction ||
+    state.error === completion?.error ||
+    state.error === state.planControlError;
+  useProblemToast(
+    "code-run",
+    state.connection === "loading" ? undefined : saidElsewhere ? null : state.error,
+  );
+  useProblemToast("code-plan", state.planControlError);
+  // Every chat finds the same full or blocked storage.
+  useProblemToast("code-storage", state.storageError, { shared: true });
   return (
     <>
       {state.disconnected && (
         <output
           data-testid="coding-disconnect-banner"
+          title={state.error ?? undefined}
           className={`${notice} flex flex-wrap items-center gap-2`}
         >
           <span className="min-w-0 flex-1">
@@ -157,30 +178,16 @@ function StatusNotices({
         </div>
       )}
       {/* A refused local model already shows its reason above, with Retry. */}
-      {completion?.error &&
-        !(preparation && ["busy", "failed"].includes(preparation.phase)) && (
-          <p role="alert" className={`${alert} break-words`}>
-            {completion.error}
-          </p>
-        )}
-      {state.error && !state.uncertainSubmission && state.error !== completion?.error && state.error !== state.planControlError && (
-        <p role="alert" className={`${alert} break-words`}>
-          {state.error}
-        </p>
-      )}
-      {state.storageError && (
-        <p
-          role="alert"
-          data-testid="coding-submission-storage-error"
-          className={`${alert} break-words`}
-        >
-          {state.storageError}
-        </p>
-      )}
-      {state.planControlError && (
-        <p role="alert" className={`${alert} break-words`}>
-          {state.planControlError}
-        </p>
+      {completion?.error && !refused && !state.retryingTurn && (
+        <ReplyErrorBlock data-testid="coding-reply-error">
+          <div className={replyErrorMessageClass}>{completion.error}</div>
+          {completion.stop_reason !== "image_unsupported" && failedTurnInput(state) && (
+            <ReplyErrorRetry
+              disabled={!canAct || Boolean(state.native?.active_request)}
+              onClick={() => void run?.retryFailedTurn()}
+            />
+          )}
+        </ReplyErrorBlock>
       )}
       <CodingRecoveryControls state={state} run={run} />
       {(state.reconcilingAction || state.retryStop) && (

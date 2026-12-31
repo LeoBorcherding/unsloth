@@ -44,6 +44,8 @@ export interface CodingSessionState {
   historyError: string | null;
   /** A failed sidebar action or a worktree commit that needs attention. */
   chatError: string | null;
+  /** A deleted worktree left its last commit on no branch. */
+  lostCommit: string | null;
   pending: PendingOpening | null;
   openingError: string | null;
   openingUncertainty: {
@@ -141,6 +143,7 @@ export function createCodingSession(
     loadingConversations: false,
     historyError: null,
     chatError: null,
+    lostCommit: null,
     pending: null,
     openingError: null,
     openingUncertainty: null,
@@ -308,7 +311,7 @@ export function createCodingSession(
     update({
       conversations: state.conversations.filter((item) => item.id !== id),
       ...(head && {
-        chatError: `The removed worktree's last commit, ${head}, is on no branch. Keep it with git branch <name> ${head}.`,
+        lostCommit: `The removed worktree's last commit, ${head}, is on no branch. Keep it with git branch <name> ${head}.`,
       }),
     });
     return "deleted";
@@ -677,6 +680,7 @@ export function createCodingSession(
     deleteChat,
     reportChatError: (chatError: string) => update({ chatError }),
     clearChatError: () => update({ chatError: null }),
+    clearLostCommit: () => update({ lostCommit: null }),
     /** The page is going away: the open chat was seen until now. */
     leave() {
       if (state.active) void changeMeta(state.active.id, { seen: true }, false);

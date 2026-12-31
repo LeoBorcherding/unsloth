@@ -22,6 +22,7 @@ import type {
   CodingListedConversation,
 } from "../src/features/coding/types.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 
 const source = (path: string) =>
   readFileSync(new URL(`../src/${path}`, import.meta.url), "utf8");
@@ -395,6 +396,7 @@ const session = {
   markUnread: async () => {},
   clearChatError: () => {},
 };
+const toasts = problemToasts();
 const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
   new URL(
     "../src/features/coding/coding-sidebar/coding-sidebar.tsx",
@@ -413,6 +415,7 @@ const { CodingSidebar } = loadWithStubs<typeof CodingSidebarModule>(
       codingSession: session,
       codingMaintenance: { subscribe: noop, getGitGeneration: () => gitGeneration },
     },
+    "../problem-toast": toasts.module,
     "./chat-list": chatList,
     "./display-options": {
       DisplayOptions: () => h("button", { "aria-label": "Display options" }),
@@ -442,6 +445,7 @@ const idle = {
   loadingConversations: false,
   historyError: null,
   chatError: null,
+  lostCommit: null,
   openingUncertainty: null,
 };
 const sidebar = (next: Record<string, unknown> = {}, headerInset: string | null = null) => {
@@ -476,17 +480,21 @@ test("the list says when it is empty, failed, or cannot open a chat yet", () => 
     /No conversations yet/,
   );
   const failed = sidebar({ historyError: "Mimir is not running." });
-  assert.match(failed, /role="alert"[^>]*>Mimir is not running\./);
-  assert.doesNotMatch(failed, /No conversations yet/);
+  assert.equal(toasts.shown.get("code-history")?.message, "Mimir is not running.");
+  assert.doesNotMatch(failed, /role="alert"|No conversations yet/);
+  assert.match(failed, /Conversations could not be loaded/);
+  sidebar({ historyError: null, loadingConversations: true });
+  assert.ok(toasts.shown.has("code-history"), "a new read has not cleared it yet");
+  sidebar();
+  assert.ok(!toasts.shown.has("code-history"));
   const refused = sidebar({
     conversations: [conversation("a", null)],
     chatError: "This chat could not be updated. Offline.",
   });
-  assert.match(
-    refused,
-    /role="alert".*This chat could not be updated\. Offline\./,
-  );
-  assert.match(refused, /aria-label="Dismiss"/);
+  assert.doesNotMatch(refused, /role="alert"|could not be updated/);
+  assert.equal(toasts.shown.get("code-chat")?.message, "This chat could not be updated. Offline.");
+  sidebar({ lostCommit: "Keep it with git branch <name> 0123456789ab." });
+  assert.equal(toasts.shown.get("code-lost-commit")?.duration, Number.POSITIVE_INFINITY);
   const saved = [conversation("a", null), conversation("b", null)];
   for (const blocked of [
     { pending: { operation: "create", id: null } },
