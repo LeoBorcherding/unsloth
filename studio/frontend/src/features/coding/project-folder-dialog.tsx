@@ -134,7 +134,7 @@ export function ProjectFolderDialog({
         <DialogHeader className="px-6 pt-6 pb-4">
           <DialogTitle>Choose a project folder</DialogTitle>
           <DialogDescription className="sr-only">
-            Folders on the computer running Unsloth Studio
+            Folders on the computer running Unsloth
           </DialogDescription>
         </DialogHeader>
         <div className="flex h-[calc(27rem*var(--ui-space-scale,1))] min-h-0 min-w-0 border-t border-border max-sm:h-full">
