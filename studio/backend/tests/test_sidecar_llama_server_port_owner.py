@@ -79,7 +79,7 @@ def _embedder(
 
 def _decision(process, port):
     a = NativeClefAgent.__new__(NativeClefAgent)
-    a._process, a.port, a.alias, a._log_path = process, port, "clef", None
+    a._process, a.port, a.alias, a._log = process, port, "clef", None
     a._client = httpx.Client(trust_env = False)
     return a
 

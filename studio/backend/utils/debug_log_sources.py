@@ -24,6 +24,7 @@ def _server_engine_log_families() -> dict:
 
 
 MANAGED_ENGINE_LOG_FAMILIES = {
+    "llama-decision": ("logs/llama-decision", "llama-decision-*.log"),
     "sglang": ("logs/sglang", "sglang-*.log"),
     "vllm": ("logs/vllm", "vllm-*.log"),
     **_server_engine_log_families(),
