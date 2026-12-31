@@ -174,10 +174,9 @@ class _Part(NamedTuple):
     words: list[str | None]
     # Redirection targets and the values of leading VAR=value assignments.
     paths: list[str | None]
-    writes: bool
+    # Those of the redirection targets that the command writes to.
+    writes: list[str | None]
     assigns: bool
-    # The targets of `>`, without what `<` reads.
-    written: tuple[str | None, ...] = ()
 
 
 def _expansion(text: str, i: int, nested: list, quoted: bool) -> int:
@@ -329,7 +328,7 @@ def _scan(
 
 def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]:
     parts = []
-    part = _Part([], [], False, False)
+    part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
         if not is_operator:
@@ -347,11 +346,11 @@ def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]
             if value not in ("<<", "<<<"):
                 part.paths.append(target)
                 if ">" in value and target != "/dev/null":
-                    part = part._replace(writes = True, written = (*part.written, target))
+                    part.writes.append(target)
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
     if part.words or part.paths:
         parts.append(part)
     return parts
@@ -755,7 +754,7 @@ def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
             words = part.words
             while words and words[0] in _KEYWORDS:
                 words = words[1:]
-            named = list(part.written)
+            named = list(part.writes)
             # Git keeps its own files in order.
             if words and words[0] != "git" and not _only_reads(words):
                 if any(_in_git_folder(".", folder, cwd) for folder in folders):
@@ -874,14 +873,14 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
     except _Unreadable:
         return None
     parts: list[_Part] = []
-    part, cmdlet, piped, listed = _Part([], [], False, False), False, False, False
+    part, cmdlet, piped, listed = _Part([], [], [], False), False, False, False
     for kind, text in stream:
         if kind == "op" and ">" not in text:
             if part.words or part.paths:
                 parts.append(part)
             piped = text == "|"
             listed = piped and (listed or part.words[:1] == ["ls"])
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
         elif kind == "op" and "&" in text:
             continue
         elif kind == "op":
@@ -891,7 +890,7 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
                 return None
             if target.lower() != "$null":
                 part.paths.append(target)
-                part = part._replace(writes = True, written = (*part.written, target))
+                part.writes.append(target)
         elif not part.words:
             name = _ps_path(text, cwd).lower()
             # A value on its own is printed.
