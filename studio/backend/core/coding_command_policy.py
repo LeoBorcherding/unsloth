@@ -691,95 +691,19 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
 
 
-# For a command that can't be parsed.
-_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
-# These write the files they name, besides those _TABLE lists.
-_ALSO_WRITE = {"chmod", "dd", "install", "rsync", "truncate", "uniq"}
-# These do only with this option.
-_IN_PLACE = {
-    "perl": re.compile(r"-[a-zA-Z]*i"),
-    "sed": re.compile(r"-[a-zA-Z]*i|--in-place"),
-}
-# These write the file this option names.
-_OUTPUT = {
-    "curl": re.compile(
-        r"(?:-[\w#]*?[ocD]|--(?:output(?:-d\w*)?|dump-header|cookie-jar|trace(?:-ascii)?|stderr"
-        r"|etag-save|libcurl|hsts|alt-svc)=?)(.*)"
-    ),
-    "sort": re.compile(r"(?:-[a-zA-Z]*?o|--o[a-z]*=?)(.*)"),
-    "wget": re.compile(
-        r"(?:-[\w#]*?[OPoa]|--(?:output-\w+|directory-prefix|append-output|save-cookies|warc-\w+"
-        r"|hsts-file|rejected-log)=?)(.*)"
-    ),
-}
-# These read more options from a file, and any of them can name a file to write.
-_OPTIONS_FILE = {
-    "curl": re.compile(r"-[#\dafgiIjJklLMnNOpqRsSvVZBG]*K.*|--config(=.*)?"),
-    "wget": re.compile(r"--config(=.*)?"),
-}
-# What `wget -e` sets, such as `logfile = x`.
-_WGET_SETS = re.compile(r"(?:-\w*e|--execute=)?\w+\s*=\s*(.*)")
-# With one of these `curl` saves in the current folder, and `wget` doesn't.
-_SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
-# `wget --spider` saves nothing with only these. Others, such as `-r`, `-b` or `--no-spider`, can still write.
-_WGET_CHECKS = re.compile(
-    r"--(spider|quiet|no-verbose|server-response|(timeout|tries)=\d+|directory-prefix(=.*)?)"
-    r"|-(nv|[qvS]+|[qvS]*P.*|[tT]\d*)"
+# Any program may write in the `.git` folder, except Git and these, which only read what they name.
+_READERS = (
+    {key[0] for key, effect in _EFFECTS.items() if effect == "read_only" and len(key) == 1}
+    | (_HARMLESS - {"sort", "tree", "uniq"})
+    | {"[[", "case", "export", "for"}
 )
-_WGET_TAKES_NEXT = re.compile(r"-([qvS]*P|[tT])|--directory-prefix")
-# With only `--output-dir` and none of these `curl` just prints. A config can hold any option.
-_CURL_SAVES = re.compile(
-    r"-[\w#]*[oOKcD]|--(output(?!-d)|remote-n|config|dump|cookie-j|trace|stderr|etag-s|libcurl|hsts|alt)"
-)
-# These write where their last word says, or the option in the first pattern. The next one takes a value that
-# isn't a file they write, and the last lists options that write nothing else.
-_COPIES = {
-    "cp": (
-        re.compile(r"(?i:--(?:target-directory|destination)[=:]?)(.*)|-[abfHiLnpPRrTuvx]*t(.*)"),
-        re.compile(r"(?i:--(?:literal)?path)"),
-        re.compile(
-            r"-[abfHiLnpPRrTuvx]+|(?i:--(archive|recursive|recurse|force|verbose|preserve|parents|update"
-            r"|no-clobber|no-target-directory)?)"
-        ),
-    ),
-    "install": (
-        re.compile(r"--target-directory=?(.*)|-[bcCDpsv]*t(.*)"),
-        re.compile(r"-[bcCDpsv]*[mog]|--(mode|owner|group)"),
-        re.compile(r"-[bcCDpsv]+|-[bcCDpsv]*[mog]\w+|--((mode|owner|group)=.*|verbose|compare)?"),
-    ),
-    "rsync": (
-        None,
-        re.compile(r"--(exclude|include)(-from)?"),
-        re.compile(
-            r"-[aAcghHklLnoOpPqrStuvWxXz]+|--((exclude|include)(-from)?=.*|archive|recursive|verbose|quiet"
-            r"|delete(-\w+)?|dry-run|list-only|progress|stats|checksum|compress|update|times|perms|links)?"
-        ),
-    ),
-}
-# With one of these `rsync` only says what it would do.
-_RSYNC_CHECKS = re.compile(r"-[a-zA-Z]*n[a-zA-Z]*|--(dry-run|list-only)")
-# The value of these options is a file that is only read, or a number.
-_ONLY_READ = {
-    "chmod": re.compile(r"--ref[a-z]*=?(.*)"),
-    "touch": re.compile(r"(?:-[acfhm]*r|--ref[a-z]*=?)(.*)"),
-    "truncate": re.compile(r"(?:-[co]*r|--ref[a-z]*=?)(.*)"),
-    "uniq": re.compile(r"-[cdiuz]*[fsw](.*)"),
-}
-# The next word is a date or a size, even when it looks like an option.
-_TAKES_NEXT = re.compile(r"-[a-zA-Z]*[Adst]|--[dst][a-z]*")
-# `sed` and `perl` take the word after `-e` as code, or the first plain word when no option holds any.
-_CODE_NEXT = {
-    "perl": re.compile(r"-[a-hj-zA-Z]*[eE]"),
-    "sed": re.compile(r"-[a-hj-zA-Z]*[ef]|--(e|fi)[a-z]*"),
-}
-_HOLDS_CODE = {
-    "perl": re.compile(r"-[a-zA-Z]*[eE]"),
-    "sed": re.compile(r"-[a-zA-Z]*[ef]|--(e|fi)"),
-}
-# The `w` command of `sed` writes a file, with or without `-i`.
-_SED_WRITES = re.compile(r"[wW](?:\s+|(?=\.))([^\s;}]+)")
-_GLOB = re.compile(r"[*?\[]")
 _NAMES_GIT_FOLDER = re.compile(r"(?<!\w)\.git(?![\w-])", re.IGNORECASE)
+# Also when an option or the `w` command of `sed` is glued to it.
+_LEADS_TO_GIT = re.compile(r"(?:(?<!\w)|^-\w*|(?:^|[/\d;{])[a-z]?w)\.git(?![\w-])", re.IGNORECASE)
+_SED_WRITES = re.compile(r"^-[a-zA-Z]*[iI]|^--i|[wW](\s|\S*\.git)")
+_EXCLUDED = re.compile(r"--exclude(-dir)?(=|\s+)\S+")
+_ADDRESS = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE)
+_COPY_FLAGS = re.compile(r"-[abfHiLnpPRrTuvx]+")
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -793,157 +717,55 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
-def _without_code(program: str, rest: list[str]) -> list[str]:
-    if any(map(_HOLDS_CODE[program].match, rest)):
-        words, kept = iter(rest), []
-        for word in words:
-            kept.append(word)
-            # `perl`, and `sed` on a Mac, read no options after the first file name.
-            if word and word[0] != "-":
-                return kept + list(words)
-            if _CODE_NEXT[program].fullmatch(word):
-                next(words, None)
-        return kept
-    first = next((i for i, word in enumerate(rest) if word[:1] != "-"), len(rest))
-    # On Linux an empty word is the code. On a Mac it belongs to `-i`, and the code is the next word.
-    if rest[first : first + 1] == [""]:
-        first += 1
-        if not re.match(r"s\W", "".join(rest[first : first + 1])):
-            return rest
-    return rest[:first] + rest[first + 1 :]
-
-
-def _without_read(option: re.Pattern, rest: list[str]) -> list[str]:
-    i, kept = 0, []
-    # On a Mac, an option after the first file name is a file name too.
-    while i < len(rest) and rest[i][:1] == "-":
-        found = option.fullmatch(rest[i])
-        if not found:
-            kept.append(rest[i])
-        i += 2 if found and not found[1] else 1
-    return kept + rest[i:]
-
-
-def _copy_target(program: str, rest: list[str]) -> list[str]:
-    """Where the copy goes, or every word when an option isn't known."""
-    to, takes_value, known = _COPIES[program]
-    words, plain, targets, checks = iter(rest), [], [], False
-    for word in words:
-        checks |= program == "rsync" and bool(_RSYNC_CHECKS.fullmatch(word))
-        if word[:1] != "-":
-            plain.append(word)
-        elif to and (found := to.fullmatch(word)):
-            targets.append(found[1] or found[2] or next(words, ""))
-        elif takes_value.fullmatch(word):
-            next(words, None)
-        elif not known.fullmatch(word):
-            return rest
-    # On a Mac, `install -D` takes a folder that goes in front of the target.
-    if program == "install" and len(plain) > 2 and re.search(r"(^| )-\w*D", " ".join(rest)):
-        return rest
-    if checks:
-        return []
-    if program == "rsync":
-        # It only lists a single path, unless that stands for several.
-        return plain[-1:] if len(plain) > 1 or _GLOB.search("".join(plain)) else []
-    # On a Mac, an option after the first file name is a file name too, so the last word is the target.
-    late = plain and rest.index(plain[0]) < max(
-        (i for i, word in enumerate(rest) if word[:1] == "-"), default = 0
-    )
-    return [*(targets or plain[-1:]), *(rest[-1:] if late else [])]
-
-
-def _can_write(words: list[str | None]) -> bool:
-    """Whether this command writes files, or would with an option that can't be read."""
-    if not words:
-        return False
-    # Git keeps its own files in order.
-    return words[0] is None or (
-        words[0] != "git"
-        and (
-            words[0] in _ALSO_WRITE
-            or words[0] in _IN_PLACE
-            or words[0] in _OUTPUT
-            or _EFFECTS.get(_key(words)) == "writes"
-        )
+def _only_reads(words: list[str | None]) -> bool:
+    if words[0] == "sed":
+        return not any(word and _SED_WRITES.search(word) for word in words[1:])
+    return (
+        words[0] in _READERS
+        and not _deletes(words)
+        and not any(word and word.split("=", 1)[0] in _UNSURE for word in words)
     )
 
 
-def _may_write(words: list[str | None]) -> list[str]:
-    """The words that may name a file this command writes."""
-    if not _can_write(words):
-        return []
-    program, rest = words[0], [word for word in words[1:] if word is not None]
-    # After `--` a word such as `-r` is a file name, unless an option took the `--`.
-    unclear = "--" in rest and any(word[:1] == "-" for word in rest[rest.index("--") + 1 :])
-    if program == "dd":
-        return [word for word in rest if word.startswith("of=")]
-    if option := _IN_PLACE.get(program):
-        named = [path for word in rest for path in _SED_WRITES.findall(word) if program == "sed"]
-        if any(map(option.match, rest)):
-            named += rest if unclear or None in words else _without_code(program, rest)
-        return named
-    if program in _OPTIONS_FILE and any(map(_OPTIONS_FILE[program].fullmatch, rest)):
-        return [".git/"]
-    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
-        return []
-    if (
-        program == "wget"
-        and any(
-            word == "--spider" and not _WGET_TAKES_NEXT.fullmatch(before)
-            for before, word in zip(["", *rest], rest)
-        )
-        and all(word[:1] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest)
-    ):
-        return []
-    if option := _OUTPUT.get(program):
-        named = [
-            found[1] or following
-            for word, following in zip(rest, [*rest[1:], ""])
-            if (found := option.fullmatch(word))
-        ]
-        if program == "wget":
-            named += [found[1] for word in rest if (found := _WGET_SETS.fullmatch(word))]
-        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
-            named.append(".")
-        return named
-    if unclear or None in words:
-        return rest
-    if program in _COPIES:
-        return _copy_target(program, rest)
-    if program in ("touch", "truncate"):
-        unclear = any(
-            _TAKES_NEXT.fullmatch(word) and after[:1] == "-" for word, after in zip(rest, rest[1:])
-        )
-    if not unclear and (option := _ONLY_READ.get(program)):
-        rest = _without_read(option, rest)
-    if program == "uniq":
-        plain = [word for word in rest if word[:1] != "-"]
-        return plain if _GLOB.search("".join(plain[:1])) else plain[1:]
-    # `mv` takes a file away from where it was, and a link into the folder is a way to write there.
-    return rest
+def _may_change(words: list[str | None]) -> list[str]:
+    """The words that may name something this command writes."""
+    program, *rest = words
+    named = [
+        word
+        for before, word in zip(words, rest)
+        if word
+        and ("--" in words or before not in ("--exclude", "--exclude-dir"))
+        and not _EXCLUDED.fullmatch(word)
+        and not _ADDRESS.match(word)
+    ]
+    # Copying a file out of the folder is common, and only the last word of a plain `cp` is written.
+    if program == "cp" and all(word[0] != "-" or _COPY_FLAGS.fullmatch(word) for word in named):
+        named = [word for word in named if word[0] != "-"][-1:]
+    return named
 
 
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
-    """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
+    """Whether the command itself may write in a `.git` folder, which a review of the changes doesn't show."""
     try:
         parts = _parse_powershell(command, cwd) if powershell else _parse(command, heredocs = True)
+        names_it = bool(_NAMES_GIT_FOLDER.search(_EXCLUDED.sub("", command)))
         if parts is None:
-            return bool(_WRITES_GIT_FOLDER.search(command))
-        names_it = _NAMES_GIT_FOLDER.search(command)
+            return names_it
         for part, folders in _with_folders(parts, cwd):
             words = part.words
             while words and words[0] in _KEYWORDS:
                 words = words[1:]
-            words = [_name(word) for word in words[:1]] + words[1:]
-            # A word that can't be read may be that file, or the option that writes it.
-            if names_it and ((None in words and _can_write(words)) or None in part.written):
-                return True
-            named = _may_write(words)
-            if named or part.writes:
-                named = [*named, *part.written]
-            if any(
-                _in_git_folder(value, folder, cwd)
+            named = list(part.written)
+            # Git keeps its own files in order.
+            if words and words[0] != "git" and not _only_reads(words):
+                if any(_in_git_folder(".", folder, cwd) for folder in folders):
+                    return True
+                if None in words:
+                    named.append(None)
+                # In PowerShell the value of `-Path:x` is only there.
+                named += _may_change(words) + (part.paths if powershell else [])
+            if (None in named and names_it) or any(
+                _LEADS_TO_GIT.search(word) or _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)
                 for value in filter(None, _values(word))
                 for folder in folders
@@ -1102,7 +924,6 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
                 part.words.append("-" + path if cmdlet and path[:1] == "-" else path)
                 if value != path:
                     part.paths.append(value)
-                    part = part._replace(written = (*part.written, value))
     if part.words or part.paths:
         parts.append(part)
     return parts
