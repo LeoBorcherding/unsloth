@@ -12,7 +12,10 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { useSyncExternalStore } from "react";
 import type { ProjectOverlap } from "./run-types";
+import { chatName } from "./session";
+import { codingSession } from "./shared-session";
 
 /** A per-submission warning, not an ownership or filesystem control. */
 export function ProjectOverlapDialog({
@@ -20,14 +23,23 @@ export function ProjectOverlapDialog({
   disabled,
   onContinue,
   onCancel,
+  onLeave,
   onCloseFocus,
 }: {
   overlap: ProjectOverlap | null;
   disabled: boolean;
   onContinue: () => void;
   onCancel: () => void;
+  /** Another chat is about to open in place of this one. */
+  onLeave: () => void;
   onCloseFocus: () => void;
 }) {
+  const session = useSyncExternalStore(
+    codingSession.subscribe,
+    codingSession.getSnapshot,
+    codingSession.getSnapshot,
+  );
+  const count = overlap?.conversations.length ?? 0;
   return (
     <AlertDialog
       open={Boolean(overlap)}
@@ -59,12 +71,22 @@ export function ProjectOverlapDialog({
           </p>
           <details className="min-w-0 rounded-lg border border-border/60 p-3">
             <DisclosureSummary>
-              {overlap?.conversations.length ?? 0} other active coding
-              conversation(s)
+              {count} other active {count === 1 ? "chat" : "chats"}
             </DisclosureSummary>
-            <ul className="mt-2 max-h-24 space-y-1 overflow-y-auto break-all font-mono text-xs">
+            <ul className="mt-2 max-h-24 space-y-1 overflow-y-auto text-xs">
               {overlap?.conversations.map(({ id }) => (
-                <li key={id}>{id}</li>
+                <li key={id} className="flex">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onLeave();
+                      void codingSession.openConversation(id);
+                    }}
+                    className="min-w-0 truncate rounded-sm underline underline-offset-2 focus-visible:outline-ring"
+                  >
+                    {chatName(session, { id, cwd: null }) || "Untitled chat"}
+                  </button>
+                </li>
               ))}
             </ul>
           </details>

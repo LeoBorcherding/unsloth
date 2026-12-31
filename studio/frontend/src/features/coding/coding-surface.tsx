@@ -579,6 +579,11 @@ export function CodingSurface({
         )}
         onContinue={() => void run?.continueOverlap()}
         onCancel={() => run?.cancelOverlap()}
+        onLeave={() => {
+          // Only the composer's draft is still here when the user comes back.
+          const unsent = run?.takeOverlap();
+          if (unsent) draft.restore(unsent);
+        }}
         onCloseFocus={() =>
           requestAnimationFrame(() => {
             const input = promptInput.current;
