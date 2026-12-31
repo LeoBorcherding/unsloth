@@ -39,7 +39,7 @@ Studio only checks Code setup when the signed-in owner opens Code. Chat does no 
 | --- | --- | --- |
 | Mimir CLI | 0.2.55 | Runs sessions and enforces host-required plugins |
 | `studio.frontend` | 0.2.2 | Connects Studio to Mimir through the headless runtime protocol |
-| `studio.sandbox-terminal` | 0.6.0 | Applies shell and file approval policy, even on hosts without terminal execution |
+| `studio.sandbox-terminal` | 0.6.1 | Applies shell and file approval policy, even on hosts without terminal execution |
 | `dev.mimir.git-workspace` | 0.4.0 | Provides optional Git comparisons and actions |
 
 For these pre-1.0 contracts Studio accepts stable patch updates within the listed minor versions. `mimir plugin list --json` reports the host version, compatibility, lifetime and enabled frontends. Each plugin must be enabled for `headless`. The frontend has runtime lifetime and the other two have session lifetime. A missing or incompatible Git plugin only removes dependent actions. Folder selection, files, ordinary edits and the independent checkout list remain available.

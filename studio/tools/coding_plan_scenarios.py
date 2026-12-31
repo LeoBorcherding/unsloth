@@ -447,6 +447,7 @@ def run_plan_scenarios(
             button = decisions.get_by_role("button", name = name, exact = True)
             expect(button).to_be_enabled()
             expect(button).to_be_focused()
+            expect(decisions.locator("[data-selected] button[aria-keyshortcuts]")).to_be_focused()
             box = button.bounding_box()
             assert box and box["x"] >= 0 and box["x"] + box["width"] <= width
             assert box["y"] >= previous_bottom
@@ -456,6 +457,14 @@ def run_plan_scenarios(
                 model_picker = decisions.get_by_test_id("coding-plan-fresh-model")
                 expect(model_picker).to_be_focused()
                 model_picker.press("Tab")
+        # Arrow navigation skips the model picker. Enter must keep planning
+        # even though the keyboard started on Implement.
+        decisions.get_by_role("button", name = "Implement", exact = True).focus()
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("ArrowDown")
+        expect(decisions.get_by_role("button", name = "Keep planning", exact = True)).to_be_focused()
+        page.keyboard.press("Enter")
+        expect(composer).to_be_focused()
         toggle.focus()
         expect(toggle).to_have_text("Show less")
         toggle.press("Space")

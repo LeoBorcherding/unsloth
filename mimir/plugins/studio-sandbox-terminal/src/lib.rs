@@ -10,14 +10,18 @@ use mimir_plugin_sdk::{
     raw::{
         agent_handlers, agent_interception, agent_types as ai, host_paths, human_commands,
         plugin_state::{self, StateScope},
-        session_control,
+        process, session_control,
     },
+    wit_bindgen::StreamResult,
+    wit_stream,
 };
 use serde::{Deserialize, Serialize};
 use studio::{Decision, Studio};
 
 mod studio;
 
+const MCP: &str = "mcp";
+const MCP_DENY_REASON: &str = "Studio did not allow this MCP tool to run.";
 const SHELL: &str = "shell";
 const PERMISSIONS: &str = "permissions";
 const EDIT_TOOLS: [&str; 2] = ["edit_file", "write_file"];
@@ -76,6 +80,120 @@ impl Change {
             );
         }
         Ok(change)
+    }
+}
+
+/// Only a successful check admits a run. A failed check cannot be approved.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    Run,
+    Ask,
+    Deny,
+}
+
+fn verdict(mode: Mode, check: Option<i32>) -> Verdict {
+    match (mode, check) {
+        (_, Some(0)) => Verdict::Run,
+        (Mode::Ask | Mode::Auto, Some(10)) => Verdict::Ask,
+        _ => Verdict::Deny,
+    }
+}
+
+/// The part of the native `mcp` input that names a call to one of Studio's servers.
+#[derive(Deserialize, Serialize)]
+struct McpInput {
+    #[serde(skip_serializing)]
+    action: String,
+    server: String,
+    tool: String,
+    arguments: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+impl McpInput {
+    fn studio_call(mut self) -> Option<Self> {
+        self.server = self.server.strip_prefix("studio-")?.into();
+        (self.action == "call_tool").then_some(self)
+    }
+}
+
+struct Runner {
+    python: String,
+    script: String,
+}
+
+impl Runner {
+    fn from_host(python: &str, script: &str) -> Option<Self> {
+        Some(Self {
+            python: std::env::var(python).ok()?,
+            script: std::env::var(script).ok()?,
+        })
+    }
+
+    /// The runner's exit code for a request, `None` when it exited without one
+    /// or could not be started, and the start of what it wrote to stderr.
+    async fn check(
+        &self,
+        context: &CallContext,
+        request: String,
+        arguments: &[String],
+    ) -> (Option<i32>, String) {
+        let Some(working_directory) = std::env::current_dir()
+            .ok()
+            .and_then(|cwd| host_paths::to_host(cwd.to_str()?).ok())
+        else {
+            return (None, String::new());
+        };
+        let (mut input, reader) = wit_stream::new();
+        let running = process::start(
+            context,
+            &process::StartOptions {
+                program: self.python.clone(),
+                arguments: [&["-I".into(), self.script.clone()], arguments].concat(),
+                working_directory: Some(working_directory),
+                environment: Vec::new(),
+            },
+            Some(reader),
+        );
+        let Ok(running) = running else {
+            return (None, String::new());
+        };
+        let (unsent, _, stderr, status, stdin_status) = futures::join!(
+            async {
+                let remaining = input.write_all(request.into_bytes()).await;
+                drop(input);
+                remaining
+            },
+            drain(running.stdout, 0),
+            drain(running.stderr, 1024),
+            async { running.completion.await },
+            async { running.stdin_completion.await }
+        );
+        let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
+        if !unsent.is_empty() || stdin_status.is_err() {
+            return (None, stderr);
+        }
+        (status.ok().and_then(|status| status.code), stderr)
+    }
+}
+/// Reads `output` to its end and keeps its first `limit` bytes.
+async fn drain(mut output: process::Output, limit: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    loop {
+        let (state, chunk) = output.data.read(Vec::with_capacity(1024)).await;
+        let room = limit - kept.len();
+        kept.extend_from_slice(&chunk[..chunk.len().min(room)]);
+        if matches!(state, StreamResult::Dropped) {
+            return kept;
+        }
+    }
+}
+
+/// `reason`, followed by what Studio's check printed, if anything.
+fn with_check_output(reason: &str, said: &str) -> String {
+    if said.is_empty() {
+        reason.into()
+    } else {
+        format!("{reason} Studio's check said: {said}")
     }
 }
 
@@ -332,6 +450,7 @@ fn store(key: &[u8], settings: &Settings) -> Result<(), String> {
 }
 
 struct Terminal {
+    mcp: Option<Runner>,
     studio: Option<Studio>,
     sandbox: Option<Sandbox>,
     permissions: Permissions,
@@ -386,6 +505,7 @@ impl Plugin for Terminal {
             None => Ok(None),
         };
         Ok(Self {
+            mcp: Runner::from_host("UNSLOTH_CODING_MCP_PYTHON", "UNSLOTH_CODING_MCP_CHECK"),
             studio: Studio::from_host(),
             sandbox: Sandbox::from_host(),
             permissions: Permissions::restore(saved, stored),
@@ -500,6 +620,61 @@ impl Terminal {
     }
 }
 
+/// Whether nothing may change until the user approves a plan. Unknown counts as yes.
+async fn planning(context: &CallContext) -> bool {
+    let Ok(Some(session)) = session_control::current(context) else {
+        return true;
+    };
+    session.state(context).await.map_or(true, |state| {
+        let configuration = state.running_configuration.unwrap_or(state.configuration);
+        configuration.mode == session_control::Mode::Plan
+    })
+}
+
+impl Terminal {
+    /// Applies Studio's saved Allow, Ask and Off choices to a call of one of its MCP servers.
+    async fn review_mcp(
+        &self,
+        context: &CallContext,
+        input: ai::ToolPreExecution,
+    ) -> ai::ToolPreExecutionOutcome {
+        let Some(call) = json::from_wire(input.input.clone())
+            .ok()
+            .and_then(McpInput::studio_call)
+        else {
+            return ai::ToolPreExecutionOutcome::Continue(input);
+        };
+        let mode = self.permissions.mode();
+        let mut arguments = vec![mode.argument()];
+        if planning(context).await {
+            arguments.push("plan".into());
+        }
+        let request = serde_json::to_string(&call).expect("a call serializes");
+        let (check, said) = match &self.mcp {
+            Some(runner) => runner.check(context, request, &arguments).await,
+            None => (None, String::new()),
+        };
+        mcp_outcome(verdict(mode, check), &said, input)
+    }
+}
+
+fn mcp_outcome(
+    verdict: Verdict,
+    said: &str,
+    value: ai::ToolPreExecution,
+) -> ai::ToolPreExecutionOutcome {
+    match verdict {
+        Verdict::Run => ai::ToolPreExecutionOutcome::Continue(value),
+        Verdict::Ask => ai::ToolPreExecutionOutcome::Ask(ai::ToolPreExecutionDecision {
+            value,
+            reason: said.into(),
+        }),
+        Verdict::Deny => ai::ToolPreExecutionOutcome::Deny(ai::ToolPreExecutionDecision {
+            value,
+            reason: with_check_output(MCP_DENY_REASON, said),
+        }),
+    }
+}
 impl ToolPreExecution for Terminal {
     async fn intercept_tool_pre_execution(
         &self,
@@ -510,6 +685,9 @@ impl ToolPreExecution for Terminal {
         if EDIT_TOOLS.contains(&input.tool_name.as_str()) {
             self.refresh_edit_grant(context).await?;
             return Ok(self.permissions.review_edit(input));
+        }
+        if input.tool_name == MCP {
+            return Ok(self.review_mcp(context, input).await);
         }
         if input.tool_name == SHELL {
             return Ok(self.review_shell(input).await);
@@ -802,5 +980,75 @@ mod tests {
         assert_eq!(write_for(Some(3), &Settings::default()), Write::Delete(3));
         assert_eq!(write_for(None, &chosen), Write::Put(None));
         assert_eq!(write_for(Some(3), &chosen), Write::Put(Some(3)));
+    }
+
+    #[test]
+    fn the_terminal_mode_and_the_check_decide_each_run() {
+        use Verdict::{Ask, Deny, Run};
+        for (mode, outcomes) in [
+            (Mode::Ask, [Run, Ask, Deny, Deny]),
+            (Mode::Auto, [Run, Ask, Deny, Deny]),
+            (Mode::Off, [Run, Deny, Deny, Deny]),
+            (Mode::Full, [Run, Deny, Deny, Deny]),
+        ] {
+            for (check, outcome) in [Some(0), Some(10), Some(125), None]
+                .into_iter()
+                .zip(outcomes)
+            {
+                assert_eq!(
+                    verdict(mode, check),
+                    outcome,
+                    "{mode:?} with check {check:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn only_calls_to_studio_mcp_servers_are_checked() {
+        let call = |input: serde_json::Value| {
+            json::from_wire::<McpInput>(json::encode(input))
+                .ok()
+                .and_then(McpInput::studio_call)
+                .map(|call| serde_json::to_value(call).unwrap())
+        };
+        let input = serde_json::json!({
+            "action":"call_tool","server":"studio-4f2a","tool":"delete_note","arguments":{"name":"a"}
+        });
+        assert_eq!(
+            call(input.clone()),
+            Some(serde_json::json!({
+                "server":"4f2a","tool":"delete_note","arguments":{"name":"a"}
+            }))
+        );
+        for (field, value) in [("action", "describe_tool"), ("server", "github")] {
+            let mut other = input.clone();
+            other[field] = value.into();
+            assert_eq!(call(other), None);
+        }
+    }
+
+    #[test]
+    fn an_mcp_call_runs_asks_or_is_refused_as_studio_decided() {
+        let input = || edit(MCP);
+        let decide =
+            |check| mcp_outcome(verdict(Mode::Auto, check), "delete_note on Notes", input());
+        assert!(matches!(
+            decide(Some(0)),
+            ai::ToolPreExecutionOutcome::Continue(_)
+        ));
+        match decide(Some(10)) {
+            ai::ToolPreExecutionOutcome::Ask(asked) => {
+                assert_eq!(asked.reason, "delete_note on Notes");
+                assert_eq!(wire(&asked.value), wire(&input()));
+            }
+            _ => panic!("the call was not held for approval"),
+        }
+        for failed in [Some(125), None] {
+            assert!(matches!(
+                decide(failed),
+                ai::ToolPreExecutionOutcome::Deny(_)
+            ));
+        }
     }
 }

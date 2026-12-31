@@ -584,9 +584,10 @@ impl SessionController {
                 None,
             ),
             Err(error) => {
-                let reason = match error.failure_diagnostic() {
-                    mimir_types::FailureDiagnostic::ContextOverflow => "context_overflow",
-                    mimir_types::FailureDiagnostic::QuotaExceeded => "quota_exceeded",
+                let reason = match (error, error.failure_diagnostic()) {
+                    (PromptError::ImageUnsupported, _) => "image_unsupported",
+                    (_, mimir_types::FailureDiagnostic::ContextOverflow) => "context_overflow",
+                    (_, mimir_types::FailureDiagnostic::QuotaExceeded) => "quota_exceeded",
                     _ => "error",
                 };
                 (reason, Some(error.to_string()))

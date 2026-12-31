@@ -45,6 +45,7 @@ def test_sandbox_runner_is_scoped_to_the_interactive_owner(
     else:
         assert "UNSLOTH_CODING_SANDBOX_PYTHON" not in env
         assert "UNSLOTH_CODING_SANDBOX_RUNNER" not in env
+    assert ("UNSLOTH_CODING_MCP_CHECK" in env) == (account == OWNER and not account.via_api_key)
 
 
 HELPER = Path(__file__).resolve().parents[1] / "coding_sandbox_terminal.py"
