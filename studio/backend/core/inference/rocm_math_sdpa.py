@@ -15,7 +15,7 @@ from typing import Any
 MATH_CHUNK_ENV = "UNSLOTH_ROCM_MATH_SDPA_CHUNKED"
 # fp32 score bytes: a call up to the budget stays whole, a larger one runs in chunks of CHUNK_BYTES.
 SCORE_BUDGET_BYTES = 512 << 20
-CHUNK_BYTES = 128 << 20
+CHUNK_BYTES = 256 << 20
 _ATTR = "_unsloth_rocm_math_chunked"
 _CARDS: set[int] = set()
 
