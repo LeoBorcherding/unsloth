@@ -957,3 +957,171 @@ def test_a_pattern_is_followed_only_as_far_as_a_few_folders(tmp_path, monkeypatc
     # Reading a large project would hold up every chat.
     monkeypatch.setattr(coding_command_policy, "_MAX_NAMES", 9)
     assert coding_command_policy._matches("*/*", str(tmp_path)) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp a .git/x",
+        "cp -t .git/hooks a",
+        "cp -rt .git/hooks a",
+        "cp --target-directory=.git/hooks a b",
+        "cp --target-directory .git/hooks a",
+        "cp a .git/x -v",
+        "cp -l .git/config a2",
+        "cp --link .git/config a2",
+        "cp .git/*",
+        "install a .git/x",
+        "install -m 755 a .git/x",
+        "install a .git/x -m 755",
+        "install -Dm755 a .git/x",
+        "install -t .git/hooks a",
+        "install -Dt .git/hooks a",
+        "install -d .git/new",
+        "install -D .git/hooks a x",
+        "install -M .git/log a b",
+        "mv a .git/x",
+        "mv -t .git/hooks a",
+        "mv -t sub .git/config",
+        "ln a .git/x",
+        "ln -s ../a .git/x",
+        "ln -s .git g && echo x > g/config",
+        "ln .git/config c",
+        "ln -t .git/hooks a",
+        "rsync -a a .git/hooks/",
+        "rsync a .git/hooks/ --exclude x",
+        "rsync -a --remove-source-files .git/hooks/ b",
+        "rsync -a --log-file=.git/x a b",
+        "rsync -a a b --backup-dir=.git/x",
+        "dd if=a of=.git/x",
+        "tee .git/x",
+        "tee -a a .git/x < b",
+        "sort -o .git/x a",
+        "sort a -o.git/x",
+        "sort --output=.git/x a",
+        "uniq a .git/x",
+        "uniq -f 1 a .git/x",
+        "curl -o .git/x https://example.invalid/x",
+        "cd .git && curl -O https://example.invalid/x",
+        "curl -D .git/x https://example.invalid/x",
+        "curl --dump-header .git/x https://example.invalid/x",
+        "curl -c .git/x https://example.invalid/x",
+        "curl --trace-ascii .git/x https://example.invalid/x",
+        "curl --stderr .git/x https://example.invalid/x",
+        "wget -O .git/x https://example.invalid/x",
+        "wget -P .git/hooks https://example.invalid/x",
+        "wget -o .git/x https://example.invalid/x",
+        "cd sub && wget -a ../.git/x https://example.invalid/x",
+        "wget -O a --append-output=.git/x https://example.invalid/x",
+        "wget -O a --save-cookies .git/x https://example.invalid/x",
+        "sed -i s/a/b/ .git/config",
+        "sed -i -f a .git/config",
+        'sed -n "w .git/hooks/x" a',
+        "sed s/a/b/w.git/x a",
+        'sed "s/a/b/w .git/x" a',
+        "sed -i s/a/b/ a b .git/config",
+        "perl -i a .git/config",
+        "touch .git/x",
+        "touch -r a .git/x",
+        "truncate -s 0 .git/config",
+        "chmod +x .git/hooks/x",
+        "chmod -r .git/config",
+        "chmod --reference=a .git/config",
+        "mkdir .git/n",
+        "cat a > .git/x",
+        "cat < a > .git/x",
+        "a=1 tee .git/x",
+        "install a -m -v .git/hooks",
+        "touch sub -r .git/config",
+        "cp hook* .git/hooks",
+    ],
+)
+def test_each_program_asks_where_it_writes_in_the_git_folder(git_project, command):
+    from core.coding_command_policy import writes_git_folder
+    assert writes_git_folder(command, git_project, False)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp .git/config a2",
+        "cp -t sub .git/config",
+        "cp --target-directory=sub .git/config",
+        "cp -a .git/hooks sub/",
+        "cp --recursive .git sub/g",
+        "cp .git/config sub -v",
+        "install .git/config sub/c",
+        "install -m 755 .git/hooks/x sub/",
+        "install .git/hooks/x sub/ -m 755",
+        "install -Dm755 .git/hooks/x sub/y",
+        "install -D .git/config sub/c",
+        "install -t sub .git/config",
+        "install --mode=644 .git/config sub/c",
+        "rsync -a .git/ sub/",
+        "rsync -a --exclude=.git a sub/",
+        "rsync -a a sub/ --exclude .git",
+        'rsync -avz --delete --exclude ".git/" a/ sub/',
+        "tee c < .git/config",
+        "sort .git/config -o c",
+        "sort -o c < .git/config",
+        "uniq .git/config",
+        "uniq .git/config c",
+        "uniq -c .git/config c",
+        "uniq -f 1 .git/config c",
+        "curl -T .git/config https://example.invalid/x",
+        "curl -d @.git/config -o c https://example.invalid/x",
+        "curl -b .git/config -o c https://example.invalid/x",
+        "wget -i .git/config -O c",
+        "wget --post-file=.git/config -O c https://example.invalid/x",
+        "sed -n p .git/config",
+        "sed s/a/b/ .git/config",
+        "sed -i s/x/.git/ a",
+        "sed -i -f .git/script a",
+        'sed "s/how/.git/" a',
+        "sed -e s/a/b/ .git/config > c",
+        "perl -pe s/a/b/ .git/config",
+        "touch -r .git/config a",
+        "truncate -r .git/config a",
+        "chmod --reference=.git/config a",
+        "chmod --reference .git/config a",
+        "cat < .git/config > c",
+        "cat .git/config > c",
+        "GIT_DIR=.git tee c < a",
+        "rsync .git/hooks/",
+    ],
+)
+def test_each_program_can_read_the_git_folder(git_project, command):
+    from core.coding_command_policy import writes_git_folder
+    assert not writes_git_folder(command, git_project, False)
+
+
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("Copy-Item a .git\\x", True),
+        ("Copy-Item -Path a -Destination .git\\x", True),
+        ("Copy-Item -Destination:.git\\x a", True),
+        ("Copy-Item .git\\x -Path a", True),
+        ("Move-Item .git\\config c", True),
+        ("Set-Content -Path:.git\\x y", True),
+        ("cat a > .git\\x", True),
+        ("Copy-Item -Path a .git\\x", True),
+        ("Copy-Item .git\\config c", False),
+        ("Copy-Item -Path .git\\config -Destination c", False),
+        ("Copy-Item -Path .git\\config c", False),
+        ("Copy-Item .git\\hooks c -Recurse", False),
+        ("cat .git\\config > c", False),
+    ],
+)
+def test_powershell_copies_ask_only_where_they_write(git_project, command, expected):
+    from core.coding_command_policy import writes_git_folder
+    assert writes_git_folder(command, git_project, True) is expected
+
+
+@pytest.fixture
+def git_project(tmp_path):
+    for name in (".git/hooks/x", ".git/config", "sub/a", "a", "b"):
+        path = tmp_path / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_text("x\n", encoding = "utf-8")
+    return os.path.realpath(tmp_path)
