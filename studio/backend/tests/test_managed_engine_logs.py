@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -364,6 +365,8 @@ def test_a_log_the_child_wrote_past_the_limit_loses_its_middle(engine_name, monk
     assert text.endswith("was left out.\nlast\nExited with code 0.\n")
     log.finish(child.returncode)
     assert Path(log.path).read_text(encoding = "utf-8") == text
+    # Quoted in errors, so without the line finish() added.
+    assert log.output().split()[-1] == b"last"
 
 
 @pytest.mark.parametrize("last_write_fails", [False, True])
@@ -434,6 +437,49 @@ def test_a_failed_rewrite_keeps_the_whole_log_and_says_nothing_of_it(engine_name
     assert f"{_SECRET}\nExited with code 0.\n" in Path(log.path).read_text(encoding = "utf-8")
     assert len(said) == 1 and _SECRET not in str(said)
     assert [path.name for path in Path(log.path).parent.iterdir()] == [Path(log.path).name]
+
+
+def test_a_child_that_dies_by_itself_or_outlives_its_stop_still_gets_a_masked_log(
+    engine_name, monkeypatch
+):
+    monkeypatch.setattr(managed_engine_log, "_FOLLOW_SECONDS", 0.05)
+    log = managed_engine_log.ManagedEngineLog.open(engine_name)
+    script = f"print({_SECRET!r}, flush=True); __import__('sys').stdin.read(); raise SystemExit(9)"
+    with subprocess.Popen(
+        [sys.executable, "-c", script], stdin = subprocess.PIPE, stdout = log.hand_over()
+    ) as child:
+        log.follow(child)
+        # What an owner says when its stop timed out.
+        log.finish(child.poll())
+        assert log.path in managed_engine_log.OPEN_LOGS
+    deadline = time.monotonic() + 30
+    while log.path in managed_engine_log.OPEN_LOGS and time.monotonic() < deadline:
+        time.sleep(0.02)
+    text = Path(log.path).read_text(encoding = "utf-8")
+    assert text == "Starting managed engine.\nhf_<redacted>\nExited with code 9.\n"
+
+
+def test_a_launch_leaves_the_rewrites_of_other_logs_alone(engine_name, monkeypatch):
+    replace, left = managed_engine_log._replace, []
+
+    def launch_three_then_replace(source, target):
+        monkeypatch.setattr(managed_engine_log, "_replace", replace)
+        for _ in range(3):
+            log, code = _written_by_a_child(engine_name, _SECRET.encode())
+            log.finish(code)
+        left.append(source.exists())
+        replace(source, target)
+
+    first, code = _written_by_a_child(engine_name, _SECRET.encode())
+    # Left by crashes, and newer, so not the ones the pruner would pick first.
+    stale = [Path(f"{first.path}-{i}.tmp") for i in range(3)]
+    for path in stale:
+        path.write_bytes(b"")
+        os.utime(path, (time.time() + 100,) * 2)
+    monkeypatch.setattr(managed_engine_log, "_replace", launch_three_then_replace)
+    first.finish(code)
+    assert left == [True] and _SECRET not in Path(first.path).read_text(encoding = "utf-8")
+    assert sum(path.exists() for path in stale) <= 1
 
 
 def test_a_large_log_is_masked_without_holding_up_its_owner(engine_name, monkeypatch):

@@ -433,6 +433,8 @@ class NativeClefAgent:
                 log.write_redacted(redact_log_text(f"Could not be started: {exc}"))
                 log.close()
             raise
+        if log is not None:
+            log.follow(self._process)
         full_speed_without_window(self._process)
         adopt_pid(self._process.pid)
         self._client = httpx.Client(trust_env = False, timeout = DECIDE_TIMEOUT_S)
