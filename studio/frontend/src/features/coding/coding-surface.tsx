@@ -659,12 +659,6 @@ export function CodingSurface({
                       <TranscriptBlocks
                         blocks={blocks}
                         pendingPrompt={!!pendingUser}
-                        promptDraft={
-                          canEdit && !autoSend && !carriedGoal && !state?.goalDraft &&
-                          state?.native && !state.native.user_requests.length
-                            ? draft
-                            : undefined
-                        }
                         currentPlan={state?.viewingEarlier ? null : state?.native?.plan}
                         run={run ?? null}
                         ending={state ?? null}

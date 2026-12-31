@@ -15,10 +15,9 @@ import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings
 import { useT } from "@/i18n";
 import "@/i18n/en/surfaces";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
-import { Check, Copy, Pencil, Volume2, VolumeX } from "lucide-react";
+import { Check, Copy, Volume2, VolumeX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import type { CodingInputDraft } from "./input";
 import type { CodingRow, NativeState } from "./run-types";
 import { IconButton } from "./ui";
 import { toTurnTiming } from "./workspace-model";
@@ -53,34 +52,6 @@ export function CopyText({
       }}
     >
       {copied ? <Check aria-hidden={true} /> : <Copy aria-hidden={true} />}
-    </IconButton>
-  );
-}
-
-export function EditPrompt({
-  draft,
-  text,
-}: { draft: CodingInputDraft; text: string }) {
-  const label = "Edit as new message";
-  return (
-    <IconButton
-      label={label}
-      title={label}
-      className={messageActionButton}
-      onClick={() => {
-        const current = draft.getSnapshot();
-        if (
-          current.text ||
-          current.images.length > 0 ||
-          current.reading.length > 0
-        ) {
-          toast.info("Send or clear your draft before editing this message.");
-          return;
-        }
-        draft.appendText(text);
-      }}
-    >
-      <Pencil aria-hidden={true} />
     </IconButton>
   );
 }

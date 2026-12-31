@@ -9,7 +9,6 @@ import * as jsxRuntime from "react/jsx-runtime";
 import * as answerFocus from "../src/features/coding/answer-focus.ts";
 import * as boundedContent from "../src/features/coding/bounded-content.ts";
 import * as childTypes from "../src/features/coding/child-types.ts";
-import { createInputDraft } from "../src/features/coding/input.ts";
 import type * as MessageActions from "../src/features/coding/message-actions.tsx";
 import * as replyProse from "../src/features/coding/reply-prose.ts";
 import type * as Transcript from "../src/features/coding/transcript.tsx";
@@ -100,7 +99,7 @@ const actions = loadWithStubs<typeof MessageActions>(
     "@/features/chat/voice/active-speech": { trackedSpeechAdapter: () => ({}) },
     "@/features/settings/stores/voice-settings-store": { useVoiceSettingsStore: () => true },
     "@/i18n": { useT: () => (key: string) => key },
-    sonner: { toast: { info() {} } },
+    sonner: { toast: { error: assert.fail } },
   },
 );
 stubs["./message-actions"] = actions;
@@ -500,17 +499,14 @@ test("saved prompt actions exclude pending and empty rows and replies wait for t
     { ...prompt, id: "next", entry_id: "next", request_id: "running" },
     { kind: "assistant", id: "second", entry_id: "second", request_id: "running", text: "Partial" },
   ];
-  const render = (editable: boolean) => renderToStaticMarkup(
+  const html = renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript(rows, latestWindow("running")),
       run: null,
-      promptDraft: editable ? createInputDraft() : undefined,
     }),
   );
-  const names = [...render(true).matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]);
-  assert.deepEqual(names, ["Copy prompt", "Copy prompt", "Edit as new message", "Copy reply",
-    "messageActions.readAloud", "Copy prompt", "Edit as new message"]);
-  assert.doesNotMatch(render(false), /Edit as new message/);
+  const names = [...html.matchAll(/aria-label="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(names, ["Copy prompt", "Copy prompt", "Copy reply", "messageActions.readAloud", "Copy prompt"]);
 });
 
 test("only the latest reply actions stay visible and invalid prompt times are omitted", () => {
@@ -550,26 +546,6 @@ test("multipart reply actions use all visible prose of the saved entry", () => {
   const blocks = projectTranscript(rows, latestWindow(), new Map(prior.map((b) => [b.key, b])));
   renderToStaticMarkup(React.createElement(view.TranscriptBlocks, { blocks, run: null }));
   assert.deepEqual(seen, ["Earlier reply", "Earlier reply", "**First**\n\n  Second", "**First**\n\n  Second"]);
-});
-
-test("editing a prompt inserts its exact text only into an empty draft", async () => {
-  const draft = createInputDraft();
-  const text = "  @file\n  keep spaces  ";
-  const click = () => actions.EditPrompt({ draft, text }).props.onClick();
-  const inserted: string[] = [];
-  draft.subscribe((value) => { if (value !== undefined) inserted.push(value); });
-  click();
-  click();
-  assert.deepEqual(inserted, [text]);
-  assert.deepEqual(draft.input(text), {});
-  draft.clear();
-  const image = { id: "i", filename: "a.png", bytes: 1, mime_type: "image/png", data: "AQ==" };
-  const loading = draft.attach([new File(["1"], image.filename, { type: image.mime_type })], async () => image);
-  click();
-  await loading;
-  click();
-  assert.deepEqual(inserted, [text]);
-  assert.deepEqual(draft.getSnapshot().images, [image]);
 });
 
 test("latest response timing stays off older, stale, mismatched or unfinished replies", () => {

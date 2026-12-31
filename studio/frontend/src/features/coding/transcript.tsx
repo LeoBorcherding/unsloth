@@ -25,8 +25,7 @@ import { boundedContentKeyDown } from "./bounded-content";
 import { EntryContentStatus } from "./entry-content-status";
 import { duration } from "./format";
 import { GoalEventRow, GoalTag } from "./goal-event-row";
-import type { CodingInputDraft } from "./input";
-import { CopyText, EditPrompt, LatestResponseTiming, ReadReply } from "./message-actions";
+import { CopyText, LatestResponseTiming, ReadReply } from "./message-actions";
 import { type NativePlan, samePlanContent } from "./plan-types";
 import { PlanCard, PlanRequestChip } from "./plan-card";
 import { replyProse as prose } from "./reply-prose";
@@ -184,8 +183,7 @@ const userTags = { plan: <PlanRequestChip />, goal: <GoalTag /> };
 
 function UserBlock({
   block,
-  draft,
-}: { block: Extract<TranscriptBlock, { kind: "user" }>; draft?: CodingInputDraft }) {
+}: { block: Extract<TranscriptBlock, { kind: "user" }> }) {
   const text = block.row.text ?? "";
   const authored = !block.row.image_count || block.row.images_separate;
   const createdAt = block.row.entry_id && block.row.at ? Date.parse(block.row.at) : Number.NaN;
@@ -199,10 +197,7 @@ function UserBlock({
       clipped={block.row.clipped}
       chip={block.tag && userTags[block.tag]}
       actions={block.row.entry_id && text.trim() && authored && (
-        <>
-          <CopyText text={text} kind="prompt" />
-          {draft && !block.row.clipped && <EditPrompt draft={draft} text={text} />}
-        </>
+        <CopyText text={text} kind="prompt" />
       )}
     />
   );
@@ -607,18 +602,16 @@ const BlockView = memo(function BlockView({
   block,
   run,
   actions,
-  draft,
   latest,
 }: {
   block: TranscriptBlock;
   run: CodingRun | null;
   actions?: React.ReactNode;
-  draft?: CodingInputDraft;
   latest: boolean;
 }) {
   switch (block.kind) {
     case "user":
-      return <UserBlock block={block} draft={draft} />;
+      return <UserBlock block={block} />;
     case "prose":
       return <ProseBlock block={block} actions={actions} latest={latest} />;
     case "answer":
@@ -662,7 +655,6 @@ export function TranscriptBlocks({
   turnActions,
   pendingPrompt = false,
   ending = null,
-  promptDraft,
 }: {
   blocks: readonly TranscriptBlock[];
   /** The chat's run, for live subagents and their pending requests. */
@@ -673,7 +665,6 @@ export function TranscriptBlocks({
   pendingPrompt?: boolean;
   /** How the turns shown ended, for a notice a turn leaves when it ends early. */
   ending?: RunEnd;
-  promptDraft?: CodingInputDraft;
 }) {
   // The native current plan reads in its proposal's slot. Its latest revision
   // block is that slot unless the native text differs (a revision not yet saved).
@@ -727,7 +718,6 @@ export function TranscriptBlocks({
           key={block.key}
           block={block}
           run={run}
-          draft={block.kind === "user" ? promptDraft : undefined}
           latest={block === latestReply}
           actions={actionsAt(block.key)}
         />
