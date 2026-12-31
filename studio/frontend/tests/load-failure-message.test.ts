@@ -67,7 +67,8 @@ function assertTimedTrackedErrorToasts(file: string, start: string, end: string,
 
 test("failed model loads use the 30 s timer and are tracked for the next successful load (#21169)", () => {
   const chat = "features/chat/hooks/use-chat-model-runtime.ts";
-  assertTimedTrackedErrorToasts(chat, "loadFailureToastParts(message)", "throw err;", 2);
+  assertTimedTrackedErrorToasts("features/chat/lib/load-failure-toast.ts", "loadFailureToastParts(message)", "\n}\n", 2);
+  assert.match(readSrc(chat), /showLoadFailure\(err, \{[\s\S]{0,160}?\}\);\s*\}\s*throw err;/, "Chat reports its loads through it");
   assertTimedTrackedErrorToasts(chat, "modelErrorToast(message, {", "finally {", 1);
   for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
     const start = "function reportLoadFailure(";

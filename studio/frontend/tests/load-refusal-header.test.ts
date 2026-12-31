@@ -150,9 +150,9 @@ test("Images, Video and chat raise the refusal under its title, with the owner's
     ["features/images/images-page.tsx", media],
     ["features/video/video-page.tsx", media],
     [
-      "features/chat/hooks/use-chat-model-runtime.ts",
+      "features/chat/lib/load-failure-toast.ts",
       [
-        "isMultiModelRefusal(null, refusalHeadersOf(err), message);",
+        "isMultiModelRefusal(null, refusalHeadersOf(error), message);",
         "const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;",
       ],
     ],
@@ -164,7 +164,7 @@ test("Images, Video and chat raise the refusal under its title, with the owner's
   }
   // Actions ahead of the engine settings (#19166) do not change what a refusal shows.
   assert.match(
-    readSrc("features/chat/hooks/use-chat-model-runtime.ts"),
+    readSrc("features/chat/lib/load-failure-toast.ts"),
     /const action = refusal\s*\?\s*modelMemorySettingsAction\(\)\s*:\s*\((?:[\w.]+ \?\? )*engineSettingsAction\(message\) \?\? logsAction\);/,
   );
 });

@@ -33,15 +33,6 @@ import {
 import { createElement, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "@/lib/toast";
 import { evictedSlotsFrom, resyncEvicted, toastEvicted } from "@/lib/evicted-toast";
-import {
-  isMultiModelRefusal,
-  MULTI_MODEL_REFUSAL_TITLE,
-  refusalHeadersOf,
-} from "@/lib/multi-model-refusal";
-import {
-  engineSettingsAction,
-  modelMemorySettingsAction,
-} from "@/features/settings/lib/model-memory-action";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import {
   isBackendDownForDesktopUpdate,
@@ -75,19 +66,13 @@ import {
   offloadCountsFrom,
   offloadWarning,
 } from "../lib/partial-offload";
-import { loadFailureToastParts } from "../lib/load-failure-message";
+import { showLoadFailure } from "../lib/load-failure-toast";
 import {
   dismissLoadFailureToasts,
   LOAD_FAILURE_TOAST_DURATION,
   trackLoadFailureToast,
 } from "@/lib/load-failure-toasts";
 import { isSettingsRouteAbsent } from "@/features/settings/api/settings-route-absent";
-import {
-  failureLogPath,
-  loadFailureLogFamily,
-  managedEngineFailureLogsAction,
-  viewLogsAction,
-} from "@/features/settings/lib/view-logs-action";
 import { loadModelMemorySettings } from "@/features/settings/api/model-memory";
 import { loadVramBudgetSettings } from "@/features/settings/api/vram-budget";
 import { listOpenAIModels } from "@/features/settings/api/openai-models";
@@ -3629,44 +3614,11 @@ export function useChatModelRuntime() {
           }
         } catch (err) {
           if (!abortCtrl.signal.aborted) {
-            const message =
-              err instanceof Error ? err.message : "Failed to load model";
-            const { summary, detail } = loadFailureToastParts(message);
-            const managedLogsAction =
-              err instanceof LoadModelError
-                ? managedEngineFailureLogsAction(err.detail)
-                : undefined;
-            const runnerLogPath = failureLogPath(message);
-            const logsAction = runnerLogPath
-              ? viewLogsAction(
-                  loadFailureLogFamily(isGguf, isDiffusion, runnerLogPath),
-                  runnerLogPath,
-                )
-              : undefined;
-            const refusal = isMultiModelRefusal(null, refusalHeadersOf(err), message);
-            const title = refusal ? MULTI_MODEL_REFUSAL_TITLE : summary;
-            const description = refusal ? message : detail || undefined;
-            const action = refusal
-              ? modelMemorySettingsAction()
-              : (managedLogsAction ?? engineSettingsAction(message) ?? logsAction);
-            if (loadToastDismissedRef.current) {
-              trackLoadFailureToast(toast.error(title, {
-                description,
-                action,
-                duration: LOAD_FAILURE_TOAST_DURATION,
-              }));
-            } else {
-              trackLoadFailureToast(toast.error(title, {
-                id: toastId,
-                description,
-                action,
-                cancel: undefined,
-                classNames: undefined,
-                closeButton: true,
-                duration: LOAD_FAILURE_TOAST_DURATION,
-                onDismiss: undefined,
-              }));
-            }
+            showLoadFailure(err, {
+              isGguf,
+              isDiffusion,
+              toastId: loadToastDismissedRef.current ? undefined : toastId,
+            });
           }
           throw err;
         } finally {

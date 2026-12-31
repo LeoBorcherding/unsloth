@@ -186,6 +186,8 @@ test("main history ignores unrelated run errors and retains paging recovery afte
       "@/features/chat": { useExternalProvidersStore: () => [] },
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "@/components/assistant-ui/composer-column-inset": columnInset,
+      "@/components/assistant-ui/reply-error": { ReplyErrorBlock: "reply-error", ReplyErrorRetry: "reply-retry" },
+      "./load-failure": { loadFailureReason: (message: string) => message, useLoadFailureToast() {} },
       "@/lib/toast-offset": { watchComposerClearance() {} },
       "./model-selection": modelSelection,
       "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },
@@ -381,9 +383,9 @@ test("main history ignores unrelated run errors and retains paging recovery afte
   };
   const box = (phase: "busy" | "failed") =>
     localModel(phase).find((node) => node.props["data-testid"] === "coding-local-preparation")!;
-  const says = (phase: "busy" | "failed") => localModel(phase).map((node) => node.props.children);
-  assert.match(String(box("failed").props.className), /text-destructive/, "a failed load is an error");
-  assert.ok(says("failed").includes("The model didn't load"));
-  assert.doesNotMatch(String(box("busy").props.className), /destructive/, "a busy model isn't");
-  assert.ok(!says("busy").includes("The model didn't load"));
+  assert.equal(box("failed").type, "reply-error", "a failed load is Chat's failed-reply block");
+  assert.ok(nodes(box("failed")).some((node) => node.type === "reply-retry"));
+  assert.ok(nodes(box("failed")).some((node) => node.props.children === "Not enough memory."));
+  assert.notEqual(box("busy").type, "reply-error", "a busy model isn't an error");
+  assert.ok(nodes(box("busy")).some((node) => node.props.children === "Retry"));
 });
