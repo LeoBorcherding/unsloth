@@ -3666,7 +3666,7 @@ media-src 'self' https:"
              An unfinished reply is lost."
         );
         assert!(code_working_message(3, "Updating")
-            .starts_with("3 chats are still working. Updating now stops them."));
+            .starts_with("3 chats are still working. Updating now stops them and any commands"));
     }
 
     #[test]
