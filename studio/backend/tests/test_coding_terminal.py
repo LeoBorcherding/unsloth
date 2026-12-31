@@ -42,7 +42,11 @@ def test_powershell_commands_are_judged_as_powershell():
     for powershell in (True, False):
         assert (
             coding_terminal.asks(
-                "auto", "Remove-Item -Recurse old", "/work/project", powershell = powershell
+                "auto",
+                "Remove-Item -Recurse old",
+                "/work/project",
+                sandboxed = not powershell,
+                powershell = powershell,
             )
             is powershell
         )

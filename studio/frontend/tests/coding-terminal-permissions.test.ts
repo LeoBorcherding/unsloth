@@ -243,9 +243,10 @@ test("without a sandbox the menu offers no mode that depends on one", () => {
   );
   assert.match(menu("auto"), /mode:off.*outside the sandbox/);
   assert.doesNotMatch(menu("auto", false), /mode:off|sandbox/);
-  assert.match(menu("auto", false), /Run every command without asking/);
+  assert.match(menu("auto", false), /Run tests, builds and known commands, ask about the rest.*Run every command without asking/);
   // A chat that already uses it still shows its own choice.
-  assert.match(menu("off", false), /mode:off/);
+  assert.match(menu("off", false), /mode:off.*Run tests, builds and known commands, ask about the rest/);
+  assert.doesNotMatch(menu("off", false), /sandbox/);
 });
 
 test("the permission label distinguishes goal-only grants from persistent approval", () => {
