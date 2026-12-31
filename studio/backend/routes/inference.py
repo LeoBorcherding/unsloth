@@ -5402,6 +5402,7 @@ def _memory_tool_requested(payload) -> bool:
         or (getattr(payload, "n", None) or 1) > 1
         or _response_format_constrains_decoding(payload)
         or _raw_grammar_fields(payload)
+        or getattr(payload, "logprobs", None)
         or (
             _has_openai_tool_history(getattr(payload, "messages", None) or [])
             and not _only_studio_tool_history(payload)
@@ -7975,6 +7976,7 @@ def _connection_recall_opens_loop(payload, ui_events: bool) -> bool:
         or (getattr(payload, "n", None) or 1) > 1
         or _response_format_constrains_decoding(payload)
         or _raw_grammar_fields(payload)
+        or getattr(payload, "logprobs", None)
         or (
             _has_openai_tool_history(getattr(payload, "messages", None) or [])
             and not _only_studio_tool_history(payload)
@@ -37908,6 +37910,12 @@ async def _proxy_to_external_provider(
             thread_id = _claude_thread if provider_type == "claude_agent" else payload.thread_id,
             prompt_progress = bool(payload.stream),
         )
+        if managed is not None and managed.uses_flm:
+            _provider_kwargs["flm_fields"] = {
+                field: getattr(payload, field)
+                for field in _FLM_FIELDS
+                if field in payload.model_fields_set and getattr(payload, field) is not None
+            }
         # A managed runtime that drops a reply still sends [DONE]; it is cut short, not done.
         managed_finish = _TurnFinish()
         if run_studio_tool_loop:
@@ -38585,6 +38593,7 @@ class _NpuStreamRelay:
         self.completion_id: Optional[str] = None
         self.created: Optional[int] = None
         self.context_truncated: Optional[dict] = None
+        self.logprobs: list[dict] = []
 
     def _held_back(self, text: str) -> int:
         longest = 0
@@ -38675,6 +38684,7 @@ class _NpuStreamRelay:
                 function = call.get("function") or {}
                 slot["function"]["name"] += function.get("name") or ""
                 slot["function"]["arguments"] += function.get("arguments") or ""
+            self.logprobs += (choice.get("logprobs") or {}).get("content") or []
             content = delta.get("content")
             if isinstance(content, str) and self.stop:
                 visible = self._take_content(content)
@@ -38721,7 +38731,9 @@ class _NpuStreamRelay:
                     "index": 0,
                     "message": message,
                     "finish_reason": self.finish_reason or "stop",
-                    "logprobs": None,
+                    "logprobs": {"content": self.logprobs, "refusal": None}
+                    if self.logprobs
+                    else None,
                 }
             ],
         }
@@ -38732,34 +38744,99 @@ class _NpuStreamRelay:
         return body
 
 
-def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: bool) -> None:
-    if _wants_multiple_choices(payload):
-        _raise_unsupported_n("NPU chat completions")
+# Sent to FastFlowLM as they came, when the request sets them.
+_FLM_FIELDS = (
+    "min_p",
+    "frequency_penalty",
+    "seed",
+    "logprobs",
+    "top_logprobs",
+    "parallel_tool_calls",
+)
+
+
+def _refuse_onnx_npu_chat_request(payload) -> None:
+    if _raw_param := _raw_grammar_param(payload):
+        _raise_unsupported_openai_parameter(
+            _raw_param,
+            f"{_raw_param} needs a grammar engine, and ONNX models on the NPU have none.",
+        )
     if _response_format_constrains_decoding(payload):
         _raise_unsupported_openai_parameter(
             "response_format",
-            "response_format needs a grammar engine, and FastFlowLM on the NPU has none.",
-        )
-    if _raw_param := _raw_grammar_param(payload):
-        _raise_unsupported_openai_parameter(
-            _raw_param, f"{_raw_param} needs a grammar engine, and FastFlowLM on the NPU has none."
+            "response_format needs a grammar engine, and ONNX models on the NPU have none.",
         )
     if getattr(payload, "seed", None) is not None:
         _raise_unsupported_openai_parameter(
-            "seed", "FastFlowLM on the NPU does not take a sampling seed."
+            "seed", "ONNX models on the NPU do not take a sampling seed."
         )
     if getattr(payload, "frequency_penalty", 0.0):
         _raise_unsupported_openai_parameter(
-            "frequency_penalty", "FastFlowLM on the NPU does not take a frequency penalty."
-        )
-    if getattr(payload, "logit_bias", None):
-        _raise_unsupported_openai_parameter(
-            "logit_bias", "FastFlowLM on the NPU does not take a logit bias."
+            "frequency_penalty", "ONNX models on the NPU do not take a frequency penalty."
         )
     if payload.logprobs or payload.top_logprobs is not None:
         _raise_unsupported_openai_parameter(
-            "logprobs", "FastFlowLM on the NPU does not report log probabilities."
+            "logprobs", "ONNX models on the NPU do not report log probabilities."
         )
+    if payload.tools and payload.tool_choice != "none":
+        if payload.parallel_tool_calls is False:
+            _raise_unsupported_openai_parameter(
+                "parallel_tool_calls",
+                "ONNX models on the NPU cannot limit a reply to one tool call.",
+            )
+        if payload.tool_choice not in (None, "auto"):
+            _raise_unsupported_openai_parameter(
+                "tool_choice", "ONNX models on the NPU choose their own tool; use auto or none."
+            )
+
+
+def _refuse_flm_chat_request(payload, *, supports_tools: bool) -> None:
+    if _raw_param := _raw_grammar_param(payload):
+        _raise_unsupported_openai_parameter(
+            _raw_param,
+            f"FastFlowLM on the NPU does not take {_raw_param}; send a schema as response_format.",
+        )
+    studio_tools = supports_tools and _explicit_studio_tool_loop_requested(payload)
+    if (
+        _response_format_constrains_decoding(payload)
+        and (payload.tools or studio_tools)
+        and payload.tool_choice != "none"
+    ):
+        # FastFlowLM constrains to one of the two and says nothing about the other.
+        _raise_unsupported_openai_parameter(
+            "response_format",
+            "FastFlowLM on the NPU cannot use response_format together with tools. "
+            "Send one, or set tool_choice to none.",
+        )
+    if payload.top_logprobs is not None and not payload.logprobs:
+        _raise_unsupported_openai_parameter(
+            "top_logprobs", "top_logprobs requires logprobs to be true."
+        )
+    if payload.logprobs and (studio_tools or _normalize_stop_sequences(payload.stop)):
+        # Both rewrite the text after FastFlowLM matched its tokens to it.
+        _raise_unsupported_openai_parameter(
+            "logprobs",
+            "On the NPU, logprobs cannot be combined with stop sequences or Unsloth's own tools.",
+        )
+
+
+def _refuse_npu_chat_request(
+    payload,
+    *,
+    supports_vision: bool,
+    supports_tools: bool,
+    uses_flm: bool = True,
+) -> None:
+    if _wants_multiple_choices(payload):
+        _raise_unsupported_n("NPU chat completions")
+    if getattr(payload, "logit_bias", None):
+        _raise_unsupported_openai_parameter(
+            "logit_bias", "Models on the NPU do not take a logit bias."
+        )
+    if uses_flm:
+        _refuse_flm_chat_request(payload, supports_tools = supports_tools)
+    else:
+        _refuse_onnx_npu_chat_request(payload)
     if (
         _request_has_video(payload)
         or payload.audio_base64
@@ -38773,26 +38850,44 @@ def _refuse_npu_chat_request(payload, *, supports_vision: bool, supports_tools: 
             status_code = 400,
             detail = "This NPU model does not read images. Load a vision model to send one.",
         )
-    if payload.tools and payload.tool_choice != "none":
-        if payload.parallel_tool_calls is False:
-            _raise_unsupported_openai_parameter(
-                "parallel_tool_calls",
-                "FastFlowLM on the NPU cannot limit a reply to one tool call.",
-            )
-        if payload.tool_choice not in (None, "auto"):
-            _raise_unsupported_openai_parameter(
-                "tool_choice", "FastFlowLM on the NPU chooses its own tool; use auto or none."
-            )
-        if not supports_tools:
-            raise HTTPException(
-                status_code = 400,
-                detail = openai_error_body(
-                    "This NPU model does not support tool calling.",
-                    status = 400,
-                    code = "unsupported_parameter",
-                    param = "tools",
-                ),
-            )
+    if payload.tools and payload.tool_choice != "none" and not supports_tools:
+        raise HTTPException(
+            status_code = 400,
+            detail = openai_error_body(
+                "This NPU model does not support tool calling.",
+                status = 400,
+                code = "unsupported_parameter",
+                param = "tools",
+            ),
+        )
+
+
+def _npu_may_answer(payload) -> bool:
+    """Decided before a model switch, so a refusal evicts nothing; the reply path checks again."""
+    from core.inference.npu_backend import is_npu_model_path, looks_like_npu_display_name
+    from utils.openai_auto_switch_settings import get_openai_auto_switch_enabled
+
+    if payload.provider_id or payload.provider_type:
+        return False
+    name = _switch_model_for_payload(payload)
+    if is_npu_model_path(name) or looks_like_npu_display_name(name):
+        return True
+    return _resident_npu_model() is not None and (
+        name == _RELOAD_ONLY_MODEL
+        or not get_openai_auto_switch_enabled()
+        or _loaded_satisfies(name)
+    )
+
+
+def _refuse_chat_logprobs(payload) -> None:
+    if payload.logprobs:
+        _raise_unsupported_openai_parameter(
+            "logprobs", "logprobs is not supported for chat completions."
+        )
+    if payload.top_logprobs is not None:
+        _raise_unsupported_openai_parameter(
+            "top_logprobs", "top_logprobs is not supported for chat completions."
+        )
 
 
 def _join_text_parts(message):
@@ -38819,9 +38914,22 @@ async def _npu_chat_completions(payload, request: Request, current_subject: str)
         payload,
         supports_vision = upstream.supports_vision,
         supports_tools = upstream.supports_tools,
+        uses_flm = upstream.uses_flm,
     )
+    if upstream.uses_flm and payload._scheduled_seed is not None:
+        payload.seed = payload._scheduled_seed
+    response_format = _extract_response_format(payload) or {}
+    if isinstance(response_format.get("schema"), dict) and not response_format.get("json_schema"):
+        # FastFlowLM reads only OpenAI's nesting, and ignores a schema beside json_object.
+        payload.response_format = {
+            "type": "json_schema",
+            "json_schema": {"schema": response_format["schema"]},
+        }
+    if payload.logprobs:
+        # Healing rewrites the text the logprobs were matched to.
+        payload.auto_heal_tool_calls = False
     if payload.tool_choice == "none":
-        # FastFlowLM 1.0.3 ignores tool_choice and calls a tool anyway.
+        # FastFlowLM would drop the tools too, but as a constraint that slows it down.
         payload.tools = None
 
     _normalize_chat_reasoning_controls(payload)
@@ -40050,14 +40158,8 @@ async def produce_openai_chat_completions(
         if _m.role == "developer":
             _m.role = "system"
 
-    if payload.logprobs:
-        _raise_unsupported_openai_parameter(
-            "logprobs", "logprobs is not supported for chat completions."
-        )
-    if payload.top_logprobs is not None:
-        _raise_unsupported_openai_parameter(
-            "top_logprobs", "top_logprobs is not supported for chat completions."
-        )
+    if (payload.logprobs or payload.top_logprobs is not None) and not _npu_may_answer(payload):
+        _refuse_chat_logprobs(payload)
 
     # Before routing splits, or unsupported parts are silently dropped.
     _reject_unsupported_content_parts(payload)
@@ -40291,7 +40393,12 @@ async def produce_openai_chat_completions(
     def _npu_switch_check(model) -> None:
         # NPU chat runs no MCP tool loop, so it refuses an MCP image after the switch.
         _refuse_unused_mcp_image(_mcp_image)
-        _refuse_npu_chat_request(payload, supports_vision = model.vision, supports_tools = model.tools)
+        _refuse_npu_chat_request(
+            payload,
+            supports_vision = model.vision,
+            supports_tools = model.tools,
+            uses_flm = model.uses_flm,
+        )
 
     # Defer the resident claim: later checks may still reject; middleware claims it on a non-preview 2xx.
     await _maybe_auto_switch_model(
@@ -40349,6 +40456,7 @@ async def produce_openai_chat_completions(
     if _using_npu:
         _refuse_unused_mcp_image(_mcp_image)
         return await _npu_chat_completions(payload, request, current_subject)
+    _refuse_chat_logprobs(payload)
 
     llama_backend = get_llama_cpp_backend()
     using_gguf = llama_backend.is_loaded

@@ -149,15 +149,15 @@ def test_local_json_research_recovers_through_the_real_route(
 
 
 def test_the_npu_refusal_permits_the_prompt_only_retry(research_call):
-    """FastFlowLM's own refusal wording must still read as a missing grammar engine."""
+    """The refusal wording for ONNX NPU models must still read as a missing grammar engine."""
     payload = ChatCompletionRequest(
-        model = "lemonade:qwen3-0.6b-FLM",
+        model = "lemonade:Qwen3-1.7B-NPU",
         messages = [ChatMessage(role = "user", content = "Return only JSON.")],
         response_format = {"type": "json_object"},
     )
     with pytest.raises(HTTPException) as caught:
         inference_route._refuse_npu_chat_request(
-            payload, supports_vision = False, supports_tools = False
+            payload, supports_vision = False, supports_tools = False, uses_flm = False
         )
     refusal = caught.value.detail
     sent = []

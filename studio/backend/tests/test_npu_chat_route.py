@@ -24,17 +24,32 @@ from core.inference.external_provider import _apply_fastflowlm_reasoning_control
 from models.inference import ChatCompletionRequest
 
 
+def _logprobs(*tokens) -> dict:
+    content = [
+        {"token": t, "logprob": -0.5, "bytes": list(t.encode()), "top_logprobs": []} for t in tokens
+    ]
+    return {"content": content, "refusal": None}
+
+
 def _chunk(
     delta: dict,
     finish = None,
     usage = None,
+    **choice,
 ) -> str:
     body = {
         "id": "chatcmpl-flm",
         "object": "chat.completion.chunk",
         "created": 1,
         "model": "qwen3:0.6b",
-        "choices": [{"index": 0, "delta": {"role": "assistant", **delta}, "finish_reason": finish}],
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"role": "assistant", **delta},
+                "finish_reason": finish,
+                **choice,
+            }
+        ],
     }
     if usage:
         body["usage"] = usage
@@ -94,6 +109,15 @@ def _script(prompt: str) -> str:
         }
         return (
             _chunk({"tool_calls": [call]}) + _chunk({}, "tool_calls", _USAGE) + "data: [DONE]\n\n"
+        )
+    if "LOGPROBS" in prompt:
+        # FastFlowLM 1.0.17: null beside reasoning and on the last chunk, an object beside content.
+        return (
+            _chunk({"reasoning_content": "Hm."}, logprobs = None)
+            + _chunk({"content": "a <"}, logprobs = _logprobs("a", " <"))
+            + _chunk({"content": "b"}, logprobs = _logprobs("b"))
+            + _chunk({"content": None}, "stop", _USAGE, logprobs = None)
+            + "data: [DONE]\n\n"
         )
     if "FULL" in prompt:
         return (
@@ -181,6 +205,16 @@ class _Handler(BaseHTTPRequestHandler):
             time.sleep(20)
         if "LOADFAIL" in prompt and _on_load_failure is not None:
             _on_load_failure()
+        if "BADSCHEMA" in prompt:
+            message = "cannot build the decoding grammar: bad schema"
+            error = {"error": {"message": message, "type": "invalid_request_error", "code": 400}}
+            data = json.dumps(error).encode()
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         script = _script(prompt)
         if self.server.usage_chunk:
             # Real FastFlowLM: usage comes in its own empty-choices chunk, and only on include_usage.
@@ -241,6 +275,7 @@ def flm(monkeypatch):
             supports_reasoning = caps.get("reasoning", False),
             context_length = 8192,
             text_content_only = caps.get("text_content_only", False),
+            uses_flm = caps.get("uses_flm", True),
         )
         fake = _FakeNpu(upstream)
         monkeypatch.setattr(nb, "get_npu_backend", lambda: fake)
@@ -276,13 +311,19 @@ def _request():
     )
 
 
-def _call(*, skip_api_monitor = False, **fields):
+def _call(
+    *,
+    skip_api_monitor = False,
+    scheduled_seed = None,
+    **fields,
+):
     """Run the route; return (status, parsed body or SSE lines)."""
     import routes.inference as ri
 
     payload = ChatCompletionRequest(
         messages = fields.pop("messages", [{"role": "user", "content": "count"}]), **fields
     )
+    payload._scheduled_seed = scheduled_seed
     out: dict = {}
     loop = asyncio.new_event_loop()
     previous = ep_mod._http_client, ep_mod._loopback_http_client
@@ -409,8 +450,172 @@ def test_the_body_fastflowlm_receives(flm):
     assert body["stream"] is True
     assert body["think"] is True
     assert "chat_template_kwargs" not in body
-    assert "min_p" not in body
+    assert body["min_p"] == 0.05
     assert {"top_p", "top_k", "repetition_penalty", "temperature"} <= set(body)
+    assert not {"seed", "logprobs", "frequency_penalty", "parallel_tool_calls"} & set(body)
+
+
+_SCHEMA = {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]}
+_FORCED = {"type": "function", "function": {"name": "f"}}
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"seed": 7},
+        {"frequency_penalty": 0.5},
+        {"logprobs": True, "top_logprobs": 3},
+        {"response_format": {"type": "json_object"}},
+        {
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {"name": "x", "schema": _SCHEMA},
+            }
+        },
+        {"tools": [_TOOL], "tool_choice": "required"},
+        {"tools": [_TOOL], "tool_choice": _FORCED},
+        {"tools": [_TOOL], "parallel_tool_calls": False},
+        {"tools": [_TOOL], "tool_choice": "none", "response_format": {"type": "json_object"}},
+    ],
+)
+def test_what_fastflowlm_applies_reaches_it(flm, fields, stream):
+    recorded = flm(tools = True)
+    status, _ = _call(stream = stream, **fields)
+    assert status == 200
+    sent = recorded[-1]["body"]
+    if fields.get("tool_choice") == "none":
+        assert "tools" not in sent
+        assert sent["response_format"] == {"type": "json_object"}
+    else:
+        assert {name: sent.get(name) for name in fields} == fields
+
+
+@pytest.mark.parametrize(
+    "response_format",
+    [
+        {"type": "json_object", "schema": _SCHEMA},
+        {"type": "json_schema", "schema": _SCHEMA},
+    ],
+)
+def test_a_schema_outside_openai_nesting_is_not_lost(flm, response_format):
+    recorded = flm()
+    _call(stream = False, response_format = response_format)
+    assert recorded[-1]["body"]["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"schema": _SCHEMA},
+    }
+
+
+def test_a_schema_fastflowlm_cannot_compile_is_a_400(flm):
+    flm()
+    status, body = _call(
+        stream = False,
+        messages = [{"role": "user", "content": "BADSCHEMA"}],
+        response_format = {"type": "json_schema", "json_schema": {"schema": _SCHEMA}},
+    )
+    assert status == 400
+    assert "decoding grammar" in body["error"]["message"]
+
+
+@pytest.mark.parametrize("tools", [None, [_TOOL]])
+@pytest.mark.parametrize("stream", [True, False])
+def test_logprobs_come_back_with_the_content(flm, stream, tools):
+    flm(tools = True, reasoning = True)
+    fields = {"tools": tools} if tools else {}
+    _, out = _call(
+        stream = stream,
+        logprobs = True,
+        messages = [{"role": "user", "content": "LOGPROBS"}],
+        **fields,
+    )
+    if stream:
+        choices = [chunk["choices"][0] for chunk in _data(out) if chunk.get("choices")]
+        pairs = [
+            (c["delta"].get("content"), [e["token"] for e in c["logprobs"]["content"]])
+            for c in choices
+            if c.get("logprobs")
+        ]
+        assert pairs == [("a <", ["a", " <"]), ("b", ["b"])]
+    else:
+        choice = out["choices"][0]
+        assert choice["message"]["content"] == "a <b"
+        assert choice["logprobs"] == _logprobs("a", " <", "b")
+
+
+def test_a_reply_without_logprobs_says_null(flm):
+    flm()
+    _, body = _call(stream = False)
+    assert body["choices"][0]["logprobs"] is None
+
+
+@pytest.mark.parametrize("uses_flm", [True, False])
+def test_a_scheduled_seed_reaches_fastflowlm(flm, uses_flm):
+    recorded = flm(uses_flm = uses_flm)
+    _call(stream = True, scheduled_seed = 7)
+    assert recorded[-1]["body"].get("seed") == (7 if uses_flm else None)
+
+
+def test_onnx_models_are_not_sent_min_p(flm):
+    recorded = flm(uses_flm = False, text_content_only = True)
+    _call(stream = False, min_p = 0.05, parallel_tool_calls = True)
+    assert not {"min_p", "parallel_tool_calls"} & set(recorded[-1]["body"])
+
+
+@pytest.mark.parametrize("model", [None, "lemonade:qwen3-0.6b-FLM", "unsloth/Qwen3-0.6B-GGUF"])
+@pytest.mark.parametrize("loaded", [True, False])
+def test_the_chat_route_leaves_logprobs_to_an_npu_model(monkeypatch, loaded, model):
+    from routes import inference as routes
+    from utils import openai_auto_switch_settings as switching
+
+    if loaded:
+        _npu_resident(monkeypatch)
+    else:
+        monkeypatch.setattr(nb, "peek_npu_backend", lambda: None)
+    monkeypatch.setattr(switching, "get_openai_auto_switch_enabled", lambda: True)
+    payload = ChatCompletionRequest(
+        messages = [{"role": "user", "content": "hi"}],
+        logprobs = True,
+        **({"model": model} if model else {}),
+    )
+    named = model == "lemonade:qwen3-0.6b-FLM"
+    assert routes._npu_may_answer(payload) is (named or (loaded and model is None))
+
+
+@pytest.mark.parametrize("loaded", [True, False])
+def test_logprobs_pass_the_chat_route_only_for_a_loaded_npu_model(monkeypatch, loaded):
+    from routes import inference as routes
+
+    npu = SimpleNamespace(is_loaded = loaded, loaded_context_length = 4096, loaded_model = None)
+    monkeypatch.setattr(nb, "peek_npu_backend", lambda: npu)
+    monkeypatch.setattr(routes, "_monitor_context_length", lambda: 4096)
+    monkeypatch.setattr(routes, "_should_validate_before_switch", lambda: False)
+
+    async def no_switch(*args, **kwargs):
+        return None
+
+    async def npu_chat(payload, *args):
+        return payload.logprobs
+
+    monkeypatch.setattr(routes, "_maybe_auto_switch_model", no_switch)
+    monkeypatch.setattr(routes, "_npu_chat_completions", npu_chat)
+    payload = ChatCompletionRequest(
+        model = "lemonade:qwen3-0.6b-FLM",
+        messages = [{"role": "user", "content": "hi"}],
+        logprobs = True,
+    )
+    call = routes.produce_openai_chat_completions(
+        payload,
+        SimpleNamespace(headers = {}, scope = {}, state = SimpleNamespace()),
+        "t",
+        cancel_on_disconnect = False,
+    )
+    if loaded:
+        assert asyncio.run(call) is True
+    else:
+        with pytest.raises(HTTPException) as caught:
+            asyncio.run(call)
+        assert caught.value.detail["error"]["param"] == "logprobs"
 
 
 @pytest.mark.parametrize("stream", [True, False])
@@ -689,18 +894,10 @@ def test_a_failed_npu_chat_names_the_reason_lemonade_printed(flm, monkeypatch, t
 @pytest.mark.parametrize(
     "fields, message",
     [
-        ({"response_format": {"type": "json_object"}}, "response_format"),
-        ({"seed": 7}, "seed"),
-        ({"frequency_penalty": 0.5}, "frequency_penalty"),
-        ({"tools": [_TOOL], "tool_choice": "required"}, "tool_choice"),
-        ({"tools": [_TOOL], "parallel_tool_calls": False}, "parallel_tool_calls"),
-        (
-            {"tools": [_TOOL], "tool_choice": {"type": "function", "function": {"name": "f"}}},
-            "tool_choice",
-        ),
+        ({"response_format": {"type": "json_object"}, "tools": [_TOOL]}, "together with tools"),
         ({"logit_bias": {"42": -100}}, "logit_bias"),
-        ({"logprobs": True}, "logprobs"),
-        ({"top_logprobs": 3}, "logprobs"),
+        ({"top_logprobs": 3}, "requires logprobs"),
+        ({"logprobs": True, "stop": ["x"]}, "stop sequences"),
         ({"n": 2}, "n"),
         (
             {
@@ -741,6 +938,45 @@ def test_what_fastflowlm_would_drop_is_refused(flm, fields, message):
     assert recorded == []
     # A refused request opens no output window, which would mark a running load's as shared.
     assert nb.get_npu_backend().marks == 0
+
+
+@pytest.mark.parametrize(
+    "fields, param",
+    [
+        ({"response_format": {"type": "json_object"}}, "response_format"),
+        ({"seed": 7}, "seed"),
+        ({"frequency_penalty": 0.5}, "frequency_penalty"),
+        ({"tools": [_TOOL], "tool_choice": "required"}, "tool_choice"),
+        ({"tools": [_TOOL], "tool_choice": _FORCED}, "tool_choice"),
+        ({"tools": [_TOOL], "parallel_tool_calls": False}, "parallel_tool_calls"),
+        ({"logit_bias": {"42": -100}}, "logit_bias"),
+        ({"logprobs": True}, "logprobs"),
+        ({"top_logprobs": 3}, "logprobs"),
+    ],
+)
+def test_onnx_models_still_refuse_what_only_fastflowlm_applies(flm, fields, param):
+    recorded = flm(uses_flm = False, tools = True)
+    with pytest.raises(HTTPException) as caught:
+        _call(stream = False, **fields)
+    assert caught.value.status_code == 400
+    assert caught.value.detail["error"]["param"] == param
+    assert "FastFlowLM" not in caught.value.detail["error"]["message"]
+    assert recorded == []
+
+
+@pytest.mark.parametrize(
+    "fields, param",
+    [
+        ({"response_format": {"type": "json_object"}}, "response_format"),
+        ({"logprobs": True}, "logprobs"),
+    ],
+)
+def test_unsloths_own_tools_refuse_what_they_would_break(flm, fields, param):
+    recorded = flm(tools = True)
+    with pytest.raises(HTTPException) as caught:
+        _call(stream = True, enable_tools = True, **fields)
+    assert caught.value.detail["error"]["param"] == param
+    assert recorded == []
 
 
 def test_a_request_the_proxy_refuses_opens_no_output_window(flm, monkeypatch):

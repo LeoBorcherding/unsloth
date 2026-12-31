@@ -286,6 +286,7 @@ class ManagedUpstream:
     sampling_model: Optional[str] = None
     # ryzenai-server reads message content as a string only.
     text_content_only: bool = False
+    uses_flm: bool = True
 
 
 @dataclass
@@ -1720,6 +1721,7 @@ class LemonadeNpuBackend:
             context_length = resident.context_length,
             sampling_model = model.sampling_id,
             text_content_only = not model.uses_flm,
+            uses_flm = model.uses_flm,
         )
 
 
