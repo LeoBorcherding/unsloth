@@ -277,6 +277,7 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
 def test_a_link_is_made_where_the_command_names_it(tmp_path):
     from coding_sandbox_terminal import with_links
 

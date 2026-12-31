@@ -202,6 +202,7 @@ def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expect
     assert outside_paths(command, PROJECT)[0] == expected
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
 @pytest.mark.parametrize(
     ("command", "relative"),
     [
