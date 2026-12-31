@@ -781,14 +781,19 @@ def _without_code(program: str, rest: list[str]) -> list[str]:
     if any(map(_HOLDS_CODE.match, rest)):
         takes = _CODE_NEXT[program]
         return [word for before, word in zip(["", *rest], rest) if not takes.fullmatch(before)]
-    first = next((i for i, word in enumerate(rest) if word[0] != "-"), len(rest))
+    first = next((i for i, word in enumerate(rest) if word[:1] != "-"), len(rest))
+    # On Linux an empty word is the code. On a Mac it belongs to `-i`, and the code is the next word.
+    if rest[first : first + 1] == [""]:
+        first += 1
+        if not re.match(r"s\W", "".join(rest[first : first + 1])):
+            return rest
     return rest[:first] + rest[first + 1 :]
 
 
 def _without_read(option: re.Pattern, rest: list[str]) -> list[str]:
     i, kept = 0, []
     # On a Mac, an option after the first file name is a file name too.
-    while i < len(rest) and rest[i][0] == "-":
+    while i < len(rest) and rest[i][:1] == "-":
         found = option.fullmatch(rest[i])
         if not found:
             kept.append(rest[i])
@@ -801,7 +806,7 @@ def _copy_target(program: str, rest: list[str]) -> list[str]:
     to, takes_value, known = _COPIES[program]
     words, plain, targets = iter(rest), [], []
     for word in words:
-        if word[0] != "-":
+        if word[:1] != "-":
             plain.append(word)
         elif to and (found := to.fullmatch(word)):
             targets.append(found[1] or found[2] or next(words, ""))
@@ -817,7 +822,7 @@ def _copy_target(program: str, rest: list[str]) -> list[str]:
         return plain[-1:] if len(plain) > 1 or _GLOB.search("".join(plain)) else []
     # On a Mac, an option after the first file name is a file name too, so the last word is the target.
     late = plain and rest.index(plain[0]) < max(
-        (i for i, word in enumerate(rest) if word[0] == "-"), default = 0
+        (i for i, word in enumerate(rest) if word[:1] == "-"), default = 0
     )
     return [*(targets or plain[-1:]), *(rest[-1:] if late else [])]
 
@@ -842,7 +847,7 @@ def _may_write(words: list[str | None]) -> list[str]:
     """The words that may name a file this command writes."""
     if not _can_write(words):
         return []
-    program, rest = words[0], list(filter(None, words[1:]))
+    program, rest = words[0], [word for word in words[1:] if word is not None]
     if program == "dd":
         return [word for word in rest if word.startswith("of=")]
     if option := _IN_PLACE.get(program):
@@ -859,7 +864,7 @@ def _may_write(words: list[str | None]) -> list[str]:
             if (found := option.fullmatch(word))
         ]
         only_checks = "--spider" in rest and all(
-            word[0] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest
+            word[:1] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest
         )
         if (
             program != "sort"
@@ -875,7 +880,7 @@ def _may_write(words: list[str | None]) -> list[str]:
     if option := _ONLY_READ.get(program):
         rest = _without_read(option, rest)
     if program == "uniq":
-        plain = [word for word in rest if word[0] != "-"]
+        plain = [word for word in rest if word[:1] != "-"]
         return plain if _GLOB.search("".join(plain[:1])) else plain[1:]
     # `mv` takes a file away from where it was, and a link into the folder is a way to write there.
     return rest
