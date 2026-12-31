@@ -9219,12 +9219,16 @@ html[data-glass^="liquid"][data-glass-menus]:not([data-glass-plain]) .coding-gla
   background-image: var(--glass-sheen);
 }
 /* The side panel has the glass already. */
-html[data-glass]:not([data-glass-plain]) .coding-glass-page {
+html:is([data-glass], [data-glass-clear]):not([data-glass-plain]) .coding-glass-page {
   background-color: transparent;
+}
+/* Glass on that glass: only a lighter fill shows. */
+html:is([data-glass], [data-glass-clear]):not([data-glass-plain], .dark) .coding-glass-page .coding-glass-panel {
+  background-color: color-mix(in srgb, var(--card) min(96%, calc(60% * var(--glass-opacity, 1))), transparent);
 }
 /* The bottom fade masks the transcript, and a blur inside a mask sees nothing. More fill keeps the text clear. */
 html[data-glass]:not([data-glass-plain]) [data-coding-transcript]:has(+ .thread-bottom-fade) .coding-glass-panel {
-  background-color: color-mix(in srgb, var(--background) 72%, transparent);
+  background-color: color-mix(in srgb, var(--background) min(96%, calc(72% * var(--glass-opacity, 1))), transparent);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
 }
