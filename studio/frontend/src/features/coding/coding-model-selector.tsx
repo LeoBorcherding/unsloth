@@ -28,6 +28,7 @@ import {
 } from "@/components/assistant-ui/composer-model-picker/context";
 import { getInventoryVersion, subscribeInventory } from "@/features/hub";
 import {
+  type InferenceStatusResponse,
   listModels,
   useExternalProvidersStore,
   wantsDownloadManagerStaging,
@@ -53,6 +54,17 @@ import type {
   CodingConfigurationChange,
   CodingProviderChoice,
 } from "./model-selection";
+
+/** Mimir's own instructions take about 4,000 tokens, so half of this is left for the work. */
+const CODE_MIN_CONTEXT = 8192;
+
+function contextTooShortForCode(status: InferenceStatusResponse | null) {
+  const loaded = status?.context_length;
+  if (!loaded || loaded >= CODE_MIN_CONTEXT) return null;
+  const native = status.native_context_length;
+  // A model built with a short context has nothing more to give.
+  return native && loaded >= native ? null : loaded;
+}
 
 export function CodingModelSelector({
   readCatalog,
@@ -117,13 +129,7 @@ export function CodingModelSelector({
     catalog?: boolean;
   } | null>(null);
   const fail = (message: string) => setProblem({ message });
-  const feedback = problem && (
-    <InlineFeedback
-      message={problem.message}
-      retry={problem.retry}
-      dismiss={() => setProblem(null)}
-    />
-  );
+  const [dismissedShortContext, setDismissedShortContext] = useState<string | null>(null);
   const read = useRef(readCatalog);
   read.current = readCatalog;
   useEffect(() => {
@@ -245,6 +251,25 @@ export function CodingModelSelector({
     configuration?.provider === "studio-local" &&
     Boolean(localChoice) &&
     local.residency.state === "loaded";
+  const shortContext = localLoaded ? contextTooShortForCode(local.status) : null;
+  const shortContextLoad = `${localChoice?.id}:${shortContext}`;
+  const feedback = problem ? (
+    <InlineFeedback
+      message={problem.message}
+      retry={problem.retry}
+      dismiss={() => setProblem(null)}
+    />
+  ) : shortContext !== null && localChoice && dismissedShortContext !== shortContextLoad ? (
+    <InlineFeedback
+      message={`This model loaded with room for only ${shortContext.toLocaleString()} tokens, too few for Code. Close other apps to free memory, then retry, or set a larger context in the model's settings.`}
+      retry={() => {
+        // A second load that comes out just as short has to say so again.
+        setDismissedShortContext(null);
+        local.preload(localChoice.id, { forceReload: true });
+      }}
+      dismiss={() => setDismissedShortContext(shortContextLoad)}
+    />
+  ) : null;
   // The resident estimate probes free memory while loaded. After Eject the
   // shared GPU cache can still count that model against the next load.
   const estimatingUnloaded =

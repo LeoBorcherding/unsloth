@@ -15,7 +15,7 @@ export function InlineFeedback({
 }) {
   return (
     <div className="flex min-w-0 items-start gap-1 px-2 py-1 text-xs text-muted-foreground">
-      <span role="alert" className="max-h-24 min-w-0 flex-1 overflow-y-auto pt-1 whitespace-pre-line break-words">
+      <span role="alert" className="max-h-24 min-w-0 flex-1 overflow-y-auto py-1 whitespace-pre-line break-words">
         {message}
       </span>
       {retry && (
