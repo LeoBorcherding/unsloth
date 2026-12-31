@@ -43,6 +43,7 @@ pub struct ShellLaunch {
 }
 
 /// The shell runs `program arguments... <shell> <shell arguments...>` with JSON `env` and `writable` on stdin.
+/// What earlier commands exported or unset reaches only the shell, never the launcher's own environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellLauncher {
     pub program: String,
@@ -358,7 +359,7 @@ impl PreparedShellCommand {
                 .launcher(ShellLaunch {
                     context: ctx.clone(),
                     command: input.command.clone(),
-                    working_directory: prepared.cwd.clone(),
+                    working_directory: resolved_folder(&prepared.cwd, &ctx.working_dir),
                 })
                 .await
                 .map_err(|reason| {
@@ -377,7 +378,7 @@ impl PreparedShellCommand {
 
     fn script(&self, command: &str) -> String {
         if self.launcher.is_some() {
-            wrap_launched_state_command(self.shell.kind, command)
+            wrap_launched_state_command(self.shell.kind, command, &self.env_remove)
         } else {
             wrap_state_command(self.shell.kind, command)
         }
@@ -738,13 +739,23 @@ async fn start_retained_command(
         command
     };
     command.kill_on_drop(true);
+    // A launcher runs outside the sandbox it starts, where an exported LD_PRELOAD would run a command's code.
+    let launched = prepared.launcher.is_some();
     for key in &prepared.env_remove {
-        command.env_remove(key);
+        if !launched || mimir_types::is_host_private_environment_key(key) {
+            command.env_remove(key);
+        }
     }
     command
         .args(args)
         .current_dir(&prepared.cwd)
-        .envs(prepared.env.iter().cloned())
+        .envs(
+            prepared
+                .env
+                .iter()
+                .filter(|(key, _)| !launched || is_host_owned_env_key(key, cfg!(windows)))
+                .cloned(),
+        )
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut ownership = match process_control::configure_shell_command(&mut command) {
@@ -1530,6 +1541,20 @@ fn shell_state_snapshot(
     )
 }
 
+/// The shell names a link it went through, not where that leads. In the project, which may itself be opened
+/// through a link, the folder keeps the project's own name.
+fn resolved_folder(folder: &Path, project: &Path) -> PathBuf {
+    let Ok(real) = folder.canonicalize() else {
+        return folder.to_path_buf();
+    };
+    match project.canonicalize() {
+        Ok(root) => real
+            .strip_prefix(&root)
+            .map_or_else(|_| real.clone(), |rest| project.join(rest)),
+        Err(_) => real,
+    }
+}
+
 fn create_private_state_dir(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
@@ -1613,6 +1638,7 @@ fn is_host_owned_env_key(key: &str, case_insensitive: bool) -> bool {
         .chain(NON_INTERACTIVE_ASKPASS_ENV)
         .map(|(candidate, _)| *candidate)
         .chain(SHELL_MANAGED_ENV.iter().copied())
+        .chain([STATE_FILE_ENV])
         .any(matches)
 }
 
@@ -1646,6 +1672,9 @@ fn retained_log_path(runtime_session_id: &str, process_session_id: u32) -> PathB
 
 #[cfg(all(test, target_os = "linux"))]
 mod owner_loss_tests;
+
+#[cfg(all(test, target_os = "macos"))]
+mod owner_loss_macos_tests;
 
 #[cfg(all(test, unix))]
 mod launcher_tests;
@@ -2024,6 +2053,43 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn windows_text_piped_into_a_program_has_no_byte_order_mark() {
+        for path in ["powershell.exe", "pwsh.exe"] {
+            let shell = DetectedShell::new(ShellKind::PowerShell, path);
+            let state_file = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+            let wrapped = wrap_state_command(shell.kind, "'größe 日本' | findstr.exe /v nothing");
+            let Ok(output) = std::process::Command::new(&shell.path)
+                .args(shell.command_args(&wrapped))
+                .env(STATE_FILE_ENV, &state_file)
+                .stdin(Stdio::null())
+                .output()
+            else {
+                continue; // PowerShell 7 is optional.
+            };
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(text.trim_end(), "größe 日本", "{path}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_text_piped_into_a_program_survives_a_locked_down_pc() {
+        let setup = crate::tool_primitives::shell::POWERSHELL_UTF8_PREFIX;
+        let command = format!(
+            "$ExecutionContext.SessionState.LanguageMode = 'ConstrainedLanguage'\n{setup}'größe 日本' | findstr.exe /v nothing"
+        );
+        let shell = DetectedShell::new(ShellKind::PowerShell, "powershell.exe");
+        let output = std::process::Command::new(&shell.path)
+            .args(shell.command_args(&command))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.contains("größe 日本"), "{text}");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn windows_powershell_cmdlets_work_through_intermediate_process() {
         let Ok(inherited) = std::process::Command::new("pwsh")
             .args([
@@ -2078,12 +2144,17 @@ mod tests {
         let mut state = ShellState::default();
         state.env_vars.insert("CI".to_string(), "0".to_string());
         state.removed_env_vars.insert("TERM".to_string());
+        state.removed_env_vars.insert(STATE_FILE_ENV.to_string());
         let (_, env, removed) = shell_state_snapshot(&default_shell(), &state, &ctx);
 
         for &(key, value) in NON_INTERACTIVE_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
-        assert!(!removed.iter().any(|key| key == "TERM"));
+        assert!(
+            !removed
+                .iter()
+                .any(|key| key == "TERM" || key == STATE_FILE_ENV)
+        );
         for &(key, value) in NON_INTERACTIVE_ASKPASS_ENV {
             assert_eq!(env.get(key).map(String::as_str), Some(value), "{key}");
         }
@@ -2683,7 +2754,7 @@ mod tests {
         assert_eq!(metadata["requestedTimeoutSeconds"], 1);
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test]
     async fn a_result_says_that_background_processes_ended_with_the_command() {
         for (command, stopped) in [
@@ -2705,6 +2776,37 @@ mod tests {
                 result.content
             );
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[tokio::test]
+    async fn a_background_process_is_gone_when_its_command_has_ended() {
+        let ctx = test_ctx("background-process-gone");
+        let result = ShellTool
+            .execute(
+                serde_json::json!({"command": "sleep 60 > /dev/null 2>&1 & echo pid=$!"}),
+                &ctx,
+            )
+            .await;
+        let pid = result
+            .content
+            .split("pid=")
+            .nth(1)
+            .and_then(|rest| rest.split_whitespace().next()?.parse::<i32>().ok())
+            .expect("the command prints the process");
+        let pid = nix::unistd::Pid::from_raw(pid);
+        for _ in 0..20 {
+            // Parallel owner-loss tests can make this test process the Linux subreaper.
+            // Reap our adopted child so a zombie cannot look like a running command.
+            #[cfg(target_os = "linux")]
+            let _ = nix::sys::wait::waitpid(pid, Some(nix::sys::wait::WaitPidFlag::WNOHANG));
+            if nix::sys::signal::kill(pid, None) == Err(nix::errno::Errno::ESRCH) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let _ = nix::sys::signal::kill(pid, nix::sys::signal::Signal::SIGKILL);
+        panic!("{}", result.content);
     }
 
     #[test]
@@ -3015,6 +3117,9 @@ mod tests {
         let workspace = tempfile::tempdir().expect("workspace");
         let destination = workspace.path().join("nested");
         std::fs::create_dir(&destination).expect("nested directory");
+        let destination = destination
+            .canonicalize()
+            .expect("canonical nested directory");
         let mut ctx = test_ctx("native-shell-state");
         ctx.working_dir = workspace.path().to_path_buf();
         let first = ShellTool
@@ -3257,6 +3362,42 @@ mod tests {
         let input = serde_json::json!({"command": "cat /proc/self/oom_score_adj"});
         let result = ShellTool.execute(input, &ctx).await;
         assert!(result.content.contains("\n1000\n"), "{}", result.content);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn powershell_writes_the_last_table_and_no_byte_order_mark() {
+        let ctx = test_ctx("powershell-output");
+        for (command, exit_code, wanted) in [
+            ("pwd", 0, "Path"),
+            (
+                "[pscustomobject]@{fruit='apple'; count=7}; 'end'",
+                0,
+                "apple",
+            ),
+            (
+                "[pscustomobject]@{fruit='apple'}; nosuchprogram",
+                1,
+                "apple",
+            ),
+            (
+                "[pscustomobject]@{fruit='apple'}; cmd /c exit 3",
+                3,
+                "apple",
+            ),
+            ("'pear' | findstr /b pear", 0, "pear"),
+        ] {
+            let result = ShellTool
+                .execute(serde_json::json!({"command": command}), &ctx)
+                .await;
+            assert_eq!(
+                result.metadata.as_ref().unwrap()["exitCode"],
+                exit_code,
+                "{}",
+                result.content
+            );
+            assert!(result.content.contains(wanted), "{}", result.content);
+        }
     }
 
     #[cfg(unix)]

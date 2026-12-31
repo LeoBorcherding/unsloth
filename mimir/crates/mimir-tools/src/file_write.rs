@@ -75,7 +75,7 @@ impl Tool for WriteFileTool {
 
         // Never write between another tool's read and its rows.
         let access = file_access::write_files(ctx).await;
-        let path = match crate::path_guidance::contained_path(&input.path, "path", ctx) {
+        let path = match crate::path_guidance::writable_path(&input.path, ctx) {
             Ok(path) => path,
             Err(message) => {
                 return ToolResult::error(message).with_retry_policy(ToolRetryPolicy::Refused);

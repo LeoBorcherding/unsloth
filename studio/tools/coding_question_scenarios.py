@@ -459,9 +459,16 @@ def run_question_scenarios(
         ).to_have_attribute("aria-pressed", "true")
         card.get_by_role("button", name = "Next question", exact = True).first.click()
         expect(card.get_by_text("2 of 3", exact = True)).to_be_visible()
-        expect(
-            card.get_by_role("button", name = QUESTION_SET[1]["options"][0]["label"], exact = True)
-        ).to_have_attribute("aria-pressed", "true")
+        unit = card.get_by_role("button", name = "Unit checks", exact = True)
+        browser = card.get_by_role("button", name = "Browser checks", exact = True)
+        expect(unit).to_have_attribute("aria-pressed", "true")
+        unit.focus()
+        page.keyboard.press("ArrowDown")
+        page.keyboard.press("Space")
+        expect(browser).to_have_attribute("aria-pressed", "false")
+        expect(unit).to_have_attribute("aria-pressed", "true")
+        page.keyboard.press("Space")
+        expect(browser).to_have_attribute("aria-pressed", "true")
         card.get_by_test_id("coding-question-next").click()
         expect(card.get_by_text("3 of 3", exact = True)).to_be_visible()
         expect(card.get_by_test_id("coding-submit-answer")).to_be_disabled()
@@ -864,6 +871,29 @@ def run_question_scenarios(
             "A2-exact-long-question-controls",
             "Rendered answer retained a question ID over 128 bytes, selected label over 1024 bytes, and freeform text over 65536 bytes through native acceptance and durable history; native tool-output projection preserved exact full content in the model's hash-verified recovery artifact",
         )
+        # A stale focus on Allow would authorize a write despite Deny being highlighted.
+        permissions = context.request.put(
+            base + f"/api/coding/conversations/{conversation}/permissions",
+            headers = headers,
+            data = {"edits": "ask"},
+        )
+        assert permissions.ok and permissions.json()["edits"] == "ask"
+        for key in ("Enter", "Space"):
+            filename = f"denied-{key}.txt"
+            submit_prompt(f"DENY_EDIT_{key}")
+            provider.request().tool(
+                "edit-" + key, "write_file", {"path": filename, "content": "must not be written"}
+            )
+            approval = page.get_by_test_id("coding-tool-approval")
+            approval.get_by_role("button", name = "Allow this edit").focus()
+            page.keyboard.press("ArrowDown")
+            expect(approval.get_by_role("button", name = "Deny")).to_be_focused()
+            page.keyboard.press(key)
+            expect(approval).to_have_count(0)
+            followup = provider.request()
+            assert "denied" in followup.tool_result("edit-" + key).lower()
+            assert not (first / filename).exists()
+            complete(followup, f"DENIED_{key}")
         evidence["status"] = "passed"
     finally:
         evidence["public_view_trace"] = page.evaluate("window.codingQuestionViewTrace || []")
