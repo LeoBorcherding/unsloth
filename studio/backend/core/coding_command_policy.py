@@ -710,6 +710,10 @@ _SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
 _CURL_SAVES = re.compile(r"-[\w#]*[oOK]|--(output(?!-d)|remote-n|config)")
 # Options of `cp` that take no value, so the last word is where the copy goes.
 _COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
+# `sed` and `perl` take the word after `-e` as code, or the first plain word when no option holds any.
+_CODE_NEXT = re.compile(r"-[a-hj-zA-Z]*e")
+_HOLDS_CODE = re.compile(r"-[a-zA-Z]*[ef]|--(e|fi)")
+_NAMES_GIT_FOLDER = re.compile(r"(?<!\w)\.git(?![\w-])", re.IGNORECASE)
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -723,29 +727,44 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
-def _may_write(words: list[str | None]) -> list[str]:
-    """The words that may name a file this command writes."""
-    program, rest = words[0] if words else None, list(filter(None, words[1:]))
+def _without_code(rest: list[str | None]) -> list[str | None]:
+    options = [word for word in rest if word and word[0] == "-"]
+    if any(map(_HOLDS_CODE.match, options)):
+        return [
+            word
+            for before, word in zip(["", *rest], rest)
+            if not (before and _CODE_NEXT.fullmatch(before))
+        ]
+    first = next((i for i, word in enumerate(rest) if word not in options), len(rest))
+    return rest[:first] + rest[first + 1 :]
+
+
+def _may_write(words: list[str | None]) -> list[str | None]:
+    """The words that may name a file this command writes, with None for one an expansion decides."""
+    program, rest = words[0] if words else None, [word for word in words[1:] if word != ""]
+    known = [word for word in rest if word]
     if program == "dd":
-        return [word for word in rest if word.startswith("of=")]
+        return [word for word in rest if word is None or word.startswith("of=")]
     if option := _IN_PLACE.get(program):
-        return rest if any(map(option.match, rest)) else []
-    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
+        return _without_code(rest) if any(map(option.match, known)) else []
+    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, known)):
         return []
     if option := _OUTPUT.get(program):
         named = [
             found[1] or following
             for word, following in zip(rest, [*rest[1:], ""])
-            if (found := option.fullmatch(word))
+            if word and (found := option.fullmatch(word))
         ]
-        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
+        if program != "sort" and any(map(_SAVE_AS.match, known)) == (program == "curl"):
             named.append(".")
         return named
     # Git keeps its own files in order.
     if program == "git" or not (program in _ALSO_WRITE or _EFFECTS.get(_key(words)) == "writes"):
         return []
-    if program == "cp" and all(word[:1] != "-" or _COPY_FLAGS.fullmatch(word) for word in rest):
-        return rest[-1:]
+    if program == "cp" and None not in rest[:-1]:
+        named = [word for word in rest if not (word and _COPY_FLAGS.fullmatch(word))]
+        if not any(word and word[0] == "-" for word in named):
+            return named[-1:]
     return rest
 
 
@@ -759,6 +778,9 @@ def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
             named = _may_write(part.words)
             if named or part.writes:
                 named = named + part.paths
+            # `"$hook"` can be a file in there when the command names the folder somewhere else.
+            if None in named and _NAMES_GIT_FOLDER.search(command):
+                return True
             if any(
                 _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)
