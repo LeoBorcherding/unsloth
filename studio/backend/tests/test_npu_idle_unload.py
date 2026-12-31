@@ -240,6 +240,17 @@ def test_a_manual_unload_is_not_undone_by_the_next_message(npu):
     assert caught.value.status_code == 404 and not npu.is_loaded
 
 
+def test_unloading_by_hand_after_an_idle_unload_is_not_undone(npu):
+    _load()
+    _unload_when_idle(npu)
+    asyncio.run(routes._unload_model_impl(UnloadRequest(model_path = f"{MODEL}-other"), "tester"))
+    assert kw.get_last_unloaded_model() is not None
+    asyncio.run(routes._unload_model_impl(UnloadRequest(model_path = MODEL), "tester"))
+    with pytest.raises(HTTPException) as caught:
+        _message()
+    assert caught.value.status_code == 404 and not npu.is_loaded
+
+
 def test_a_request_the_npu_cannot_serve_does_not_load_it_back(npu):
     _load()
     _unload_when_idle(npu)
@@ -264,5 +275,7 @@ def test_models_kept_beside_the_npu_model_are_freed_before_it(npu, monkeypatch):
     monkeypatch.setattr(
         model_slots, "unload_extra_models", lambda *a, **k: order.append(npu.is_loaded)
     )
+    # Well past the limit, so both idle checks of one round agree.
+    monkeypatch.setattr(kw, "_last_active", time.monotonic() - 3600)
     _unload_when_idle(npu)
     assert order[0] is True

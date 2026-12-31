@@ -26984,7 +26984,11 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
             "chat", _loaded_slot_ident() if account_access.managed_account() else None
         )
     # Drop the idle reload stash so /v1 can't resurrect an unloaded model.
-    from core.inference.llama_keepwarm import inference_lifecycle_gate, note_model_unloaded
+    from core.inference.llama_keepwarm import (
+        get_last_unloaded_model,
+        inference_lifecycle_gate,
+        note_model_unloaded,
+    )
     from core.inference.npu_backend import MODEL_PREFIX, is_npu_model_path, peek_npu_backend
 
     if not on_primary:
@@ -27034,6 +27038,9 @@ async def _unload_model_impl(request: UnloadRequest, current_subject: str):
                         event = "unload", model = request.model_path, reason = "manual"
                     )
                     logger.info(f"Unloaded NPU model: {request.model_path}")
+                elif (freed := get_last_unloaded_model()) and freed[0] == request.model_path:
+                    # Idle unload got there first; the next message must still not load it back.
+                    note_model_unloaded()
             return UnloadResponse(status = "unloaded", model = request.model_path)
 
         if request.cancel_load_request_id is not None:
