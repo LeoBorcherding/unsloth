@@ -32,7 +32,7 @@ import {
 } from "./panel-chrome";
 import { ProjectPicker, recentProjects } from "./project-picker";
 import type { CodingRun } from "./run-session";
-import { chatName, chatProject } from "./session";
+import { chatHandedOver, chatName, chatProject } from "./session";
 import { TerminalPermissionMenu } from "./terminal-permission-pill";
 import { RuntimeNotice } from "./runtime-notice";
 import {
@@ -253,6 +253,7 @@ export function CodingPage() {
                 autoSendTarget={state.autoSendTarget}
                 onAutoSent={session.clearAutoSend}
                 carriedGoal={state.carriedGoal}
+                handedOver={Boolean(state.active && chatHandedOver(state, state.active.id))}
                 onGoalCarried={session.clearCarriedGoal}
                 onConfigured={(configuration) =>
                   session.selectModel({

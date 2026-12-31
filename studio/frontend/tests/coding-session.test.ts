@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { handoffContext, MAX_HANDOFF_BYTES } from "../src/features/coding/model-handoff.ts";
 import { CodingHttpError } from "../src/features/coding/errors.ts";
-import { chatName, createCodingSession } from "../src/features/coding/session.ts";
+import { chatHandedOver, chatName, createCodingSession } from "../src/features/coding/session.ts";
 import type {
   CodingApi,
   CodingChatMeta,
@@ -604,15 +604,17 @@ test("the chat a handoff opens is named after the source chat", async () => {
   const session = createCodingSession(nativeApi({
     listConversations: async () => listed,
     async changeChatMeta(id, change) {
-      if (change.title) changes.push([id, change.title]);
-      return { ...unmarked, ...change };
+      if (change.handed_over) changes.push([id, change]);
+      return { ...unmarked, title: change.title ?? null, handed_over: change.handed_over };
     },
   }));
   await session.refreshConversations();
   await session.openConversation("source");
   const brief = "Continue this work from the following context.";
   assert.equal(await session.handoff(handoffSource(), { provider: "external", model: "new" }, brief), true);
-  assert.deepEqual(changes, [["native-new", "Fix the calculator tests (2)"]]);
+  assert.deepEqual(changes, [["native-new", { title: "Fix the calculator tests (2)", handed_over: true }]]);
+  assert.equal(chatHandedOver(session.getSnapshot(), "native-new"), true, "at once, before the list has the chat");
+  assert.equal(chatHandedOver(session.getSnapshot(), "source"), false);
   assert.equal(chatName(session.getSnapshot(), { id: "native-new", cwd: "/saved" }), "Fix the calculator tests (2)");
 });
 

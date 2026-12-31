@@ -467,7 +467,7 @@ test("accepted input uses the user bubble without a loading banner or native ide
 
 test("a handed-over brief or plan reads as one, and any other message stays as typed", () => {
   const render = (text: string) => renderToStaticMarkup(
-    React.createElement(transcript.PendingUserBlock, { message: { key: "k", text, imageCount: 0 } }));
+    React.createElement(transcript.PendingUserBlock, { message: { key: "k", text, imageCount: 0 }, handedOver: true }));
   const brief = render("Continue this work from the following context.\n\n## Recent messages\n\n**User**\n\nFix `divide`.");
   assert.match(brief, />handoff</);
   assert.match(brief, />Recent messages<.*>User<.*data-markdown="true"[^>]*>Fix `divide`\.</s);
@@ -480,6 +480,24 @@ test("a handed-over brief or plan reads as one, and any other message stays as t
   const typed = render("## Recent messages\n\nadd this heading to the README");
   assert.match(typed, /## Recent messages/);
   assert.doesNotMatch(typed, />handoff</);
+});
+
+test("only the message that opened a handed-over chat reads as a handoff", () => {
+  const plan = "Implement the following reviewed plan.\n\n1. Add `undo()`";
+  const brief = "Continue this work from the following context.\n\n## Recent messages\n\n**User**\n\nhi";
+  const rows = [plan, brief].map((text, index) => ({ id: String(index), entry_id: String(index), kind: "user", text }));
+  const blocks = projectTranscript(rows as never, latestWindow(null));
+  const render = (handedOver?: boolean) => renderToStaticMarkup(
+    React.createElement(transcript.TranscriptBlocks, { blocks, run: null, handedOver }));
+  const ordinary = render();
+  assert.doesNotMatch(ordinary, />handoff<|data-markdown/, "the same words typed in any other chat stay as typed");
+  assert.match(ordinary, />Implement the following reviewed plan\.\n\n1\. Add `undo\(\)`<\/p>/);
+  const handed = render(true);
+  assert.equal(handed.match(/>handoff</g)?.length, 1);
+  assert.match(handed, /data-markdown="true"[^>]*>Implement the following/);
+  assert.match(handed, /whitespace-pre-wrap break-words">Continue this work/, "a later message stays as typed");
+  const pending = renderToStaticMarkup(React.createElement(transcript.PendingUserBlock, { message: { key: "k", text: plan, imageCount: 0 } }));
+  assert.doesNotMatch(pending, />handoff</);
 });
 
 test("file reports distinguish a reported zero from an unknown count", () => {

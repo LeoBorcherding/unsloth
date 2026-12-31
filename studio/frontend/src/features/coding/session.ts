@@ -71,6 +71,8 @@ export interface CodingSessionState {
   carriedGoal: { values: GoalDraftValues; start: boolean } | null;
   /** What each chat created here asked for, its name until the harness titles it. */
   provisionalTitles: Readonly<Record<string, string>>;
+  /** The chats handed over here, until the list says so itself. */
+  handedOver: readonly string[];
 }
 
 /** A chat's name: the user's rename, else the harness's title, else what it was started with. */
@@ -90,6 +92,14 @@ export function chatName(
     null
   );
 }
+
+/** Whether another chat's brief or plan opened this one. */
+export const chatHandedOver = (
+  state: Pick<CodingSessionState, "conversations" | "handedOver">,
+  id: string,
+) =>
+  state.handedOver.includes(id) ||
+  state.conversations.some((item) => item.id === id && item.meta.handed_over === true);
 
 /** The folder a chat's project group is named after; a worktree chat's is its repository's. */
 export const chatProject = (chat: CodingConversation) =>
@@ -152,6 +162,7 @@ export function createCodingSession(
     terminalMode: "auto",
     askBeforeEdits: false,
     provisionalTitles: {},
+    handedOver: [],
   });
   let state = initialState();
   const listeners = new Set<() => void>();
@@ -364,6 +375,7 @@ export function createCodingSession(
       missingIsNew = false,
       title,
       goal = null,
+      handedOver = false,
     }: {
       terminalMode?: PermissionMode;
       askBeforeEdits?: boolean;
@@ -375,6 +387,8 @@ export function createCodingSession(
       title?: string | null;
       /** A created chat starts this goal; the landing's prompt stays a draft. */
       goal?: GoalDraftValues | null;
+      /** A created chat opens with another chat's brief or plan. */
+      handedOver?: boolean;
     } = {},
   ): Promise<boolean> {
     // Uncertain creation is never blindly repeated. Inspect the shared catalog,
@@ -450,6 +464,7 @@ export function createCodingSession(
         ...(named
           ? { provisionalTitles: { ...state.provisionalTitles, [active.id]: named } }
           : {}),
+        ...(handedOver ? { handedOver: [...state.handedOver, active.id] } : {}),
         ...(kind === "create" ? { project: active.cwd } : {}),
       });
       void refreshConversations();
@@ -556,11 +571,12 @@ export function createCodingSession(
         firstMessage: context,
         target,
         title: name,
+        handedOver: true,
       },
     );
     // The new chat is named by the plan or the source chat: the harness can only title it by its seeding words.
-    if (opened && name && state.active) {
-      void changeMeta(state.active.id, { title: name }, false);
+    if (opened && state.active) {
+      void changeMeta(state.active.id, { ...(name ? { title: name } : {}), handed_over: true }, false);
     }
     return opened;
   }

@@ -112,7 +112,8 @@ export type SentBriefPart = { label: string | null; text: string };
 const LABEL = /^(?:## (Recent messages|Plan \([a-z ]+\))|\*\*(User|Assistant)\*\*)$/;
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
-/** A sent message as a brief or a reviewed plan, or null when it's neither. Only its text is saved, so each
+/** A handed-over chat's first message as a brief or a reviewed plan, or null when it was
+ * rewritten into neither. Only its text is saved, so each
  * label stays visible: a message that quotes a chat reads the same as it was sent. */
 export function sentBrief(message: string): SentBriefPart[] | null {
   // A plan is one document: nothing in it is a label of ours.

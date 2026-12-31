@@ -537,12 +537,13 @@ request ID and leaves it running if Mimir already started it.
 The reply menu’s model handoff opens a fresh conversation in the same project
 with the chosen provider, model and coding mode. The first message contains
 exactly the text the user reviewed, and reads there as the brief it is, under a
-`handoff` tag. The new conversation takes the source’s name with a number, “Fix
-the tests (2)”. Its editable preview includes the current plan and excerpts of
-the six most recent user or assistant messages. Attachments, tool output and
-reasoning stay in the source. Studio restores the source project’s terminal
-permission level before sending. A failure leaves the reviewed message as a
-draft in the new conversation.
+`handoff` tag: the new chat’s meta says it was handed over (`handed_over`), so
+no other message is read that way. The new conversation takes the source’s name
+with a number, “Fix the tests (2)”. Its editable preview includes the current
+plan and excerpts of the six most recent user or assistant messages.
+Attachments, tool output and reasoning stay in the source. Studio restores the
+source project’s terminal permission level before sending. A failure leaves the
+reviewed message as a draft in the new conversation.
 
 In the plan decision, **Implement in a fresh chat** starts a separate Build
 conversation from the complete reviewed plan in the same project, on the current
