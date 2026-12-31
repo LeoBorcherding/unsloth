@@ -162,6 +162,14 @@ def test_a_failed_speech_load_brings_the_chat_model_back(client, speech):
     assert _chat(speech).json() == {"model": "qwen3:0.6b"}
 
 
+def test_a_failed_speech_load_keeps_dictation_without_a_chat_model(client, speech):
+    speech.load_speech(ASR_TAG)
+    speech.fake.flag("tts_fails")
+    assert client.post("/v1/load", json = {"model_path": CUSTOM}).status_code == 400
+    assert list(speech.loaded_speech()) == ["asr"]
+    assert "--asr" in speech.fake.rows("serve")[-1] and "--tts" not in speech.fake.rows("serve")[-1]
+
+
 def test_a_running_reply_refuses_the_speech_model(client, speech):
     speech.load(CHAT, 4096)
     speech.fake.flag("hold_chat")

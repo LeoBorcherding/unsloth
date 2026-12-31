@@ -1819,10 +1819,12 @@ class LemonadeNpuBackend:
             raise NpuBusy("The NPU is answering a request. Try again when it finishes.")
         if _failed(response):
             message = _explain(server, window, _error_message(response))
-            if keep_chat and self._loaded is not None and not response.json().get("chat_restored"):
-                chat = self._loaded.model
+            if not response.json().get("restored"):
+                chat = self._loaded.model if keep_chat and self._loaded is not None else None
                 self._loaded = None
-                message += f" {chat.display_name or chat.id} could not be loaded again either."
+                self.forget_speech()
+                if chat is not None:
+                    message += f" {chat.display_name or chat.id} could not be loaded again either."
             raise NpuError(message)
         self._speech = (speech, server.api_key if speech else None)
 
