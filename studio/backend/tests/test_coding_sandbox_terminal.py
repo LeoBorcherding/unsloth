@@ -347,8 +347,36 @@ def test_the_next_command_takes_the_last_ones_self_test_and_cannot_write_it(tmp_
     first = saved.stat().st_mtime_ns
     assert launch("echo two").stdout == "two\n"
     assert saved.stat().st_mtime_ns == first, "the second command took the first one's pass"
-    written = launch(f"echo x > {saved}")
-    assert written.returncode != 0 and saved.stat().st_mtime_ns == first
+    written = launch(f"echo x > {saved} || exit 3")
+    assert written.returncode == 3 and saved.stat().st_mtime_ns == first
+    assert launch("exit 1").returncode == 1 and not saved.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Linux terminal helper")
+@pytest.mark.parametrize("status", [0, 1, 2])
+def test_a_sandbox_that_may_not_have_started_is_checked_again(monkeypatch, tmp_path, status):
+    from types import SimpleNamespace
+
+    import coding_sandbox_terminal as terminal
+    from core.inference import os_sandbox, tools
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    saved.write_text("{}")
+    prepared = SimpleNamespace(argv = ("bwrap", "--"), cleanup = lambda: None)
+    process = SimpleNamespace(pid = 0, wait = lambda: status)
+    monkeypatch.setattr(terminal, "checkout", lambda mode, root: root)
+    monkeypatch.setattr(terminal, "_prepare", lambda plan: prepared)
+    monkeypatch.setattr(terminal.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(tools, "_apply_prepared_launch", lambda *_: {})
+    monkeypatch.setattr(tools, "_killpg_captured", lambda pid: None)
+    monkeypatch.setattr(os_sandbox, "spawn_prepared_launch", lambda *_, **__: process)
+    monkeypatch.chdir(tmp_path)
+    launched = terminal.launch("auto", "build", str(tmp_path), {}, (), ["sh", "-c", "true"])
+    assert launched == status
+    assert saved.exists() is (status != 1)
 
 
 def test_the_launcher_does_not_load_the_server(tmp_path):

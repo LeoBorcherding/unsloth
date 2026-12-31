@@ -53,7 +53,7 @@ def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunc
     try:
         prepared = tools._prepare_tool_launch(plan)
     except os_sandbox.SandboxUnavailableError:
-        Path(saved).unlink(missing_ok = True)
+        sandbox_probe.forget_saved_pass()
         raise
     if not known:
         sandbox_probe.save_pass(saved)
@@ -140,7 +140,7 @@ def launch(
     command: list[str],
 ) -> int:
     """Run the shell argv Mimir appended, confined to the checkout."""
-    from core.inference import tools
+    from core.inference import sandbox_probe, tools
 
     root = checkout(mode, root)
     cwd = os.getcwd()
@@ -204,6 +204,9 @@ def launch(
         proc = os_sandbox.spawn_prepared_launch(prepared, **options)
         signal.signal(signal.SIGTERM, lambda *_: tools._killpg_captured(proc.pid))
         status = proc.wait()
+        if status == 1:
+            # What bwrap ends with when it can't start. A command may too, and then the next one only checks again.
+            sandbox_probe.forget_saved_pass()
         return status if status >= 0 else 128 - status
     finally:
         if proc is not None:

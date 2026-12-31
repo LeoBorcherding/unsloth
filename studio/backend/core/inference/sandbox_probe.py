@@ -112,7 +112,7 @@ def reset_probe_cache() -> None:
         _cache.clear()
         _published.clear()
         _generation += 1
-    _forget_saved_pass()
+    forget_saved_pass()
     if sys.platform == "linux":
         try:
             from .sandbox_linux import forget_proc_layout
@@ -156,7 +156,7 @@ def saved_pass_path() -> str:
     return str(studio_root() / "coding" / ".sandbox-check.json")
 
 
-def _forget_saved_pass() -> None:
+def forget_saved_pass() -> None:
     try:
         os.unlink(saved_pass_path())
     except OSError:
@@ -483,7 +483,7 @@ def probe(backend: Any, *, force: bool = False) -> tuple[bool, str]:
         ticket = next(_tickets)
     available, reason = _run_probe(backend, backend_name, ToolLaunchPlan)
     if not available:
-        _forget_saved_pass()
+        forget_saved_pass()
     if isinstance(reason, UndecidedReason):
         return False, reason
     _cache_put(key, available, reason, generation = generation, ticket = ticket)
