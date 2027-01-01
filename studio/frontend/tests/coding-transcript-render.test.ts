@@ -22,6 +22,8 @@ import * as planTypes from "../src/features/coding/plan-types.ts";
 import * as questionFlow from "../src/features/coding/question-flow.ts";
 import * as subagent from "../src/features/coding/subagent.ts";
 import * as workspaceModel from "../src/features/coding/workspace-model.ts";
+import { studioAnswerTokens } from "../src/features/chat/api/generation-length.ts";
+import { enText } from "./helpers/en-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { latestWindow, projectTranscript } = transcriptModel;
@@ -84,15 +86,24 @@ stubs["./ui"] = {
   StatusIcon: ({ kind }: { kind: string }) =>
     React.createElement("i", { "data-icon": kind }),
 };
+const inPlace = ({ children }: { children?: React.ReactNode }) => children;
+const messageTiming = loadWithStubs(
+  new URL("../src/components/assistant-ui/message-timing.tsx", import.meta.url),
+  {
+    ...stubs,
+    "@assistant-ui/react": {},
+    // The card is rendered in place, as if the pointer were on the speed.
+    "@/components/ui/tooltip": { Tooltip: inPlace, TooltipTrigger: inPlace, TooltipContent: inPlace },
+    "@/features/chat": { studioAnswerTokens },
+    "@/i18n": { useT: () => enText },
+    "@/lib/utils": { cn: (...names: unknown[]) => names.join(" ") },
+  },
+);
 const actions = loadWithStubs<typeof MessageActions>(
   new URL("../src/features/coding/message-actions.tsx", import.meta.url),
   {
     ...stubs,
-    "@/components/assistant-ui/message-timing": {
-      TimingBadge: ({ badgeText }: { badgeText: string }) => badgeText,
-      TimingRow: "span",
-      formatTimingMs: String,
-    },
+    "@/components/assistant-ui/message-timing": messageTiming,
     "@/features/chat/adapters/studio-speech-synthesis-adapter": {
       StudioSpeechSynthesisAdapter: class { static isSupported() { return true; } },
     },
@@ -551,10 +562,10 @@ test("multipart reply actions use all visible prose of the saved entry", () => {
 test("latest response timing stays off older, stale, mismatched or unfinished replies", () => {
   const row = { kind: "assistant" as const, id: "reply", entry_id: "reply", text: "Answer" };
   const render = (options: { stale?: boolean; active?: string; status?: string; request?: string;
-      later?: boolean; ms?: number; tokens?: number; command?: boolean; thought?: string } = {}) => renderToStaticMarkup(
+      later?: boolean; ms?: number; tokens?: number; command?: boolean; thought?: string; timings?: CodingRow["timings"] } = {}) => renderToStaticMarkup(
     React.createElement(transcript.TranscriptBlocks, {
       blocks: projectTranscript([
-        { ...row, request_id: options.request, response_output_tokens: options.tokens ?? 123 },
+        { ...row, timings: options.timings, request_id: options.request, response_output_tokens: options.tokens ?? 123 },
         ...(options.thought ? [{ id: "r", kind: "reasoning" as const, entry_id: options.thought, text: "Thought" }] : []),
         ...(options.command ? [{ ...row, id: "status", entry_id: "status", text: "Context compressed" }] : []),
         ...(options.later ? [{ kind: "user" as const, id: "next", entry_id: "next", text: "Next" }] : []),
@@ -576,6 +587,39 @@ test("latest response timing stays off older, stale, mismatched or unfinished re
   for (const options of [{ stale: true }, { request: "old" }, { active: "new" },
     { later: true }, { command: true }, { tokens: 42 }, { status: "failed" }, { ms: 0 }, { ms: -1 }])
     assert.doesNotMatch(render(options), /tok\/s/);
+  assert.match(render(), />~61\.5 tok\/s<\/button>/, "measured here, so approximate");
+  const timings = { predicted_n: 123, predicted_ms: 1000, predicted_per_second: 123 };
+  const timed = render({ timings });
+  assert.match(timed, />123\.0 tok\/s<\/button>/);
+  assert.doesNotMatch(timed, /~/, "the server's own speed replaces the measured one");
+  assert.match(render({ timings, later: true }), />123\.0 tok\/s<\/button>/, "also on older replies");
+  // llama.cpp reports 0 ms when it generated nothing.
+  assert.doesNotMatch(
+    render({ timings: { predicted_n: 0, predicted_ms: 0, predicted_per_second: 0 } }),
+    /Message timing/,
+  );
+});
+
+test("a reply's speed opens the chat's own card without the lines Code can't know", () => {
+  const html = renderToStaticMarkup(
+    React.createElement(actions.ReplySpeed, {
+      timings: {
+        cache_n: 512, prompt_n: 1000, prompt_ms: 500, prompt_per_second: 2000,
+        predicted_n: 93, predicted_ms: 2000, predicted_per_second: 46.5,
+        draft_n: 40, draft_n_accepted: 30,
+      },
+    }),
+  );
+  const lines = [...html.matchAll(/<span class="text-muted-foreground">([^<]*)<\/span><span[^>]*>([^<]*)</g)];
+  assert.deepEqual(lines.map(([, label, value]) => `${label}: ${value}`), [
+    "Prompt eval: 500ms",
+    "Prompt speed: 2000.0 tok/s",
+    "Generation: 2.00s",
+    "Speed: 46.5 tok/s",
+    "Tokens: 93",
+    "Draft accepted: 30 / 40 (75%)",
+    "Cache hits: 512",
+  ]);
 });
 
 test("file reports distinguish a reported zero from an unknown count", () => {

@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import {
+  ReplyTiming,
   TimingBadge,
   TimingRow,
   formatTimingMs,
@@ -112,6 +113,21 @@ export function ReadReply({ text }: { text: string }) {
   );
 }
 
+const speedBadge = "h-8 rounded-full px-2";
+
+/** The speed of the model request that wrote this reply. */
+export function ReplySpeed({ timings }: { timings: Record<string, number> }) {
+  return (
+    <ReplyTiming
+      side="top"
+      className={speedBadge}
+      timing={{ tokenCount: timings.predicted_n }}
+      custom={{ serverTimings: timings }}
+    />
+  );
+}
+
+/** For a server that sends no timings: measured from its first response, so approximate. */
 export function LatestResponseTiming({
   native,
   row,
@@ -140,11 +156,11 @@ export function LatestResponseTiming({
   ) {
     return null;
   }
-  const speed = `${tokensPerSecond.toFixed(1)} tok/s`;
+  const speed = `~${tokensPerSecond.toFixed(1)} tok/s`;
   return (
     <TimingBadge
       side="top"
-      className="h-8 rounded-full px-2"
+      className={speedBadge}
       badgeText={speed}
     >
       <strong>Latest model response</strong>
@@ -159,7 +175,7 @@ export function LatestResponseTiming({
           },
         )}
       </TimingRow>
-      <TimingRow label={t("generationStats.timing.generation")}>
+      <TimingRow label={t("generationStats.timing.total")}>
         {formatTimingMs(response.duration_ms)}
       </TimingRow>
       {durationMs != null && Number.isFinite(durationMs) && durationMs >= 0 && (

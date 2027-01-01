@@ -294,6 +294,8 @@ export interface CodingRow {
   image_count?: number;
   images_separate?: boolean;
   response_output_tokens?: number;
+  /** The model server's own timings of this reply; cloud providers send none. */
+  timings?: Record<string, number>;
   tool?: {
     invocation_id: string | null;
     call_id: string;

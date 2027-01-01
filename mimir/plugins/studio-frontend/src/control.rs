@@ -241,12 +241,15 @@ impl Diagnostics {
             Event::TurnCompleted(v) => {
                 self.request_usage = Some(usage(&v.usage));
                 let started = self.response_started.take();
-                self.last_response = started
-                    .filter(|_| v.usage.output_tokens > 0)
-                    .map(|started| {
-                        json!({"output_tokens":v.usage.output_tokens,
+                // The time covers thinking, so the tokens do too.
+                let tokens = v
+                    .usage
+                    .output_tokens
+                    .saturating_add(v.usage.reasoning_tokens);
+                self.last_response = started.filter(|_| tokens > 0).map(|started| {
+                    json!({"output_tokens":tokens,
                         "duration_ms":millis(now.saturating_duration_since(started))})
-                    });
+                });
             }
             Event::RunComplete(v) => {
                 self.request_usage = Some(usage(&v.usage));

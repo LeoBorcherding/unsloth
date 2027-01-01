@@ -222,6 +222,29 @@ fn public_blocks(blocks: &[agent::ContentBlock], image_labels: bool) -> String {
     }
     text
 }
+/// The model server's own timings. Other provider data stays private.
+fn timings(usage: &agent::Usage) -> Option<Value> {
+    let (root, nodes) = (usage.provider_usage.root, &usage.provider_usage.nodes);
+    let fields = |node: u32| match nodes.get(node as usize)? {
+        json::JsonNode::Object(fields) => Some(fields),
+        _ => None,
+    };
+    let find = |node, key| Some(fields(node)?.iter().find(|field| field.key == key)?.value);
+    // A server that repeats its usage reports the final timings last.
+    let usage = find(root, "last_provider_usage").unwrap_or(root);
+    let timings = fields(find(usage, "timings")?)?.iter().filter_map(|field| {
+        let value = match nodes.get(field.value as usize)? {
+            json::JsonNode::Boolean(value) => json!(value),
+            json::JsonNode::Signed(value) => json!(value),
+            json::JsonNode::Unsigned(value) => json!(value),
+            json::JsonNode::Float(value) => json!(value),
+            json::JsonNode::StringValue(value) if value == "studio" => json!(value),
+            _ => return None,
+        };
+        Some((field.key.clone(), value))
+    });
+    Some(timings.collect())
+}
 #[must_use]
 pub fn message(
     id: &str,
@@ -258,7 +281,11 @@ pub fn message(
             let reply = |key: &str, text: &str| {
                 let mut reply = row(key, "assistant", text, entry, request);
                 if let Some(usage) = &value.usage {
-                    reply["response_output_tokens"] = json!(usage.output_tokens);
+                    reply["response_output_tokens"] =
+                        json!(usage.output_tokens.saturating_add(usage.reasoning_tokens));
+                    if let Some(timings) = timings(usage) {
+                        reply["timings"] = timings;
+                    }
                 }
                 reply
             };

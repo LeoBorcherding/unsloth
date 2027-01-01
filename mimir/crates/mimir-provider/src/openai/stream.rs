@@ -246,7 +246,11 @@ async fn handle_chunk(
         finish_reason.and_then(|reason| openai_stop_reason(reason, state.has_tool_calls));
 
     if let Some(usage) = json["usage"].as_object() {
-        let usage = openai_usage_delta(usage, &mut state.usage);
+        let mut usage = openai_usage_delta(usage, &mut state.usage);
+        // llama-server times each reply itself.
+        if json["timings"].is_object() {
+            usage.provider_usage["timings"] = json["timings"].clone();
+        }
         let _ = tx
             .send(StreamEvent::MessageDelta {
                 stop_reason: finish_reason.clone(),
@@ -639,6 +643,25 @@ mod tests {
                 "{}",
                 case.label
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn server_timings_are_kept_with_the_usage() {
+        let timings = serde_json::json!({"predicted_n": 50, "predicted_per_second": 46.5});
+        for timings in [timings, serde_json::Value::Null] {
+            let (tx, mut rx) = mpsc::channel(4);
+            let chunk = serde_json::json!({
+                "choices": [], "usage": {"completion_tokens": 50}, "timings": timings.clone()
+            });
+            handle_chunk(&tx, &chunk, &mut OpenAiStreamState::default()).await;
+            let Some(StreamEvent::MessageDelta {
+                usage: Some(usage), ..
+            }) = rx.recv().await
+            else {
+                panic!("usage delta should be emitted");
+            };
+            assert_eq!(usage.provider_usage["timings"], timings);
         }
     }
 
