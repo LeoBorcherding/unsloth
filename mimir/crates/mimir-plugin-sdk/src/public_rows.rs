@@ -224,14 +224,26 @@ fn public_blocks(blocks: &[agent::ContentBlock], image_labels: bool) -> String {
 }
 /// The model server's own timings. Other provider data stays private.
 fn timings(usage: &agent::Usage) -> Option<Value> {
-    let mut usage = json::decode(usage.provider_usage.clone()).ok()?;
+    let (root, nodes) = (usage.provider_usage.root, &usage.provider_usage.nodes);
+    let fields = |node: u32| match nodes.get(node as usize)? {
+        json::JsonNode::Object(fields) => Some(fields),
+        _ => None,
+    };
+    let find = |node, key| Some(fields(node)?.iter().find(|field| field.key == key)?.value);
     // A server that repeats its usage reports the final timings last.
-    let last = usage.get_mut("last_provider_usage").map(Value::take);
-    let mut timings = last.unwrap_or(usage).get_mut("timings")?.take();
-    timings
-        .as_object_mut()?
-        .retain(|_, value| value.is_number() || value.is_boolean() || value == "studio");
-    Some(timings)
+    let usage = find(root, "last_provider_usage").unwrap_or(root);
+    let timings = fields(find(usage, "timings")?)?.iter().filter_map(|field| {
+        let value = match nodes.get(field.value as usize)? {
+            json::JsonNode::Boolean(value) => json!(value),
+            json::JsonNode::Signed(value) => json!(value),
+            json::JsonNode::Unsigned(value) => json!(value),
+            json::JsonNode::Float(value) => json!(value),
+            json::JsonNode::StringValue(value) if value == "studio" => json!(value),
+            _ => return None,
+        };
+        Some((field.key.clone(), value))
+    });
+    Some(timings.collect())
 }
 #[must_use]
 pub fn message(
