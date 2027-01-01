@@ -12,6 +12,7 @@ export const mainButton = cn(
   "border border-border bg-background bg-none! text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.05)] transition-[background-color,opacity]",
   "hover:bg-[color-mix(in_oklab,var(--accent)_50%,var(--background))] disabled:cursor-default disabled:opacity-50",
   "dark:border-transparent dark:bg-action dark:text-background dark:shadow-none dark:hover:bg-action/85",
+  "focus-visible:ring-2 focus-visible:ring-ring dark:focus-visible:ring-black/50 dark:focus-visible:ring-inset",
   "[html[data-glass]:not(.dark)_&]:border-[color-mix(in_srgb,var(--foreground)_var(--element-outline,12%),transparent)]",
   "[html[data-glass]:not(.dark)_&]:bg-(--glass-control-pill) [html[data-glass]:not(.dark)_&]:shadow-(--glass-control-rim)",
   "[html[data-glass]:not(.dark)_&]:hover:bg-[rgb(255_255_255/0.75)]",

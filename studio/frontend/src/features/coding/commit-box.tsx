@@ -274,7 +274,7 @@ export function CommitBox({
           >
             <button
               type="submit"
-              className="flex h-full items-center gap-2 rounded-full pr-2 pl-3.5 text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex h-full items-center gap-2 rounded-full pr-2 pl-3.5 text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:focus-visible:ring-black/50 dark:focus-visible:ring-inset"
             >
               {running && <LoaderCircle className="size-3.5 animate-spin" />}
               {primary.label}
@@ -296,7 +296,7 @@ export function CommitBox({
                 <button
                   type="button"
                   aria-label="More ways to commit"
-                  className="grid h-full w-7.5 place-items-center rounded-r-full border-l border-border dark:border-black/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="grid h-full w-7.5 place-items-center rounded-r-full border-l border-border dark:border-black/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:focus-visible:ring-black/50 dark:focus-visible:ring-inset"
                 >
                   <ChevronDown className="size-3.5" aria-hidden />
                 </button>
