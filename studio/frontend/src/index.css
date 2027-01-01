@@ -9208,6 +9208,14 @@ html:is([data-glass], [data-glass-clear]) .coding-glass-chip.coding-glass-on {
 html:is([data-glass], [data-glass-clear]) .coding-glass-chip:not(.coding-glass-on) {
   color: var(--muted-foreground);
 }
+/* Dark keeps the solid white pill. */
+html.dark:is([data-glass], [data-glass-clear]) .coding-glass-chip.coding-glass-on:is(*, :hover) {
+  background: var(--action);
+  color: var(--background);
+}
+html.dark[data-glass] .coding-glass-chip.coding-glass-on:not(:focus-visible) {
+  box-shadow: none;
+}
 /* Over a wallpaper these are the message box's own glass; without one they keep their page look. */
 html[data-glass]:not([data-glass-plain]) .coding-glass-panel:not([data-slot]),
 html[data-glass][data-glass-menus]:not([data-glass-plain]) .coding-glass-panel {

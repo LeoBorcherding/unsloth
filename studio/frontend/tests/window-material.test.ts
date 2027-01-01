@@ -508,6 +508,7 @@ test("Code's picked options are an outlined glass pill, not a black button", () 
 	assert.match(css, /\.coding-glass-chip\.coding-glass-on:not\(:focus-visible\) \{\n  box-shadow: [^;]*calc\(var\(--element-outline, 14%\) \* 1\.7\)/);
 	// The page's hover layer would grey these again.
 	assert.match(css, /\.coding-glass-on, \.coding-glass-open\):not\(\.coding-glass-chip\) \{\n  background-image: none;/);
+	assert.match(css, /html\.dark:is\(\[data-glass\], \[data-glass-clear\]\) \.coding-glass-chip\.coding-glass-on:is\(\*, :hover\) \{\n  background: var\(--action\);/);
 	for (const file of ["ui/numbered-option-card.tsx", "coding-sidebar/display-options.tsx"]) {
 		const source = readFileSync(new URL(`../src/features/coding/${file}`, import.meta.url), "utf8");
 		assert.doesNotMatch(source, /"bg-action/, file);

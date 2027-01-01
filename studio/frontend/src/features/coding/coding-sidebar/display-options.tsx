@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { ChevronDown, Settings2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { IconButton, SegmentedToggle } from "../ui";
+import { IconButton, mainSurface, SegmentedToggle } from "../ui";
 import type { DisplayPrefs, OrderBy } from "./model";
 
 const orders: { value: OrderBy; label: string }[] = [
@@ -166,8 +166,8 @@ export function DisplayOptions({
                     "coding-glass-chip h-6.5 rounded-full px-2.5 text-ui-12p5 font-medium transition-colors",
                     FOCUS,
                     pressed
-                      ? "coding-glass-on bg-wash-10 text-foreground ring-1 ring-ring-strong ring-inset"
-                      : "coding-glass text-muted-foreground ring-1 ring-border ring-inset hover:text-foreground",
+                      ? cn(mainSurface, "coding-glass-on")
+                      : "coding-glass border border-transparent bg-secondary text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {label}
