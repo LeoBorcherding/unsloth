@@ -26,6 +26,7 @@ import {
   stubJsxRuntime,
   type StubElement,
 } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 
 function harness(storage = memorySubmissionStorage()) {
   let deliver!: (value: unknown) => Promise<void>;
@@ -192,8 +193,7 @@ function commandComposer(
     new URL("../src/features/coding/coding-composer.tsx", import.meta.url),
     {
       "@/lib/surface-registry": { useSurfaceRef: (_key: string, ref: unknown) => ref },
-      "./coding-layout-context": { ComposerFeedbackHost: { Provider: "feedback-host" } },
-      "./inline-feedback": { InlineFeedback: "feedback" },
+      "./problem-toast": problemToasts().module,
       "react/jsx-runtime": stubJsxRuntime(),
       "@/components/ui/button": { Button: "button" },
       "@/components/ui/dialog": {},

@@ -444,6 +444,7 @@ export {
   resyncInferenceStatusAfterKeptModelsUnload,
   resyncInferenceStatusAfterServerModelChange,
 } from "./hooks/use-chat-model-runtime";
+export { showReplyInterrupted } from "./utils/reply-interrupted-toast";
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 export { ModelLoadDescription } from "./components/model-load-status";

@@ -24,8 +24,6 @@ import {
   Square,
   X,
 } from "lucide-react";
-import { ComposerFeedbackHost } from "./coding-layout-context";
-import { InlineFeedback } from "./inline-feedback";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -73,6 +71,7 @@ import { ComposerDecisionHost, decisionOwnsInput } from "./composer-decisions";
 import type { GoalDraftValues } from "./goal";
 import { GoalDraftChips, LandingGoalDraft, openGoalDraft } from "./goal-draft";
 import { composerToolbarChips } from "./composer-toolbar";
+import { showProblem, useProblemToast } from "./problem-toast";
 import { submitCodingDraft } from "./run-runtime";
 import {
   type CodingRun,
@@ -224,9 +223,13 @@ export function CodingComposer({
   // command no longer owns that position in the prompt.
   const dismissed = useRef<Pick<Menu, "kind" | "start"> | null>(null);
   const [highlightedId, setHighlightedId] = useState<string | null>(null);
-  const [feedbackHost, setFeedbackHost] = useState<HTMLDivElement | null>(null);
-  const [mentionError, setMentionError] = useState<string | null>(null);
   const [preview, setPreview] = useState<DraftImage | null>(null);
+  useProblemToast("code-permissions", state?.permissionNotice, {
+    clear: () => run?.setPermissionNotice(null),
+  });
+  useProblemToast("code-attachments", model.attachmentErrors.join("\n") || null, {
+    clear: draft.dismissAttachmentErrors,
+  });
   const connected = state?.connection === "connected";
   const landing = Boolean(onStart);
   const scale = useUiSpaceScale();
@@ -449,12 +452,11 @@ export function CodingComposer({
     const end = live?.end ?? menu?.end ?? start;
     try {
       const next = draft.selectMention(option.choice, start, end);
-      setMentionError(null);
       close();
       commitText(next.text, next.cursor);
     } catch (reason) {
       close(true);
-      setMentionError(reason instanceof Error ? reason.message : String(reason));
+      showProblem("code-mention", reason instanceof Error ? reason.message : String(reason));
     }
   };
   const selectCommand = (option: CommandOption) => {
@@ -674,19 +676,6 @@ export function CodingComposer({
         />
       )}
       {state && run && <PendingFollowUps state={state} run={run} />}
-      <div ref={setFeedbackHost} className="empty:hidden" />
-      {run && state?.permissionNotice && (
-        <InlineFeedback message={state.permissionNotice} dismiss={() => run.setPermissionNotice(null)} />
-      )}
-      {model.attachmentErrors.length > 0 && (
-        <InlineFeedback
-          message={model.attachmentErrors.join("\n")}
-          dismiss={draft.dismissAttachmentErrors}
-        />
-      )}
-      {mentionError && (
-        <InlineFeedback message={mentionError} dismiss={() => setMentionError(null)} />
-      )}
       <div
         ref={dropRef}
         className={`unsloth-composer-surface min-w-0 ${dragging ? "ring-2 ring-primary/60" : ""}`}
@@ -983,9 +972,7 @@ export function CodingComposer({
             {landing && landingGoal && <GoalDraftChips draftKey={draft} />}
           </div>
           <div className="aui-composer-action-wrapper flex min-w-0 shrink items-center gap-1.5">
-            <ComposerFeedbackHost.Provider value={feedbackHost}>
-              {modelPicker}
-            </ComposerFeedbackHost.Provider>
+            {modelPicker}
             {busy ? (
               <>
                 <Button

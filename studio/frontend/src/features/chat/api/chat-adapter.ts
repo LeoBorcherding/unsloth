@@ -612,6 +612,7 @@ import {
   EMPTY_AGENTS_MD,
   waitForProjectInstructions,
 } from "../utils/agents-md";
+import { showReplyInterrupted } from "../utils/reply-interrupted-toast";
 import { holdTemporaryChat } from "../utils/temporary-chat-end";
 import {
   createOpenAIContainer,
@@ -10438,12 +10439,7 @@ export function createOpenAIStreamAdapter(
             });
           } else if (err instanceof ChatGenerationTerminalError) {
             if (err.generationStatus === "failed") {
-              toast.error("Response interrupted", {
-                description:
-                  err.message ||
-                  "The Unsloth backend stopped during generation.",
-                duration: 8000,
-              });
+              showReplyInterrupted(err.message);
             }
           } else if (err instanceof StreamInterruptedError) {
             toast.error("Response interrupted", {

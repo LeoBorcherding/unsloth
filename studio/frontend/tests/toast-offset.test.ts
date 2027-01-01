@@ -29,7 +29,7 @@ test("web chat toasts clear the header and stay against the right edge", () => {
 });
 
 test("web media toasts clear their workspace headers", () => {
-  for (const pathname of ["/images", "/video"]) {
+  for (const pathname of ["/code", "/images", "/video"]) {
     assert.deepEqual(getToastOffsets(pathname, false, false), {
       default: { top: 52, right: 12 },
       mobile: { top: 52, right: 16 },
@@ -54,7 +54,7 @@ test("desktop routes without page headers clear the titlebar", () => {
 });
 
 test("custom-titlebar desktop headers clear both titlebar bands", () => {
-  for (const pathname of ["/chat", "/images", "/video", "/audio"]) {
+  for (const pathname of ["/chat", "/code", "/images", "/video", "/audio"]) {
     assert.deepEqual(getToastOffsets(pathname, true, true), {
       default: { top: 86, right: 12 },
       mobile: { top: 86, right: 16 },
@@ -63,7 +63,7 @@ test("custom-titlebar desktop headers clear both titlebar bands", () => {
 });
 
 test("macOS desktop headers overlay the native titlebar", () => {
-  for (const pathname of ["/chat", "/images", "/video", "/audio"]) {
+  for (const pathname of ["/chat", "/code", "/images", "/video", "/audio"]) {
     assert.deepEqual(getToastOffsets(pathname, true, false), {
       default: { top: 52, right: 12 },
       mobile: { top: 52, right: 16 },

@@ -11,6 +11,7 @@ import {
   stubJsxRuntime,
   type StubElement,
 } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -77,6 +78,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
   let connectionsChanged: (() => void) | undefined;
   let download!: Parameters<typeof import("../src/features/model-picker/use-load-after-download.ts").useLoadAfterDownload>;
   let feedback: import("../src/features/coding/use-local-model.ts").LocalModelFeedback | undefined;
+  const toasts = problemToasts();
   const { CodingModelSelector } = loadWithStubs<typeof Selector>(
     new URL(
       "../src/features/coding/coding-model-selector.tsx",
@@ -146,7 +148,8 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
         useRunSettingsHost: () => {},
       },
       "@/features/chat/stores/run-settings-dock": { useRunSettingsDock: <T,>(select: (state: { slot: null }) => T) => select({ slot: null }) },
-      "./coding-layout-context": { ComposerFeedbackHost: { initial: {} }, CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, contextUsage: null }; } } },
+      "./problem-toast": toasts.module,
+      "./coding-layout-context": { CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, contextUsage: null }; } } },
       "./model-selection": selection,
       "./use-local-model": { useLocalModel: (_id: unknown, _loaded: unknown, reported: typeof feedback) => {
         feedback = reported;
@@ -176,6 +179,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
       return {
         source: children.find((child) => child && child.type === "provider")!.props.value as ComposerModelPickerSource,
         notice: extra.length ? extra : null,
+        problem: toasts.shown.get("code-model") ?? null,
       };
     },
     download: () => download,
@@ -320,10 +324,10 @@ test("shared composer selection keeps exact native IDs, default effort, and fail
     after.source.selection?.id,
     selection.modelIdentity("first", "same"),
   );
-  const refusal = feedbackProps(after.notice?.[0]);
-  assert.equal(refusal.message, "Native refused selection");
-  refusal.dismiss();
-  assert.equal(view.render(props).notice, null);
+  assert.equal(after.notice, null, "a refusal is a toast, not a line above the composer");
+  assert.equal(after.problem?.message, "Native refused selection");
+  after.problem.clear?.();
+  assert.equal(view.render(props).problem, null);
   const blocked = view.render({ ...props, configuring: true }).source;
   blocked.runtimeControls?.reasoning.onChange("low");
   blocked.onPick(selection.modelIdentity("second", "same"), {
@@ -811,7 +815,7 @@ test("shared picker receives every resident and ejects a non-selected model or a
   assert.equal(all, 1);
 });
 
-test("the latest model action replaces the previous inline failure and only a load offers Retry", async () => {
+test("the latest model action replaces the previous failure's toast and only a load offers Retry", async () => {
   const view = mount(0, {
     models: downloadedModels,
     loadedModels: [{ id: "repo", checkpoint: "repo", quant: "Q4" }],
@@ -823,20 +827,18 @@ test("the latest model action replaces the previous inline failure and only a lo
   view.render(props); view.start(); await tick();
   const refusal = "Unloading the model would interrupt a running Coding request. Stop it in Coding, then try again.";
   view.feedback().unloadFailed(refusal);
-  const first = feedbackProps(view.render(props).notice?.[0]);
-  assert.equal(first.message, refusal);
-  assert.equal(first.retry, undefined);
+  const first = view.render(props);
+  assert.equal(first.notice, null);
+  assert.equal(first.problem?.message, refusal);
+  assert.equal(first.problem.retry, undefined);
   let retried = 0;
   view.feedback().loadFailed("Out of memory", () => { retried++; });
-  const errors = view.render(props).notice;
-  assert.equal(errors?.length, 1);
-  const load = feedbackProps(errors?.[0]);
-  assert.equal(load.message, "Out of memory");
-  load.dismiss();
+  const load = view.render(props).problem;
+  assert.equal(load?.message, "Out of memory");
+  load.clear?.();
   load.retry?.();
   assert.equal(retried, 1);
-  const after = view.render(props);
-  assert.equal(after.notice, null);
+  assert.equal(view.render(props).problem, null);
 });
 
 test("a failed catalog read offers Retry inside an empty picker, and stays quiet in the background", async () => {
@@ -866,7 +868,7 @@ test("a failed catalog read offers Retry inside an empty picker, and stays quiet
   const empty = view.render(props);
   const problem = feedbackProps(empty.source.feedback);
   assert.equal(problem.message, "Catalog offline");
-  assert.equal(empty.notice, null, "the composer does not repeat the open picker's message");
+  assert.equal(empty.problem, null, "no toast repeats the open picker's message");
   fail = false;
   problem.retry?.();
   await tick();

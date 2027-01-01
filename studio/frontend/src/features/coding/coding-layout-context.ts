@@ -3,9 +3,6 @@
 
 import { createContext } from "react";
 
-/** Inline action feedback lives outside the composer's narrow button row. */
-export const ComposerFeedbackHost = createContext<HTMLElement | null>(null);
-
 export const CodingLayoutHosts = createContext<{
   settingsPanel: HTMLElement | null;
   settingsTrigger: HTMLElement | null;

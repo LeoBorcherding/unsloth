@@ -116,6 +116,7 @@ import {
 } from "@/components/assistant-ui/thread-gutter";
 import { observeThreadWidthSteps } from "@/components/assistant-ui/thread-width-steps";
 import { Reasoning, ReasoningGroup } from "@/components/assistant-ui/reasoning";
+import { ReplyErrorBlock, ReplyErrorRetry, replyErrorMessageClass } from "@/components/assistant-ui/reply-error";
 import { researchReplyOwners } from "@/components/assistant-ui/research-reply-owners";
 import { Sources, SourcesGroup } from "@/components/assistant-ui/sources";
 import {
@@ -8530,8 +8531,8 @@ const MessageError: FC = () => {
   );
   return (
     <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="aui-message-error-root mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg bg-destructive/10 p-3 text-destructive text-sm dark:bg-destructive/5 dark:text-red-200">
-        <ErrorPrimitive.Message className="aui-message-error-message min-w-0 flex-1 whitespace-pre-wrap break-words" />
+      <ReplyErrorBlock>
+        <ErrorPrimitive.Message className={replyErrorMessageClass} />
         {refusedBy && (
           <button
             type="button"
@@ -8548,17 +8549,10 @@ const MessageError: FC = () => {
         )}
         {!researchRunId && !researchActive && (
           <ActionBarPrimitive.Reload asChild={true} disabled={Boolean(reloadUnavailableReason)}>
-            <button
-              type="button"
-              title={reloadUnavailableReason}
-              className="btn-fill aui-message-error-retry inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium transition-colors "
-            >
-              <HugeiconsIcon icon={Refresh01Icon} strokeWidth={1.75} className="size-3.5" />
-              {t("messageActions.retry")}
-            </button>
+            <ReplyErrorRetry title={reloadUnavailableReason} />
           </ActionBarPrimitive.Reload>
         )}
-      </ErrorPrimitive.Root>
+      </ReplyErrorBlock>
     </MessagePrimitive.Error>
   );
 };

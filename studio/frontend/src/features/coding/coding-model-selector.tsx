@@ -36,8 +36,9 @@ import type {
   ModelOption,
   ModelSelectorChangeMeta,
 } from "@/features/model-picker";
-import { CodingLayoutHosts, ComposerFeedbackHost } from "./coding-layout-context";
+import { CodingLayoutHosts } from "./coding-layout-context";
 import { InlineFeedback } from "./inline-feedback";
+import { useProblemToast } from "./problem-toast";
 import { useCodingRunSettings, useRunSettingsHost } from "./run-settings-state";
 import { useLocalModel } from "./use-local-model";
 import {
@@ -89,7 +90,6 @@ export function CodingModelSelector({
   const dockSlot = useRunSettingsDock((state) => state.slot);
   useRunSettingsHost();
   const hosts = useContext(CodingLayoutHosts);
-  const feedbackHost = useContext(ComposerFeedbackHost);
   const [discoverModels, setDiscoverModels] = useState<ModelOption[]>([]);
   const [pendingDownload, setPendingDownload] =
     useState<PendingModelDownload | null>(null);
@@ -117,13 +117,18 @@ export function CodingModelSelector({
     catalog?: boolean;
   } | null>(null);
   const fail = (message: string) => setProblem({ message });
-  const feedback = problem && (
+  // The open picker shows its own failed read in place.
+  const feedback = problem?.catalog ? (
     <InlineFeedback
       message={problem.message}
       retry={problem.retry}
       dismiss={() => setProblem(null)}
     />
-  );
+  ) : null;
+  useProblemToast("code-model", problem && !problem.catalog ? problem.message : null, {
+    clear: () => setProblem(null),
+    retry: problem?.retry,
+  });
   const read = useRef(readCatalog);
   read.current = readCatalog;
   useEffect(() => {
@@ -672,8 +677,6 @@ export function CodingModelSelector({
   ) : null;
   return (
     <>
-      {!source.open && feedback && !problem?.catalog && feedbackHost &&
-        createPortal(feedback, feedbackHost)}
       {hosts.settingsTrigger && (!settingsOpen || dockSlot) &&
         createPortal(
           <RunSettingsToggle
