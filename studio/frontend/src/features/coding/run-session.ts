@@ -34,6 +34,7 @@ import {
   type PendingSubmission,
   type SubmissionStorage,
   imageManifest,
+  pendingImageCount,
   pendingInput,
   pendingSubmissionStore,
 } from "./pending-submission.ts";
@@ -99,7 +100,9 @@ export interface CodingRunState {
   uncertainSubmission: PendingSubmission | null;
   rejectedSubmission?: CodingInput | null;
   acceptedSubmissionKey?: string;
-  acceptedSubmission?: { requestId: string; input: PendingSubmission } | null;
+  acceptedSubmission?: SentTurn | null;
+  /** Retry is sending the failed turn's message again. */
+  retryingTurn?: boolean;
   storageError: string | null;
   disconnected: boolean;
   reopenRequired: boolean;
@@ -134,6 +137,15 @@ export interface CodingRunState {
     | (CodingInput & { key: string; overlap: ProjectOverlap; route?: NativeState["configuration"] })
     | null;
 }
+type SentTurn = {
+  requestId: string;
+  input: PendingSubmission;
+  /** The last row saved before it was sent. */
+  after?: string | null;
+};
+/** Each chat's last message. A turn that fails before it starts is not saved
+ * anywhere else, so this outlives the view: Retry still has it after a switch. */
+const lastSent = new Map<string, SentTurn>();
 const MAX_ROWS = 1000;
 const MAX_TEXT = 2 * 1024 * 1024;
 const errorText = (reason: unknown) =>
@@ -240,6 +252,7 @@ export function createCodingRun(
   let readingIntentRevision = 0;
   let position: number | null = null;
   let subscription: string | null = null;
+  let savedBeforeSend: string | null = null;
   // Native views replay from their captured checkpoint. A same-process position
   // already observed is reconstruction, not unread activity. The transport's
   // opaque process epoch prevents suppression after native position numbering restarts.
@@ -416,20 +429,22 @@ export function createCodingRun(
         ? { acceptedSubmission: input.delivery ? null : { requestId, input } }
         : {}),
     });
+    if (input?.key === key) lastSent.set(id, { requestId, input, after: savedBeforeSend });
     clearPending(key);
     settleAcceptedSubmission();
     returnUnsupportedImage();
   };
   const settleAcceptedSubmission = () => {
+    const sent = lastSent.get(id);
+    if (!state.acceptedSubmission && sent && !sent.input.delivery && endedUnsaved(state, sent.requestId))
+      update({ acceptedSubmission: sent });
     const accepted = state.acceptedSubmission;
-    if (!accepted) return;
+    if (!accepted || endedUnsaved(state, accepted.requestId)) return;
     const request = state.native?.requests.find(
       (item) => item.id === accepted.requestId,
     );
     if (
-      state.rows.some(
-        (row) => row.kind === "user" && row.request_id === accepted.requestId,
-      ) ||
+      savedPrompt(state, accepted.requestId) ||
       state.completion?.request_id === accepted.requestId ||
       (request &&
         ["completed", "cancelled", "failed", "interrupted"].includes(
@@ -2041,8 +2056,11 @@ export function createCodingRun(
         );
       // Freeze rich input before preflight and retain it through confirmation/retry.
       const input = structuredClone({ text, ...extras, ...(delivery ? { delivery } : {}) });
+      // The agent refuses new work until a local model that failed is chosen again.
+      if (modelNeedsRetry(state)) await this.configure({});
       const key = makeKey();
       const current = incarnation;
+      savedBeforeSend = state.rows.filter((row) => row.entry_id).at(-1)?.entry_id ?? null;
       update({ submitting: true, error: null, rejectedSubmission: null });
       const shown = state.terminalPermissions ?? null;
       const route = state.native?.configuration;
@@ -2129,6 +2147,25 @@ export function createCodingRun(
         { ...pendingInput(pending), ...(images ? { images } : {}) },
         pending.key,
       );
+    },
+    /** Chat's Retry: sends the failed turn's message again. */
+    async retryFailedTurn() {
+      if (state.retryingTurn || state.native?.active_request) return;
+      const input = failedTurnInput(state);
+      update({ retryingTurn: true });
+      try {
+        if (!input) {
+          if (modelNeedsRetry(state)) await this.configure({});
+          return;
+        }
+        const { text, delivery: _delivery, ...extras } = input;
+        // The failed turn still shows the message, so it isn't an unsent draft too.
+        if (!(await this.send(text, extras))) update({ rejectedSubmission: null });
+      } catch (reason) {
+        if (!state.error) update({ error: errorText(reason) });
+      } finally {
+        update({ retryingTurn: false });
+      }
     },
     clearRejectedSubmission() {
       update({ rejectedSubmission: null });
@@ -2257,6 +2294,62 @@ export function codingStopTarget(state: CodingRunState | null): string | null {
     return null;
   const request = state.native?.active_request ?? null;
   return request && state.completion?.request_id !== request ? request : null;
+}
+
+/** The saved message of the latest turn. Its row names the request only while it
+ * runs; after that, the message is what follows the rows from before it was sent. */
+function savedPrompt(state: CodingRunState, request: string) {
+  const { rows } = state;
+  const prompt = (row: CodingRow) => row.kind === "user" && Boolean(row.text?.trim());
+  const live = rows.find((row) => row.kind === "user" && row.request_id === request);
+  if (live || !state.native) return live;
+  const sent = lastSent.get(state.native.info.id);
+  if (sent?.requestId === request) {
+    const before = sent.after ? rows.findIndex((row) => row.entry_id === sent.after) : -1;
+    return rows.slice(before + 1).filter(prompt).at(-1);
+  }
+  // Sent before this page opened: only a turn that saved its failure saved its message.
+  const last = rows.filter(prompt).at(-1);
+  return last && !modelNeedsRetry(state) &&
+    rows.slice(rows.indexOf(last) + 1).some((row) => row.kind === "notice" && row.text?.startsWith("The request failed."))
+    ? last
+    : undefined;
+}
+
+/** A turn that failed before the agent saved its message, as when the model didn't load. */
+function endedUnsaved(state: CodingRunState, request: string) {
+  const completion =
+    state.completion?.request_id === request ? state.completion : null;
+  return Boolean(
+    (state.native?.requests.at(-1)?.id ?? request) === request &&
+      completion?.stop_reason !== "image_unsupported" &&
+      (completion?.error ||
+        state.native?.requests.some(
+          (item) => item.id === request && item.status === "failed",
+        )) &&
+      !savedPrompt(state, request),
+  );
+}
+
+const modelNeedsRetry = (state: CodingRunState) => {
+  const preparation = state.native?.execution_preparation;
+  return Boolean(
+    preparation?.retryable && ["busy", "failed"].includes(preparation.phase),
+  );
+};
+
+/** What Retry sends for the latest turn, or null when its message can't be read back whole. */
+export function failedTurnInput(state: CodingRunState): CodingInput | null {
+  const request = state.native?.requests.at(-1)?.id ?? state.completion?.request_id;
+  if (!request || !state.native) return null;
+  const sent = lastSent.get(state.native.info.id);
+  if (sent?.requestId === request) {
+    const { images } = sent.input;
+    if (images || !pendingImageCount(sent.input))
+      return { ...pendingInput(sent.input), ...(images ? { images } : {}) };
+  }
+  const row = savedPrompt(state, request);
+  return row?.text && !row.clipped && !row.image_count ? { text: row.text } : null;
 }
 
 export function codingInterruptedRequest(state: CodingRunState | null) {

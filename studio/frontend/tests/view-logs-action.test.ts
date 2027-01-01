@@ -137,14 +137,14 @@ test("a load whose diagnostic names no runner log has none to open", () => {
 test("the family and the path are read from the same diagnostic", () => {
   const src = readFileSync(
     new URL(
-      "../src/features/chat/hooks/use-chat-model-runtime.ts",
+      "../src/features/chat/lib/load-failure-toast.ts",
       import.meta.url,
     ),
     "utf8",
   );
   assert.ok(
     src.includes("const runnerLogPath = failureLogPath(message);"),
-    "the hook no longer derives the runner log path from the diagnostic",
+    "the toast no longer derives the runner log path from the diagnostic",
   );
   assert.ok(
     src.includes("loadFailureLogFamily(isGguf, isDiffusion, runnerLogPath),"),

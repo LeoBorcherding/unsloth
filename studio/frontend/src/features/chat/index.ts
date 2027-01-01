@@ -444,6 +444,8 @@ export {
   resyncInferenceStatusAfterKeptModelsUnload,
   resyncInferenceStatusAfterServerModelChange,
 } from "./hooks/use-chat-model-runtime";
+export { showLoadFailure } from "./lib/load-failure-toast";
+export { loadFailureToastParts } from "./lib/load-failure-message";
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 export { ModelLoadDescription } from "./components/model-load-status";

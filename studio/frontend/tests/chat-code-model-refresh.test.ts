@@ -44,6 +44,7 @@ function codeModel(load: () => Promise<void> = async () => {}) {
     {
       react,
       "@/lib/model-lifecycle-events": events,
+      "@/lib/load-failure-toasts": { dismissLoadFailureToasts() {} },
       "@/hooks/use-gpu-info": { ensureGpuDeviceCache: async () => {} },
       "@/features/model-picker": residents,
       "@/features/chat": {
@@ -68,7 +69,7 @@ function codeModel(load: () => Promise<void> = async () => {}) {
   );
   let local!: ReturnType<typeof useLocalModel>;
   const code = open(() => {
-    local = useLocalModel(selected, () => {}, { loadFailed: assert.fail, unloadFailed: assert.fail });
+    local = useLocalModel(selected, () => {}, { loadFailed: (error) => assert.fail(String(error)), unloadFailed: assert.fail });
   });
   return {
     ...code,

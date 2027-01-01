@@ -186,6 +186,8 @@ test("main history ignores unrelated run errors and retains paging recovery afte
       "@/features/chat": { useExternalProvidersStore: () => [] },
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "@/components/assistant-ui/composer-column-inset": columnInset,
+      "@/components/assistant-ui/reply-error": { ReplyErrorBlock: "reply-error", ReplyErrorRetry: "reply-retry" },
+      "./load-failure": { loadFailureReason: (message: string) => message, useLoadFailureToast() {} },
       "@/lib/toast-offset": { watchComposerClearance() {} },
       "./model-selection": modelSelection,
       "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },
@@ -358,4 +360,32 @@ test("main history ignores unrelated run errors and retains paging recovery afte
   await home();
   assert.equal(reads, 6);
   assert.equal(run.getSnapshot().rows[0].text, "History page 5");
+
+  const localModel = (phase: "busy" | "failed") => {
+    const current = run.getSnapshot();
+    const notices = nodes(render()).find(
+      (node) => typeof node.type === "function" && node.type.name === "StatusNotices",
+    )!;
+    const preparation = {
+      request_id: "r1",
+      configuration: native.configuration,
+      phase,
+      error_code: null,
+      message: "Not enough memory.",
+      retryable: true,
+    };
+    return nodes(
+      (notices.type as (props: unknown) => unknown)({
+        ...notices.props,
+        state: { ...current, native: { ...current.native, execution_preparation: preparation } },
+      }),
+    );
+  };
+  const box = (phase: "busy" | "failed") =>
+    localModel(phase).find((node) => node.props["data-testid"] === "coding-local-preparation")!;
+  assert.equal(box("failed").type, "reply-error", "a failed load is Chat's failed-reply block");
+  assert.ok(nodes(box("failed")).some((node) => node.type === "reply-retry"));
+  assert.ok(nodes(box("failed")).some((node) => node.props.children === "Not enough memory."));
+  assert.notEqual(box("busy").type, "reply-error", "a busy model isn't an error");
+  assert.ok(nodes(box("busy")).some((node) => node.props.children === "Retry"));
 });

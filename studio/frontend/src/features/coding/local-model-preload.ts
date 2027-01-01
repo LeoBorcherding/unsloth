@@ -21,6 +21,7 @@ export function createModelPreloader(
     options: LocalModelLoadOptions,
   ) => Promise<void>,
   changed: (id: string, error: unknown | null, loading: boolean) => void,
+  loaded: () => void = () => {},
 ) {
   let active: (LoadIntent & {
     requestId: string;
@@ -43,6 +44,7 @@ export function createModelPreloader(
       changed(next.id, null, true);
       try {
         await load(next.id, next.requestId, next.options);
+        loaded();
         if (!closed && !next.dismissed) changed(next.id, null, false);
       } catch (error) {
         // The load can reject before the scoped cancellation is acknowledged.

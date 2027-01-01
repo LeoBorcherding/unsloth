@@ -4,6 +4,7 @@
 import type { GoalDraftValues } from "./goal";
 import { useExternalProvidersStore } from "@/features/chat";
 import { composerColumnInset, readViewportBox } from "@/components/assistant-ui/composer-column-inset";
+import { ReplyErrorBlock, ReplyErrorRetry, replyErrorMessageClass } from "@/components/assistant-ui/reply-error";
 import { Button } from "@/components/ui/button";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { watchComposerClearance } from "@/lib/toast-offset";
@@ -34,6 +35,7 @@ import {
 } from "./history-scroll";
 import type { CodingInputDraft } from "./input";
 import { CodingModelSelector } from "./coding-model-selector";
+import { loadFailureReason, useLoadFailureToast } from "./load-failure";
 import { ReplyMenu } from "./model-handoff-dialog";
 import { type CodingConfiguration, type CodingConfigurationChange, studioConnectionBlockedReason } from "./model-selection";
 import { ProjectOverlapDialog } from "./project-overlap-dialog";
@@ -85,6 +87,15 @@ function StatusNotices({
 }) {
   const completion = codingRunCompletion(state);
   const preparation = state.native?.execution_preparation;
+  // A message sent since then has its own outcome.
+  const superseded =
+    state.acceptedSubmission?.requestId !== undefined &&
+    state.acceptedSubmission.requestId !== preparation?.request_id &&
+    state.acceptedSubmission.requestId !== completion?.request_id;
+  const retry = {
+    disabled: !canAct || Boolean(state.native?.active_request),
+    onClick: () => void run?.retryFailedTurn(),
+  };
   return (
     <>
       {state.disconnected && (
@@ -134,26 +145,32 @@ function StatusNotices({
           {state.native.selection_unavailable}
         </output>
       )}
-      {preparation && preparation.phase !== "loading" && (
+      {preparation?.phase === "failed" && !state.retryingTurn && !superseded && (
+        <ReplyErrorBlock data-testid="coding-local-preparation">
+          <div className={replyErrorMessageClass}>
+            {loadFailureReason(preparation.message)}
+          </div>
+          {preparation.retryable && <ReplyErrorRetry {...retry} />}
+        </ReplyErrorBlock>
+      )}
+      {preparation && ["busy", "cleanup_pending"].includes(preparation.phase) && (
         <div
           data-testid="coding-local-preparation"
           className={`${notice} flex flex-wrap items-center gap-2 break-words`}
         >
           <p role="alert" className="min-w-0 flex-1">
-            {preparation.message ?? "The local model needs attention."}
+            {loadFailureReason(preparation.message)}
           </p>
-          {preparation.retryable &&
-            ["busy", "failed"].includes(preparation.phase) && (
-              <Button
-                variant="ghost"
-                size="sm"
-                className="h-7 rounded-full"
-                disabled={!canAct || Boolean(state.native?.active_request)}
-                onClick={() => void run?.configure({}).catch(() => {})}
-              >
-                {state.configuring ? "Retrying…" : "Retry"}
-              </Button>
-            )}
+          {preparation.retryable && preparation.phase === "busy" && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 rounded-full"
+              {...retry}
+            >
+              {state.retryingTurn ? "Retrying…" : "Retry"}
+            </Button>
+          )}
         </div>
       )}
       {/* A refused local model already shows its reason above, with Retry. */}
@@ -296,6 +313,7 @@ export function CodingSurface({
     run?.subscribe ?? (() => () => {}),
     run?.getSnapshot ?? (() => null),
   );
+  useLoadFailureToast(state?.native ?? null);
   const { refreshGit } = useCodingPanel();
   const requestId = state?.native?.active_request;
   const priorRequest = useRef(requestId);
