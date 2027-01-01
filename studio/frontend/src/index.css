@@ -9201,6 +9201,9 @@ html[data-glass] .coding-glass-chip.coding-glass-on {
 html[data-glass] .coding-glass-chip.coding-glass-on:not(:focus-visible) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--foreground) calc(var(--element-outline, 14%) * 1.7), transparent);
 }
+html:is([data-glass], [data-glass-clear]) .coding-glass-chip {
+  border-color: transparent;
+}
 /* Heavier without changing the width, so toggling moves nothing. */
 html:is([data-glass], [data-glass-clear]) .coding-glass-chip.coding-glass-on {
   -webkit-text-stroke: .35px currentColor;
