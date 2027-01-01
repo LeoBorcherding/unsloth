@@ -26,6 +26,7 @@ const { ProjectOverlapDialog } = loadWithStubs<typeof DialogModule>(
     "@/components/context-summary": { DisclosureSummary: "summary" },
     "@/components/ui/alert-dialog": new Proxy({}, { get: () => passThrough }),
     "./session": { chatName },
+    "./ui/buttons": { mainButton: "" },
     "./shared-session": {
       codingSession: { subscribe: () => () => {}, getSnapshot: () => session },
     },
