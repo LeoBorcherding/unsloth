@@ -175,7 +175,7 @@ export function LatestResponseTiming({
           },
         )}
       </TimingRow>
-      <TimingRow label="Response time">
+      <TimingRow label={t("generationStats.timing.total")}>
         {formatTimingMs(response.duration_ms)}
       </TimingRow>
       {durationMs != null && Number.isFinite(durationMs) && durationMs >= 0 && (
