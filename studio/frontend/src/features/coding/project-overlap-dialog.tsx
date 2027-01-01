@@ -102,7 +102,7 @@ export function ProjectOverlapDialog({
           )}
         </div>
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
+          <AlertDialogCancel variant="ghost" onClick={onCancel}>
             Cancel prompt
           </AlertDialogCancel>
           <AlertDialogAction
