@@ -47,6 +47,7 @@ import {
 } from "./model-targets";
 import type { CodingRunState } from "./run-session";
 import { codingSession } from "./shared-session";
+import { mainButton } from "./ui/buttons";
 
 const utf8 = new TextEncoder();
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
@@ -447,8 +448,7 @@ function HandoffDialog({
               </Button>
               <Button
                 type="button"
-                variant="primary"
-                className="min-w-0 max-w-72"
+                className={cn(mainButton, "min-w-0 max-w-72")}
                 disabled={Boolean(blocked) || sending}
                 title={blocked ?? undefined}
                 data-testid="coding-handoff-confirm"
