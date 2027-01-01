@@ -6,10 +6,10 @@ use super::*;
 
 use super::hooks::project_hooks_path;
 
-use mimir_memory::AGENT_DIR_ENV;
 use mimir_tools::web_search::WebSearchProvider;
 use std::{fs, sync::Mutex, time::Duration};
 
+/// Held by every test that loads this config, because one of them sets `MIMIR_HOST_CONFIG`.
 static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvGuard {
@@ -20,7 +20,7 @@ struct EnvGuard {
 impl EnvGuard {
     fn set(key: &'static str, value: &Path) -> Self {
         let previous = std::env::var_os(key);
-        // SAFETY: these tests serialize all reads and writes for this env var.
+        // SAFETY: `ENV_LOCK` keeps the other config tests from seeing it.
         unsafe {
             std::env::set_var(key, value);
         }
@@ -30,7 +30,7 @@ impl EnvGuard {
 
 impl Drop for EnvGuard {
     fn drop(&mut self) {
-        // SAFETY: these tests serialize all reads and writes for this env var.
+        // SAFETY: `ENV_LOCK` keeps the other config tests from seeing it.
         unsafe {
             match &self.previous {
                 Some(value) => std::env::set_var(self.key, value),
@@ -38,10 +38,6 @@ impl Drop for EnvGuard {
             }
         }
     }
-}
-
-fn load_trusted_settings_for_test(cwd: &Path) -> (MimirSettings, Vec<String>) {
-    ConfigStore::from_env().load_settings_with_project(cwd, true)
 }
 
 #[test]
@@ -52,8 +48,7 @@ fn configured_hooks_load_global_and_trusted_project_files() {
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
     fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
-    let store = ConfigStore::from_env();
+    let store = ConfigStore::from_agent_dir(&agent_dir);
 
     fs::write(
         store.hooks_path(),
@@ -84,14 +79,14 @@ fn configured_hooks_skip_untrusted_project_file() {
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(cwd.join(".mimir")).expect("project config dir should be created");
     fs::create_dir_all(&agent_dir).expect("agent config dir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, &agent_dir);
+    let store = ConfigStore::from_agent_dir(&agent_dir);
     fs::write(
         project_hooks_path(&cwd),
         r#"{"hooks":{"PreToolUse":[{"name":"project-guard","command":"echo project"}]}}"#,
     )
     .expect("project hooks should be written");
 
-    let catalog = ConfigStore::from_env().hook_catalog(&cwd, false);
+    let catalog = store.hook_catalog(&cwd, false);
     let hooks = catalog.processes();
     let warnings = catalog.warnings;
 
@@ -136,10 +131,10 @@ fn missing_settings_and_auth_load_defaults() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
-    let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
-    let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
+    let (settings, setting_warnings) = store.load_settings_with_project(&cwd, true);
+    let (auth, auth_warnings) = store.load_auth();
 
     assert_eq!(settings, MimirSettings::default());
     assert_eq!(settings.web_search_provider, WebSearchProvider::Parallel);
@@ -154,15 +149,15 @@ fn models_json_provider_credential_kind_defaults_and_overrides() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"api":{"name":"API","baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"required","models":{"model-a":{}}},"oauth":{"name":"OAuth","baseUrl":"https://example.test","api":"chatgpt-responses","auth":"required","credential":"oauth","models":{"model-b":{}}}}}"#,
     )
     .expect("models should be written");
 
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
 
     assert!(warnings.is_empty());
     assert_eq!(
@@ -181,18 +176,18 @@ fn a_host_adds_its_providers_to_the_saved_ones() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
     let host = tempdir.path().join("host.json");
     let _host = EnvGuard::set("MIMIR_HOST_CONFIG", &host);
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"mine":{"baseUrl":"https://example.test/v1","api":"openai-chat-completions","auth":"none","models":{"a":{}}}}}"#,
     )
     .expect("models should be written");
 
     // Code's host file lends only MCP servers and skills.
     fs::write(&host, r#"{"mcpServers":{},"agentSkillDirectories":[]}"#).unwrap();
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(settings.custom_providers.len(), 1);
 
@@ -201,7 +196,7 @@ fn a_host_adds_its_providers_to_the_saved_ones() {
         r#"{"mcpServers":{},"agentSkillDirectories":[],"providers":{"studio-connection-one":{"name":"Lab","baseUrl":"http://127.0.0.1:8888/api/coding/connections/one/v1","api":"openai-responses","auth":"none","headers":{"Authorization":"Bearer lent"},"models":{"big":{"name":"Big","input":["text","image"],"limit":{"context":128000},"reasoning":true,"reasoningOptions":[{"type":"effort","values":["low","high"]}]}}}}}"#,
     )
     .unwrap();
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(settings.custom_providers.contains_key("mine"));
     let lent = &settings.custom_providers["studio-connection-one"];
@@ -217,15 +212,15 @@ fn models_json_reasoning_toggle_rejects_unencoded_budget_metadata() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"alibaba-cn":{"name":"Alibaba","baseUrl":"https://dashscope.aliyuncs.com/compatible-mode/v1","api":"openai-chat-completions","auth":"required","models":{"qwen3.7-max":{"reasoning":true,"reasoningOptions":[{"type":"toggle"},{"type":"budget_tokens","max":262144}],"toolCall":true,"input":["text"]}}}}}"#,
     )
     .expect("models should be written");
 
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
 
     assert!(
         warnings
@@ -242,15 +237,15 @@ fn models_json_budget_only_reasoning_rejects_unknown_endpoint_encoding() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"vllm":{"name":"vLLM","baseUrl":"http://localhost:8111/v1","api":"openai-chat-completions","auth":"none","models":{"qwen3.6-27b-fp8":{"reasoning":true,"reasoningOptions":[{"type":"budget_tokens","max":262144}],"toolCall":true}}}}}"#,
     )
     .expect("models should be written");
 
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
 
     assert!(
         warnings
@@ -268,8 +263,8 @@ fn repeated_loads_share_catalog_providers_without_leaking_local_overrides() {
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
     fs::create_dir_all(tempdir.path().join("cache")).expect("cache dir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-    let cache = ConfigStore::from_env().models_dev_cache_path();
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    let cache = store.models_dev_cache_path();
     fs::write(
         &cache,
         r#"{"providers":{
@@ -294,16 +289,16 @@ fn repeated_loads_share_catalog_providers_without_leaking_local_overrides() {
         "models.dev cache provider 'empty': models must contain at least one model".to_string();
 
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"openai":{"models":{"gpt-5.5":{"limit":{"context":300000}}}}}}"#,
     )
     .expect("models override should be written");
-    let (overridden, warnings) = load_trusted_settings_for_test(&cwd);
+    let (overridden, warnings) = store.load_settings_with_project(&cwd, true);
     assert_eq!(warnings, std::slice::from_ref(&empty_warning));
     assert_eq!(context(&overridden), Some(300_000));
 
-    fs::remove_file(ConfigStore::from_env().models_path()).expect("override should be removed");
-    let (catalog_only, warnings) = load_trusted_settings_for_test(&cwd);
+    fs::remove_file(store.models_path()).expect("override should be removed");
+    let (catalog_only, warnings) = store.load_settings_with_project(&cwd, true);
     assert_eq!(warnings, [empty_warning]);
     assert_eq!(context(&catalog_only), Some(128_000));
     assert_eq!(context(&overridden), Some(300_000));
@@ -395,12 +390,12 @@ async fn models_dev_refresh_cancels_while_waiting_for_cache_lock() {
 fn malformed_auth_falls_back_and_is_not_rewritten_on_save() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-    let path = ConfigStore::from_env().auth_path();
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    let path = store.auth_path();
     fs::write(&path, "{bad json").expect("bad auth should be written");
 
-    let (auth, warnings) = ConfigStore::from_env().load_auth();
-    let save_error = ConfigStore::from_env()
+    let (auth, warnings) = store.load_auth();
+    let save_error = store
         .save_provider_api_key("openrouter", "sk-test")
         .unwrap_err();
 
@@ -414,14 +409,14 @@ fn malformed_auth_falls_back_and_is_not_rewritten_on_save() {
 fn malformed_auth_provider_entry_warns_without_hiding_valid_keys() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
     fs::write(
-        ConfigStore::from_env().auth_path(),
+        store.auth_path(),
         r#"{"openrouter":{"type":"api_key","key":"sk-test"},"broken":{"type":"api_key","key":7}}"#,
     )
     .expect("auth should be written");
 
-    let (auth, warnings) = ConfigStore::from_env().load_auth();
+    let (auth, warnings) = store.load_auth();
 
     assert!(matches!(
         auth.get("openrouter"),
@@ -438,12 +433,12 @@ fn malformed_auth_provider_entry_warns_without_hiding_valid_keys() {
 fn auth_key_persists_and_loads() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
-    ConfigStore::from_env()
+    store
         .save_provider_api_key("openrouter", "sk-test")
         .expect("auth should save");
-    let (auth, warnings) = ConfigStore::from_env().load_auth();
+    let (auth, warnings) = store.load_auth();
 
     assert!(warnings.is_empty());
     assert!(matches!(
@@ -456,9 +451,9 @@ fn auth_key_persists_and_loads() {
 fn oauth_auth_persists_and_loads() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
-    ConfigStore::from_env()
+    store
         .save_provider_credential(
             "chatgpt",
             &ProviderCredential::oauth(
@@ -470,7 +465,7 @@ fn oauth_auth_persists_and_loads() {
         )
         .expect("auth should save");
 
-    let (auth, warnings) = ConfigStore::from_env().load_auth();
+    let (auth, warnings) = store.load_auth();
 
     assert!(warnings.is_empty());
     assert!(matches!(
@@ -489,25 +484,25 @@ fn auth_and_default_helpers_update_files() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
     let provider_id = "ollama";
-    ConfigStore::from_env()
+    store
         .save_provider_api_key(provider_id, "sk-test")
         .expect("auth should save");
-    ConfigStore::from_env()
+    store
         .save_global_default_model(provider_id, "model-a")
         .expect("default should save");
 
-    ConfigStore::from_env()
+    store
         .remove_provider_api_key(provider_id)
         .expect("auth should remove");
-    ConfigStore::from_env()
+    store
         .clear_global_default_model()
         .expect("default should clear");
 
-    let (settings, setting_warnings) = load_trusted_settings_for_test(&cwd);
-    let (auth, auth_warnings) = ConfigStore::from_env().load_auth();
+    let (settings, setting_warnings) = store.load_settings_with_project(&cwd, true);
+    let (auth, auth_warnings) = store.load_auth();
     assert!(setting_warnings.is_empty());
     assert!(auth_warnings.is_empty());
     assert!(!auth.contains_key(provider_id));
@@ -521,14 +516,14 @@ fn save_custom_provider_writes_models_without_api_key() {
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
     let cwd = tempdir.path().join("repo");
     fs::create_dir_all(&cwd).expect("repo should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
     fs::write(
-        ConfigStore::from_env().models_path(),
+        store.models_path(),
         r#"{"providers":{"custom-local":{"apiKey":"old-key"}}}"#,
     )
     .expect("old models should be written");
 
-    ConfigStore::from_env()
+    store
         .save_custom_provider(
             "custom-local",
             "Local",
@@ -541,14 +536,14 @@ fn save_custom_provider_writes_models_without_api_key() {
             }],
         )
         .expect("custom provider should save");
-    let (settings, warnings) = load_trusted_settings_for_test(&cwd);
+    let (settings, warnings) = store.load_settings_with_project(&cwd, true);
 
     assert!(warnings.is_empty());
     let provider = settings.custom_providers.get("custom-local").unwrap();
     assert_eq!(provider.name, "Local");
     assert_eq!(provider.models[0].id, "model-a");
     assert!(
-        !fs::read_to_string(ConfigStore::from_env().models_path())
+        !fs::read_to_string(store.models_path())
             .unwrap()
             .contains("apiKey")
     );
@@ -634,36 +629,23 @@ fn canonical_portable_metadata_matches_unique_suffix_and_filters_non_chat_models
 fn malformed_settings_and_auth_are_not_rewritten_by_new_mutators() {
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
-    fs::write(ConfigStore::from_env().settings_path(), "{bad settings")
-        .expect("bad settings should be written");
-    fs::write(ConfigStore::from_env().auth_path(), "{bad auth")
-        .expect("bad auth should be written");
+    let store = ConfigStore::from_agent_dir(tempdir.path());
+    fs::write(store.settings_path(), "{bad settings").expect("bad settings should be written");
+    fs::write(store.auth_path(), "{bad auth").expect("bad auth should be written");
 
+    assert!(store.clear_global_default_model().is_err());
     assert!(
-        ConfigStore::from_env()
-            .clear_global_default_model()
-            .is_err()
-    );
-    assert!(
-        ConfigStore::from_env()
+        store
             .toggle_hidden_model("openrouter", "anthropic/claude-sonnet-4.5")
             .is_err()
     );
-    assert!(
-        ConfigStore::from_env()
-            .remove_provider_api_key("openrouter")
-            .is_err()
-    );
+    assert!(store.remove_provider_api_key("openrouter").is_err());
 
     assert_eq!(
-        fs::read_to_string(ConfigStore::from_env().settings_path()).unwrap(),
+        fs::read_to_string(store.settings_path()).unwrap(),
         "{bad settings"
     );
-    assert_eq!(
-        fs::read_to_string(ConfigStore::from_env().auth_path()).unwrap(),
-        "{bad auth"
-    );
+    assert_eq!(fs::read_to_string(store.auth_path()).unwrap(), "{bad auth");
 }
 
 #[cfg(unix)]
@@ -673,13 +655,13 @@ fn auth_file_is_user_only_on_unix() {
 
     let _lock = ENV_LOCK.lock().expect("env lock should not poison");
     let tempdir = tempfile::tempdir().expect("tempdir should be created");
-    let _env = EnvGuard::set(AGENT_DIR_ENV, tempdir.path());
+    let store = ConfigStore::from_agent_dir(tempdir.path());
 
-    ConfigStore::from_env()
+    store
         .save_provider_api_key("openrouter", "sk-test")
         .expect("auth should save");
 
-    let mode = fs::metadata(ConfigStore::from_env().auth_path())
+    let mode = fs::metadata(store.auth_path())
         .expect("auth metadata should load")
         .permissions()
         .mode()
