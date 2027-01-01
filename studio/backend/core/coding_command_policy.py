@@ -702,7 +702,7 @@ _LEADS_TO_GIT = re.compile(r"(?:(?<!\w)|^-\w*|(?:^|[/\d;{])[a-z]?w)\.git(?![\w-]
 _SED_WRITES = re.compile(r"^-[a-zA-Z]*[iI]|^--i|[wW](\s|\S*\.git)")
 _EXCLUDED = re.compile(r"--exclude(-dir)?(=|\s+)\S+")
 _ADDRESS = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE)
-_COPY_FLAGS = re.compile(r"-[abfHiLnpPRrTuvx]+")
+_COPY_FLAGS = re.compile(r"-[bfHiLnpTuvx]+")
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -738,6 +738,7 @@ def _may_change(words: list[str | None]) -> list[str]:
         and not _ADDRESS.match(word)
     ]
     # Copying a file out of the folder is common, and only the last word of a plain `cp` is written.
+    # With `-P`, `-R` or `-a` the copy can be a link back into the folder.
     if program == "cp" and all(word[0] != "-" or _COPY_FLAGS.fullmatch(word) for word in named):
         named = [word for word in named if word[0] != "-"][-1:]
     return named
