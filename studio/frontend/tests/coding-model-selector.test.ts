@@ -54,7 +54,9 @@ type LocalStub = {
   preload: (id: string) => void;
   unload: () => Promise<void>;
 };
-function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency: { state: "unloaded" }, preload: () => {}, unload: async () => {} }) {
+function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency: { state: "unloaded" }, preload: () => {}, unload: async () => {} }, shortContext: object = {
+  contextTooShortForCode: () => null, warnShortContext: () => {}, clearShortContext: () => {},
+}) {
   const states: unknown[] = [];
   let cursor = 0;
   let effectCursor = 0;
@@ -148,6 +150,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
       "@/features/chat/stores/run-settings-dock": { useRunSettingsDock: <T,>(select: (state: { slot: null }) => T) => select({ slot: null }) },
       "./coding-layout-context": { ComposerFeedbackHost: { initial: {} }, CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, contextUsage: null }; } } },
       "./model-selection": selection,
+      "./short-context": shortContext,
       "./use-local-model": { useLocalModel: (_id: unknown, _loaded: unknown, reported: typeof feedback) => {
         feedback = reported;
         return { loadedModels: [], unloading: false, unloadAll: async () => {}, ...local, refresh: local.refresh ?? (async () => local.models) };
@@ -614,6 +617,56 @@ test("Run settings checks free memory after an unload without polling a hidden p
   assert.equal(view.render(props).source.resident?.freeMemoryStale, true);
   cleanup();
 });
+test("a model loaded with too little context for Code warns once per load, in Chat's toast", async () => {
+  type Action = { label: string; onClick: () => void };
+  const toasts: { warning: string | null; title?: string; id: string; action?: Action }[] = [];
+  const shortContext = loadWithStubs<typeof import("../src/features/coding/short-context.ts")>(
+    new URL("../src/features/coding/short-context.ts", import.meta.url),
+    { "@/features/chat": { showLoadWarning: (warning: string | null, title: string | undefined, options: { id: string; action?: Action }) =>
+      toasts.push({ warning, title, ...options }) } },
+  );
+  const preloads: unknown[][] = [];
+  const open = () => {
+    const local: LocalStub = {
+      models: downloadedModels, residency: { state: "checking" }, unload: async () => {},
+      preload: (...args: unknown[]) => { preloads.push(args); },
+    };
+    const view = mount(0, local, shortContext);
+    const props = localProps(async () => {});
+    view.render(props);
+    const close = view.start();
+    /** What the toasts did on this reading of the model's status. */
+    const read = (state: string, context_length?: number, native_context_length: number | null = 262144) => {
+      local.residency.state = state;
+      local.status = context_length ? { context_length, native_context_length } : undefined;
+      assert.equal(view.render(props).notice, null, "nothing is drawn above the composer");
+      view.flushEffects();
+      return toasts.splice(0);
+    };
+    return { read, close };
+  };
+  const chat = open();
+  const warned = (shown: typeof toasts) => shown.filter((toast) => toast.warning !== null);
+  for (const [context, native] of [[65536, 262144], [8192, 262144], [4096, 4096]])
+    assert.deepEqual(warned(chat.read("loaded", context, native)), [], `${context} of ${native}`);
+  const [warning] = warned(chat.read("loaded", 2816));
+  assert.match(warning.warning!, /only 2,816 tokens, too few for Code/);
+  assert.equal(warning.title, undefined, "Chat's own title");
+  assert.equal(warning.action?.label, "Retry");
+  assert.deepEqual(chat.read("loaded", 2816), [], "a redraw neither repeats it nor takes it down");
+
+  chat.close();
+  const other = open();
+  assert.deepEqual(toasts.splice(0), [], "switching chats leaves it up");
+  assert.deepEqual(other.read("loaded", 2816), [], "and does not repeat it");
+  warning.action!.onClick();
+  assert.deepEqual(preloads, [["exact-Q4", { forceReload: true }]]);
+
+  assert.deepEqual(other.read("loading").map((toast) => toast.warning), [null], "a new load takes it down");
+  assert.equal(warned(other.read("loaded", 2816)).length, 1, "a load that comes out just as short says so again");
+  other.close();
+});
+
 const localMeta = { source: "hub" as const, isLora: false, isDownloaded: true, ggufVariant: "Q8" };
 
 test("local picker clears unloaded selections and restores controls only while loading or loaded", async () => {

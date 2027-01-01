@@ -33,6 +33,7 @@ import {
 import { ProjectPicker, recentProjects } from "./project-picker";
 import type { CodingRun } from "./run-session";
 import { chatName, chatProject } from "./session";
+import { clearShortContext } from "./short-context";
 import { TerminalPermissionMenu } from "./terminal-permission-pill";
 import { RuntimeNotice } from "./runtime-notice";
 import {
@@ -114,7 +115,10 @@ export function CodingPage() {
   }, [signalReady]);
   useEffect(() => {
     void session.refreshConversations();
-    return session.leave;
+    return () => {
+      clearShortContext();
+      session.leave();
+    };
   }, []);
   const creating = state.pending?.operation === "create";
   const run = opened?.key === conversationKey ? opened.run : null;

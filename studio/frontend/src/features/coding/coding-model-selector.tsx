@@ -39,6 +39,7 @@ import type {
 import { CodingLayoutHosts, ComposerFeedbackHost } from "./coding-layout-context";
 import { InlineFeedback } from "./inline-feedback";
 import { useCodingRunSettings, useRunSettingsHost } from "./run-settings-state";
+import { clearShortContext, contextTooShortForCode, warnShortContext } from "./short-context";
 import { useLocalModel } from "./use-local-model";
 import {
   codingSelectionCatalog,
@@ -245,6 +246,17 @@ export function CodingModelSelector({
     configuration?.provider === "studio-local" &&
     Boolean(localChoice) &&
     local.residency.state === "loaded";
+  const shortContext = localLoaded ? contextTooShortForCode(local.status) : null;
+  const localId = configuration?.provider === "studio-local" ? configuration.model : null;
+  const residency = local.residency.state;
+  useEffect(() => {
+    // Not known yet: a warning from before a chat switch stays up.
+    if (!configuration || (localId && (residency === "checking" || (residency === "loaded" && !localChoice))))
+      return;
+    if (localId && shortContext !== null)
+      warnShortContext(localId, shortContext, () => local.preload(localId, { forceReload: true }));
+    else clearShortContext(residency === "loaded" ? undefined : localId ?? undefined);
+  }, [Boolean(configuration), Boolean(localChoice), localId, residency, shortContext]);
   // The resident estimate probes free memory while loaded. After Eject the
   // shared GPU cache can still count that model against the next load.
   const estimatingUnloaded =
