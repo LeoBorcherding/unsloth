@@ -16,6 +16,7 @@ import { useSyncExternalStore } from "react";
 import type { ProjectOverlap } from "./run-types";
 import { chatName } from "./session";
 import { codingSession } from "./shared-session";
+import { mainButton } from "./ui/buttons";
 
 /** A per-submission warning, not an ownership or filesystem control. */
 export function ProjectOverlapDialog({
@@ -105,7 +106,8 @@ export function ProjectOverlapDialog({
             Cancel prompt
           </AlertDialogCancel>
           <AlertDialogAction
-            variant="primary"
+            variant="default"
+            className={mainButton}
             disabled={disabled}
             onClick={onContinue}
           >
