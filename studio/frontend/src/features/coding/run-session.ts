@@ -251,6 +251,7 @@ export function createCodingRun(
   let readingIntentRevision = 0;
   let position: number | null = null;
   let subscription: string | null = null;
+  let savedBeforeSend: string | null = null;
   // Native views replay from their captured checkpoint. A same-process position
   // already observed is reconstruction, not unread activity. The transport's
   // opaque process epoch prevents suppression after native position numbering restarts.
@@ -408,7 +409,6 @@ export function createCodingRun(
       });
     }
   };
-  let savedBeforeSend: string | null = null;
   const acceptSubmission = (key: string, requestId: string) => {
     const input = state.uncertainSubmission;
     update({
