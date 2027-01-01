@@ -25,6 +25,7 @@ const { ProjectOverlapDialog } = loadWithStubs<typeof DialogModule>(
     "react/jsx-runtime": jsxRuntime,
     "@/components/context-summary": { DisclosureSummary: "summary" },
     "@/components/ui/alert-dialog": new Proxy({}, { get: () => passThrough }),
+    "@/components/ui/button": { Button: "button" },
     "./session": { chatName },
     "./ui/buttons": { mainButton: "" },
     "./shared-session": {

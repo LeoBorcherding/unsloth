@@ -4,7 +4,6 @@
 import { DisclosureSummary } from "@/components/context-summary";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -12,6 +11,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useSyncExternalStore } from "react";
 import type { ProjectOverlap } from "./run-types";
 import { chatName } from "./session";
@@ -105,14 +105,13 @@ export function ProjectOverlapDialog({
           <AlertDialogCancel variant="ghost" onClick={onCancel}>
             Cancel prompt
           </AlertDialogCancel>
-          <AlertDialogAction
-            variant="default"
+          <Button
             className={mainButton}
             disabled={disabled}
             onClick={onContinue}
           >
             Continue anyway
-          </AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
