@@ -5,6 +5,7 @@ export {
   IconButton,
   mainButton,
   mainButtonKey,
+  mainSurface,
   PillButton,
 } from "./buttons";
 export { Chip } from "./chip";

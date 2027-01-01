@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 import {
 	MATERIALS,
@@ -511,6 +512,20 @@ test("Code's picked options are an outlined glass pill, not a black button", () 
 		const source = readFileSync(new URL(`../src/features/coding/${file}`, import.meta.url), "utf8");
 		assert.doesNotMatch(source, /"bg-action/, file);
 	}
+});
+
+test("Code's main buttons are white, never green or black", () => {
+	const dir = new URL("../src/features/coding/", import.meta.url);
+	for (const file of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
+		if (!file.endsWith(".tsx") || file === join("ui", "buttons.tsx")) continue;
+		const source = readFileSync(new URL(file.replaceAll("\\", "/"), dir), "utf8");
+		assert.doesNotMatch(source, /\bbg-action\b|text-primary-foreground|variant="dark"/, file);
+	}
+	const buttons = readFileSync(new URL("ui/buttons.tsx", dir), "utf8");
+	assert.match(buttons, /  primary: mainButton,/);
+	assert.match(buttons, /"border border-border bg-background bg-none! text-foreground /);
+	assert.match(buttons, /"dark:border-transparent dark:bg-action dark:text-background /);
+	assert.match(buttons, /\[html\[data-glass\]:not\(\.dark\)_&\]:bg-\(--glass-control-pill\)/);
 });
 
 test("Code's Display options and waiting pill share the message box's fill over a wallpaper", () => {

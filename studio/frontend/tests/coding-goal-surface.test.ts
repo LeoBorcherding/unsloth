@@ -315,6 +315,8 @@ test("a request that interrupts a goal draft leaves the draft's values as they w
     new URL("../src/features/coding/goal-draft.tsx", import.meta.url),
     {
       "@/lib/surface-registry": surfaceRegistry,
+      "@/lib/utils": { cn: () => "" },
+      "./ui": { mainButton: "", mainButtonKey: "" },
       react: {
         ...React,
         useSyncExternalStore: <T>(_subscribe: unknown, snapshot: () => T) =>
@@ -642,6 +644,8 @@ test("Start and Save keep focus while busy and only release it if the user staye
     new URL("../src/features/coding/goal-draft.tsx", import.meta.url),
     {
       "@/lib/surface-registry": { useSurfaceRef: () => null },
+      "@/lib/utils": { cn: () => "" },
+      "./ui": { mainButton: "", mainButtonKey: "" },
       react,
       "react/jsx-runtime": viewRuntime,
       "react-dom": { createPortal: (node: unknown) => node },
