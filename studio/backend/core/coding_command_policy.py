@@ -174,7 +174,8 @@ class _Part(NamedTuple):
     words: list[str | None]
     # Redirection targets and the values of leading VAR=value assignments.
     paths: list[str | None]
-    writes: bool
+    # Those of the redirection targets that the command writes to.
+    writes: list[str | None]
     assigns: bool
 
 
@@ -256,17 +257,37 @@ def _word(text: str, i: int, nested: list) -> tuple[str | None, int]:
     return ("".join(chars) if known else None), i
 
 
+def _heredoc(text: str, i: int, nested: list, end: str, tabs: bool, expands: bool) -> int:
+    """Skip the text a `<<` gives a command, which runs only the substitutions in it."""
+    start = i
+    while i < len(text):
+        line = text[i : (text.find("\n", i) + 1) or len(text)]
+        after = i + len(line)
+        if (line.lstrip("\t") if tabs else line).removesuffix("\n") == end:
+            break
+        i = after
+    else:
+        raise _Unreadable
+    while expands and start < i:
+        if text[start] in "$`":
+            start = _expansion(text, start, nested, True)
+        else:
+            start += 2 if text[start] == "\\" else 1
+    return after
+
+
 def _scan(
     text: str, i: int, nested: list, closes: bool
 ) -> tuple[list[tuple[bool, str | None]], int]:
     """(is_operator, text) tokens up to the end, or past the `)` that closes a substitution."""
     tokens: list[tuple[bool, str | None]] = []
+    heredocs: list[tuple[str, bool, bool]] = []
     depth = 0
     while True:
         while i < len(text) and text[i] in " \t":
             i += 1
         if i == len(text):
-            if closes:
+            if closes or heredocs:
                 raise _Unreadable
             return tokens, i
         if text[i] == "#":
@@ -280,12 +301,24 @@ def _scan(
             if text.startswith(("<(", ">("), i)
             else next((op for op in _OPERATORS if text.startswith(op, i)), None)
         )
-        if op == "<<":
-            raise _Unreadable
         if op:
             depth += (op == "(") - (op == ")")
             tokens.append((True, op))
             i += len(op)
+            if op == "\n":
+                for heredoc in heredocs:
+                    i = _heredoc(text, i, nested, *heredoc)
+                heredocs = []
+            elif op == "<<":
+                tabs = text.startswith("-", i)
+                start = i + tabs
+                while text[start : start + 1] in (" ", "\t"):
+                    start += 1
+                end, i = _word(text, start, nested)
+                if not end:
+                    raise _Unreadable
+                tokens.append((False, end))
+                heredocs.append((end, tabs, end == text[start:i]))
             continue
         word, i = _word(text, i, nested)
         # The digits of `2>file` name a descriptor, not an argument.
@@ -293,9 +326,9 @@ def _scan(
             tokens.append((False, word))
 
 
-def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
+def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]:
     parts = []
-    part = _Part([], [], False, False)
+    part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
         if not is_operator:
@@ -306,28 +339,28 @@ def _group(tokens: list[tuple[bool, str | None]]) -> list[_Part]:
                 part.words.append(value)
         elif value in _REDIRECTIONS:
             is_operator, target = next(stream, (True, None))
-            if is_operator:
+            if is_operator or (value == "<<" and not heredocs):
                 raise _Unreadable
             if value in (">&", "<&") and target is not None and (target.isdigit() or target == "-"):
                 continue
-            if value != "<<<":
+            if value not in ("<<", "<<<"):
                 part.paths.append(target)
                 if ">" in value and target != "/dev/null":
-                    part = part._replace(writes = True)
+                    part.writes.append(target)
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
     if part.words or part.paths:
         parts.append(part)
     return parts
 
 
-def _parse(command: str) -> list[_Part] | None:
+def _parse(command: str, heredocs: bool = False) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
-        return [part for found in (tokens, *nested) for part in _group(found)]
+        return [part for found in (tokens, *nested) for part in _group(found, heredocs)]
     except _Unreadable:
         return None
 
@@ -657,8 +690,19 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
 
 
-# A script passed as `<<EOF` can't be parsed, but the file it is written to can be seen.
-_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
+# Any program may write in the `.git` folder, except Git and these, which only read what they name.
+_READERS = (
+    {key[0] for key, effect in _EFFECTS.items() if effect == "read_only" and len(key) == 1}
+    | (_HARMLESS - {"sort", "tree", "uniq"})
+    | {"[[", "case", "export", "for"}
+)
+_NAMES_GIT_FOLDER = re.compile(r"(?<!\w)\.git(?![\w-])", re.IGNORECASE)
+# Also when an option or the `w` command of `sed` is glued to it.
+_LEADS_TO_GIT = re.compile(r"(?:(?<!\w)|^-\w*|(?:^|[/\d;{])[a-z]?w)\.git(?![\w-])", re.IGNORECASE)
+_SED_WRITES = re.compile(r"^-[a-zA-Z]*[iI]|^--i|[wW](\s|\S*\.git)")
+_EXCLUDED = re.compile(r"--exclude(-dir)?(=|\s+)\S+")
+_ADDRESS = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE)
+_COPY_FLAGS = re.compile(r"-[bfHiLnpTuvx]+")
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -672,21 +716,56 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
+def _only_reads(words: list[str | None]) -> bool:
+    if words[0] == "sed":
+        return not any(word and _SED_WRITES.search(word) for word in words[1:])
+    return (
+        words[0] in _READERS
+        and not _deletes(words)
+        and not any(word and word.split("=", 1)[0] in _UNSURE for word in words)
+    )
+
+
+def _may_change(words: list[str | None]) -> list[str]:
+    """The words that may name something this command writes."""
+    program, *rest = words
+    named = [
+        word
+        for before, word in zip(words, rest)
+        if word
+        and ("--" in words or before not in ("--exclude", "--exclude-dir"))
+        and not _EXCLUDED.fullmatch(word)
+        and not _ADDRESS.match(word)
+    ]
+    # Copying a file out of the folder is common, and only the last word of a plain `cp` is written.
+    # With `-P`, `-R` or `-a` the copy can be a link back into the folder.
+    if program == "cp" and all(word[0] != "-" or _COPY_FLAGS.fullmatch(word) for word in named):
+        named = [word for word in named if word[0] != "-"][-1:]
+    return named
+
+
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
-    """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
+    """Whether the command itself may write in a `.git` folder, which a review of the changes doesn't show."""
     try:
-        parts = _parse_powershell(command, cwd) if powershell else _parse(command)
+        parts = _parse_powershell(command, cwd) if powershell else _parse(command, heredocs = True)
+        names_it = bool(_NAMES_GIT_FOLDER.search(_EXCLUDED.sub("", command)))
         if parts is None:
-            return bool(_WRITES_GIT_FOLDER.search(command))
+            return names_it
         for part, folders in _with_folders(parts, cwd):
             words = part.words
+            while words and words[0] in _KEYWORDS:
+                words = words[1:]
+            named = list(part.writes)
             # Git keeps its own files in order.
-            writes = words[:1] != ["git"] and (
-                _EFFECTS.get(_key(words)) == "writes" or words[:1] in (["sort"], ["uniq"])
-            )
-            named = (part.paths if writes or part.writes else []) + (words[1:] if writes else [])
-            if any(
-                _in_git_folder(value, folder, cwd)
+            if words and words[0] != "git" and not _only_reads(words):
+                if any(_in_git_folder(".", folder, cwd) for folder in folders):
+                    return True
+                if None in words:
+                    named.append(None)
+                # In PowerShell the value of `-Path:x` is only there.
+                named += _may_change(words) + (part.paths if powershell else [])
+            if (None in named and names_it) or any(
+                _LEADS_TO_GIT.search(word) or _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)
                 for value in filter(None, _values(word))
                 for folder in folders
@@ -795,14 +874,14 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
     except _Unreadable:
         return None
     parts: list[_Part] = []
-    part, cmdlet, piped, listed = _Part([], [], False, False), False, False, False
+    part, cmdlet, piped, listed = _Part([], [], [], False), False, False, False
     for kind, text in stream:
         if kind == "op" and ">" not in text:
             if part.words or part.paths:
                 parts.append(part)
             piped = text == "|"
             listed = piped and (listed or part.words[:1] == ["ls"])
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
         elif kind == "op" and "&" in text:
             continue
         elif kind == "op":
@@ -812,7 +891,7 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
                 return None
             if target.lower() != "$null":
                 part.paths.append(target)
-                part = part._replace(writes = True)
+                part.writes.append(target)
         elif not part.words:
             name = _ps_path(text, cwd).lower()
             # A value on its own is printed.
