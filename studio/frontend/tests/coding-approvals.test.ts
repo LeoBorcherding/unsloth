@@ -179,7 +179,7 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
     "in ~/code/studio · outside studio",
     "the folder reads as the backend names it, with ~ for the host's home",
   );
-  // Outside the project the sandbox blocks changes, so nothing says it can't be undone.
+  // Outside the project the sandbox blocks deletions, so nothing says it can't be undone.
   const look = approval(
     shell("cat ~/notes", {
       effect: "read_only",
@@ -207,17 +207,20 @@ test("a destructive or outside command offers no grant and selects Deny", () => 
   ]);
   assert.equal(approvalWording(inside).question, "Delete files?");
   // What Allow once says is what happens: a deletion in the project is real and
-  // final, and outside it the sandbox lets no change through.
+  // final, outside it the sandbox refuses one, and another command gets the paths it names.
   assert.equal(approvalOptions(inside, ask).options[0].detail, "Deletes the files");
   assert.equal(
     commandWhere(inside, "/home/me/code/studio"),
     "in /home/me/code/studio · can't be undone",
   );
-  for (const outside of [rm, look])
-    assert.equal(
-      approvalOptions(outside, ask).options[0].detail,
-      "The sandbox blocks changes outside the project",
-    );
+  assert.equal(
+    approvalOptions(rm, ask).options[0].detail,
+    "The sandbox blocks deleting outside the project",
+  );
+  assert.equal(
+    approvalOptions(look, ask).options[0].detail,
+    "Lets this command use the paths it names",
+  );
   // Windows, macOS and a folder the sandbox can't hold.
   const direct = { ...rm, sandboxed: false };
   assert.equal(

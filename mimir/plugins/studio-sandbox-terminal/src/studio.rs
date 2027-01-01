@@ -21,6 +21,9 @@ pub struct Answer {
     pub reason: Option<String>,
     /// Whether this computer has a sandbox, which every mode but Full access then has to use.
     pub sandbox: bool,
+    /// What the sandbox does with the paths outside the project that the command names.
+    #[serde(default)]
+    pub outside: Vec<String>,
 }
 
 impl Studio {

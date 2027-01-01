@@ -63,7 +63,92 @@ def test_absolute_paths_are_judged_against_the_checkout(owner_only, tmp_path):
             "decision": expected,
             "reason": None,
             "sandbox": coding_terminal.SANDBOXED,
+            "outside": [f"--hidden={path}"]
+            if coding_terminal.SANDBOXED and expected == "ask"
+            else [],
         }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
+def test_an_approval_opens_the_outside_paths_the_command_names(monkeypatch, owner_only, tmp_path):
+    from core.inference import tools
+
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda _: False)
+    base = tmp_path.resolve()
+    project, shared, keys = base / "project", base / "shared", base / "keys"
+    for folder in (project, shared, keys / ".ssh"):
+        folder.mkdir(parents = True)
+    (shared / "a.csv").write_text("1")
+    (project / "link").symlink_to(shared)
+
+    def outside(command, mode = "ask"):
+        found = run_as(OWNER, coding_terminal.decide, mode, command, str(project))["outside"]
+        # These hold only for a shell that is still in the project folder.
+        assert (f"--from={project}" in found) is (
+            found != [] and ("../" in command or "link/" in command)
+        )
+        return [path for path in found if path != f"--from={project}"]
+
+    assert outside("cat a.py") == []
+    assert outside(f"cat a.py {shared / 'a.csv'}") == [f"--read={shared / 'a.csv'}"]
+    assert outside("cat ../shared/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("ls ../shared") == [f"--read={shared}"]
+    assert outside("cat link/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("rm ../shared/a.csv") == [f"--read={shared / 'a.csv'}"]
+    assert outside("cat /etc/hosts") == []
+    (project / ".venv" / "bin").mkdir(parents = True)
+    (project / ".venv" / "bin" / "python").symlink_to(shared / "a.csv")
+    assert outside(".venv/bin/python a.py") == [], "its link leads out, as in every environment"
+    assert outside("cat ../missing") == [f"--hidden={base / 'missing'}"]
+    assert outside("ls ../keys") == [f"--hidden={keys}"], "a folder that holds credentials"
+    assert outside("ls /") == ["--hidden=/"]
+    # Without a question nobody approved anything, except in Plan mode, where Mimir itself asks.
+    assert outside("cat ../shared/a.csv", "off") == ["--unasked", f"--read={shared / 'a.csv'}"]
+    assert outside("cat a.py", "off") == []
+    many = [str(shared / f"{number}.csv") for number in range(33)]
+    assert outside("cat " + " ".join(many[1:])) == [f"--hidden={path}" for path in many[1:]]
+    assert outside("cat " + " ".join(many)) == [
+        "--more",
+        *(f"--hidden={path}" for path in many[:32]),
+    ]
+    written = outside("cp a.py ../shared/a.py")
+    assert written == [f"--write={tools._vetted_host_grant(str(shared / 'a.py'), True)}"]
+    # The command uses its own spelling, so the launcher has to know that one too.
+    (base / "alias").symlink_to(shared)
+    opened = [f"--read={shared / 'a.csv'}", f"--link={base / 'alias' / 'a.csv'}"]
+    assert outside("cat ../alias/a.csv") == opened
+    monkeypatch.setenv("HOME", str(base))
+    assert outside("cat ~/shared/a.csv") == [f"--home={base}", f"--read={shared / 'a.csv'}"]
+    assert outside("cat ~/missing") == [f"--hidden={base / 'missing'}"]
+    # The person's own link may lead out of their home folder.
+    person = base / "person"
+    person.mkdir()
+    (person / "data").symlink_to(shared)
+    monkeypatch.setenv("HOME", str(person))
+    linked = [f"--read={shared / 'a.csv'}", f"--link={person / 'data' / 'a.csv'}"]
+    assert outside("cat ~/data/a.csv") == [f"--home={person}", *linked]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "a path with a drive")
+@pytest.mark.parametrize("sandboxed", [False, True], ids = ["macOS", "Linux"])
+def test_a_program_installed_elsewhere_is_not_a_change_outside_the_project(
+    monkeypatch, owner_only, tmp_path, sandboxed
+):
+    monkeypatch.setattr(coding_terminal, "SANDBOXED", sandboxed)
+    monkeypatch.setattr(coding_terminal, "_containable", lambda path: path)
+    monkeypatch.setattr("storage.studio_db.is_denied_system_path", lambda _: False)
+    base = tmp_path.resolve()
+    (base / "project").mkdir()
+    tool = base / "brew" / "bin" / "python3"
+    tool.parent.mkdir(parents = True)
+    tool.write_text("")
+    command, project = f"{tool} a.py", str(base / "project")
+    assert coding_terminal.command_policy.classify(command, project)["outside_project"] is False
+    decided = run_as(OWNER, coding_terminal.decide, "ask", command, project)
+    assert decided["decision"] == "ask"
+    assert decided["outside"] == ([f"--read={tool}"] if sandboxed else [])
 
 
 def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tmp_path):

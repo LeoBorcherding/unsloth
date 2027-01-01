@@ -277,6 +277,89 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
+def test_a_link_is_made_where_the_command_names_it(tmp_path):
+    from coding_sandbox_terminal import with_links
+
+    base = tmp_path.resolve()
+    (base / "real").mkdir()
+    (base / "real" / "note").write_text("note")
+    (base / "folder").symlink_to(base / "real")
+    (base / "file").symlink_to(base / "real" / "note")
+    argv = ("bwrap", "--ro-bind", "/usr", "/usr", "--remount-ro", "/", "--tmpfs", "/tmp", "--")
+
+    def made(*links, given = ()):
+        found = with_links((*given, *argv, "sh"), [str(base / link) for link in links])
+        return [found[i + 1 : i + 3] for i, word in enumerate(found) if word == "--symlink"]
+
+    folder = (str(base / "real"), str(base / "folder"))
+    note = str(base / "real" / "note")
+    assert made("folder/note", "folder/other") == [folder]
+    assert made("file") == [(note, str(base / "file"))]
+    # Something is mounted below the link's place, so only the named path gets one.
+    used = ("--dir", str(base / "folder" / "used"))
+    assert made("folder/note", given = used) == [(note, str(base / "folder" / "note"))]
+    assert made("folder/note", given = ("--bind", str(base), str(base))) == []
+    assert made("real/note") == []
+
+
+def test_studios_outside_paths_come_off_the_front_of_the_shell_command():
+    from coding_sandbox_terminal import outside_paths
+
+    command = ["--read=/a", "--write=/b c", "--read=/d", "--hidden=/e", "/bin/sh", "--read=/f"]
+    assert outside_paths(command) == {"read": ("/a", "/d"), "write": ("/b c",), "hidden": ("/e",)}
+    assert command == ["/bin/sh", "--read=/f"]
+    command = ["--unasked", "--more", "--read=/a", "/bin/sh", "--more"]
+    assert outside_paths(command) == {"unasked": (), "more": (), "read": ("/a",)}
+    assert command == ["/bin/sh", "--more"]
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_only_the_approved_outside_paths_open(tmp_path):
+    root, shared, private = (tmp_path / name for name in ("checkout", "shared", "private"))
+    for folder in (root, shared, private):
+        folder.mkdir()
+        (folder / "note").write_text(folder.name)
+    script = "cat ../shared/note ../private/note; touch ../shared/made; echo; ls ../shared"
+
+    def launch(
+        *outside,
+        session = "build",
+        folder = root,
+    ):
+        shell = ("/bin/sh", "-c", script)
+        stdin = json.dumps({"env": {}, "writable": []})
+        return helper(tmp_path, folder, "ask", session, root, *outside, *shell, stdin = stdin)
+
+    closed = launch(f"--hidden={shared / 'note'}")
+    assert closed.stdout == "\n" and f"does not open {shared / 'note'}" in closed.stderr
+    assert launch(f"--read={shared}").stdout == "shared\nnote\n"
+    named = f"--from={root}", f"--read={shared}"
+    assert launch(*named).stdout == "shared\nnote\n"
+    planned = launch(f"--write={shared}", session = "plan")
+    assert planned.stdout == "shared\nnote\n", "Plan opens it for reading only"
+    unasked = launch("--unasked", *named)
+    assert unasked.stdout == "\n" and f"does not open {shared} to" in unasked.stderr
+    assert launch("--unasked", *named, session = "plan").stdout == "shared\nnote\n"
+    for flags in (["--more"], ["--unasked", "--more"]):
+        assert "names too many paths" in launch(*flags, *named).stderr
+    opened = launch(f"--write={shared}")
+    assert opened.stdout == "shared\nmade\nnote\n", opened.stderr
+    assert "private/note" in opened.stderr
+
+    (tmp_path / "alias").symlink_to(shared)
+    script = "cat ../alias/note ~/shared/note"
+    named = f"--read={shared / 'note'}", f"--link={tmp_path / 'alias' / 'note'}"
+    assert launch(*named, f"--home={tmp_path}").stdout == "sharedshared"
+
+    # A shell that moved to a subfolder means other files by the same words.
+    (root / "sub").mkdir()
+    script = f"cat ../note ../../shared/note {shared / 'note'}"
+    moved = launch(f"--from={root}", f"--read={shared}", folder = root / "sub")
+    assert moved.stdout == "checkout" and "Name every path in full" in moved.stderr
+    assert launch(f"--read={shared}", folder = root / "sub").stdout == "checkoutsharedshared"
+
+
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
 @pytest.mark.parametrize("hazard", ["hard link", "pipe", "too large"])
 def test_an_admitted_command_starts_in_a_project_studio_asked_about(tmp_path, hazard):

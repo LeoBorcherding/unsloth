@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from core import coding_terminal
-from core.coding_command_policy import allows, classify, set_allowed
+from core.coding_command_policy import allows, classify, outside_paths, set_allowed
 from .test_coding import coding_app  # Reuse the isolated authenticated app fixture.
 
 PROJECT = "/work/project"
@@ -97,7 +97,7 @@ def no_sandbox(monkeypatch):
         ("echo hello >", None, None, None),
         ("cat <", None, None, None),
         ("ls > | wc", None, None, None),
-        ("bash -c 'echo hi >'", None, False, None),
+        ("bash -c 'echo hi >'", None, None, None),
         ("", None, None, None),
         ("$(" * 5000 + ")" * 5000, None, None, None),
         ("cat /etc/hosts", "read_only", True, None),
@@ -130,6 +130,146 @@ def test_classifies_effect_paths_and_prefix(command, effect, outside, always_all
         "outside_project": outside,
         "always_allow": always_allow,
     }
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
+@pytest.mark.parametrize(
+    ("command", "expected"),
+    [
+        ("cat src/a.py && ls", []),
+        ("cat ../data/a.csv | head", [("/work/data/a.csv", False)]),
+        ("diff notes.txt /data/notes.txt", [("/data/notes.txt", False)]),
+        ("cp ../a.txt b.txt", [("/work/a.txt", False)]),
+        ("cp a.txt ../b.txt", [("/work/b.txt", True)]),
+        ("echo hi > ../b.txt", [("/work/b.txt", True)]),
+        ("cat < ../a.txt > b.txt", [("/work/a.txt", False)]),
+        ("cat < ../a.txt > ../b.txt", [("/work/a.txt", False), ("/work/b.txt", True)]),
+        ("DATA=../a.txt make > b.txt", [("/work/a.txt", False)]),
+        ("mkdir -p ../out", [("/work/out", True)]),
+        ("rm -rf ../out", [("/work/out", False)]),
+        ("python3 run.py --data=/data/x", [("/data/x", False)]),
+        (
+            "cd ../other && touch made && ls -la",
+            [("/work/other", False), ("/work/other/made", True)],
+        ),
+        ("cat $FILE", []),
+        ("echo 'unterminated", []),
+        ("bash -c 'cat ../shared/data.csv'", [("/work/shared/data.csv", False)]),
+        (
+            "bash -euo pipefail -c 'cat /data/x | head > ../b'",
+            [("/data/x", False), ("/work/b", True)],
+        ),
+        (
+            "bash --rcfile ../rc -c 'cat ../x'",
+            [("/work/rc", False), ("/work/x", False)],
+        ),
+        ("bash run.sh -c ../x", [("/work/x", False)]),
+        ("eval 'cat ../x'", [("/work/x", False)]),
+        ("cp -t ../dest ../src", [("/work/dest", True), ("/work/src", False)]),
+        ("cp -rt../dest ../src", [("/work/dest", True), ("/work/src", False)]),
+        ("install --target-directory ../dest ../src", [("/work/dest", True), ("/work/src", False)]),
+        ("ln -s --target-directory=../dest ../src", [("/work/dest", True), ("/work/src", False)]),
+        ("mv --target-directory=../dest ../src", [("/work/dest", True), ("/work/src", True)]),
+        ("install -d ../one ../two", [("/work/one", True), ("/work/two", True)]),
+        ("rsync -at ../src/ ../dest/", [("/work/src", False), ("/work/dest", True)]),
+        ("cp ../src ../dest -v", [("/work/src", False), ("/work/dest", True)]),
+        ("cp ../src $DEST", [("/work/src", False)]),
+        ("ln -s ../src", [("/work/src", False)]),
+        ("sed -i.bak s/a/b/ ../a.txt", [("/work/a.txt", True)]),
+        ("sed -i s/a/b/ ../a.txt ../b.txt", [("/work/a.txt", True), ("/work/b.txt", True)]),
+        ("sed -i -es/a/b/ ../a.txt ../b.txt", [("/work/a.txt", True), ("/work/b.txt", True)]),
+        (
+            "sed -ne s/a/b/ -i -f /data/x.sed ../a.txt ../b.txt",
+            [("/data/x.sed", False), ("/work/a.txt", True), ("/work/b.txt", True)],
+        ),
+        ("sed s/a/b/ ../a.txt", [("/work/a.txt", False)]),
+        (
+            "rsync -a /data/s /data/d --exclude /data/z",
+            [("/data/s", False), ("/data/d", True), ("/data/z", False)],
+        ),
+        ("curl -o ../x https://example.com/x", [("/work/x", True)]),
+        ("wget https://example.com/x -O ../x", [("/work/x", True)]),
+        ("tar xf ../a.tgz -C ../out", [("/work/a.tgz", False), ("/work/out", True)]),
+        ("tar czf ../a.tgz src", [("/work/a.tgz", True)]),
+        ("unzip a.zip -d ../out", [("/work/out", True)]),
+        ("sort ../a -o ../b", [("/work/a", False), ("/work/b", True)]),
+        ("chmod +x ../tool", [("/work/tool", True)]),
+        (
+            "cd ../other && curl -o x https://e.com/x",
+            [
+                ("/work/other", False),
+                ("/work/other/x", True),
+                ("/work/other/https:/e.com/x", False),
+            ],
+        ),
+        ("ln ../src ../dest", [("/work/src", False), ("/work/dest", True)]),
+        ("cp ../src '$(cat /work/src)'", [("/work/src", False)]),
+        ("../shared/tool a > ../b", [("/work/shared/tool", False), ("/work/b", True)]),
+        ("sh -c '/data/bin/tool a'", [("/data/bin/tool", False)]),
+        ("./tool a && /usr/bin/python3 b", [("/usr/bin/python3", False)]),
+        (
+            "cd /data/bin && ./tool a",
+            [("/data/bin", False), ("/data/bin/tool", False), ("/data/bin/a", False)],
+        ),
+        (
+            "cd ../other && sh -c 'cp a b'",
+            [("/work/other", False), ("/work/other/a", False), ("/work/other/b", True)],
+        ),
+        (
+            "if true; then cd ../other; cat a; fi",
+            [("/work/other", False), ("/work/other/a", False)],
+        ),
+        ("if true; then timeout 5 cp a ../b; fi", [("/work/b", True)]),
+        ("(cd sub/deep && cat a); cat ../x", [("/work/x", False)]),
+        ("(cd sub && cat ../a) > ../x", [("/work/x", True)]),
+        ("(cd sub); (cat ../x)", [("/work/x", False)]),
+        ("cd sub && (cat ../a; cat ../../x)", [("/work/x", False)]),
+        ("((cd sub); cat ../x)", [("/work/x", False)]),
+        ("bash -c 'cd sub'; cat ../x", [("/work/x", False)]),
+        ("bash -c 'cd sub'; bash -c 'cat ../x'", [("/work/x", False)]),
+        ("cd sub; bash -c 'cat ../a ../../x'", [("/work/x", False)]),
+        ("eval 'cd sub'; cat ../a ../../x", [("/work/x", False)]),
+        ("echo $(cd sub) $(cat ../x)", [("/work/x", False)]),
+        ("$(" * 3000 + "ls" + ")" * 3000, []),
+    ],
+)
+def test_names_the_outside_paths_and_which_ones_a_command_writes(command, expected):
+    assert outside_paths(command, PROJECT)[0] == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "the sandbox is Linux's")
+@pytest.mark.parametrize(
+    ("command", "relative"),
+    [
+        ("cat ../x", True),
+        ("cd sub && cat ../../x", True),
+        ("cat /data/x > ../y", True),
+        ("bash -c 'cat ../x'", True),
+        ("cat /data/x a.py", False),
+        ("cat ~/x", False),
+        ("cd /data && cat x ../y", False),
+        ("cat a.py", False),
+    ],
+)
+def test_tells_whether_an_outside_path_depends_on_the_folder(command, relative):
+    assert outside_paths(command, PROJECT)[1] is relative
+
+
+@pytest.mark.parametrize(
+    ("command", "outside"),
+    [
+        ("bash -c 'cat ../shared/data.csv'", True),
+        ("bash -c 'cat notes.txt'", False),
+        # Where a program is installed says nothing about what it changes.
+        ("/opt/homebrew/bin/python3 a.py", False),
+        ("../shared/tool a", False),
+        ("/opt/homebrew/bin/python3 ../a.py", True),
+        ("bash -c 'cat $FILE'", None),
+        ('bash -c "echo \'unterminated"', None),
+    ],
+)
+def test_tells_whether_a_wrapped_script_leaves_the_project(command, outside):
+    assert classify(command, PROJECT)["outside_project"] is outside
 
 
 @pytest.mark.parametrize(
