@@ -3,6 +3,7 @@
 import { ChevronRight, GitBranch, LoaderCircle, Monitor, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { useCodingPanel } from "./panel-controller";
+import { useProblemToast } from "./problem-toast";
 import { projectName } from "./project-name";
 import type { CodingRun, CodingRunState } from "./run-session";
 import { TerminalPermissionPill } from "./terminal-permission-pill";
@@ -95,7 +96,7 @@ export function ComposerFooter({
   );
 }
 
-/** Feedback for a slash command: its transient output, or why it failed. */
+/** Feedback for a slash command: its transient output. A failure is a toast. */
 export function CommandFeedback({
   state,
   run,
@@ -105,6 +106,11 @@ export function CommandFeedback({
 }) {
   const outcome = state.commandOutcome;
   const display = outcome?.outcome === "display" ? outcome : null;
+  useProblemToast(
+    "code-command",
+    state.commandBusy || state.uncertainCommand ? undefined : state.commandError,
+    { clear: run.dismissCommandOutcome },
+  );
   if (state.commandBusy)
     return (
       <output className="flex items-center gap-2 px-2 text-xs text-muted-foreground">
@@ -138,21 +144,16 @@ export function CommandFeedback({
         )}
       </div>
     );
-  if (!display && !state.commandError) return null;
+  if (!display) return null;
   return (
     <div
-      className={`relative pr-8 text-xs ${state.commandError ? "text-destructive" : "text-muted-foreground"}`}
-      data-testid={state.commandError ? "coding-command-error" : "coding-command-outcome"}
-      role={state.commandError ? "alert" : undefined}
+      className="relative pr-8 text-xs text-muted-foreground"
+      data-testid="coding-command-outcome"
     >
-      {state.commandError ? (
-        <p className="break-words">{state.commandError}</p>
-      ) : (
-        <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-ui-12 leading-ui-18">
-          {display?.text}
-          {display?.clipped && "\n…"}
-        </pre>
-      )}
+      <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words font-mono text-ui-12 leading-ui-18">
+        {display.text}
+        {display.clipped && "\n…"}
+      </pre>
       <button
         type="button"
         className="absolute right-1.5 top-1.5 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"

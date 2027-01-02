@@ -20,9 +20,9 @@ import { CHAT_PARAM, addressStep, firstAgreed } from "./chat-address";
 import { OpenChatBridge } from "./coding-sidebar/bridge";
 import { CodingWorkspace } from "./coding-workspace";
 import { CodingSurface } from "./coding-surface";
-import { InlineFeedback } from "./inline-feedback";
 import { CodingModelSelector } from "./coding-model-selector";
 import { CodingLayoutHosts } from "./coding-layout-context";
+import { useProblemToast } from "./problem-toast";
 import { ProjectFolderDialog } from "./project-folder-dialog";
 import { projectName } from "./project-name";
 import {
@@ -122,6 +122,7 @@ export function CodingPage() {
       session.leave();
     };
   }, []);
+  useProblemToast("code-opening", state.openingError, { clear: session.clearOpeningError });
   const creating = state.pending?.operation === "create";
   const run = opened?.key === conversationKey ? opened.run : null;
   const chooseFolder = (invoker: HTMLElement) => {
@@ -234,23 +235,16 @@ export function CodingPage() {
               aria-busy={Boolean(state.pending)}
               aria-label="Code conversation"
             >
-              {(state.openingUncertainty || state.openingError) && (
+              {state.openingUncertainty && (
                 <div className="mx-auto w-full max-w-3xl shrink-0 space-y-1 px-3 pt-1 text-xs sm:px-6">
-                  {state.openingUncertainty && (
-                    <output
-                      data-testid="coding-opening-reconciliation"
-                      className="block rounded-xl border border-border/60 bg-muted/40 px-3 py-2"
-                    >
-                      {state.openingUncertainty.inspected
-                        ? "The conversation may have been created. Open it from the sidebar if it's there."
-                        : "Checking whether the conversation was created…"}
-                    </output>
-                  )}
-                  {state.openingError && (
-                    <div data-testid="coding-opening-error">
-                      <InlineFeedback message={state.openingError} dismiss={session.clearOpeningError} />
-                    </div>
-                  )}
+                  <output
+                    data-testid="coding-opening-reconciliation"
+                    className="block rounded-xl border border-border/60 bg-muted/40 px-3 py-2"
+                  >
+                    {state.openingUncertainty.inspected
+                      ? "The conversation may have been created. Open it from the sidebar if it's there."
+                      : "Checking whether the conversation was created…"}
+                  </output>
                 </div>
               )}
               <CodingSurface

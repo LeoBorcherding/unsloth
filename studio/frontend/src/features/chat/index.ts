@@ -455,6 +455,7 @@ export {
 export { showLoadWarning } from "./utils/load-warning-toast";
 export { showLoadFailure } from "./lib/load-failure-toast";
 export { loadFailureToastParts } from "./lib/load-failure-message";
+export { showReplyInterrupted } from "./utils/reply-interrupted-toast";
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 export { LastUsedModelNotice } from "./components/last-used-model-notice";

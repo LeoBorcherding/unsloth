@@ -418,6 +418,7 @@ export function createCodingRun(
     if (completion.stop_reason === "image_unsupported")
       update({ rejectedSubmission: input, error: completion.error });
   };
+  let savedBeforeSend: string | null = null;
   const acceptSubmission = (key: string, requestId: string) => {
     const input = state.uncertainSubmission;
     if (input?.key === key && input.images?.length)

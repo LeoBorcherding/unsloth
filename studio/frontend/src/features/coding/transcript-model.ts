@@ -164,7 +164,7 @@ export const agentLaunch = (row: CodingRow) => row.tool?.name === "agent";
 export type RunEnd = Pick<
   CodingRunState,
   "native" | "completion" | "stopping"
-> | null;
+> & Partial<Pick<CodingRunState, "rows" | "acceptedSubmission">> | null;
 
 /** A notice row's words. The plugin writes one fixed line whenever a turn ends
  * in an error, and a person's Stop ends a turn that way too, so the request's
@@ -188,6 +188,25 @@ export function noticeText(row: CodingRow, state: RunEnd): string {
   return stopped
     ? "You stopped this turn."
     : "This turn stopped because of an error.";
+}
+
+/** The latest turn's failure has Chat's red block, which says why. */
+export function failureShownBelow(row: CodingRow, state: RunEnd): boolean {
+  const { completion, native, rows = [], acceptedSubmission } = state ?? {};
+  const latest = native?.active_request ?? native?.requests.at(-1)?.id;
+  // A saved row no longer names its request: then the latest turn is the one no message follows.
+  const ofLatestTurn = row.request_id
+    ? completion?.request_id === row.request_id
+    : !acceptedSubmission &&
+      !rows
+        .slice(rows.findIndex((item) => item.id === row.id) + 1)
+        .some((item) => item.kind === "user" && item.text?.trim());
+  return Boolean(
+    completion?.error &&
+      ofLatestTurn &&
+      (!latest || latest === completion.request_id) &&
+      /^(The request failed\.|This turn stopped because of an error\.)/.test(noticeText(row, state)),
+  );
 }
 
 const semantic = (row: CodingRow) =>

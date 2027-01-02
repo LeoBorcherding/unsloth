@@ -444,9 +444,9 @@ test("deleting the open chat leaves a blank chat and drops it from the list; unc
     "deleted",
   );
   await settle();
-  assert.match(session.getSnapshot().chatError ?? "", /0123456789ab, is on no branch.*git branch <name> 0123456789ab/);
-  session.clearChatError();
-  assert.equal(session.getSnapshot().chatError, null);
+  assert.match(session.getSnapshot().lostCommit ?? "", /0123456789ab, is on no branch.*git branch <name> 0123456789ab/);
+  session.clearLostCommit();
+  assert.equal(session.getSnapshot().lostCommit, null);
   assert.equal(session.getSnapshot().active, null);
   assert.deepEqual(
     session.getSnapshot().conversations.map((row) => row.id),

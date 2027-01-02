@@ -54,6 +54,7 @@ import {
   type PendingUserMessage,
   type RunEnd,
   type TranscriptBlock,
+  failureShownBelow,
   noticeText,
 } from "./transcript-model";
 import { Chip } from "./ui";
@@ -71,7 +72,9 @@ function NoticeBlock({
 }: {
   block: Extract<TranscriptBlock, { kind: "notice" }>;
 }) {
-  const text = noticeText(block.row, useContext(RunEnding));
+  const ending = useContext(RunEnding);
+  if (failureShownBelow(block.row, ending)) return null;
+  const text = noticeText(block.row, ending);
   return (
     <div
       className="flex min-w-0 gap-2 text-xs text-muted-foreground"

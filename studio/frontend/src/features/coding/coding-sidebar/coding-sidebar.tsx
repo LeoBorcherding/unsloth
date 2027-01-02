@@ -6,13 +6,14 @@ import { useIsAccountOwner } from "@/features/auth";
 import { reportCodeReply } from "@/features/chat";
 import { useRevealLabel } from "@/features/library/reveal";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
-import { Plus, X } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { readChatGit, revealCodingProject } from "../api";
 import type { PanelTarget } from "../panel-controller";
 import { codingMaintenance, codingSession } from "../shared-session";
 import { IconButton } from "../ui";
 import { ChatList, type ChatListActions } from "./chat-list";
+import { useProblemToast } from "../problem-toast";
 import { DisplayOptions } from "./display-options";
 import { createChatGitCache } from "./git-cache";
 import { askPanel, clearPanelRequest, useLiveChats } from "./live";
@@ -171,24 +172,19 @@ export function CodingSidebar({
     wantGit: generation === null ? undefined : gitCache.want,
   };
 
-  const notice = state.historyError ? (
-    <p role="alert" className="break-words px-3 py-2 text-xs text-destructive">
-      {state.historyError}
+  useProblemToast("code-history", state.loadingConversations ? undefined : state.historyError, {
+    retry: () => void codingSession.refreshConversations(),
+  });
+  useProblemToast("code-chat", state.chatError, { clear: codingSession.clearChatError });
+  // A commit id to copy, so it waits for the person.
+  useProblemToast("code-lost-commit", state.lostCommit, {
+    clear: codingSession.clearLostCommit,
+    duration: Number.POSITIVE_INFINITY,
+  });
+  const notice = state.historyError && state.conversations.length === 0 ? (
+    <p className="px-3 py-2 text-xs text-muted-foreground">
+      Conversations could not be loaded
     </p>
-  ) : state.chatError ? (
-    <div
-      role="alert"
-      className="flex items-start gap-1 py-1 pl-3 text-xs text-destructive"
-    >
-      <p className="min-w-0 flex-1 break-words py-1">{state.chatError}</p>
-      <IconButton
-        label="Dismiss"
-        size="sm"
-        onClick={codingSession.clearChatError}
-      >
-        <X strokeWidth={1.75} />
-      </IconButton>
-    </div>
   ) : !state.loadingConversations && state.conversations.length === 0 ? (
     <p className="px-3 py-2 text-xs text-muted-foreground">
       No conversations yet

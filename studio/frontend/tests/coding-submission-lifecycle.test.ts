@@ -38,6 +38,7 @@ import {
   loadWithStubs,
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 
 const explorer: CodingSubagent = {
   name: "explorer",
@@ -247,8 +248,7 @@ function loadComposer(
     new URL("../src/features/coding/coding-composer.tsx", import.meta.url),
     {
       "@/lib/surface-registry": { useSurfaceRef: (_key: string, ref: unknown) => ref },
-      "./coding-layout-context": { ComposerFeedbackHost: { Provider: "feedback-host" } },
-      "./inline-feedback": { InlineFeedback: "feedback" },
+      "./problem-toast": problemToasts().module,
       "react/jsx-runtime": stubJsxRuntime(),
       "@/components/ui/button": { Button: "button" },
       "@/components/ui/dialog": {

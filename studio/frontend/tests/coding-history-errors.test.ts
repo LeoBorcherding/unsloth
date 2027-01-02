@@ -18,6 +18,7 @@ import {
   loadWithStubs,
   stubJsxRuntime,
 } from "./helpers/module-stubs.ts";
+import { problemToasts } from "./helpers/problem-toasts.ts";
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -179,6 +180,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
       "lucide-react": { LoaderCircle: "icon" },
     },
   );
+  const toasts = problemToasts();
   const surface = loadWithStubs<typeof Surface>(
     new URL("../src/features/coding/coding-surface.tsx", import.meta.url),
     {
@@ -187,6 +189,7 @@ test("main history ignores unrelated run errors and retains paging recovery afte
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "@/components/assistant-ui/composer-column-inset": columnInset,
       "@/components/assistant-ui/reply-error": { ReplyErrorBlock: "reply-error", ReplyErrorRetry: "reply-retry" },
+      "./problem-toast": toasts.module,
       "./load-failure": { loadFailureReason: (message: string) => message, useLoadFailureToast() {} },
       "@/lib/toast-offset": { watchComposerClearance() {} },
       "./model-selection": modelSelection,
@@ -362,6 +365,52 @@ test("main history ignores unrelated run errors and retains paging recovery afte
   assert.equal(reads, 6);
   assert.equal(run.getSnapshot().rows[0].text, "History page 5");
 
+  // The same view once a turn has failed: Chat's block with Retry, and one toast per problem.
+  const notices = nodes(render()).find(
+    (node) => typeof node.type === "function" && node.type.name === "StatusNotices",
+  )!;
+  const failed = { ...native, requests: [{ id: "turn", status: "failed", ordinal: 1 }] };
+  const told = (patch: object) => {
+    toasts.shown.clear();
+    const state = {
+      ...run.getSnapshot(),
+      native: failed,
+      rows: [{ id: "ask", entry_id: "ask", kind: "user", text: "Hello", request_id: "turn" }],
+      error: null,
+      completion: { request_id: "turn", stop_reason: "error", error: "The provider refused it." },
+      ...patch,
+    };
+    const drawn = nodes((notices.type as (props: object) => StubElement)({ ...notices.props, state }));
+    return {
+      block: drawn.find((node) => node.type === "reply-error"),
+      retry: drawn.some((node) => node.type === "reply-retry"),
+      lines: drawn.filter((node) => node.props.role === "alert").length,
+      toasts: Object.fromEntries([...toasts.shown].map(([id, { message }]) => [id, message])),
+    };
+  };
+  const reply = told({});
+  assert.ok(nodes(reply.block).some((node) => node.props.children === "The provider refused it."));
+  assert.equal(reply.retry, true);
+  assert.deepEqual(reply.toasts, {});
+  assert.equal(told({ rows: [] }).retry, false, "no Retry without the message to send again");
+  const problems = told({
+    completion: null,
+    error: "Model change rejected",
+    storageError: "Storage is full.",
+    planControlError: "Plan refused.",
+  });
+  assert.equal(problems.block, undefined);
+  assert.equal(problems.lines, 0, "none of them is also a line in the transcript");
+  assert.deepEqual(problems.toasts, {
+    "code-run": "Model change rejected",
+    "code-plan": "Plan refused.",
+    "code-storage": "Storage is full.",
+  });
+  assert.deepEqual(
+    told({ completion: null, error: "Connection lost", disconnected: true }).toasts,
+    {},
+    "a reconnecting chat has its own line",
+  );
   const localModel = (phase: "busy" | "failed") => {
     const current = run.getSnapshot();
     const notices = nodes(render()).find(
