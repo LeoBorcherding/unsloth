@@ -174,7 +174,8 @@ class _Part(NamedTuple):
     words: list[str | None]
     # Redirection targets and the values of leading VAR=value assignments.
     paths: list[str | None]
-    writes: bool
+    # Those of the redirection targets that the command writes to.
+    writes: list[str | None]
     assigns: bool
 
 
@@ -327,7 +328,7 @@ def _scan(
 
 def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]:
     parts = []
-    part = _Part([], [], False, False)
+    part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
         if not is_operator:
@@ -345,11 +346,11 @@ def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]
             if value not in ("<<", "<<<"):
                 part.paths.append(target)
                 if ">" in value and target != "/dev/null":
-                    part = part._replace(writes = True)
+                    part.writes.append(target)
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
     if part.words or part.paths:
         parts.append(part)
     return parts
@@ -689,35 +690,19 @@ def known_inside(command: str, cwd: str, powershell: bool) -> str | None:
     return " ; ".join(shlex.join(part.words) for part in parts) if powershell else command
 
 
-# For a command that can't be parsed.
-_WRITES_GIT_FOLDER = re.compile(r">\s*['\"]?[^\s;|&<>]*\.git['\"]?[\\/]", re.IGNORECASE)
-# These write the files they name, besides those _TABLE lists.
-_ALSO_WRITE = {"chmod", "dd", "install", "truncate", "uniq"}
-# These do only with this option.
-_IN_PLACE = {
-    "perl": re.compile(r"-[a-zA-Z]*i"),
-    "sed": re.compile(r"-[a-zA-Z]*i|--in-place"),
-}
-# These write the file this option names.
-_OUTPUT = {
-    "curl": re.compile(r"(?:-[\w#]*?o|--output(?:-d\w*)?=?)(.*)"),
-    "sort": re.compile(r"(?:-[a-zA-Z]*?o|--o[a-z]*=?)(.*)"),
-    "wget": re.compile(r"(?:-[\w#]*?[OPo]|--(?:output-\w+|directory-prefix)=?)(.*)"),
-}
-# With one of these `curl` saves in the current folder, and `wget` doesn't.
-_SAVE_AS = re.compile(r"-[\w#]*[OP]|--(remote-n|output-doc|directory-p)")
-# `wget --spider` saves nothing with only these. Others, such as `-r` or `-b`, still write.
-_WGET_CHECKS = re.compile(
-    r"--(spider|quiet|no-verbose|server-response|(timeout|tries)=\d+)|-(nv|[qvS]+|[tT]\d*)"
+# Any program may write in the `.git` folder, except Git and these, which only read what they name.
+_READERS = (
+    {key[0] for key, effect in _EFFECTS.items() if effect == "read_only" and len(key) == 1}
+    | (_HARMLESS - {"sort", "tree", "uniq"})
+    | {"[[", "case", "export", "for"}
 )
-# Without one of these `curl` only prints, whatever its `--output-dir` says. A config can hold any option.
-_CURL_SAVES = re.compile(r"-[\w#]*[oOK]|--(output(?!-d)|remote-n|config)")
-# Options of `cp` that take no value, so the last word is where the copy goes.
-_COPY_FLAGS = re.compile(r"-[abfHiLnpPRrvx]+")
-# `sed` and `perl` take the word after `-e` as code, or the first plain word when no option holds any.
-_CODE_NEXT = re.compile(r"-[a-hj-zA-Z]*e")
-_HOLDS_CODE = re.compile(r"-[a-zA-Z]*[ef]|--(e|fi)")
 _NAMES_GIT_FOLDER = re.compile(r"(?<!\w)\.git(?![\w-])", re.IGNORECASE)
+# Also when an option or the `w` command of `sed` is glued to it.
+_LEADS_TO_GIT = re.compile(r"(?:(?<!\w)|^-\w*|(?:^|[/\d;{])[a-z]?w)\.git(?![\w-])", re.IGNORECASE)
+_SED_WRITES = re.compile(r"^-[a-zA-Z]*[iI]|^--i|[wW](\s|\S*\.git)")
+_EXCLUDED = re.compile(r"--exclude(-dir)?(=|\s+)\S+")
+_ADDRESS = re.compile(r"[a-z][\w+.-]*://", re.IGNORECASE)
+_COPY_FLAGS = re.compile(r"-[bfHiLnpTuvx]+")
 
 
 def _in_git_folder(path: str, folder: str, root: str) -> bool:
@@ -731,87 +716,56 @@ def _in_git_folder(path: str, folder: str, root: str) -> bool:
     )
 
 
-def _without_code(rest: list[str]) -> list[str]:
-    if any(map(_HOLDS_CODE.match, rest)):
-        return [word for before, word in zip(["", *rest], rest) if not _CODE_NEXT.fullmatch(before)]
-    first = next((i for i, word in enumerate(rest) if word[0] != "-"), len(rest))
-    return rest[:first] + rest[first + 1 :]
-
-
-def _can_write(words: list[str | None]) -> bool:
-    """Whether this command writes files, or would with an option that can't be read."""
-    if not words:
-        return False
-    # Git keeps its own files in order.
-    return words[0] is None or (
-        words[0] != "git"
-        and (
-            words[0] in _ALSO_WRITE
-            or words[0] in _IN_PLACE
-            or words[0] in _OUTPUT
-            or _EFFECTS.get(_key(words)) == "writes"
-        )
+def _only_reads(words: list[str | None]) -> bool:
+    if words[0] == "sed":
+        return not any(word and _SED_WRITES.search(word) for word in words[1:])
+    return (
+        words[0] in _READERS
+        and not _deletes(words)
+        and not any(word and word.split("=", 1)[0] in _UNSURE for word in words)
     )
 
 
-def _may_write(words: list[str | None]) -> list[str]:
-    """The words that may name a file this command writes."""
-    if not _can_write(words):
-        return []
-    program, rest = words[0], list(filter(None, words[1:]))
-    if program == "dd":
-        return [word for word in rest if word.startswith("of=")]
-    if option := _IN_PLACE.get(program):
-        if not any(map(option.match, rest)):
-            return []
-        return rest if None in words else _without_code(rest)
-    if program == "curl" and None not in words and not any(map(_CURL_SAVES.match, rest)):
-        return []
-    if option := _OUTPUT.get(program):
-        named = [
-            found[1] or following
-            for word, following in zip(rest, [*rest[1:], ""])
-            if (found := option.fullmatch(word))
-        ]
-        only_checks = "--spider" in rest and all(
-            word[0] != "-" or _WGET_CHECKS.fullmatch(word) for word in rest
-        )
-        if (
-            program != "sort"
-            and any(map(_SAVE_AS.match, rest)) == (program == "curl")
-            and not (program == "wget" and only_checks)
-        ):
-            named.append(".")
-        return named
-    if program == "cp":
-        named = [word for word in rest if not _COPY_FLAGS.fullmatch(word)]
-        if None not in words and not any(word[0] == "-" for word in named):
-            return named[-1:]
-    return rest
+def _may_change(words: list[str | None]) -> list[str]:
+    """The words that may name something this command writes."""
+    program, *rest = words
+    named = [
+        word
+        for before, word in zip(words, rest)
+        if word
+        and ("--" in words or before not in ("--exclude", "--exclude-dir"))
+        and not _EXCLUDED.fullmatch(word)
+        and not _ADDRESS.match(word)
+    ]
+    # Copying a file out of the folder is common, and only the last word of a plain `cp` is written.
+    # With `-P`, `-R` or `-a` the copy can be a link back into the folder.
+    if program == "cp" and all(word[0] != "-" or _COPY_FLAGS.fullmatch(word) for word in named):
+        named = [word for word in named if word[0] != "-"][-1:]
+    return named
 
 
 def writes_git_folder(command: str, cwd: str, powershell: bool) -> bool:
-    """Whether the command itself writes in a `.git` folder, which a review of the changes doesn't show."""
+    """Whether the command itself may write in a `.git` folder, which a review of the changes doesn't show."""
     try:
         parts = _parse_powershell(command, cwd) if powershell else _parse(command, heredocs = True)
+        names_it = bool(_NAMES_GIT_FOLDER.search(_EXCLUDED.sub("", command)))
         if parts is None:
-            return bool(_WRITES_GIT_FOLDER.search(command))
-        names_it = _NAMES_GIT_FOLDER.search(command)
+            return names_it
         for part, folders in _with_folders(parts, cwd):
             words = part.words
             while words and words[0] in _KEYWORDS:
                 words = words[1:]
-            words = [_name(word) for word in words[:1]] + words[1:]
-            # A word that can't be read may be that file, or the option that writes it.
-            if names_it and (
-                (None in words and _can_write(words)) or (None in part.paths and part.writes)
-            ):
-                return True
-            named = _may_write(words)
-            if named or part.writes:
-                named = named + part.paths
-            if any(
-                _in_git_folder(value, folder, cwd)
+            named = list(part.writes)
+            # Git keeps its own files in order.
+            if words and words[0] != "git" and not _only_reads(words):
+                if any(_in_git_folder(".", folder, cwd) for folder in folders):
+                    return True
+                if None in words:
+                    named.append(None)
+                # In PowerShell the value of `-Path:x` is only there.
+                named += _may_change(words) + (part.paths if powershell else [])
+            if (None in named and names_it) or any(
+                _LEADS_TO_GIT.search(word) or _in_git_folder(value, folder, cwd)
                 for word in filter(None, named)
                 for value in filter(None, _values(word))
                 for folder in folders
@@ -920,14 +874,14 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
     except _Unreadable:
         return None
     parts: list[_Part] = []
-    part, cmdlet, piped, listed = _Part([], [], False, False), False, False, False
+    part, cmdlet, piped, listed = _Part([], [], [], False), False, False, False
     for kind, text in stream:
         if kind == "op" and ">" not in text:
             if part.words or part.paths:
                 parts.append(part)
             piped = text == "|"
             listed = piped and (listed or part.words[:1] == ["ls"])
-            part = _Part([], [], False, False)
+            part = _Part([], [], [], False)
         elif kind == "op" and "&" in text:
             continue
         elif kind == "op":
@@ -937,7 +891,7 @@ def _parse_powershell(command: str, cwd: str) -> list[_Part] | None:
                 return None
             if target.lower() != "$null":
                 part.paths.append(target)
-                part = part._replace(writes = True)
+                part.writes.append(target)
         elif not part.words:
             name = _ps_path(text, cwd).lower()
             # A value on its own is printed.
