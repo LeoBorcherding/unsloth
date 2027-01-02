@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  collapseCrumbs,
+  resolveTypedPath,
+  splitBreadcrumb,
+} from "../model-picker/components/model-selector/folder-browser-path.ts";
 import type { CodingApi, CodingProjectDirectory } from "./types.ts";
 
 type FolderResult =
@@ -21,6 +26,23 @@ export function displayedDirectory(state: ProjectFolderState) {
       ? state.previous
       : null;
 }
+
+/** The path a typed name or path means while `opened` is the folder on screen. */
+export function typedFolder(opened: string, text: string): string {
+  const path = text.trim().replace(/^(["'])(.*)\1$/, "$2");
+  return path ? resolveTypedPath(opened, path) : opened;
+}
+
+/** Shared breadcrumbs plus the root, which has no other button to reach it. */
+export function folderCrumbs(path: string | undefined) {
+  const crumbs = splitBreadcrumb(path ?? "");
+  if (path?.startsWith("/") && path !== "/")
+    crumbs.unshift({ label: "/", value: "/" });
+  return collapseCrumbs(crumbs);
+}
+
+/** The host lists the other Windows drives inside a drive's root. */
+export const isDriveRoot = (path: string) => /^[A-Za-z]:[\\/]?$/.test(path);
 
 /** A picker owns its draft, debounce and requests; conversations own none of them. */
 export function createProjectFolderBrowser(

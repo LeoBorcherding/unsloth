@@ -787,6 +787,10 @@ def _is_git_folder(path: Path) -> bool:
         return False
 
 
+# Made by tools, never a project. Listed with hidden folders, or when typed.
+_TOOL_FOLDERS = frozenset({"__pycache__", "node_modules"})
+
+
 def _browse(
     path: str | None,
     complete: bool = False,
@@ -811,7 +815,7 @@ def _browse(
             leaf = target.name
             target = target.parent.resolve(strict = True)
         if not target.is_dir():
-            raise HTTPException(400, "Choose a host directory, not a file.")
+            raise HTTPException(400, "That is a file. Choose a folder.")
         if not os.access(target, os.R_OK | os.X_OK):
             raise PermissionError()
         entries = []
@@ -819,6 +823,8 @@ def _browse(
         with os.scandir(target) as children:
             for child in children:
                 if child.name.startswith(".") and not (hidden or leaf.startswith(".")):
+                    continue
+                if child.name in _TOOL_FOLDERS and not (hidden or leaf):
                     continue
                 if not child.name.casefold().startswith(leaf.casefold()):
                     continue
@@ -852,16 +858,16 @@ def _browse(
         }
     except FileNotFoundError as exc:
         raise HTTPException(
-            404, "That host folder does not exist. Check the path or choose its parent."
+            404, "That folder does not exist. Check the path or go up a folder."
         ) from exc
     except PermissionError as exc:
         raise HTTPException(
             403,
-            "The host OS denies access to that folder. Choose another folder or ask its owner for access.",
+            "This account cannot open that folder. Choose another folder or ask its owner for access.",
         ) from exc
     except (OSError, ValueError, RuntimeError) as exc:
         raise HTTPException(
-            400, "That host folder cannot be read. Check the path and host permissions."
+            400, "That folder cannot be read. Check the path and its permissions."
         ) from exc
 
 

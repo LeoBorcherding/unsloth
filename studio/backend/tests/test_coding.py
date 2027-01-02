@@ -1703,6 +1703,29 @@ async def test_folder_completion_git_worktrees_and_hidden_folders(coding_app, tm
 
 
 @pytest.mark.asyncio
+async def test_tool_folders_are_listed_only_when_asked_for(coding_app, tmp_path):
+    app, headers = coding_app
+    project = tmp_path / "project"
+    for name in ("src", "__pycache__", "node_modules"):
+        (project / name).mkdir(parents = True)
+
+    async with httpx.AsyncClient(
+        transport = httpx.ASGITransport(app = app), base_url = "http://test", headers = headers
+    ) as client:
+
+        async def names(path, **params):
+            response = await client.get(
+                "/api/coding/projects/browse",
+                params = {"path": str(path), "complete": True, **params},
+            )
+            return [row["name"] for row in response.json()["entries"]]
+
+        assert await names(project) == ["src"]
+        assert await names(project, hidden = True) == ["__pycache__", "node_modules", "src"]
+        assert await names(project / "node") == ["node_modules"]
+
+
+@pytest.mark.asyncio
 async def test_completion_filters_before_limiting_and_preserves_invalid_ancestors(
     coding_app, tmp_path
 ):
