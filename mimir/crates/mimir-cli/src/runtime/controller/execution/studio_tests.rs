@@ -31,6 +31,7 @@ struct Server {
     fail_release: Arc<AtomicBool>,
     busy: Arc<AtomicBool>,
     lost_acquire: Arc<AtomicBool>,
+    lost_inspects: Arc<std::sync::atomic::AtomicUsize>,
     question: Arc<AtomicBool>,
     changed: Arc<AtomicBool>,
     task: tokio::task::JoinHandle<()>,
@@ -60,16 +61,18 @@ impl Server {
         let fail_release = Arc::new(AtomicBool::new(false));
         let busy = Arc::new(AtomicBool::new(false));
         let lost_acquire = Arc::new(AtomicBool::new(false));
+        let lost_inspects = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let question = Arc::new(AtomicBool::new(false));
         let changed = Arc::new(AtomicBool::new(false));
         let (sender, entered) = tokio::sync::mpsc::unbounded_channel();
-        let (ev, ad, inf, fail, busy2, lost, ask, change) = (
+        let (ev, ad, inf, fail, busy2, lost, unanswered, ask, change) = (
             evidence.clone(),
             admission.clone(),
             inference.clone(),
             fail_release.clone(),
             busy.clone(),
             lost_acquire.clone(),
+            lost_inspects.clone(),
             question.clone(),
             changed.clone(),
         );
@@ -77,13 +80,14 @@ impl Server {
             let mut connections = tokio::task::JoinSet::new();
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let (ev, ad, inf, fail, busy, lost, ask, change, sender) = (
+                let (ev, ad, inf, fail, busy, lost, unanswered, ask, change, sender) = (
                     ev.clone(),
                     ad.clone(),
                     inf.clone(),
                     fail.clone(),
                     busy2.clone(),
                     lost.clone(),
+                    unanswered.clone(),
                     ask.clone(),
                     change.clone(),
                     sender.clone(),
@@ -121,9 +125,10 @@ impl Server {
                         }
                         "/api/coding/local-models/acquire" => {
                             ev.lock().unwrap().acquires.push(body.clone());
+                            let operation = body["operation_id"].as_str().unwrap().to_string();
+                            ev.lock().unwrap().operations.insert(operation.clone(), json!({"state":"pending"}));
                             sender.send("acquire".into()).unwrap();
                             ad.acquire().await.unwrap().forget();
-                            let operation = body["operation_id"].as_str().unwrap().to_string();
                             let state = if busy.load(Ordering::SeqCst) { "failed" } else { "protected" };
                             ev.lock().unwrap().operations.insert(operation.clone(), json!({"state":state,"token":operation,"model_id":body["model_id"],"api_model":body["api_model"]}));
                             if lost.load(Ordering::SeqCst) { return; }
@@ -136,6 +141,7 @@ impl Server {
                             if fail.load(Ordering::SeqCst) { status = 503; json!({"detail":"private server detail"}).to_string() }
                             else { ev.lock().unwrap().operations.insert(body["operation_id"].as_str().unwrap().into(), json!({"state":"released"})); "{}".into() }
                         }
+                        "/api/coding/local-models/inspect" if unanswered.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() => return,
                         "/api/coding/local-models/inspect" => ev.lock().unwrap().operations.get(body["operation_id"].as_str().unwrap()).cloned().unwrap_or(json!({"state":"missing"})).to_string(),
                         "/v1/chat/completions" => {
                             let call = { let mut ev = ev.lock().unwrap(); ev.inference.push(body.clone()); ev.inference.len() };
@@ -164,6 +170,7 @@ impl Server {
             fail_release,
             busy,
             lost_acquire,
+            lost_inspects,
             question,
             changed,
             task,
@@ -780,6 +787,109 @@ async fn studio_local_busy_retry_refresh_and_lost_admission_reply() {
             2,
             "lost reply reconciles without replay"
         );
+        attachment.release().await.unwrap();
+        runtime.shutdown().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// Lets a load run for five minutes of paused time, then ends it.
+async fn slow_load(server: &Server, controller: &SessionController) {
+    // A blocking task that still runs keeps the paused clock from jumping ahead of real replies.
+    let (finish, hold) = std::sync::mpsc::channel::<()>();
+    let blocking = tokio::task::spawn_blocking(move || hold.recv());
+    tokio::time::pause();
+    server.lost_inspects.store(2, Ordering::SeqCst);
+    for _ in 0..30 {
+        tokio::time::advance(Duration::from_secs(10)).await;
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(20)))
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        controller
+            .view_state()
+            .await
+            .unwrap()
+            .execution_preparation
+            .unwrap()
+            .phase,
+        mimir_plugin::session_control::ExecutionPreparationPhase::Loading
+    );
+    tokio::time::resume();
+    drop(finish);
+    let _ = blocking.await.unwrap();
+    server.admission.add_permits(100);
+}
+
+#[tokio::test]
+async fn studio_local_waits_as_long_as_studio_is_loading_the_model() {
+    let mut server = Server::new().await;
+    let temp = tempfile::tempdir().unwrap();
+    let (runtime, attachment) = server.controller(temp.path()).await;
+    let controller = &attachment.controller;
+    for (busy, text) in [(false, "slow load"), (true, "slow load that fails")] {
+        server.busy.store(busy, Ordering::SeqCst);
+        server.admission.forget_permits(100);
+        let mut request = controller
+            .submit(mimir_agent::RunInput::new(text), InputDelivery::Start)
+            .await
+            .unwrap();
+        server.event("acquire").await;
+        slow_load(&server, controller).await;
+        if !busy {
+            server.event("inference").await;
+            server.inference.add_permits(1);
+        }
+        assert_eq!(request.completion.outcome().await.unwrap().is_ok(), !busy);
+        assert!(server.studio.protection("local-boundary").is_none());
+    }
+    let preparation = controller.view_state().await.unwrap();
+    assert_eq!(
+        preparation
+            .execution_preparation
+            .unwrap()
+            .message
+            .as_deref(),
+        Some("Studio is loading another model. Retry when it finishes."),
+        "a late failure keeps Studio's reason"
+    );
+    attachment.release().await.unwrap();
+    runtime.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn studio_local_cleanup_finishes_by_itself() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        let server = Server::new().await;
+        server.fail_release.store(true, Ordering::SeqCst);
+        server.inference.add_permits(2);
+        let temp = tempfile::tempdir().unwrap();
+        let (runtime, attachment) = server.controller(temp.path()).await;
+        let controller = &attachment.controller;
+        for (text, released) in [("first", false), ("second", true)] {
+            let mut request = controller
+                .submit(mimir_agent::RunInput::new(text), InputDelivery::Start)
+                .await
+                .unwrap();
+            assert_eq!(
+                request.completion.outcome().await.unwrap().is_ok(),
+                released
+            );
+            drop(request);
+            server.fail_release.store(false, Ordering::SeqCst);
+            while controller
+                .view_state()
+                .await
+                .unwrap()
+                .execution_preparation
+                .is_some()
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        assert_eq!(server.evidence.lock().unwrap().inference.len(), 2);
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
     })

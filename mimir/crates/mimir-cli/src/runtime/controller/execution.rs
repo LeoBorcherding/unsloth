@@ -8,7 +8,7 @@ use super::SessionController;
 use crate::llm::connection::{LocalServer, ask_local_server};
 use crate::runtime::config::{ConfigurationError, SessionConfiguration};
 use mimir_agent::SessionMode;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 /// Dropping this releases only selection serialization; `RuntimeHost` keeps request protection.
@@ -20,6 +20,8 @@ pub(super) struct ExecutionBoundary<'a> {
 /// How long a turn waits for a server that says it is loading its model.
 const LOADING_LIMIT: Duration = Duration::from_mins(30);
 const LOADING_POLL: Duration = Duration::from_secs(1);
+const CLEANUP_RETRY: Duration = Duration::from_secs(1);
+const CLEANUP_RETRY_LIMIT: Duration = Duration::from_secs(30);
 
 impl SessionController {
     /// Waits while a local server loads its model, and reads the context window
@@ -264,16 +266,21 @@ impl SessionController {
             retryable: false,
         });
         self.publish_update(super::SessionUpdate::State);
-        let result = match self.runtime.studio() {
-            Some(studio) => {
-                studio
-                    .acquire(&self.session_id, &request, model, &api_model)
-                    .await
+        let loading = async {
+            match self.runtime.studio() {
+                Some(studio) => {
+                    studio
+                        .acquire(&self.session_id, &request, model, &api_model)
+                        .await
+                }
+                _ => Err("Studio local models are not available here.".into()),
             }
-            _ => Err(crate::runtime::studio_local::StudioError::from(
-                "Studio local models are not available here.",
-            )),
         };
+        let result = tokio::time::timeout(LOADING_LIMIT, loading)
+            .await
+            .unwrap_or_else(|_| {
+                Err("The model is still loading after 30 minutes. Send the message again when it is ready.".into())
+            });
         let mut lifecycle = self
             .lifecycle
             .lock()
@@ -401,6 +408,46 @@ impl SessionController {
         drop(lifecycle);
         self.publish_update(super::SessionUpdate::State);
         result
+    }
+
+    /// Studio may be too busy to answer the release. Without another try the chat stays locked.
+    pub(super) fn retry_local_cleanup(self: &Arc<Self>, request: &str) {
+        let Some(operation) = self
+            .runtime
+            .studio()
+            .and_then(|studio| studio.protection(&self.session_id))
+            .filter(|operation| operation.request_id == request)
+        else {
+            return;
+        };
+        let controller = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let mut pause = CLEANUP_RETRY;
+            loop {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(CLEANUP_RETRY_LIMIT);
+                let Some(controller) = controller.upgrade() else {
+                    return;
+                };
+                let _serialized = controller.host_operation.lock().await;
+                let held = controller
+                    .runtime
+                    .studio()
+                    .and_then(|studio| studio.protection(&controller.session_id));
+                if held.is_none_or(|held| held.operation_id != operation.operation_id) {
+                    return;
+                }
+                let busy = controller
+                    .lifecycle
+                    .lock()
+                    .expect("session lifecycle mutex poisoned")
+                    .active_request
+                    .is_some();
+                if !busy && controller.finish_local_protection(None).await.is_ok() {
+                    return;
+                }
+            }
+        });
     }
 
     /// Never prepares or starts a local model.

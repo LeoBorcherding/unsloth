@@ -21,6 +21,9 @@ use std::{
 
 pub(crate) const PROVIDER: &str = "studio-local";
 const TIMEOUT: Duration = Duration::from_secs(15);
+const LOADING_POLL: Duration = Duration::from_millis(500);
+/// Studio can be too busy with a large load to answer every question about it.
+const LOST_ANSWERS: u32 = 4;
 
 #[derive(Clone)]
 pub(crate) struct StudioLocal(Arc<Inner>);
@@ -307,6 +310,8 @@ impl StudioLocal {
         inspection.model_id.as_deref() == Some(&operation.model_id)
             && inspection.api_model.as_deref() == Some(&operation.api_model)
     }
+    /// Waits as long as Studio says that the model is loading; the caller sets the limit.
+    /// Dropping this keeps the operation, so `release` can still let go of it.
     pub(crate) async fn acquire(
         &self,
         conversation: &str,
@@ -335,8 +340,8 @@ impl StudioLocal {
             }
             operations.insert(conversation.into(), operation.clone());
         }
-        let result = self.post("acquire", json!({"incarnation": self.0.incarnation, "operation_id": operation.operation_id, "conversation_id": conversation, "request_id": request, "model_id": model, "api_model": api_model})).await;
-        let refused = match result {
+        let body = json!({"incarnation": self.0.incarnation, "operation_id": operation.operation_id, "conversation_id": conversation, "request_id": request, "model_id": model, "api_model": api_model});
+        let refused = match self.post("acquire", body.clone()).await {
             Ok(response) => match response.json::<Acquired>().await {
                 Ok(acquired)
                     if acquired.token == operation.operation_id
@@ -351,9 +356,18 @@ impl StudioLocal {
             Err(error) => error,
         };
         // Never interpret a lost reply as non-admission. Reconcile this exact UUID.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+        let (mut lost, mut waited) = (0, false);
         loop {
-            let inspected = self.inspect(&operation).await?;
+            let inspected = match self.inspect(&operation).await {
+                Ok(inspected) => inspected,
+                Err(_) if lost < LOST_ANSWERS => {
+                    lost += 1;
+                    tokio::time::sleep(LOADING_POLL).await;
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            lost = 0;
             match inspected.state.as_str() {
                 "protected" if Self::exact(&operation, &inspected) => {
                     self.mark_protected(conversation);
@@ -365,11 +379,16 @@ impl StudioLocal {
                         .lock()
                         .expect("Studio operations poisoned")
                         .remove(conversation);
+                    if waited && inspected.state == "failed" {
+                        // The first reply was lost, and Studio repeats why this exact load failed.
+                        return Err(self.post("acquire", body).await.err().unwrap_or(refused));
+                    }
                     return Err(refused);
                 }
                 // Missing is not a terminal tombstone: an in-flight acquire may arrive later.
-                "pending" if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                "pending" => {
+                    waited = true;
+                    tokio::time::sleep(LOADING_POLL).await;
                 }
                 _ => return Err(refused),
             }

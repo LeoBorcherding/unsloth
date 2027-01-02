@@ -858,6 +858,7 @@ impl Drop for PromptLease {
             self.actor.updates.end_request();
         }
         self.actor.idle.notify_waiters();
+        self.actor.retry_local_cleanup(&self.id);
         self.actor.start_next();
     }
 }
