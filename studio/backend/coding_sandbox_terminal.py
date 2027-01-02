@@ -17,8 +17,6 @@ if __name__ == "__main__":
     # Keep backend logs off the command output stream.
     sys.stdout = open(os.devnull, "w", encoding = "utf-8")
 
-from fastapi import HTTPException
-
 from core.coding_terminal import MODES, checkout
 from core.coding_worktree import worktree_repository
 from core.inference import os_sandbox
@@ -44,6 +42,20 @@ def launch_request(text: str) -> tuple[dict[str, str], tuple[str, ...]]:
     ):
         raise ValueError("Expected absolute writable paths.")
     return env, tuple(writable)
+
+
+def _prepare(plan: os_sandbox.ToolLaunchPlan) -> os_sandbox.PreparedSandboxLaunch:
+    """Prepare a launch, with the sandbox's self-test shared by the commands of a few minutes."""
+    from core.inference import sandbox_probe, tools
+
+    saved = sandbox_probe.saved_pass_path()
+    known = sandbox_probe.load_pass(saved)
+    try:
+        return tools._prepare_tool_launch(plan)
+    finally:
+        # Also after a refused folder, which says nothing about the sandbox. A failed check is never saved.
+        if not known:
+            sandbox_probe.save_pass(saved)
 
 
 def _home() -> str:
@@ -126,7 +138,7 @@ def launch(
     command: list[str],
 ) -> int:
     """Run the shell argv Mimir appended, confined to the checkout."""
-    from core.inference import tools
+    from core.inference import sandbox_probe, tools
 
     root = checkout(mode, root)
     cwd = os.getcwd()
@@ -153,7 +165,7 @@ def launch(
     # Mimir's timeout_seconds owns the launch's lifetime: a non-number leaves RLIMIT_CPU unset.
     os.environ["UNSLOTH_STUDIO_SANDBOX_CPU_S"] = "unlimited"
     tools._refresh_sandbox_memory_limit()
-    prepared = tools._prepare_tool_launch(
+    prepared = _prepare(
         os_sandbox.ToolLaunchPlan(
             # env applies the listed variables after the sandbox sets HOME, PATH and TMPDIR.
             argv = (
@@ -190,6 +202,9 @@ def launch(
         proc = os_sandbox.spawn_prepared_launch(prepared, **options)
         signal.signal(signal.SIGTERM, lambda *_: tools._killpg_captured(proc.pid))
         status = proc.wait()
+        if status == 1:
+            # What bwrap ends with when it can't start. A command may too, and then the next one only checks again.
+            sandbox_probe.forget_saved_pass()
         return status if status >= 0 else 128 - status
     finally:
         if proc is not None:
@@ -210,13 +225,23 @@ def main() -> int:
             )
         env, writable = launch_request(sys.stdin.read())
         return launch(mode, session, root, env, writable, command)
-    except HTTPException as exc:
-        print(f"Studio terminal: {exc.detail}", file = sys.stderr)
-        return 125
     except (OSError, ValueError, os_sandbox.SandboxUnavailableError) as exc:
         print(f"Studio terminal: {exc}", file = sys.stderr)
+        return 125
+    except Exception as exc:
+        # Imported here: only a refusal needs FastAPI, and every command would wait for it.
+        from fastapi import HTTPException
+
+        if not isinstance(exc, HTTPException):
+            raise
+        print(f"Studio terminal: {exc.detail}", file = sys.stderr)
         return 125
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    status = main()
+    sys.stderr.flush()
+    # os._exit skips these, and the Git name file is removed in one.
+    atexit._run_exitfuncs()
+    # Unloading the backend's modules only delays the command's result.
+    os._exit(status)

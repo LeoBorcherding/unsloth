@@ -70,7 +70,7 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     from pathlib import Path
 
     from core.inference import os_sandbox
-    from core.rag import folder_sync
+    from core.rag import folder_paths
     from utils import paths
 
     home = tmp_path / "home"
@@ -82,7 +82,7 @@ def test_only_folders_the_sandbox_can_contain_use_it(monkeypatch, owner_only, tm
     monkeypatch.setattr(paths, "studio_root", lambda: studio)
     monkeypatch.setattr(os_sandbox, "studio_state_roots", lambda: (str(studio.resolve()),))
     monkeypatch.setattr("hub.storage.scan_folders.is_denied_system_path", lambda _: False)
-    monkeypatch.setattr(folder_sync, "rag_uploads_root", lambda: studio / "uploads")
+    monkeypatch.setattr(folder_paths, "rag_uploads_root", lambda: studio / "uploads")
     monkeypatch.setattr(coding_terminal, "SANDBOXED", True)
 
     def decide(
