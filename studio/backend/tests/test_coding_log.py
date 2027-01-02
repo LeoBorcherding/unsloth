@@ -16,6 +16,7 @@ import pytest
 
 from core import coding_components as components
 from core import coding_log
+from core.coding_log import CodingLog
 from core.coding_runtime import CodingRuntime, CodingRuntimeError
 from utils import debug_log_export, debug_log_reader, debug_log_sources
 
@@ -198,7 +199,7 @@ async def test_the_keys_given_to_a_setup_step_are_masked(monkeypatch, step):
 
 @pytest.mark.parametrize("size", [1, 7, 8192])
 def test_a_line_split_between_reads_is_judged_whole(size):
-    log = coding_log.CodingLog.open("mimir")
+    log = CodingLog.open("mimir")
     output = "\n".join([*NEVER_SHOWN, "Error: kept"]).encode()
     for start in range(0, len(output), size):
         log.feed(output[start : start + size])
@@ -275,7 +276,7 @@ async def test_a_setup_step_that_floods_stderr_keeps_only_its_end(monkeypatch, s
     # 65 bytes a line, so the cut falls inside one, and its rest could be part of a key.
     launch(
         monkeypatch,
-        f"import sys; sys.stderr.write('Error: api_key={KEY}.\\n' * 200_000 + 'Error: the reason\\n'); sys.exit(1)",
+        f"import sys; sys.stderr.buffer.write(b'Error: api_key={KEY}.\\n' * 200_000 + b'Error: the reason\\n'); sys.exit(1)",
     )
     kept = []
     monkeypatch.setattr(coding_log, "record_failure", lambda *args: kept.append(args[1]))
@@ -376,7 +377,7 @@ def test_a_path_keeps_its_file_but_not_its_folders(monkeypatch, home, line, show
 )
 def test_a_path_next_to_a_quote_or_a_key_leaves_no_half_of_it(monkeypatch, line, shown):
     monkeypatch.setattr(coding_log.os.path, "expanduser", lambda _path: "/home/me")
-    log = coding_log.CodingLog.open("mimir", ["Secret/Client"])
+    log = CodingLog.open("mimir", ["Secret/Client"])
     log.feed(f"Error: {line}\n".encode())
     log.finish("Exited with code 1.")
     (text,) = logs()
