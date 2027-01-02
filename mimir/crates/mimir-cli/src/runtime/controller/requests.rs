@@ -589,6 +589,8 @@ impl SessionController {
                     mimir_types::FailureDiagnostic::QuotaExceeded => "quota_exceeded",
                     _ => "error",
                 };
+                // Frontends may show fixed text only, so the log is where the reason survives.
+                tracing::warn!(session = %self.session_id, request = id, "request failed: {}", log_reason(error));
                 (reason, Some(error.to_string()))
             }
         };
@@ -600,6 +602,13 @@ impl SessionController {
             error,
         });
         self.complete_request_observer(id, outcome, sequence);
+    }
+}
+
+fn log_reason(error: &PromptError) -> String {
+    match error {
+        PromptError::Configuration(error) => error.log_reason(),
+        error => crate::observability::redact_text(&error.to_string()),
     }
 }
 
@@ -904,6 +913,44 @@ impl Drop for InputSubmission {
         if self.pending {
             self.actor.follow_ups.remove(&self.id);
             self.actor.start_next();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use color_eyre::eyre::eyre;
+
+    use super::*;
+    use crate::runtime::config::ConfigurationError;
+
+    #[test]
+    fn a_logged_failure_keeps_its_cause_but_no_secret() {
+        let setup = |cause: &str| {
+            PromptError::from(ConfigurationError::from(
+                eyre!("{cause}").wrap_err("model setup failed"),
+            ))
+        };
+        assert_eq!(
+            log_reason(&setup("settings cannot be changed here")),
+            "model setup failed: settings cannot be changed here"
+        );
+        for secret in [
+            "api_key=abc",
+            "Incorrect key: sk-proj-a1B2c3D4e5F6g7H8i9J0",
+            "refused (hf_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7)",
+        ] {
+            assert_eq!(log_reason(&setup(secret)), "[redacted]", "{secret}");
+        }
+        for plain in [
+            "task-2026-12-31-morning failed",
+            "sk-learn-compatible-estimators are missing",
+            "hf_hub_download_v2_with_retries failed",
+        ] {
+            assert_eq!(
+                log_reason(&setup(plain)),
+                format!("model setup failed: {plain}")
+            );
         }
     }
 }
