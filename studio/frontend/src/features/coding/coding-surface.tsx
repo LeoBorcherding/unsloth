@@ -668,6 +668,7 @@ export function CodingSurface({
                 </div>
                 <div
                   ref={transcriptContent}
+                  data-coding-rows=""
                   className={`mx-auto flex min-h-full w-full min-w-0 max-w-(--thread-content-max-width) flex-col gap-3 pb-6 ${statusShown && !besideCard ? "pt-2" : "pt-6"}`}
                 >
                   {conversationId && !run && (
