@@ -172,6 +172,7 @@ const { ReplyMenu } = loadWithStubs<typeof Dialog>(
     "@/hooks/use-scroll-fades": { useScrollFades: () => ({}) },
     "@/lib/chevron-icons": {},
     "@/lib/utils": { cn: (...names: unknown[]) => names.filter(Boolean).join(" ") },
+    "./ui/buttons": { mainButton: "" },
     "@hugeicons/core-free-icons": {},
     "@hugeicons/react": named("HugeiconsIcon"),
     "./model-handoff": handoff,

@@ -47,6 +47,7 @@ import {
 } from "./model-targets";
 import type { CodingRunState } from "./run-session";
 import { codingSession } from "./shared-session";
+import { mainButton } from "./ui/buttons";
 
 const utf8 = new TextEncoder();
 const kib = (bytes: number) => `${(bytes / 1024).toFixed(1)} KiB`;
@@ -118,45 +119,52 @@ function BriefEditor({
 /** Quiet actions under the latest finished reply or plan. */
 export function ReplyMenu({ state }: { state: CodingRunState }) {
   const [handoff, setHandoff] = useState(false);
+  const menu = useRef<HTMLSpanElement>(null);
   const reason = handoffBlockedReason(state, Boolean(state.native?.info.cwd));
   return (
     <>
-      <NonModalDropdownMenu
-        side="bottom"
-        align="start"
-        className="unsloth-plus-menu w-[calc(272px*var(--ui-space-scale,1))]"
-        trigger={(ref) => (
-          <button
-            ref={ref}
-            type="button"
-            aria-label="More reply actions"
-            title="More"
-            data-testid="coding-reply-menu"
-            className="mt-1 inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground pointer-coarse:size-11"
-          >
-            <Ellipsis className="size-3.5" aria-hidden="true" />
-          </button>
-        )}
-      >
-        <DropdownMenuItem
-          disabled={Boolean(reason)}
-          data-testid="coding-handoff"
-          className="items-start gap-2 py-2"
-          onSelect={() => setHandoff(true)}
+      <span ref={menu} className="contents">
+        <NonModalDropdownMenu
+          side="bottom"
+          align="start"
+          className="unsloth-plus-menu w-[calc(272px*var(--ui-space-scale,1))]"
+          trigger={(ref) => (
+            <button
+              ref={ref}
+              type="button"
+              aria-label="More reply actions"
+              title="More"
+              data-testid="coding-reply-menu"
+              className="mt-1 inline-flex size-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:bg-muted data-[state=open]:text-foreground pointer-coarse:size-11"
+            >
+              <Ellipsis className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
         >
-          <Shuffle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-          <span className="flex min-w-0 flex-col gap-0.5">
-            <span className="text-ui-13 leading-tight">
-              Hand off to another model…
+          <DropdownMenuItem
+            disabled={Boolean(reason)}
+            data-testid="coding-handoff"
+            className="items-start gap-2 py-2"
+            onSelect={() => setHandoff(true)}
+          >
+            <Shuffle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-ui-13 leading-tight">
+                Hand off to another model…
+              </span>
+              <span className="text-xs leading-snug text-muted-foreground">
+                {reason ?? "Continue in a new conversation from a brief."}
+              </span>
             </span>
-            <span className="text-xs leading-snug text-muted-foreground">
-              {reason ?? "Continue in a new conversation from a brief."}
-            </span>
-          </span>
-        </DropdownMenuItem>
-      </NonModalDropdownMenu>
+          </DropdownMenuItem>
+        </NonModalDropdownMenu>
+      </span>
       {handoff && (
-        <HandoffDialog state={state} onClose={() => setHandoff(false)} />
+        <HandoffDialog
+          state={state}
+          onClose={() => setHandoff(false)}
+          onCloseFocus={() => menu.current?.querySelector("button")?.focus()}
+        />
       )}
     </>
   );
@@ -176,9 +184,11 @@ function ProviderName({ children }: { children: ReactNode }) {
 function HandoffDialog({
   state,
   onClose,
+  onCloseFocus,
 }: {
   state: CodingRunState;
   onClose: () => void;
+  onCloseFocus: () => void;
 }) {
   const briefId = useId();
   const native = state.native;
@@ -248,6 +258,11 @@ function HandoffDialog({
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           targetButton.current?.focus();
+        }}
+        onCloseAutoFocus={(event) => {
+          // The menu row that opened this is gone.
+          event.preventDefault();
+          onCloseFocus();
         }}
       >
         <DialogHeader className="px-7 pt-7 pr-14">
@@ -433,8 +448,7 @@ function HandoffDialog({
               </Button>
               <Button
                 type="button"
-                variant="dark"
-                className="min-w-0 max-w-72"
+                className={cn(mainButton, "min-w-0 max-w-72")}
                 disabled={Boolean(blocked) || sending}
                 title={blocked ?? undefined}
                 data-testid="coding-handoff-confirm"
