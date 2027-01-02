@@ -1,0 +1,52 @@
+name: local tests 9717556
+'on':
+  push:
+    branches:
+    - pr-9717556-localtests-ci
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  replay:
+    name: ubuntu-latest ${{ matrix.arm }} ${{ matrix.shard }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - arm: ctkn
+          shard: 0
+        - arm: ctkn
+          shard: 1
+        - arm: ctkn
+          shard: 2
+        - arm: ctkn
+          shard: 3
+        - arm: ctkb
+          shard: 0
+        - arm: ctkb
+          shard: 1
+        - arm: ctkb
+          shard: 2
+        - arm: ctkb
+          shard: 3
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.13'
+    - name: Setup
+      run: "if [ \"${{ matrix.arm }}\" = ctkn ]; then\n  mkdir -p arms/ctkn; git init -q arms/ctkn\n  for k in 1 2 3 4 5; do git -C arms/ctkn fetch -q --depth 1 https://github.com/unslothai/unsloth 7c329fddb4574e5401daf3ad9a90fccccca361bf && break; sleep $((k * 15)); done\n  git -C arms/ctkn checkout -q 7c329fddb4574e5401daf3ad9a90fccccca361bf -- studio unsloth\n  [ \"$(git -C arms/ctkn rev-parse 7c329fddb4574e5401daf3ad9a90fccccca361bf^{commit})\" = 7c329fddb4574e5401daf3ad9a90fccccca361bf ]\n  [ ! -d kit/over/arms/ctkn ] || cp -rv kit/over/arms/ctkn/. arms/ctkn/\nfi\nif [ \"${{ matrix.arm }}\" = ctkb ]; then\n  mkdir -p arms/ctkb; git init -q arms/ctkb\n  for k in 1 2 3 4 5; do git -C arms/ctkb fetch -q --depth 1 https://github.com/unslothai/unsloth e31b198c63d0f1eef08feb5493957264860966c0 && break; sleep $((k * 15)); done\n  git -C arms/ctkb checkout -q e31b198c63d0f1eef08feb5493957264860966c0 -- studio unsloth\n  [ \"$(git -C arms/ctkb rev-parse e31b198c63d0f1eef08feb5493957264860966c0^{commit})\" = e31b198c63d0f1eef08feb5493957264860966c0 ]\n  [ ! -d kit/over/arms/ctkb ] || cp -rv kit/over/arms/ctkb/. arms/ctkb/\nfi\npython -m pip install -q uv\nR=$(ls -d arms/*/studio/backend/requirements | head -1)\nexport UV_INDEX_STRATEGY=unsafe-best-match\nuv pip install -q --system -r $R/studio.txt\nuv pip install -q --system python-multipart aiofiles sqlalchemy cryptography psutil pyyaml jinja2 requests httpx \"$(grep -oE '^numpy<[0-9.]+' $R/single-env/constraints.txt)\"\nuv pip install -q --system --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple 'torch>=2.4,<2.15'\nuv pip install -q --system 'transformers>=4.51,<=5.27.1'\n"
+    - name: 'Tests: plan the launches'
+      run: python kit/shard.py arms/${{ matrix.arm }} kit/req/${{ matrix.arm }} ${{ matrix.shard }} 4 "$RUNNER_TEMP/st"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      if: always()
+      with:
+        name: st-${{ matrix.arm }}-ubuntu-latest-${{ matrix.shard }}
+        path: ${{ runner.temp }}/st/
+        retention-days: 1
