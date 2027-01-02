@@ -682,7 +682,7 @@ test("Start and Save keep focus while busy and only release it if the user staye
   }
 });
 
-test("an open goal card leaves its strip only what the card doesn't show", async () => {
+test("an open goal card takes the repeated text off its strip and leaves the controls", async () => {
   const { goalStrip } = loadWithStubs<{ goalStrip: Parameters<typeof open>[0] }>(
     new URL("../src/features/coding/goal-strip.tsx", import.meta.url),
     {
@@ -710,8 +710,8 @@ test("an open goal card leaves its strip only what the card doesn't show", async
   };
   const [closed, opened] = await shown(goal({ done_when: criteria }));
   assert.deepEqual(closed, { body: "Make downloads resume", extras: 2 });
-  assert.deepEqual(opened, { body: null, extras: 0 });
-  assert.deepEqual((await shown(blocked))[1], { body: null, extras: 0 });
+  assert.deepEqual(opened, { body: null, extras: 2 });
+  assert.deepEqual((await shown(blocked))[1], { body: null, extras: 1 });
   // The verified card has no objective of its own.
   assert.equal((await shown(verified))[1].body, "Make downloads resume");
 });
