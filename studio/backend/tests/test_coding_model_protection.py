@@ -468,6 +468,20 @@ def test_coding_admission_never_replaces_a_non_gguf_model_in_use(admission, monk
     assert unloaded == [] and backend.active_model_name == "org/vllm"
 
 
+def test_coding_admission_says_why_always_keeps_the_loaded_model(admission, monkeypatch):
+    primary, backend, acquire = admission
+    primary.is_loaded = primary.is_active = False
+    backend.active_model_name, backend.models = "org/vllm", {"org/vllm": {"engine": "vllm"}}
+
+    async def load(*args, **kwargs):
+        raise arb.refusal_for([{"kind": "chat", "model": "org/vllm"}])
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    with pytest.raises(HTTPException) as error:
+        acquire("org/B:Q4_K_M")
+    assert error.value.status_code == 409 and "org/vllm" in error.value.detail
+
+
 def test_coding_admission_never_replaces_a_protected_primary(admission, monkeypatch):
     primary, _, acquire = admission
     acquire(token = "first")

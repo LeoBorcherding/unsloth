@@ -15914,7 +15914,13 @@ async def load_model_for_coding(
         other_inference_request_count,
         require_coding_model_unprotected,
     )
-    from core.inference.gpu_arbiter import CHAT, KIND_LABELS, GpuOwnerBusyError, current_owner
+    from core.inference.gpu_arbiter import (
+        CHAT,
+        KIND_LABELS,
+        GpuOwnerBusyError,
+        MultiModelAlwaysRefusal,
+        current_owner,
+    )
 
     if account_access.managed_account():
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
@@ -15948,7 +15954,7 @@ async def load_model_for_coding(
             def busy_reason(own_load):
                 llama = _llama_cpp_backend
                 backend = _peek_inference_backend()
-                # A healthy idle primary is replaceable on any engine; a starting or failed server is not.
+                # A healthy idle primary is replaceable; a starting or failed server is not.
                 if llama is not None and llama.is_active and not llama.is_loaded:
                     return "Another model is still starting in Studio. Retry when it is ready."
                 # The reload confirmation runs inside this load, which is itself in flight.
@@ -15996,6 +16002,8 @@ async def load_model_for_coding(
                         "message": "Another workload took the GPU while the model was loading. Try again when it finishes.",
                     },
                 ) from exc
+            except MultiModelAlwaysRefusal as exc:
+                raise exc.as_http_exception() from exc
             if not await asyncio.to_thread(_loaded_satisfies, requested):
                 raise HTTPException(
                     status_code = 409,
