@@ -205,10 +205,14 @@ export function CodingPage() {
                   }
                 />
               )}
-              <div className="ml-auto flex shrink-0 items-center gap-1.5 self-stretch">
+              <div
+                data-chat-header-actions=""
+                className="ml-auto flex shrink-0 items-center gap-1.5 self-stretch"
+              >
                 <CodingContextUsage run={run} />
                 <CodingSummary />
                 <div
+                  data-chat-header-actions=""
                   ref={setSettingsTriggerHost}
                   className="flex shrink-0 items-center"
                 />
