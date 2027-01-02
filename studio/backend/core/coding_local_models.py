@@ -23,6 +23,8 @@ from models.model_load_config import ModelLoadConfig
 PROVIDER_ID = "studio-local"
 PROVIDER_NAME = "Studio local"
 _NO_REASONING = (False, False, (), None)
+# The first request is about 4,000 tokens, and the replies and tool results come on top.
+CODE_CONTEXT = 32768
 
 
 def reasoning_controls(path: str | None, model_id: str) -> dict:
@@ -278,6 +280,27 @@ async def model_inventory() -> list[dict]:
     ]
 
 
+def _code_context(row, engine: str) -> int | None:
+    """Room for Code on an engine that starts small by default, None on one that sizes its own."""
+    from core.inference.engine_specs import server_engine
+    from core.inference.local_model_resolver import _host_serves_mlx
+    from routes.inference import _target_native_context_length
+    from utils.paths import is_local_path
+    from utils.utils import hf_cache_snapshot_dir
+
+    if row.model_format not in ("safetensors", "adapter", "checkpoint"):
+        return None
+    server = server_engine(engine)
+    sizes_itself = server.picks_context if server else engine == "auto" and _host_serves_mlx()
+    if sizes_itself:
+        return None
+    # An adapter has the window of its base model.
+    source = getattr(row, "base_model", None) or row.load_id or row.id
+    root = source if is_local_path(source) else hf_cache_snapshot_dir(source)
+    native = _target_native_context_length(str(root), False) if root else None
+    return min(CODE_CONTEXT, native or CODE_CONTEXT)
+
+
 async def local_load_request(
     identifier: str,
     load_request_id: str | None = None,
@@ -329,6 +352,10 @@ async def local_load_request(
         alongside = False,
         force_alongside = False,
     )
+    if not launch.get("max_seq_length"):
+        context = await asyncio.to_thread(_code_context, row, launch.get("engine", "auto"))
+        if context:
+            launch.update(max_seq_length = context, max_seq_length_auto_derived = True)
     if load_request_id:
         launch["load_request_id"] = load_request_id
     return LoadRequest(**launch)

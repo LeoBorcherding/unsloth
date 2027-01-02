@@ -2988,9 +2988,16 @@ _MAMBA_LIMIT_LINE = (
     "Please lower max_num_seqs to at most 36 or increase gpu_memory_utilization."
 )
 
+# vLLM 0.35; 0.26 and 0.30 name the length the same way.
+_CONTEXT_LIMIT_LINE = (
+    "(EngineCore pid=34071) ValueError: To serve at least one request with the model's max seq len "
+    "(32768), (6.5 GiB KV cache is needed, which is larger than the available KV cache memory "
+    "(4.1 GiB). Based on the available memory, the estimated maximum model length is 20000. "
+)
+
 
 def _scripted_engine(isolated, monkeypatch, outcomes):
-    """Launches follow outcomes: mamba, crash or serve."""
+    """Launches follow outcomes: mamba, context, crash or serve."""
     import sys
     from types import SimpleNamespace
     from core.inference import managed_engine
@@ -3013,7 +3020,7 @@ def _scripted_engine(isolated, monkeypatch, outcomes):
         options = None,
         **_,
     ):
-        launches.append(dict(options or {}))
+        launches.append({**(options or {}), "context": context})
         outcome = outcomes[len(launches) - 1]
         if outcome == "serve":
             code = (
@@ -3029,6 +3036,8 @@ def _scripted_engine(isolated, monkeypatch, outcomes):
                 "mamba": [_MAMBA_LIMIT_LINE],
                 # Two data-parallel ranks with different free memory.
                 "mamba_dp": [_MAMBA_LIMIT_LINE, _MAMBA_LIMIT_LINE.replace("(36)", "(40)")],
+                "context": [_CONTEXT_LIMIT_LINE],
+                "context_tiny": [_CONTEXT_LIMIT_LINE.replace("20000", "3000")],
             }.get(outcome, ["RuntimeError: CUDA out of memory"])
             code = f"import sys\nprint({chr(10).join(lines)!r}, flush = True)\nsys.exit(1)\n"
         return [sys.executable, "-u", "-c", code]
@@ -3066,6 +3075,38 @@ def test_vllm_relaunches_once_at_the_mamba_block_count(isolated, monkeypatch):
     finally:
         engine.stop()
     assert [launch.get("max_num_seqs") for launch in launches] == [36]
+
+
+@_LOCAL_ENGINE_HOST
+@pytest.mark.parametrize(
+    ("outcomes", "may_shrink", "contexts"),
+    [
+        (["context", "serve"], True, [32768, 19000]),
+        # A context the user chose fails with vLLM's own reason.
+        (["context"], False, [32768]),
+        # Less than an ordinary load starts with.
+        (["context_tiny"], True, [32768]),
+        (["context", "context"], True, [32768, 19000]),
+    ],
+)
+def test_vllm_retries_a_suggested_context_once_at_what_fits(
+    isolated, monkeypatch, outcomes, may_shrink, contexts
+):
+    engine, launches = _scripted_engine(isolated, monkeypatch, outcomes)
+    start = lambda: engine.start(
+        "model", 32768, [0], dict(os.environ), options = {"context_may_shrink": may_shrink}
+    )
+    try:
+        if outcomes[-1] == "serve":
+            start()
+            assert engine.phase == "ready" and engine.context == 19000
+        else:
+            with pytest.raises(RuntimeError, match = "estimated maximum model length"):
+                start()
+    finally:
+        engine.stop()
+    assert [launch["context"] for launch in launches] == contexts
+    assert not any("context_may_shrink" in launch for launch in launches)
 
 
 @_LOCAL_ENGINE_HOST

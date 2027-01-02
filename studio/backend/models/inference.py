@@ -218,7 +218,7 @@ class LoadRequest(BaseModel):
     )
     max_seq_length_auto_derived: bool = Field(
         False,
-        description = "max_seq_length is the previous load's fitted context, not a user choice",
+        description = "max_seq_length is a fitted or suggested context, not a user choice",
     )
     load_in_4bit: bool = Field(True, description = "Load model in 4-bit quantization")
     mlx_preserve_dtype: bool = Field(

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Coding uses the shared launch schema, resident status and guarded model loader."""
 
+import json
 import threading
 
 import pytest
@@ -100,6 +101,62 @@ async def test_explicit_defaults_clear_saved_and_resident_settings(monkeypatch, 
     assert explicit.max_seq_length == 0 and explicit.chat_template_override is None
     assert explicit.llama_extra_args == [] and explicit.load_in_4bit
     assert {"load_in_4bit", "max_seq_length", "llama_extra_args"} <= explicit.model_fields_set
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("changes", "preset", "mlx", "native", "asked"),
+    [
+        # These engines start at 2048 or 4096, less than Code's first request.
+        ({}, {}, False, 262144, (32768, True)),
+        ({}, {"engine": "vllm"}, False, 262144, (32768, True)),
+        ({}, {"engine": "sglang"}, True, 262144, (32768, True)),
+        # Never more than the model was built for.
+        ({}, {"engine": "vllm"}, False, 8192, (8192, True)),
+        ({}, {"engine": "vllm"}, False, None, (32768, True)),
+        # Chosen by the user.
+        ({}, {"engine": "vllm", "max_seq_length": 4096}, False, 262144, (4096, False)),
+        ({}, {"custom_context_length": 4096}, False, 262144, (4096, False)),
+        # These size their own context.
+        ({}, {}, True, 262144, (0, False)),
+        ({}, {"engine": "strata"}, False, 262144, (0, False)),
+        ({"model_format": "gguf"}, {}, False, 262144, (0, False)),
+        ({"model_format": "npu"}, {}, False, 262144, (0, False)),
+    ],
+)
+async def test_a_code_load_asks_for_room_only_where_the_engine_starts_small(
+    monkeypatch, tmp_path, changes, preset, mlx, native, asked
+):
+    from core.inference import local_model_resolver
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"text_config": {"max_position_embeddings": native}})
+    )
+    model = row(**{"load_id": str(tmp_path), "model_format": "safetensors", **changes})
+    monkeypatch.setattr(
+        settings, "resolve_override_for_load", lambda *args: ("saved", dict(preset))
+    )
+    monkeypatch.setattr(local_model_resolver, "_host_serves_mlx", lambda: mlx)
+
+    saved = await local.local_load_request("model", row = model)
+    explicit = await local.local_load_request("model", row = model, config = ModelLoadConfig(**preset))
+    for request in (saved, explicit):
+        assert (request.max_seq_length, request.max_seq_length_auto_derived) == asked
+
+
+@pytest.mark.asyncio
+async def test_an_adapter_uses_the_window_of_its_base_model(monkeypatch, tmp_path):
+    from core.inference import local_model_resolver
+    from utils import utils
+
+    (tmp_path / "config.json").write_text(json.dumps({"max_position_embeddings": 8192}))
+    snapshots = {"org/base": tmp_path}
+    monkeypatch.setattr(utils, "hf_cache_snapshot_dir", snapshots.get)
+    monkeypatch.setattr(settings, "resolve_override_for_load", lambda *args: (None, {}))
+    monkeypatch.setattr(local_model_resolver, "_host_serves_mlx", lambda: False)
+    adapter = row(load_id = "/outputs/run", model_format = "adapter", base_model = "org/base")
+
+    assert (await local.local_load_request("model", row = adapter)).max_seq_length == 8192
 
 
 @pytest.mark.asyncio
