@@ -40,6 +40,7 @@ import type {
 import { CodingLayoutHosts, ComposerFeedbackHost } from "./coding-layout-context";
 import { InlineFeedback } from "./inline-feedback";
 import { useCodingRunSettings, useRunSettingsHost } from "./run-settings-state";
+import { showCodeLoadFailure } from "./load-failure";
 import { clearShortContext, contextTooShortForCode, warnShortContext } from "./short-context";
 import { useLocalModel } from "./use-local-model";
 import {
@@ -229,7 +230,7 @@ export function CodingModelSelector({
     configuration?.provider === "studio-local" ? configuration.model : null,
     () => requestCatalog.current(true),
     {
-      loadFailed: (message, retry) => setProblem({ message, retry }),
+      loadFailed: (error) => showCodeLoadFailure(error, localChoice?.is_gguf),
       unloadFailed: fail,
     },
   );

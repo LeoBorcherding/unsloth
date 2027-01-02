@@ -8,6 +8,7 @@ import {
   codingCanContinue,
   codingStopTarget,
   createCodingRun,
+  failedTurnInput,
 } from "../src/features/coding/run-session.ts";
 import type {
   CodingRow,
@@ -3508,6 +3509,92 @@ test("accepted input remains visible while loading without inventing a transcrip
   });
   assert.equal(h.run.getSnapshot().acceptedSubmission, null);
   assert.equal(h.run.getSnapshot().rows.length, 1);
+  h.run.detach();
+});
+
+test("a message whose model didn't load stays visible, and Retry sends it again", async () => {
+  const failedLoad = () => ({
+    ...native(),
+    requests: [{ id: "request", status: "failed" as const, submission_key: "key" }],
+    execution_preparation: {
+      request_id: "request",
+      configuration: native().configuration,
+      phase: "failed" as const,
+      error_code: "local_model_unavailable",
+      message: "Out of memory",
+      retryable: true,
+    },
+  });
+  const first = harness();
+  await first.start();
+  await first.run.send("Fix the test", {
+    file_mentions: [{ token: "@a.py", path: "a.py" }] as never,
+  });
+  await first.event({ type: "completed", request_id: "request", stop_reason: "error", error: "The request failed." });
+  await first.event({ type: "state", state: failedLoad() });
+  assert.equal(first.run.getSnapshot().acceptedSubmission?.input.text, "Fix the test");
+  first.run.detach();
+
+  // Another chat was opened in between, so this is a new view of the same one.
+  const h = harness();
+  const configured: unknown[] = [];
+  h.api.configure = async (_id, change) => {
+    configured.push(change);
+    return native().configuration;
+  };
+  await h.start(failedLoad());
+  assert.equal(h.run.getSnapshot().acceptedSubmission?.input.text, "Fix the test");
+  await h.run.retryFailedTurn();
+  assert.deepEqual(configured, [{}], "the failed model is chosen again first");
+  assert.equal(h.submissions.length, 1);
+  const { text, file_mentions } = h.submissions[0] as { text: string; file_mentions: unknown };
+  assert.deepEqual({ text, file_mentions }, { text: "Fix the test", file_mentions: [{ token: "@a.py", path: "a.py" }] });
+  assert.equal(h.run.getSnapshot().retryingTurn, false);
+
+  await h.event({ type: "completed", request_id: "request", stop_reason: "error", error: "The request failed." });
+  await h.event({ type: "state", state: failedLoad() });
+  await h.run.send("Never mind, just list the files");
+  assert.equal(configured.length, 2, "typing a new message tries the model again too");
+  h.run.detach();
+});
+
+test("a saved message whose reply failed is shown once, and Retry still sends it", () => {
+  const row = (entry_id: string, kind: string, text: string) => ({ id: entry_id, entry_id, kind, text, request_id: null });
+  const failed = (rows: object[], preparation: object | null = null) => ({
+    rows,
+    completion: null,
+    native: {
+      ...native(),
+      info: { ...native().info, id: "never-sent-here" },
+      requests: [{ id: "old", status: "failed" }],
+      execution_preparation: preparation,
+    },
+  }) as unknown as Parameters<typeof failedTurnInput>[0];
+  const saved = [row("u", "user", "Fix the test"), row("n", "notice", "The request failed.")];
+  assert.deepEqual(failedTurnInput(failed(saved)), { text: "Fix the test" }, "after a page reload");
+  assert.equal(failedTurnInput(failed(saved.slice(0, 1))), null, "an answered message is not the failed one");
+  assert.equal(
+    failedTurnInput(failed(saved, { phase: "failed", retryable: true })),
+    null,
+    "a model that didn't load saved nothing of its own turn",
+  );
+});
+
+test("a failed reply doesn't show its saved message a second time", async () => {
+  const h = harness();
+  const entries: object[] = [];
+  h.api.readEntries = async (_id, cut) => ({ cut, rows: [...entries], older: false, newer: false }) as never;
+  await h.start();
+  await h.run.send("Hello");
+  // The saved row no longer names its request.
+  entries.push({ id: "u", entry_id: "u", kind: "user", text: "Hello", request_id: null });
+  await h.event({ type: "checkpoint", cut: { journal: "root", leaf: "u" }, live_invocations: [] });
+  await h.event({ type: "state", state: { ...native(), requests: [{ id: "request", status: "failed" as const, submission_key: "key" }] } });
+  await h.event({ type: "completed", request_id: "request", stop_reason: "error", error: "The request failed." });
+  const state = h.run.getSnapshot();
+  assert.deepEqual(state.rows.map((row) => row.text), ["Hello"]);
+  assert.equal(state.acceptedSubmission ?? null, null);
+  assert.deepEqual(failedTurnInput(state)?.text, "Hello");
   h.run.detach();
 });
 

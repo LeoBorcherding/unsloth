@@ -453,6 +453,8 @@ export {
   resyncInferenceStatusAfterServerModelChange,
 } from "./hooks/use-chat-model-runtime";
 export { showLoadWarning } from "./utils/load-warning-toast";
+export { showLoadFailure } from "./lib/load-failure-toast";
+export { loadFailureToastParts } from "./lib/load-failure-message";
 export { compareModelDisplayName } from "./lib/external-model-label";
 export { providerModelDisplayName, useModelDisplayNamesVersion } from "./model-display-names";
 export { LastUsedModelNotice } from "./components/last-used-model-notice";

@@ -41,6 +41,8 @@ function feedbackProps(node: unknown): Feedback {
   return element.props as Feedback;
 }
 
+const loadFailures: unknown[] = [];
+
 type LocalModel = { id: string; group: string; quant: string | null; name: string };
 type LocalStub = {
   error?: string | null;
@@ -151,6 +153,7 @@ function mount(inventoryVersion = 0, local: LocalStub = { models: [], residency:
       "@/features/chat/stores/run-settings-dock": { useRunSettingsDock: <T,>(select: (state: { slot: null }) => T) => select({ slot: null }) },
       "./coding-layout-context": { ComposerFeedbackHost: { initial: {} }, CodingLayoutHosts: { get initial() { return { settingsPanel: settingsHosts, settingsTrigger: settingsHosts, modelNotice: modelNoticeHost, contextUsage: null }; } } },
       "./model-selection": selection,
+      "./load-failure": { showCodeLoadFailure: (error: unknown) => loadFailures.push(error) },
       "./short-context": shortContext,
       "./use-local-model": { useLocalModel: (_id: unknown, _loaded: unknown, reported: typeof feedback) => {
         feedback = reported;
@@ -923,17 +926,11 @@ test("the latest model action replaces the previous inline failure and only a lo
   const first = feedbackProps(view.render(props).notice?.[0]);
   assert.equal(first.message, refusal);
   assert.equal(first.retry, undefined);
-  let retried = 0;
-  view.feedback().loadFailed("Out of memory", () => { retried++; });
-  const errors = view.render(props).notice;
-  assert.equal(errors?.length, 1);
-  const load = feedbackProps(errors?.[0]);
-  assert.equal(load.message, "Out of memory");
-  load.dismiss();
-  load.retry?.();
-  assert.equal(retried, 1);
-  const after = view.render(props);
-  assert.equal(after.notice, null);
+  first.dismiss();
+  const failure = new Error("Out of memory");
+  view.feedback().loadFailed(failure);
+  assert.deepEqual(loadFailures.splice(0), [failure], "a failed load is Chat's toast");
+  assert.equal(view.render(props).notice, null, "and nothing else");
 });
 
 test("a failed catalog read offers Retry inside an empty picker, and stays quiet in the background", async () => {

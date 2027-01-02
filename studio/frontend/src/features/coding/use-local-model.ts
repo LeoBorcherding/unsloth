@@ -6,6 +6,7 @@ import {
   type ModelLifecycle,
 } from "@/lib/model-lifecycle-events";
 import { ensureGpuDeviceCache } from "@/hooks/use-gpu-info";
+import { dismissLoadFailureToasts } from "@/lib/load-failure-toasts";
 import {
   loadedModelsFromStatus,
   toApiOverride,
@@ -45,7 +46,7 @@ export type LocalModelResidency = { state: "checking" | "unloaded" | "loading" |
 /** One-off outcomes of a load or unload the user asked for. They are announced
  * once; an unload refusal never becomes the persistent `error` (model state). */
 export type LocalModelFeedback = {
-  loadFailed: (message: string, retry: () => void) => void;
+  loadFailed: (error: Error) => void;
   unloadFailed: (message: string) => void;
 };
 
@@ -99,13 +100,8 @@ export function useLocalModel(
         setRevision((value) => value + 1);
         if (selected.current !== id) return;
         if (error && mounted.current) {
-          const options = preloader.current?.active()?.options;
           feedback.current.loadFailed(
-            error instanceof Error ? error.message : "Model loading failed.",
-            () => {
-              if (mounted.current && selected.current === id)
-                preloader.current?.select(id, options);
-            },
+            error instanceof Error ? error : new Error("Model loading failed."),
           );
         }
         setActionFailure(
@@ -120,6 +116,7 @@ export function useLocalModel(
             : null,
         );
       },
+      dismissLoadFailureToasts,
     );
     const controller = new AbortController();
     const read = () => {

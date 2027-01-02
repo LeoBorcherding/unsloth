@@ -564,6 +564,8 @@ for (const ownerGeneration of [1, 2, 100]) {
       "@/features/chat": { useExternalProvidersStore: () => [] },
       "@/hooks/use-ui-space-scale": { useUiSpaceScale: () => 1 },
       "@/components/assistant-ui/composer-column-inset": columnInset,
+      "@/components/assistant-ui/reply-error": { ReplyErrorBlock: "reply-error", ReplyErrorRetry: "reply-retry" },
+      "./load-failure": { loadFailureReason: (message: string) => message, useLoadFailureToast() {} },
       "@/lib/toast-offset": { watchComposerClearance() {} },
       "./model-selection": modelSelection,
       "./panel-controller": { useCodingPanel: () => ({ refreshGit: () => {} }) },

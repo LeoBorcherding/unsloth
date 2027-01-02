@@ -19,6 +19,7 @@ export {
 export { loadEmbeddingModelSettings } from "./api/embedding-model";
 export { notifyRendererReady } from "./api/gpu-rendering";
 export { updateHubSource } from "./api/hub-settings";
+export { viewLogsAction } from "./lib/view-logs-action";
 export { loadLanAccess, publishLanUrls } from "./api/lan-access";
 export { lanApiUrls } from "./api/lan-access-state";
 export { loadMultiModelEnabled } from "./api/multi-model";
