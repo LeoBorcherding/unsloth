@@ -742,6 +742,19 @@ fn looks_secret_like(text: &str) -> bool {
         || lowered.contains("bearer ")
         || lowered.contains("password=")
         || lowered.contains("token=")
+        || holds_api_key(text)
+}
+
+/// A key inside a longer text. Keys are long and random; the length and the digit keep ordinary words out.
+fn holds_api_key(text: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+        .any(|word| {
+            let key = word.strip_prefix("sk-").or_else(|| {
+                word.strip_prefix("hf_")
+                    .filter(|key| key.bytes().all(|byte| byte.is_ascii_alphanumeric()))
+            });
+            key.is_some_and(|key| key.len() >= 16 && key.bytes().any(|byte| byte.is_ascii_digit()))
+        })
 }
 
 fn text_preview(text: &str, max_bytes: usize) -> String {

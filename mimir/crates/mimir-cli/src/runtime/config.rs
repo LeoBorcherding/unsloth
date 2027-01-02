@@ -26,6 +26,17 @@ impl std::fmt::Display for ConfigurationError {
 
 impl std::error::Error for ConfigurationError {}
 
+impl ConfigurationError {
+    /// For the host log: the whole cause chain, where `Display` shows only a setup error's outermost message.
+    pub(crate) fn log_reason(&self) -> String {
+        let reason = match self {
+            Self::Setup(report) => format!("{report:#}"),
+            error => error.to_string(),
+        };
+        crate::observability::redact_text(&reason)
+    }
+}
+
 impl From<ConfigurationError> for String {
     fn from(error: ConfigurationError) -> Self {
         error.to_string()

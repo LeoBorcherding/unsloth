@@ -11,10 +11,7 @@ use mimir_plugin::session_control::{Completion, SessionError};
 use tokio_util::sync::CancellationToken;
 
 use super::{PromptError, PromptOutcome, SessionController, SessionUpdate};
-use crate::{
-    runtime::config::ConfigurationError,
-    session::{QueuedFollowUp, QueuedFollowUpPersistence},
-};
+use crate::session::{QueuedFollowUp, QueuedFollowUpPersistence};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InputDelivery {
@@ -609,13 +606,11 @@ impl SessionController {
     }
 }
 
-/// The whole cause chain: `Display` on a setup error shows only its outermost message.
 fn log_reason(error: &PromptError) -> String {
-    let reason = match error {
-        PromptError::Configuration(ConfigurationError::Setup(report)) => format!("{report:#}"),
-        error => error.to_string(),
-    };
-    crate::observability::redact_text(&reason)
+    match error {
+        PromptError::Configuration(error) => error.log_reason(),
+        error => crate::observability::redact_text(&error.to_string()),
+    }
 }
 
 pub(crate) struct PromptLease {
@@ -928,6 +923,7 @@ mod tests {
     use color_eyre::eyre::eyre;
 
     use super::*;
+    use crate::runtime::config::ConfigurationError;
 
     #[test]
     fn a_logged_failure_keeps_its_cause_but_no_secret() {
@@ -940,6 +936,22 @@ mod tests {
             log_reason(&setup("settings cannot be changed here")),
             "model setup failed: settings cannot be changed here"
         );
-        assert_eq!(log_reason(&setup("api_key=abc")), "[redacted]");
+        for secret in [
+            "api_key=abc",
+            "Incorrect key: sk-proj-a1B2c3D4e5F6g7H8i9J0",
+            "refused (hf_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7)",
+        ] {
+            assert_eq!(log_reason(&setup(secret)), "[redacted]", "{secret}");
+        }
+        for plain in [
+            "task-2026-12-31-morning failed",
+            "sk-learn-compatible-estimators are missing",
+            "hf_hub_download_v2_with_retries failed",
+        ] {
+            assert_eq!(
+                log_reason(&setup(plain)),
+                format!("model setup failed: {plain}")
+            );
+        }
     }
 }

@@ -1622,16 +1622,47 @@ impl std::io::Write for CapturedLog {
     }
 }
 
+impl CapturedLog {
+    fn start() -> (Self, impl Sized) {
+        // With one subscriber alive, a log line first reached by another test's thread is cached as unwanted for good.
+        let second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let log = Self::default();
+        let writer = log.clone();
+        let guard = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        (log, (guard, second))
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[test]
+fn a_failed_setup_leaves_its_cause_in_the_log() {
+    let (log, _capturing) = CapturedLog::start();
+    let error = color_eyre::eyre::eyre!("settings cannot be changed here")
+        .wrap_err("selected config is unavailable");
+    let shown = super::super::plugin::configuration_error(error.into());
+    assert!(
+        matches!(&shown, api::SessionError::Failed(message) if message == "selected config is unavailable"),
+        "the page gets no more than before: {shown:?}"
+    );
+    let log = log.text();
+    assert!(
+        log.lines().any(|line| line.contains("WARN")
+            && line.contains("selected config is unavailable: settings cannot be changed here")),
+        "{log}"
+    );
+}
+
 #[tokio::test]
 async fn a_failed_request_leaves_its_reason_in_the_log() {
-    let log = CapturedLog::default();
-    let writer = log.clone();
-    let _log = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let (log, _capturing) = CapturedLog::start();
     let temp = tempfile::tempdir().unwrap();
     let (runtime, controller) = plain_controller(&temp);
     let lease = controller.acquire_prompt().unwrap();
@@ -1643,7 +1674,7 @@ async fn a_failed_request_leaves_its_reason_in_the_log() {
     let reason = completion.outcome.as_ref().unwrap_err().to_string();
     drop(completion);
 
-    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let log = log.text();
     assert!(
         log.lines()
             .any(|line| line.contains("WARN") && line.contains(&id) && line.contains(&reason)),

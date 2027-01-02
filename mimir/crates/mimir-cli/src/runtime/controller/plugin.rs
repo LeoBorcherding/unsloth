@@ -1622,8 +1622,14 @@ async fn session_directory(cwd: PathBuf) -> Result<PathBuf, SessionError> {
 }
 
 /// A closed session already failed `controller()`, so an invalid state means a blocking run or opening.
-fn configuration_error(error: crate::runtime::config::ConfigurationError) -> SessionError {
+pub(super) fn configuration_error(
+    error: crate::runtime::config::ConfigurationError,
+) -> SessionError {
     use crate::runtime::config::ConfigurationError as Error;
+    if matches!(error, Error::Setup(_)) {
+        // The plugin gets only the outermost message, so the log is where the cause survives.
+        tracing::warn!("session setup failed: {}", error.log_reason());
+    }
     match error {
         Error::InvalidSelection(message) => SessionError::Invalid(message),
         Error::InvalidState(message) => SessionError::Busy(message),
