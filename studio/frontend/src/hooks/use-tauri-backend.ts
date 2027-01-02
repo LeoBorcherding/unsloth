@@ -575,7 +575,7 @@ export function useTauriBackend(shellReady = false) {
   async function attachedUpdateAllowed(port: number) {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      if (!(await invoke<boolean>("confirm_backend_update"))) {
+      if (!(await invoke<boolean>("confirm_backend_update", { attachedPort: port }))) {
         return false;
       }
       const blocker = await invoke<string | null>("attached_update_blocker", { port });

@@ -302,24 +302,23 @@ CHILD = {"handle": "agent-1", "attempt": 1}
     [
         ({}, False),
         ({"running": True}, True),
+        ({"children": [CHILD]}, True),
         *(
             ({"running": running, "waiting": [{"kind": kind, "source": MAIN}]}, running)
             for kind in ("plan_review", "goal_blocked", "goal_paused")
             for running in (False, True)
         ),
-        (
-            {"children": [CHILD], "waiting": [{"kind": "plan_review", "source": MAIN}]},
-            True,
+        # Another call of the same turn may still work, and a stop drops the request either way.
+        *(
+            (
+                {
+                    "running": True,
+                    "waiting": [{"kind": kind, "source": MAIN, "request_id": "u1"}],
+                },
+                True,
+            )
+            for kind in ("approval", "question")
         ),
-        # An approval keeps the turn open, but only the person can move it on.
-        (
-            {
-                "running": True,
-                "waiting": [{"kind": "approval", "source": MAIN, "request_id": "u1"}],
-            },
-            False,
-        ),
-        ({"children": [CHILD]}, True),
         (
             {
                 "children": [CHILD],
@@ -327,19 +326,11 @@ CHILD = {"handle": "agent-1", "attempt": 1}
                     {"kind": "question", "source": {"kind": "child", **CHILD}, "request_id": "u1"}
                 ],
             },
-            False,
-        ),
-        (
-            {
-                "running": True,
-                "children": [CHILD],
-                "waiting": [{"kind": "approval", "source": MAIN, "request_id": "u1"}],
-            },
             True,
         ),
     ],
 )
-def test_a_chat_that_only_waits_for_the_person_is_not_working(fields, working):
+def test_a_chat_counts_as_working_while_its_agent_or_a_subagent_runs(fields, working):
     board = SummaryBoard()
     board.apply({"type": "summary", "summary": summary("a", **fields)})
     assert board.working() == {"a": working}

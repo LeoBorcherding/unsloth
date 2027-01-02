@@ -1304,7 +1304,7 @@ fn confirm_update_during_downloads(app: &tauri::AppHandle) -> bool {
     )
 }
 
-/// Only this app's own backend stops with it; one it merely connected to keeps working.
+/// Only this app's own backend stops when it quits; one it merely connected to keeps working.
 fn owned_backend_port(app: &tauri::AppHandle) -> Option<u16> {
     let state = app.try_state::<process::BackendState>()?;
     let port = state
@@ -1331,12 +1331,18 @@ fn answer_within<T: Send + 'static>(
 
 /// Asks the backend, so chats count whether or not the Code page is open. Never call on the main
 /// thread. A backend that doesn't answer counts as idle: it must not hold up a quit.
-fn working_code_chats(app: &tauri::AppHandle) -> u32 {
-    let Some(port) = owned_backend_port(app) else {
+/// *attached_port* is a server this app only connected to and is about to stop.
+fn working_code_chats(app: &tauri::AppHandle, attached_port: Option<u16>) -> u32 {
+    let owned_port = owned_backend_port(app);
+    let Some(port) = owned_port.or(attached_port) else {
         return 0;
     };
     match answer_within(Duration::from_secs(3), move || {
-        desktop_backend_owner::working_code_chats_blocking(port)
+        if owned_port.is_some() {
+            desktop_backend_owner::working_code_chats_blocking(port)
+        } else {
+            desktop_backend_owner::verified_port_working_code_chats_blocking(port)
+        }
     }) {
         Some(Ok(chats)) => chats,
         Some(Err(error)) => {
@@ -1353,19 +1359,19 @@ fn working_code_chats(app: &tauri::AppHandle) -> u32 {
 fn code_working_message(chats: u32, action: &str) -> String {
     if chats == 1 {
         format!(
-            "1 chat is still working. {action} now stops it and any commands it started. \
-             An unfinished reply is lost."
+            "1 chat is still working or waiting for you. {action} now stops it and any commands it \
+             started. An unfinished reply is lost."
         )
     } else {
         format!(
-            "{chats} chats are still working. {action} now stops them and any commands they \
-             started. Unfinished replies are lost."
+            "{chats} chats are still working or waiting for you. {action} now stops them and any \
+             commands they started. Unfinished replies are lost."
         )
     }
 }
 
 fn confirm_quit_during_code(app: &tauri::AppHandle) -> bool {
-    let chats = working_code_chats(app);
+    let chats = working_code_chats(app, None);
     chats == 0
         || confirm_warning(
             app,
@@ -1376,8 +1382,8 @@ fn confirm_quit_during_code(app: &tauri::AppHandle) -> bool {
         )
 }
 
-fn confirm_update_during_code(app: &tauri::AppHandle) -> bool {
-    let chats = working_code_chats(app);
+fn confirm_update_during_code(app: &tauri::AppHandle, attached_port: Option<u16>) -> bool {
+    let chats = working_code_chats(app, attached_port);
     chats == 0
         || confirm_warning(
             app,
@@ -3662,11 +3668,14 @@ media-src 'self' https:"
     fn the_code_question_names_how_many_chats_stop() {
         assert_eq!(
             code_working_message(1, "Quitting"),
-            "1 chat is still working. Quitting now stops it and any commands it started. \
-             An unfinished reply is lost."
+            "1 chat is still working or waiting for you. Quitting now stops it and any commands it \
+             started. An unfinished reply is lost."
         );
-        assert!(code_working_message(3, "Updating")
-            .starts_with("3 chats are still working. Updating now stops them."));
+        assert_eq!(
+            code_working_message(3, "Updating"),
+            "3 chats are still working or waiting for you. Updating now stops them and any \
+             commands they started. Unfinished replies are lost."
+        );
     }
 
     #[test]
