@@ -666,14 +666,18 @@ test("the delete box shows which chat goes and that it can't come back", () => {
     {
       "react/jsx-runtime": jsxRuntime,
       react: React,
-      "@/components/ui/checkbox": { Checkbox: () => null },
-      "@/components/ui/dialog": { Dialog: part, DialogContent: part, DialogDescription: part, DialogTitle: part },
-      "../ui": { PillButton: ({ children }: Props) => h("button", null, children as React.ReactNode) },
+      "@/components/ui/button": { Button: ({ children, variant }: Props) => h("button", { className: variant as string }, children as React.ReactNode) },
+      "@/components/ui/dialog": { Dialog: part, DialogContent: part, DialogDescription: part, DialogFooter: part, DialogHeader: part, DialogTitle: part },
+      "@/components/ui/switch": { Switch: ({ checked }: Props) => h("input", { type: "checkbox", readOnly: true, checked: checked as boolean }) },
     },
   );
   const html = renderToStaticMarkup(
-    h(DeleteChatDialog, { chat: { title: "Fix the calculator tests" }, worktree: null }),
+    h(DeleteChatDialog, { chat: { title: "Fix the calculator tests" }, worktree: { branch: "fix-tests" } }),
   );
   assert.match(html, /permanently deletes “Fix the calculator tests”.*cannot be undone/s);
   assert.doesNotMatch(html, /sr-only/);
+  // The same box as normal chat's.
+  assert.match(html, /"menu-flat-destructive corner-squircle dialog-soft-surface sm:max-w-md"/);
+  assert.match(html, /Also remove the worktree.*fix-tests.*<input type="checkbox"[^>]*checked/s);
+  assert.match(html, /<button class="ghost">Cancel<\/button><button class="destructive">Delete<\/button>/);
 });
