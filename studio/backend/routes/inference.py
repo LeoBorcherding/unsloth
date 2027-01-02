@@ -23467,6 +23467,8 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if request.engine == "strata" and getattr(request, "strata_local_only", False):
         options["strata_local_only"] = True
+    if request.engine == "vllm" and getattr(request, "max_seq_length_auto_derived", False):
+        options["context_may_shrink"] = True
     return options
 
 

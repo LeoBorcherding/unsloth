@@ -339,6 +339,22 @@ def test_strata_options_reach_only_strata_and_only_when_set(tmp_path, monkeypatc
     assert not {"mtp", "parallel_requests"} & set(options)
 
 
+@pytest.mark.parametrize("engine, suggested", [("vllm", True), ("vllm", False), ("sglang", True)])
+def test_only_vllm_is_told_that_a_suggested_context_may_shrink(tmp_path, engine, suggested):
+    from asyncio import run
+    from models.inference import LoadRequest
+    from routes.inference import _managed_engine_options
+
+    request = LoadRequest(
+        engine = engine,
+        model_path = "org/m",
+        max_seq_length = 32768,
+        max_seq_length_auto_derived = suggested,
+    )
+    options = run(_managed_engine_options(request, _config(tmp_path), None))
+    assert options.get("context_may_shrink", False) is (engine == "vllm" and suggested)
+
+
 @pytest.mark.parametrize(
     "field, value",
     [("engine_parallel_requests", 0), ("engine_parallel_requests", 65), ("engine_mtp", "yes")],

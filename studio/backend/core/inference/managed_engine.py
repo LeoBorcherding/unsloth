@@ -799,6 +799,11 @@ _MAMBA_SEQ_LIMIT = re.compile(
     r"max_num_seqs \((\d+)\) exceeds available Mamba cache blocks \((\d+)\)"
 )
 
+DEFAULT_CONTEXT = 4096
+
+# vLLM won't start when one request of the full context needs more KV cache than there is.
+_CONTEXT_LIMIT = re.compile(r"estimated maximum model length is (\d+)")
+
 
 # Per launch config, so a reload skips the failing first launch.
 _SEQ_LIMITS: dict[tuple, int] = {}
@@ -808,6 +813,12 @@ class _MambaSeqLimit(RuntimeError):
     def __init__(self, message: str, blocks: int):
         super().__init__(message)
         self.blocks = blocks
+
+
+class _ContextLimit(RuntimeError):
+    def __init__(self, message: str, context: int):
+        super().__init__(message)
+        self.context = context
 
 
 class _EngineExited(RuntimeError):
@@ -967,6 +978,8 @@ class ManagedEngine:
         self._attempt_log = None
         self._tail = deque(maxlen = 200)
         self._mamba_blocks = None
+        self._context_limit = None
+        self._context_may_shrink = False
         self._last_output = time.monotonic()
         self._unsized_since = None
         self.base_url = ""
@@ -1004,6 +1017,29 @@ class ManagedEngine:
     ):
         """``model`` is the served name; ``model_path`` is what the engine loads when they differ."""
         options = dict(options or {})
+        self._context_may_shrink = options.pop("context_may_shrink", False)
+        rest = (gpu_ids, env, cancel_event, options, trust_remote_code, model_path)
+        try:
+            return self._start_drafter_optional(model, context, *rest)
+        except _ContextLimit as exc:
+            if cancel_event is not None and cancel_event.is_set():
+                self.stop()
+                raise RuntimeError("Model load cancelled") from exc
+            from loggers import get_logger
+
+            get_logger(__name__).info(
+                "vLLM has memory for %d of %d tokens; retrying with that.", exc.context, context
+            )
+            # Once: a context the user chose is never changed, and neither is the second try.
+            self._context_may_shrink = False
+            self._tail.clear()
+            self._mamba_blocks = None
+            self.phase = "starting"
+            return self._start_drafter_optional(model, exc.context, *rest)
+
+    def _start_drafter_optional(
+        self, model, context, gpu_ids, env, cancel_event, options, trust_remote_code, model_path
+    ):
         try:
             return self._start_seq_limited(
                 model, context, gpu_ids, env, cancel_event, options, trust_remote_code, model_path
@@ -1113,7 +1149,7 @@ class ManagedEngine:
                     # SGLang reserves colons for LoRA aliases.
                     model = "unsloth-local-" + hashlib.sha256(model.encode()).hexdigest()[:16]
                 picks = self.server is not None and self.server.picks_context
-                self.model, self.context = model, context or (0 if picks else 4096)
+                self.model, self.context = model, context or (0 if picks else DEFAULT_CONTEXT)
                 self.reasoning_parser = (options or {}).get("reasoning_parser")
                 self.opens_thought = bool((options or {}).get("opens_thought"))
                 self.thought_template = (options or {}).get("thought_template")
@@ -1269,6 +1305,10 @@ class ManagedEngine:
                         message = "Engine failed to start. " + "\n".join(self._tail)
                         if self._mamba_blocks:
                             raise _MambaSeqLimit(message, self._mamba_blocks)
+                        # Free memory moves a little between launches, so stay just below the limit.
+                        fits = (self._context_limit or 0) * 95 // 100
+                        if self._context_may_shrink and fits >= DEFAULT_CONTEXT:
+                            raise _ContextLimit(message, fits)
                         raise _EngineExited(message)
                     # Skip the costly ownership scan (and its false "not listening" error) until the engine listens.
                     if not _port_accepts(self.base_url):
@@ -1303,7 +1343,7 @@ class ManagedEngine:
                 )
         except Exception as exc:
             self._record_start_failure(attempt_log, exc, secrets_to_redact)
-            if isinstance(exc, _MambaSeqLimit) or (
+            if isinstance(exc, (_MambaSeqLimit, _ContextLimit)) or (
                 isinstance(exc, _EngineExited) and self._drafter_retry(model, model_path, options)
             ):
                 # An external stop() must still be able to cancel the relaunch.
@@ -1582,7 +1622,7 @@ class ManagedEngine:
         if attempt_log is None:
             return
         exc.managed_engine_log_path = attempt_log.path
-        if isinstance(exc, (_MambaSeqLimit, _EngineExited)):
+        if isinstance(exc, (_MambaSeqLimit, _ContextLimit, _EngineExited)):
             message = "Engine exited during startup."
         else:
             try:
@@ -1597,6 +1637,8 @@ class ManagedEngine:
             if self.engine == "vllm" and (limit := _MAMBA_SEQ_LIMIT.search(line)):
                 # Data-parallel ranks each report their own count; the tightest binds all.
                 self._mamba_blocks = min(int(limit.group(2)), self._mamba_blocks or 1 << 30)
+            if self.engine == "vllm" and (limit := _CONTEXT_LIMIT.search(line)):
+                self._context_limit = min(int(limit.group(1)), self._context_limit or 1 << 30)
             stage = (self.server or self.adapter).progress(line)
             # Downloads come before the weights load: a later "x of y GB" line is the engine's own log.
             if stage == "downloading" and self.phase not in ("starting", "downloading"):
