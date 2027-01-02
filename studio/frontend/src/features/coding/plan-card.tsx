@@ -199,6 +199,7 @@ function CurrentPlan({
     <section
       aria-labelledby={`${id}-label ${id}-title`}
       className={frame}
+      data-coding-own-fade=""
       data-testid="coding-current-plan"
       data-plan-id={plan.id}
       data-plan-status={plan.status}
@@ -309,6 +310,7 @@ function PlanRecord({
       <section
         aria-labelledby={`${id}-label ${id}-title`}
         className={frame}
+        data-coding-own-fade=""
         data-testid="coding-historical-plan"
         data-plan-id={plan.id}
         data-plan-status={plan.status}

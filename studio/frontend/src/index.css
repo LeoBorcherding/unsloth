@@ -8091,6 +8091,57 @@ html[data-chat-wallpaper-ready]:where(:not(.client-windows), [data-glass], [data
   display: none;
 }
 
+[data-coding-transcript][data-scrolled] {
+  --coding-top-edge: transparent;
+}
+[data-coding-transcript][data-scrolled] .coding-top-fade {
+  opacity: 1;
+}
+
+/* Over a backdrop the page is see-through, so Code fades its rows instead of painting the fades. A mask on the
+   scroller would turn off the blur of every card inside it, so a glass card carries the fade itself. */
+@property --coding-fade-top { syntax: "<length-percentage>"; inherits: false; initial-value: -28px; }
+@property --coding-fade-bottom { syntax: "<length-percentage>"; inherits: false; initial-value: calc(100% + 28px); }
+[data-wallpaper-workspace][data-wallpaper-ready] :is([data-coding-transcript] + .thread-bottom-fade, .coding-top-fade),
+html[data-glass="macos"] :is([data-coding-transcript] + .thread-bottom-fade, .coding-top-fade) {
+  display: none;
+}
+@supports (animation-timeline: view()) {
+  [data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript],
+  html[data-glass="macos"] [data-coding-transcript] {
+    :is([data-coding-rows] > :not(:has([data-coding-own-fade])), [data-coding-own-fade]) {
+      mask-image: linear-gradient(transparent var(--coding-fade-top), #000 calc(var(--coding-fade-top) + 28px), #000 calc(var(--coding-fade-bottom) - 28px), transparent var(--coding-fade-bottom));
+      mask-clip: no-clip;
+      /* The top fades only once scrolled. */
+      animation-name: coding-fade-bottom, none;
+      animation-timing-function: linear;
+      animation-timeline: view();
+      animation-range: entry-crossing 0% entry-crossing calc(100% + 28px), exit-crossing -28px exit-crossing 100%;
+    }
+    &[data-scrolled] :is([data-coding-rows] > :not(:has([data-coding-own-fade])), [data-coding-own-fade]) {
+      animation-name: coding-fade-bottom, coding-fade-top;
+    }
+  }
+}
+@keyframes coding-fade-bottom {
+  from { --coding-fade-bottom: 0px; }
+  to { --coding-fade-bottom: calc(100% + 28px); }
+}
+@keyframes coding-fade-top {
+  from { --coding-fade-top: -28px; }
+  to { --coding-fade-top: 100%; }
+}
+/* Older web views can't tie a fade to scrolling: fade the scroller, unless a card in it needs its blur. */
+@supports not (animation-timeline: view()) {
+  [data-wallpaper-workspace][data-wallpaper-ready] [data-coding-transcript]:not(:has([data-coding-own-fade])),
+  html[data-glass="macos"] [data-coding-transcript]:not(:has([data-coding-own-fade])) {
+    mask-image: linear-gradient(var(--coding-top-edge, #000), #000 1.75rem, #000 calc(100% - 1.75rem), transparent), linear-gradient(#000, #000);
+    mask-size: 100% 100%, min(10px, var(--classic-scrollbar-width, 0px)) 100%;
+    mask-position: 0 0, right;
+    mask-repeat: no-repeat;
+  }
+}
+
 [data-wallpaper-workspace][data-wallpaper-ready][data-wallpaper-ready] :is(.hub-page, .hub-page .hub-canvas, [data-wallpaper-page-canvas], .hub-page .hub-detail-bar:not([data-scrolled])) { background: transparent; }
 
 :is([data-wallpaper-workspace], [data-chat-content-root])[data-wallpaper-outline-off][data-wallpaper-outline-off][data-wallpaper-outline-off] .unsloth-composer-surface,
