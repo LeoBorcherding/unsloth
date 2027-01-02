@@ -30,6 +30,10 @@ export type CodingTargets = {
   originName: string;
 };
 
+/** Where a provider's models run, in words people know. */
+export const providerLabel = ({ id, name }: { id: string; name: string }) =>
+  id === "studio-local" ? "On this device" : name;
+
 /** The conversation's own routed catalog, read once `enabled` turns true. */
 export function useCodingTargets(
   conversationId: string | null,
@@ -64,11 +68,13 @@ export function useCodingTargets(
   }, [wanted, conversationId]);
   const providers = useMemo(
     () =>
-      (catalog ?? []).filter(
-        (provider) =>
-          provider.models.length &&
-          !studioConnectionBlockedReason(provider.id, disabledProviders),
-      ),
+      (catalog ?? [])
+        .filter(
+          (provider) =>
+            provider.models.length &&
+            !studioConnectionBlockedReason(provider.id, disabledProviders),
+        )
+        .map((provider) => ({ ...provider, name: providerLabel(provider) })),
     [catalog, disabledProviders],
   );
   return {
