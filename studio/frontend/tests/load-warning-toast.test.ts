@@ -102,6 +102,17 @@ test("a load warning raises one warning toast carrying the backend's text", () =
   assert.equal(calls[0].options?.description, NOTICE);
 });
 
+test("Code's own load warning is the same toast under its own id, with a button", () => {
+  calls.length = 0;
+  showLoadWarning(NOTICE);
+  const action = { label: "Retry", onClick: () => {} };
+  showLoadWarning(NOTICE, undefined, { id: "code", action });
+  showLoadWarning(null, undefined, { id: "code" });
+  const [chat, code, closed] = calls.splice(0);
+  assert.deepEqual(code, { ...chat, options: { ...chat.options, id: "code", action } });
+  assert.deepEqual(closed, { kind: "dismiss", id: "code" });
+});
+
 test("a model with no warning takes the previous model's warning down", () => {
   calls.length = 0;
   showLoadWarning(null);
