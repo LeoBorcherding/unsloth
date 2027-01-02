@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Checkbox } from "@/components/ui/checkbox";
+import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
+  DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { useLayoutEffect, useRef, useState } from "react";
-import { PillButton } from "../ui";
+import { Switch } from "@/components/ui/switch";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import type { ChatRow } from "./model";
 
 /** Deletes a chat's saved history, and its worktree when asked. A worktree with
@@ -57,6 +59,7 @@ export function DeleteChatDialog({
   const [error, setError] = useState<string | null>(null);
   const discard = step === "discard";
   const cancel = useRef<HTMLButtonElement>(null);
+  const switchId = useId();
 
   // The next Enter must not discard edits after the first confirmation.
   useLayoutEffect(() => {
@@ -100,83 +103,81 @@ export function DeleteChatDialog({
         }}
         container={container}
         position={container ? "absolute" : "fixed"}
-        showCloseButton={false}
-        className="flex w-70 flex-col gap-2 rounded-2xl px-4 py-3.5 font-heading shadow-[var(--popup-shadow)] max-sm:h-auto sm:max-w-70"
+        className="menu-flat-destructive corner-squircle dialog-soft-surface sm:max-w-md"
       >
-        <DialogTitle className="text-ui-14p5 font-semibold">
-          {titles[step]}
-        </DialogTitle>
-        {step === "busy" ? (
-          <DialogDescription className="text-ui-13 leading-ui-18 text-nav-fg">
-            Close it in the other window or app, then delete it.
-          </DialogDescription>
-        ) : discard ? (
-          <DialogDescription className="text-ui-13 leading-ui-18 text-nav-fg">
-            The worktree
-            {worktree?.branch && (
+        <DialogHeader>
+          <DialogTitle>{titles[step]}</DialogTitle>
+          <DialogDescription className="[overflow-wrap:anywhere]">
+            {step === "busy" ? (
+              "Close it in the other window or app, then delete it."
+            ) : discard ? (
               <>
-                {" "}
-                <span className="font-mono text-ui-11p5">
+                The worktree
+                {worktree?.branch && (
+                  <>
+                    {" "}
+                    <span className="font-mono text-xs">{worktree.branch}</span>
+                  </>
+                )}{" "}
+                has changes that are not committed. Deleting it loses them.
+              </>
+            ) : (
+              <>
+                This permanently deletes “{chat.title}” and its messages. This
+                cannot be undone.
+              </>
+            )}
+          </DialogDescription>
+        </DialogHeader>
+        {step === "confirm" && offered && (
+          <div className="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-muted/35 px-3 py-2.5 dark:border-transparent">
+            <label htmlFor={switchId} className="min-w-0 space-y-1">
+              <span className="block text-sm font-medium text-foreground">
+                Also remove the worktree
+              </span>
+              {worktree.branch && (
+                <span className="block break-all font-mono text-xs leading-5 text-muted-foreground">
                   {worktree.branch}
                 </span>
-              </>
-            )}{" "}
-            has changes that are not committed. Deleting it loses them.
-          </DialogDescription>
-        ) : (
-          <DialogDescription className="sr-only">
-            {chat.title}. Its history is deleted.
-          </DialogDescription>
-        )}
-        {step === "confirm" && offered && (
-          // biome-ignore lint/a11y/noLabelWithoutControl: the checkbox inside is the control.
-          <label className="flex items-start gap-2 text-ui-13 leading-ui-18 text-nav-fg">
-            <Checkbox
-              checked={removeWorktree}
-              onCheckedChange={(checked) => setRemoveWorktree(checked === true)}
-              className="mt-0.5"
-            />
-            <span>
-              Also remove the worktree
-              {worktree.branch && (
-                <>
-                  {" "}
-                  <span className="inline-block break-all font-mono text-ui-11p5">
-                    {worktree.branch}
-                  </span>
-                </>
               )}
-            </span>
-          </label>
+            </label>
+            <Switch
+              className="mt-[var(--ui-title-cap-inset)]"
+              id={switchId}
+              checked={removeWorktree}
+              onCheckedChange={setRemoveWorktree}
+              disabled={busy}
+            />
+          </div>
         )}
         {error && (
-          <p role="alert" className="text-ui-12 text-coding-red-text">
+          <p role="alert" className="text-sm text-destructive">
             {error}
           </p>
         )}
-        <div className="mt-0.5 flex justify-end gap-1.5">
-          <PillButton
+        <DialogFooter className="flex-wrap gap-2 sm:justify-end">
+          <Button
             ref={cancel}
+            type="button"
+            variant={step === "busy" ? "outline" : "ghost"}
             disabled={busy}
-            variant="secondary"
-            size="lg"
             onClick={onClose}
           >
             {step === "busy" ? "Close" : "Cancel"}
-          </PillButton>
+          </Button>
           {step !== "busy" && (
-            <PillButton
+            <Button
+              type="button"
               variant="destructive"
-              size="lg"
               aria-busy={busy || undefined}
               onClick={(event) => {
                 if (!busy && (!discard || event.detail < 2)) void remove();
               }}
             >
               {discard ? "Discard and delete" : "Delete"}
-            </PillButton>
+            </Button>
           )}
-        </div>
+        </DialogFooter>
       </DialogContent>
     </Dialog>
   );
