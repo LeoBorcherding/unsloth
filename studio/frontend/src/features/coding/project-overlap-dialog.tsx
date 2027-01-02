@@ -4,7 +4,6 @@
 import { DisclosureSummary } from "@/components/context-summary";
 import {
   AlertDialog,
-  AlertDialogAction,
   AlertDialogCancel,
   AlertDialogContent,
   AlertDialogDescription,
@@ -12,10 +11,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
+import { Button } from "@/components/ui/button";
 import { useSyncExternalStore } from "react";
 import type { ProjectOverlap } from "./run-types";
 import { chatName } from "./session";
 import { codingSession } from "./shared-session";
+import { mainButton } from "./ui/buttons";
 
 /** A per-submission warning, not an ownership or filesystem control. */
 export function ProjectOverlapDialog({
@@ -91,8 +92,7 @@ export function ProjectOverlapDialog({
             </ul>
           </details>
           <p className="text-muted-foreground">
-            Studio doesn't lock the folder, so both chats can change the same
-            files.
+            The folder isn't locked, so both chats can change the same files.
           </p>
           {disabled && (
             <output className="block">
@@ -102,12 +102,16 @@ export function ProjectOverlapDialog({
           )}
         </div>
         <AlertDialogFooter>
-          <AlertDialogCancel onClick={onCancel}>
+          <AlertDialogCancel variant="ghost" onClick={onCancel}>
             Cancel prompt
           </AlertDialogCancel>
-          <AlertDialogAction disabled={disabled} onClick={onContinue}>
+          <Button
+            className={mainButton}
+            disabled={disabled}
+            onClick={onContinue}
+          >
             Continue anyway
-          </AlertDialogAction>
+          </Button>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>
