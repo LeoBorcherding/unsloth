@@ -449,8 +449,9 @@ class CodingLocalServing:
     """Incarnation-owned admission receipts; the lifecycle owner holds the models.
 
     HTTP timeout/disconnect cannot discard an acquisition still loading. Release
-    waits for that exact acquisition, and a release-before-acquire tombstone makes
-    delayed delivery harmless. There is no clock-based request protection expiry.
+    never waits for a load: one that hasn't started never does, one that runs lets go
+    of its model when it ends. A release-before-acquire tombstone makes delayed
+    delivery harmless. There is no clock-based request protection expiry.
     """
 
     def __init__(self, incarnation: str, key: str, subject: str):
@@ -461,6 +462,11 @@ class CodingLocalServing:
         self.closing = False
 
     async def _load(self, body: dict, request, operation: LocalOperation) -> dict:
+        from core.inference.llama_keepwarm import release_coding_model
+        def require_wanted() -> None:
+            if operation.state == "released":
+                raise CodingRuntimeError("conflict", "The request ended before its model loaded.")
+
         try:
             row = await resolve_local_choice(body["model_id"])
             choice = local_choice(row)
@@ -475,7 +481,11 @@ class CodingLocalServing:
                 request,
                 self.subject,
                 body["operation_id"],
+                require_wanted = require_wanted,
             )
+            if operation.state == "released":
+                release_coding_model(body["operation_id"])
+            require_wanted()
             operation.state = "protected"
             operation.result = {
                 "token": body["operation_id"],
@@ -484,7 +494,8 @@ class CodingLocalServing:
             }
             return operation.result
         except BaseException as exc:
-            operation.state = "failed"
+            if operation.state != "released":
+                operation.state = "failed"
             operation.error = exc if isinstance(exc, CodingRuntimeError) else _load_error(exc)
             raise operation.error from None
 
@@ -542,15 +553,13 @@ class CodingLocalServing:
             return {"state": "released"}
         if operation.state == "released":
             return {"state": "released"}
-        if operation.task:
-            try:
-                await asyncio.shield(operation.task)
-            except CodingRuntimeError:
-                pass  # failed admission acquired no hold
-        from core.inference.llama_keepwarm import release_coding_model
+        # A load can't be stopped here: Chat waits for a running one by reading the status,
+        # so Studio can't tell whether only this request wants it.
+        if operation.state != "pending":
+            from core.inference.llama_keepwarm import release_coding_model
 
-        # Mark released only AFTER the authoritative lifecycle owner confirms.
-        release_coding_model(identifier)
+            # Mark released only AFTER the authoritative lifecycle owner confirms.
+            release_coding_model(identifier)
         operation.state = "released"
         return {"state": "released"}
 

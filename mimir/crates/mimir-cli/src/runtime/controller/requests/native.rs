@@ -190,7 +190,10 @@ impl super::SessionController {
             &request.summary,
             mimir_agent::TreeSummaryMode::Summarize { .. }
         ) {
-            self.prepare_summary_execution(token).await?
+            match self.prepare_summary_execution(token).await {
+                Err(_) if token.is_cancelled() => None,
+                prepared => prepared?,
+            }
         } else {
             None
         };

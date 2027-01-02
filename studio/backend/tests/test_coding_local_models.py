@@ -255,7 +255,7 @@ async def test_native_admission_reuses_studio_launch_preferences_without_force_o
         assert identifier == choice["id"]
         return selected
 
-    async def admit(request, _http_request, subject, token):
+    async def admit(request, _http_request, subject, token, **_):
         launches.append(request)
         assert subject == "unsloth"
         assert token == "exact-op"

@@ -68,6 +68,21 @@ async def _empty_catalog(subject):
     return dict(id = "studio-local", name = "Studio local", models = [])
 
 
+def admitting(monkeypatch, load):
+    async def choice(_identifier):
+        return SimpleNamespace()
+
+    async def request(_identifier, **_):
+        return SimpleNamespace()
+
+    monkeypatch.setattr("core.coding_local_models.resolve_local_choice", choice)
+    monkeypatch.setattr(
+        "core.coding_local_models.local_choice", lambda _: dict(id = "local-model", api_model = "wire")
+    )
+    monkeypatch.setattr("core.coding_local_models.local_load_request", request)
+    monkeypatch.setattr("routes.inference.load_model_for_coding", load)
+
+
 @pytest.mark.asyncio
 async def test_disconnected_acquire_and_early_release_reconcile_exact_operation(monkeypatch):
     from core.inference import llama_keepwarm
@@ -77,29 +92,25 @@ async def test_disconnected_acquire_and_early_release_reconcile_exact_operation(
     started, finish = asyncio.Event(), asyncio.Event()
     serving = CodingLocalServing("incarnation", "private-key", "unsloth")
 
-    async def load(data, request, operation):
+    async def load(_request, _http_request, _subject, _token, *, require_wanted):
+        require_wanted()
         started.set()
         await finish.wait()
-        operation.state = "protected"
-        operation.result = dict(
-            token = data["operation_id"], model_id = data["model_id"], api_model = data["api_model"]
-        )
-        return operation.result
 
-    monkeypatch.setattr(serving, "_load", load)
+    admitting(monkeypatch, load)
     acquisition = asyncio.create_task(serving.acquire(body(), None))
     await started.wait()
     acquisition.cancel()
     with pytest.raises(asyncio.CancelledError):
         await acquisition
     assert serving.inspect("op-1")["state"] == "pending"
-    release = asyncio.create_task(serving.release("op-1"))
-    await asyncio.sleep(0)
-    assert not release.done()
+    # Letting go never waits for the load, which gives its model back when it ends.
+    assert await asyncio.wait_for(serving.release("op-1"), 1) == {"state": "released"}
     assert released == []
     finish.set()
-    assert await release == {"state": "released"}
+    await asyncio.wait([serving.operations["op-1"].task])
     assert released == ["op-1"]
+    assert serving.inspect("op-1")["state"] == "released"
     assert await serving.release("op-1") == {"state": "released"}
     assert released == ["op-1"]
     with pytest.raises(CodingRuntimeError, match = "already released"):

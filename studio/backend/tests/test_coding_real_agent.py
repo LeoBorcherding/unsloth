@@ -59,7 +59,7 @@ def create_app():
     async def nothing(*_):
         return None
 
-    async def load(request, http_request, subject, operation):
+    async def load(request, http_request, subject, operation, **_):
         held.add(operation)
 
     coding_local_models.downloaded_rows = rows

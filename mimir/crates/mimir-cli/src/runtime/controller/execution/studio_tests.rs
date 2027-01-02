@@ -639,11 +639,43 @@ async fn studio_local_preparation_serializes_selection_and_cancel_never_infers()
             "configuration cannot change during admission"
         );
         assert!(controller.cancel_request(&request.id).await.unwrap());
-        drop(permit);
-        assert!(request.completion.outcome().await.unwrap().is_ok());
+        assert_eq!(
+            request
+                .completion
+                .outcome()
+                .await
+                .unwrap()
+                .unwrap()
+                .stop_reason,
+            mimir_types::StopReason::Cancelled,
+            "Stop never waits for the load"
+        );
         configure.await.unwrap().unwrap();
         assert!(server.evidence.lock().unwrap().inference.is_empty());
         assert!(server.studio.protection("local-boundary").is_none());
+        assert!(
+            controller
+                .view_state()
+                .await
+                .unwrap()
+                .execution_preparation
+                .is_none()
+        );
+        let lease = controller.acquire_prompt().unwrap();
+        let compression = lease.id().to_owned();
+        lease.spawn_compression(CancellationToken::new());
+        server.event("acquire").await;
+        assert!(controller.cancel_request(&compression).await.unwrap());
+        while controller.is_busy() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let state = controller.view_state().await.unwrap();
+        assert!(state.requests.iter().any(|request| {
+            request.id == compression
+                && request.status == mimir_plugin::session_control::RequestStatus::Cancelled
+        }));
+        assert_eq!(server.evidence.lock().unwrap().releases.len(), 2);
+        drop(permit);
         attachment.release().await.unwrap();
         runtime.shutdown().await.unwrap();
     })

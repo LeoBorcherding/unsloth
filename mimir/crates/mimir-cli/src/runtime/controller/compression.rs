@@ -16,10 +16,11 @@ impl SessionController {
         &self,
         token: &CancellationToken,
     ) -> mimir_types::Result<HistoryCompressionOutcome> {
-        let execution = self
-            .prepare_summary_execution(token)
-            .await
-            .map_err(|error| MimirError::Config(error.to_string()))?;
+        let execution = match self.prepare_summary_execution(token).await {
+            Ok(execution) => execution,
+            Err(_) if token.is_cancelled() => return Err(MimirError::Cancelled),
+            Err(error) => return Err(MimirError::Config(error.to_string())),
+        };
         let agent = {
             let locked = self.host.lock().await;
             let host = locked

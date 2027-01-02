@@ -544,6 +544,50 @@ def test_queued_coding_admission_checks_resident_after_the_gate_not_at_selection
     assert loads == [("org/A", "Q4_K_M")] and hold.identity == kw.coding_model_identity(primary)
 
 
+def test_a_request_that_ended_while_it_waited_for_another_load_never_loads(admission, monkeypatch):
+    from core import coding_local_models as local
+
+    primary, _, _ = admission
+    primary.is_loaded = primary.is_active = False
+    loads = []
+
+    async def load(*args, **kwargs):
+        loads.append(args)
+
+    async def choice(_identifier):
+        return None
+
+    async def request(*_, **__):
+        return LoadRequest(model_path = "org/A:Q4_K_M")
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    monkeypatch.setattr(local, "resolve_local_choice", choice)
+    monkeypatch.setattr(local, "local_choice", lambda _: dict(id = "a", api_model = "org/A:Q4_K_M"))
+    monkeypatch.setattr(local, "local_load_request", request)
+    serving = local.CodingLocalServing("incarnation", "private-key", "subject")
+    wanted = dict(
+        operation_id = "queued",
+        conversation_id = "chat",
+        request_id = "request",
+        model_id = "a",
+        api_model = "org/A:Q4_K_M",
+    )
+
+    async def drive():
+        async with kw.model_load_gate():
+            acquired = asyncio.create_task(serving.acquire(wanted, None))
+            await asyncio.sleep(0.05)
+            released = asyncio.create_task(serving.release("queued"))
+            await asyncio.sleep(0.05)
+        await asyncio.wait([acquired, released])
+        assert isinstance(acquired.exception(), local.CodingRuntimeError)
+
+    asyncio.run(drive())
+    assert loads == [] and serving.inspect("queued") == {"state": "released"}
+    assert kw.coding_model_protection_count() == 0
+    assert not kw._load_lock.locked() and not kw._lifecycle_lock.locked()
+
+
 def test_failed_loader_does_not_publish_a_hold_or_unload_a_partial_resident(admission, monkeypatch):
     primary, _, acquire = admission
     primary.is_loaded = primary.is_active = False

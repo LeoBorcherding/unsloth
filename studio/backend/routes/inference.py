@@ -15895,7 +15895,12 @@ def _claim_slot_for_non_preview(fastapi_request) -> None:
 
 
 async def load_model_for_coding(
-    request: LoadRequest, fastapi_request: Request, current_subject: str, protection_token: str
+    request: LoadRequest,
+    fastapi_request: Request,
+    current_subject: str,
+    protection_token: str,
+    *,
+    require_wanted: Callable[[], None] = lambda: None,
 ):
     """Host admission plus whole-request protection, under the existing gates.
 
@@ -15933,6 +15938,8 @@ async def load_model_for_coding(
     prior_slot = routed_slot.set(None)
     try:
         async with model_load_gate(), inference_lifecycle_gate():
+            # The request can end while it waits for another load.
+            require_wanted()
             _raise_if_sidecar_swap_in_progress()
             for slot in (None, *model_slots.visible()):
                 if not await asyncio.to_thread(

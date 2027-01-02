@@ -276,15 +276,24 @@ impl SessionController {
                 _ => Err("Studio local models are not available here.".into()),
             }
         };
-        let result = tokio::time::timeout(LOADING_LIMIT, loading)
-            .await
-            .unwrap_or_else(|_| {
+        let result = tokio::select! {
+            biased;
+            () = token.cancelled() => None,
+            result = tokio::time::timeout(LOADING_LIMIT, loading) => Some(result.unwrap_or_else(|_| {
                 Err("The model is still loading after 30 minutes. Send the message again when it is ready.".into())
-            });
+            })),
+        };
         let mut lifecycle = self
             .lifecycle
             .lock()
             .expect("session lifecycle mutex poisoned");
+        let Some(result) = result else {
+            // Others may be waiting for this load, so Studio finishes it and lets go of the model.
+            lifecycle.execution_preparation = None;
+            return Err(ConfigurationError::InvalidState(
+                "Request cancelled while its local model was loading.".into(),
+            ));
+        };
         if let Err(error) = result {
             let preparation = lifecycle
                 .execution_preparation
