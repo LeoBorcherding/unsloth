@@ -29,6 +29,7 @@ import {
 import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type ReactNode, memo, useId, useMemo } from "react";
+import { useHeaderPage } from "../lib/sdxl-checkpoints";
 import type { DiscoverRow } from "../types";
 import {
   DOWNLOADING_DOT_CLASS,
@@ -307,11 +308,15 @@ function useResultRowModel(
           }),
     [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
+  const headerPage = useHeaderPage(
+    isDataset || row.result.isGguf || row.result.pipelineTag ? null : row.id,
+    row.result.revision,
+  );
   const sizeLabel = formatModelParamLabel(row.repo, row.result.totalParams);
   const taskLabel = isDataset
     ? null
     : formatPipelineTag(row.result.pipelineTag);
-  const unsupported = support?.status === "unsupported" && !support?.supportedIn;
+  const unsupported = support?.status === "unsupported" && !support?.supportedIn && !headerPage;
   return {
     support,
     unsupported,
@@ -448,7 +453,7 @@ export const ResultCard = memo(function ResultCard({
               {part.node}
             </span>
           ))}
-          <span className="hub-meta-tag" hidden={row.result.statsUnknown}>
+          <span className="hub-meta-tag" hidden={row.result.statsUnknown || !row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}
@@ -560,7 +565,7 @@ export const ResultSplitRow = memo(function ResultSplitRow({
             />
             {formatCompact(row.result.likes)}
           </span>
-          <span className="inline-flex items-center gap-1">
+          <span className="inline-flex items-center gap-1" hidden={!row.result.downloads}>
             <HugeiconsIcon
               icon={Download01Icon}
               strokeWidth={1.75}

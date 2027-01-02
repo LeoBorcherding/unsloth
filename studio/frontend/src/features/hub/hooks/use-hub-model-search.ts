@@ -4,7 +4,7 @@
 import { usePlatformStore } from "@/config/env";
 import { getHfEndpoint, useHfEndpoint } from "@/lib/hf-endpoint";
 import type { PipelineType } from "@huggingface/hub";
-import { listModels, modelInfo } from "@huggingface/hub";
+import { listModels, modelInfo } from "@/lib/hf-hub-client";
 import {
   startTransition,
   useCallback,
@@ -20,7 +20,7 @@ import {
 import { EMBEDDING_TAGS, estimateSizeFromDtypes } from "../lib/hf-model-meta";
 import { mergeTaskIterators } from "../lib/merge-task-iterators";
 import { detectBaseModel } from "../lib/model-capabilities";
-import { isGgufLike } from "../lib/model-identifiers";
+import { hubRepoIsGguf, isGgufLike } from "../lib/model-identifiers";
 import { ggufRepoParams } from "@/lib/model-size";
 import { type FreshRankable, rankFresh } from "../lib/fresh-ranking";
 import { type ProviderLogo, resolveOwnerProviderLogo } from "../lib/provider-logos";
@@ -63,6 +63,7 @@ const ALL_FIELDS = [
   "config",
   "createdAt",
   "downloadsAllTime",
+  "sha",
   "gguf",
   "trendingScore",
 ] as unknown as (
@@ -72,6 +73,7 @@ const ALL_FIELDS = [
   | "config"
   | "createdAt"
   | "downloadsAllTime"
+  | "sha"
 )[];
 
 export { classifyUnslothSupport };
@@ -131,6 +133,7 @@ export interface HfModelResult {
   downloadsAllTime?: number;
   libraryName?: string;
   quantMethod?: string;
+  revision?: string;
 }
 
 const DESC_ONLY_SORTS = new Set<HfSortKey>(["trendingScore"]);
@@ -234,20 +237,13 @@ function makeMapModel(
       gguf?: { total?: number; architecture?: string };
       tags?: string[];
       config?: { quantization_config?: { quant_method?: string } };
+      sha?: string;
     };
     if (suffixLower && !m.name?.toLowerCase().endsWith(suffixLower)) {
       return null;
     }
     const isEmbedding = m.tags?.some((t) => EMBEDDING_TAGS.has(t));
-    // A "gguf"-tagged diffusers pipeline ships no .gguf files.
-    const isDiffusersPipeline =
-      m.library_name?.toLowerCase() === "diffusers" ||
-      Boolean(m.tags?.some((tag) => tag.toLowerCase().startsWith("diffusers:")));
-    const isGguf =
-      isGgufLike(m.name) ||
-      Boolean(m.gguf) ||
-      (Boolean(m.tags?.some((tag) => tag.toLowerCase() === "gguf")) &&
-        !isDiffusersPipeline);
+    const isGguf = hubRepoIsGguf(m);
     if (excludeGguf && isGguf) {
       return null;
     }
@@ -305,6 +301,7 @@ function makeMapModel(
       downloadsAllTime: m.downloadsAllTime,
       libraryName: m.library_name,
       quantMethod,
+      ...(typeof m.sha === "string" && m.sha ? { revision: m.sha } : {}),
     };
   };
 }

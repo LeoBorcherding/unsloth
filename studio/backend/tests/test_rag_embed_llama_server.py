@@ -18,12 +18,19 @@ from core.rag import config, embeddings
 from core.rag import embed_llama_server as mod
 from core.rag.embeddings import EmbedderTimeoutError  # noqa: E402
 from core.rag.embed_llama_server import LlamaServerBackend
+from core.rag.reranker import _RerankServer
 
 # A sibling test may put this directory on sys.path and import this file top-level.
 try:
     from ._symlinks import skip_without_symlinks
 except ImportError:
     from _symlinks import skip_without_symlinks
+
+
+@pytest.fixture(autouse = True)
+def _only_the_test_cache(monkeypatch):
+    from core.inference import model_cache_search
+    monkeypatch.setattr(model_cache_search, "search_other_locations", lambda *_: None)
 
 
 def _shared_setup_1(monkeypatch):
@@ -221,6 +228,25 @@ def test_build_env_cpu_hides_gpus():
 
     assert env["CUDA_VISIBLE_DEVICES"] == hidden_cuda()
     assert env["LLAMA_SET_ROWS"] == "1"
+
+
+@pytest.mark.parametrize("server", [LlamaServerBackend, _RerankServer])
+def test_cpu_server_threads_sleep_while_waiting(monkeypatch, server):
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising = False)
+    env = server()._build_env("/bin/llama-server", use_gpu = False)
+    assert env["OMP_WAIT_POLICY"] == "PASSIVE"
+
+
+def test_cpu_server_keeps_the_users_wait_policy(monkeypatch):
+    monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
+    env = LlamaServerBackend()._build_env("/bin/llama-server", use_gpu = False)
+    assert env["OMP_WAIT_POLICY"] == "ACTIVE"
+
+
+def test_gpu_server_keeps_the_default_waiting(monkeypatch):
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising = False)
+    env = LlamaServerBackend()._build_env("/bin/llama-server", use_gpu = True)
+    assert "OMP_WAIT_POLICY" not in env
 
 
 def test_build_env_gpu_inherits_devices(monkeypatch):
@@ -1012,7 +1038,7 @@ class TestTheEmbeddingLoaderChangesAreMacOsOnly:
         monkeypatch.setattr(mod.subprocess, "run", fake_run)
         __import__("utils.binary_scan", fromlist = ["clear"]).clear()
         mod.LlamaServerBackend._help_text("/opt/mine/llama-server")
-        assert seen.get("env") is None
+        assert seen["env"] == mod.child_env_without_native_path_secret()
 
     def test_the_help_probe_gets_the_loader_environment_on_mac(self, monkeypatch, tmp_path):
         binary = tmp_path / "llama-server"
@@ -1483,15 +1509,10 @@ def test_a_cached_fallback_repo_does_not_pre_empt_the_preferred_one(monkeypatch,
     assert backend._resolve_model_path() == "/cache/preferred-F16.gguf"
 
 
-def test_the_cache_folder_is_named_from_the_resolved_repo_casing(monkeypatch, tmp_path):
-    import utils.paths as paths_pkg
-
+def test_a_repo_folder_spelled_in_another_case_is_found(monkeypatch, tmp_path):
     _seed_cache(tmp_path / "hub", "Cached/Spelling-GGUF", ["bge-F16.gguf"])
     _use_cache_root(monkeypatch, tmp_path / "hub")
-    monkeypatch.setattr(
-        paths_pkg, "resolve_cached_repo_id_case", lambda name: "Cached/Spelling-GGUF"
-    )
-    resolved = LlamaServerBackend._resolve_cached_gguf("as/typed-GGUF")
+    resolved = LlamaServerBackend._resolve_cached_gguf("cached/spelling-gguf")
     assert resolved is not None and resolved.endswith("bge-F16.gguf")
 
 

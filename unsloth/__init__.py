@@ -15,10 +15,20 @@ from ._import_metadata_cache import install as _install_metadata_cache
 _metadata_cache_token = _install_metadata_cache(sys.modules.get(__name__))
 del _install_metadata_cache
 
+from ._import_stats import install as _install_import_stats
+
+_import_stats_token = _install_import_stats(sys.modules.get(__name__))
+del _install_import_stats
+
 from ._import_transformers_index import install as _install_transformers_index
 
 _install_transformers_index()
 del _install_transformers_index
+
+from ._triton_key import install as _install_triton_key
+
+_install_triton_key()
+del _install_triton_key
 
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
 _import_runs = True  # until all is imported; read by models._lazy_trainers
@@ -366,6 +376,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._config_versions import (
+            fix_transformers_configs_of_other_versions as _fix_config_versions,
+        )
+        _fix_config_versions()
+        del _fix_config_versions
+    except Exception:
+        pass
+    try:
         # Same reason: MLX loads hub configs and saves tokenizers through transformers too.
         from .import_fixes import (
             fix_transformers_untrusted_config_fields as _fix_untrusted_config,
@@ -399,12 +417,14 @@ if _IS_MLX:
         # MLX can load hub checkpoints through transformers too; a no-op where its quantizers are absent.
         from .import_fixes import (
             fix_transformers_quantizer_unquantized_converters as _fix_unquantized_converters,
+            fix_transformers_4_global_scale_cast as _fix_global_scale_cast,
             fix_transformers_awq_gptqmodel_meta_import as _fix_awq_import,
         )
 
         _fix_unquantized_converters()
+        _fix_global_scale_cast()
         _fix_awq_import()
-        del _fix_unquantized_converters, _fix_awq_import
+        del _fix_unquantized_converters, _fix_global_scale_cast, _fix_awq_import
     except Exception:
         pass
     try:
@@ -568,6 +588,9 @@ if _IS_MLX:
             elif kwargs.get("dtype") is None:
                 kwargs["dtype"] = "float16"
         model, tokenizer = FastMLXModel.from_pretrained(*args, **kwargs)
+        if kwargs.get("fix_tokenizer", True):
+            from ._chat_template_repairs import repair_mlx_tokenizer
+            repair_mlx_tokenizer(model, tokenizer, args[0] if args else kwargs.get("model_name"))
         try:
             from unsloth_zoo.mlx import vllm_utils
         except ImportError:  # a zoo build older than vllm-metal support keeps MLX generation
@@ -1607,12 +1630,25 @@ if _IS_MLX:
             if name == "DataCollatorForLanguageModeling":
                 # Plain causal padding is fine; MLM masking changes semantics.
                 return not bool(getattr(collator, "mlm", False))
+            if not klass.__module__.startswith("transformers.") and (
+                {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
+            ):
+                return False
         return False
 
     _MLX_VISION_COLLATOR_FORWARDED_KWARGS = frozenset(
         ("completion_only_loss", "formatting_func", "max_seq_length")
     )
     _MLX_VISION_COLLATOR_IMAGE_KWARGS = frozenset(("image_size", "resize"))
+    # Only with train_on_responses_only = True, which passes them on.
+    _MLX_VISION_COLLATOR_RESPONSE_KWARGS = (
+        "instruction_part",
+        "response_part",
+        "force_match",
+        "num_proc",
+        "last_response_only",
+        "mask_out_tokens",
+    )
     _MLX_VISION_COLLATOR_POSITIONAL_KWARGS = (
         "max_seq_length",
         "formatting_func",
@@ -1628,6 +1664,8 @@ if _IS_MLX:
         "resize_dimension",
         "snap_to_patch_size",
         "last_response_only",
+        "chat_template_kwargs",
+        "mask_out_tokens",
     )
     _MLX_VISION_COLLATOR_UNSUPPORTED_DEFAULTS = {
         "ignore_index": -100,
@@ -1796,6 +1834,7 @@ if _IS_MLX:
             kwargs.setdefault("tokenizer", None)
 
             data_collator = kwargs.pop("data_collator", None)
+            response_options = None
             if data_collator is not None:
                 if isinstance(data_collator, UnslothVisionDataCollator):
                     collator_processor = getattr(data_collator, "processor", None)
@@ -1848,6 +1887,16 @@ if _IS_MLX:
                             and collator_kwargs[collator_key] is not None
                         ):
                             kwargs[collator_key] = collator_kwargs[collator_key]
+                    if collator_kwargs.get("train_on_responses_only") and not getattr(
+                        self, "preference_kind", None
+                    ):
+                        collator_kwargs = dict(collator_kwargs)
+                        del collator_kwargs["train_on_responses_only"]
+                        response_options = {
+                            key: collator_kwargs.pop(key)
+                            for key in _MLX_VISION_COLLATOR_RESPONSE_KWARGS
+                            if key in collator_kwargs
+                        }
                     _raise_unsupported_mlx_vision_collator_kwargs(collator_kwargs)
                 elif _is_mlx_native_text_collator(data_collator):
                     pass
@@ -1898,6 +1947,10 @@ if _IS_MLX:
                     self.args.max_seq_length,
                 )
             self._unsloth_mlx_ignored_trainer_kwargs = ignored_kwargs
+            if response_options is not None:
+                _mlx_zoo_trainer.train_on_responses_only(
+                    self, tokenizer = self.processor or self.tokenizer, **response_options
+                )
 
     class UnslothVisionDataCollator:
         def __init__(
@@ -2294,7 +2347,7 @@ if _IS_MLX:
                 "optimizers",
                 "peft_config",
             ),
-            ("reward_funcs", "reward_processing_classes"),
+            ("reward_funcs", "reward_processing_classes", "teacher_model"),
             True,
         ),
         (
@@ -2525,6 +2578,24 @@ else:
     except Exception:
         pass
     try:
+        from .import_fixes import fix_transformers_lora_of_a_bare_encoder as _fix_encoder_lora
+        _fix_encoder_lora()
+        del _fix_encoder_lora
+    except Exception:
+        pass
+    try:
+        from .import_fixes import fix_transformers_adapter_tensor_names as _fix_adapter_names
+        _fix_adapter_names()
+        del _fix_adapter_names
+    except Exception:
+        pass
+    try:
+        from ._saved_layouts import install as _install_saved_layouts
+        _install_saved_layouts()
+        del _install_saved_layouts
+    except Exception:
+        pass
+    try:
         from .import_fixes import patch_trainer_max_steps_none as _patch_max_steps_none
         _patch_max_steps_none()
         del _patch_max_steps_none
@@ -2671,6 +2742,13 @@ try:
 except Exception:
     pass
 
+try:
+    from .import_fixes import fix_transformers_sentencepiece_protobuf as _fix_sentencepiece_protobuf
+    _fix_sentencepiece_protobuf()
+    del _fix_sentencepiece_protobuf
+except Exception:
+    pass
+
 # GPU backend only: the CPU backend (and MLX) never loads unsloth.kernels, and sets no compile cache tag.
 if not globals().get("_IS_CPU_BACKEND", True):
     try:
@@ -2695,6 +2773,11 @@ if not globals().get("_IS_CPU_BACKEND", True):
         del _require_marker
     except Exception:
         pass
+
+from ._import_stats import uninstall as _uninstall_import_stats
+
+_uninstall_import_stats(_import_stats_token)
+del _uninstall_import_stats, _import_stats_token
 
 from ._import_metadata_cache import uninstall as _uninstall_metadata_cache
 

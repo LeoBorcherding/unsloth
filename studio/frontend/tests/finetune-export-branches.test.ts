@@ -3,10 +3,17 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { numberedSourceMarks, withoutSourceMarks } from "../src/components/assistant-ui/citation-refs.ts";
 import { characterChatTranscript } from "../src/features/characters/export-transcript.ts";
 import vm from "node:vm";
 import ts from "./helpers/typescript.mjs";
 
+import {
+  codexLocalToolRoundId,
+  startsNewCodexToolRound,
+} from "../src/features/chat/codex-reasoning.ts";
+import { trainingToolPart } from "../src/features/chat/utils/training-tool-part.ts";
+import { toolCallReplayArguments } from "../src/features/chat/tool-call-arguments.ts";
 import * as liveThreadHead from "../src/features/chat/utils/live-thread-head.ts";
 import {
   orderByParentChain,
@@ -69,6 +76,7 @@ function loadBuilder(
         "// One JSONL line per conversation",
         "/** Download the fine-tuning JSONL",
       ),
+      sliceSource("// OpenAI messages format", "// ShareGPT training JSONL"),
       "globalThis.__build = buildFineTuneJsonl;",
     ].join("\n"),
     {
@@ -91,7 +99,14 @@ function loadBuilder(
       resolveSavedBranchHead(raw, savedHeads[id]),
     orderByParentChain,
     characterChatTranscript,
+    numberedSourceMarks,
+    withoutSourceMarks,
     unwrapPastedTextContent,
+    toolResultModelText: (result: unknown) => result,
+    toolCallReplayArguments,
+    trainingToolPart,
+    codexLocalToolRoundId,
+    startsNewCodexToolRound,
   } as Record<string, unknown>;
   vm.runInNewContext(javascript, context);
   return context.__build as (format: string) => Promise<FineTuneExport>;

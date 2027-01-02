@@ -15,6 +15,7 @@ import { formatModelParamLabel } from "@/features/hub/lib/view-models";
 import { cn, formatCompact } from "@/lib/utils";
 import { Download01Icon, FavouriteIcon } from "@hugeicons/core-free-icons";
 import { type CSSProperties, memo, useMemo } from "react";
+import { useHeaderPage } from "../lib/sdxl-checkpoints";
 import type { DiscoverRow } from "../types";
 import {
   DOWNLOADING_DOT_CLASS,
@@ -258,7 +259,11 @@ export const ModelCard = memo(function ModelCard({
           }),
     [isDataset, row.id, row.result, deviceType, vllmAvailable, vllmPlatform],
   );
-  const unsupported = support?.status === "unsupported" && !support?.supportedIn;
+  const headerPage = useHeaderPage(
+    isDataset || row.result.isGguf || row.result.pipelineTag ? null : row.id,
+    row.result.revision,
+  );
+  const unsupported = support?.status === "unsupported" && !support?.supportedIn && !headerPage;
   const partial = row.isAvailableOnDevice && row.isPartialOnDevice;
   const downloading = partial && row.isDownloadingOnDevice === true;
   const onDevice = row.isAvailableOnDevice && !row.isPartialOnDevice;
@@ -353,10 +358,12 @@ export const ModelCard = memo(function ModelCard({
       </div>
       <div className="mt-auto flex items-end justify-between gap-2 pt-2.5">
         <div className="hub-trending-stats flex min-w-0 items-center gap-2.5 pb-[calc(3px*var(--ui-space-scale,1))]">
-          <StatChip
-            icon={Download01Icon}
-            value={formatCompact(row.result.downloads)}
-          />
+          {row.result.downloads > 0 && (
+            <StatChip
+              icon={Download01Icon}
+              value={formatCompact(row.result.downloads)}
+            />
+          )}
           <StatChip
             icon={FavouriteIcon}
             value={formatCompact(row.result.likes)}

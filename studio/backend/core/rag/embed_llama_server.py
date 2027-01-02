@@ -39,7 +39,7 @@ from utils.process_lifetime import (
 )
 
 from . import config
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.rocm_blas_env import strip_torch_blas_env
 from utils.rocm_pal_env import limit_llama_resource_cache, strip_copy_serialize_default
 
@@ -223,12 +223,15 @@ class LlamaServerBackend:
     def _run_help(binary: str) -> str:
         """Uses the launch's loader env on macOS, else a loader error reads as help."""
         probe_env = None
-        if sys.platform == "darwin":
-            try:
-                from core.inference.llama_cpp import LlamaCppBackend
+        try:
+            from core.inference.llama_cpp import LlamaCppBackend
+            if sys.platform == "darwin":
                 probe_env = LlamaCppBackend._llama_server_env_for_binary(binary)
-            except Exception:  # noqa: BLE001 - probe with the inherited env
-                probe_env = None
+            else:
+                probe_env = child_env_without_native_path_secret()
+                LlamaCppBackend._drop_empty_llama_args(probe_env)
+        except Exception:  # noqa: BLE001 - probe with the inherited env
+            probe_env = None
         try:
             proc = subprocess.run(
                 [binary, "--help"],
@@ -359,30 +362,19 @@ class LlamaServerBackend:
         return sorted(match, key = lambda n: (len(name_of(n)), name_of(n)))[0]
 
     @staticmethod
-    def _cached_snapshot_dir(repo_id: str) -> Path | None:
-        """Pins to refs/main: the stored identity records no revision."""
-        from utils.hf_cache_settings import active_hf_hub_cache
-        from utils.paths import resolve_cached_repo_id_case
-
-        cased = resolve_cached_repo_id_case(repo_id)
-        repo_dir = Path(active_hf_hub_cache()) / f"models--{cased.replace('/', '--')}"
-        try:
-            rev = (repo_dir / "refs" / "main").read_text(encoding = "utf-8").strip()
-        except (OSError, ValueError):
-            return None
-        # Security: a separator in the ref would join out of the cache.
-        if not rev or rev in (".", "..") or "/" in rev or "\\" in rev:
-            return None
-        snapshot = repo_dir / "snapshots" / rev
-        return snapshot if snapshot.is_dir() else None
+    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+        from core.inference.model_cache_search import find_in_snapshots
+        return find_in_snapshots(
+            repo_id,
+            lambda snapshot: LlamaServerBackend._gguf_in_snapshot(
+                snapshot, repo_id, require_variant = require_variant
+            ),
+        )
 
     @staticmethod
-    def _resolve_cached_gguf(repo_id: str, *, require_variant: bool = True) -> str | None:
+    def _gguf_in_snapshot(snapshot: Path, repo_id: str, *, require_variant: bool) -> str | None:
         from utils.models.model_config import colocated_split_shards
 
-        snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
-        if snapshot is None:
-            return None
         try:
             # A *.gguf glob is case-sensitive and misses quant-per-directory layouts.
 
@@ -492,6 +484,21 @@ class LlamaServerBackend:
         return self._resolve_uncached_model_path(desired, candidates)
 
     @staticmethod
+    def _snapshot_holding(repo_id: str, files: list[str]) -> Path | None:
+        from pathlib import PurePosixPath
+        from core.inference.model_cache_search import find_in_snapshots
+
+        parts = [PurePosixPath(name).parts for name in files]
+        if not parts or any(
+            names_own_place(name) or ".." in part for name, part in zip(files, parts)
+        ):
+            return None
+        return find_in_snapshots(
+            repo_id,
+            lambda root: root if all(root.joinpath(*part).is_file() for part in parts) else None,
+        )
+
+    @staticmethod
     def _planned_family_path(model: str, repo_id: str) -> str | None:
         try:
             from pathlib import PurePosixPath
@@ -500,19 +507,10 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return None
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
+            snapshot = LlamaServerBackend._snapshot_holding(repo_id, planned)
             if snapshot is None:
                 return None
-            paths = []
-            for name in planned:
-                relative = PurePosixPath(name)
-                if relative.is_absolute() or ".." in relative.parts:
-                    return None
-                path = snapshot.joinpath(*relative.parts)
-                if not path.is_file():
-                    return None
-                paths.append(path)
-            return str(paths[0]) if paths else None
+            return str(snapshot.joinpath(*PurePosixPath(planned[0]).parts))
         except Exception:  # noqa: BLE001 - an unreadable record answers nothing
             return None
 
@@ -526,7 +524,11 @@ class LlamaServerBackend:
             planned = get_stored_gguf_files(model)
             if not planned:
                 return False
-            snapshot = LlamaServerBackend._cached_snapshot_dir(repo_id)
+            from core.inference.model_cache_search import find_in_snapshots
+
+            snapshot = find_in_snapshots(
+                repo_id, lambda root: root if root in Path(path).parents else None
+            )
             if snapshot is None:
                 return False
             relative = Path(path).relative_to(snapshot)
@@ -672,6 +674,7 @@ class LlamaServerBackend:
         from core.inference.llama_cpp import LlamaCppBackend
 
         LlamaCppBackend._sanitize_p2p_env(env)
+        LlamaCppBackend._drop_empty_llama_args(env)
         strip_copy_serialize_default(env)
         strip_torch_blas_env(env)
         env["LLAMA_SET_ROWS"] = "1"
@@ -691,9 +694,13 @@ class LlamaServerBackend:
             else:
                 # Unresolved parent: keeps symlinked installs' first LD_LIBRARY_PATH entry.
                 from utils.prebuilt.runtime_libs import oneapi_lib_dirs
+
                 self._add_linux_cuda_libs(
                     env, str(Path(binary).parent), oneapi_lib_dirs(_binary_lib_dir(binary))
                 )
+                from core.inference.llama_cpp import keep_cublas_pool_small
+
+                keep_cublas_pool_small(env, Path(_binary_lib_dir(binary)))
             _pinned = self._arch_gated_gpu_ids(binary)
             if _pinned:
                 from core.inference.llama_cpp import LlamaCppBackend
@@ -702,12 +709,14 @@ class LlamaServerBackend:
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
+                LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
                 logger.info("pinning the embed server to arch-supported GPU(s) %s", _pinned)
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:
             env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
             # HIP_VISIBLE_DEVICES overrides CUDA_VISIBLE_DEVICES; leave ROCR mask alone (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
+            env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
             # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit.
             from core.inference.llama_cpp import LlamaCppBackend
 

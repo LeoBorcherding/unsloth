@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from torch import nn
+from local_names import stored_names
 from real_accelerator import has_real_cuda
 
 from unsloth.kernels import gguf_reference as ref
@@ -264,7 +265,7 @@ def _packed_lora(
 
     name = "tiny.gguf"
     if split:
-        total = 3 + _LAYERS * 9
+        total = 3 + _LAYERS * 9 + bool(source.get("experts")) + len(source.get("scales", ()))
         name = "tiny-00001-of-00002.gguf"
         _write_gguf(tmp_path / name, file_type, keep = _first_shard, shard = (0, 2, total), **source)
         _write_gguf(
@@ -659,9 +660,7 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
             if isinstance(statement, ast.Delete):
                 deleted.update(t.id for t in statement.targets if isinstance(t, ast.Name))
                 continue
-            for node in ast.walk(statement):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                    bound.add(node.id)
+            bound.update(stored_names(statement))
         return False
 
     assert visit(function.body)
@@ -674,6 +673,26 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
     }
     stray = bound - parameters - deleted - removed
     assert not stray, stray
+
+
+def test_only_names_that_reach_locals_count_as_stray():
+    import ast
+
+    body = """
+kept = ["bf16" if q == "mxfp4" else q for q in methods]
+seen = {k: v for k, v in pairs if (last := v)}
+for left in methods:
+    pass
+"""
+    scope = {"methods": ["mxfp4"], "pairs": [(1, 2)]}
+    exec(
+        "def f(methods, pairs):\n"
+        + "".join(f"    {line}\n" for line in body.splitlines())
+        + "    return set(locals())",
+        scope,
+    )
+    in_locals = scope["f"](scope["methods"], scope["pairs"]) - {"methods", "pairs"}
+    assert stored_names(ast.parse(body)) == in_locals == {"kept", "seen", "last", "left"}
 
 
 def test_kept_merge_takes_the_16bit_route():
@@ -1315,7 +1334,10 @@ def test_a_real_weight_scale_still_takes_the_16bit_route(tmp_path):
 
 
 def test_only_gemma4_router_scales_are_exempt():
-    archs = pytest.importorskip("unsloth.models.gguf_packed_archs", reason = "needs transformers 5")
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models import gguf_packed_archs as archs
+
     stems = [f"blk.0.{leaf}" for leaf in ("attn_q", "ffn_up", "ffn_gate_inp", "ffn_down_exps")]
     known = set(archs.GGUF_ARCH_PARAMETER_SCALES) | {
         "llama",
@@ -1497,7 +1519,11 @@ def test_tensor_in_two_shards_takes_the_16bit_route(tmp_path, monkeypatch):
         return write(path, *args, keep = keep, shard = shard, **kwargs)
 
     monkeypatch.setitem(globals(), "_write_gguf", duplicate_norm)
-    model = _packed_lora(tmp_path, split = True)
+    try:
+        model = _packed_lora(tmp_path, split = True)
+    except ValueError as error:  # transformers >= 5.28 refuses such a file itself
+        assert "duplicate tensor names" in str(error)
+        return
     plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
     assert plan is None and "output_norm.weight more than once" in reason
 
@@ -1600,6 +1626,20 @@ def test_merged_export_moves_an_earlier_adapter_aside(tmp_path):
     model.save_pretrained(reused)
     assert save._move_aside_lora_adapter(str(reused)) == str(reused / "lora_adapter_before_merge_2")
     assert (moved / "adapter_model.safetensors").read_bytes() == adapter
+
+
+def test_the_pissa_record_moves_aside_with_its_adapter(tmp_path):
+    """It says how the adapter's base weights are made again: without it the moved adapter loads on other ones."""
+    save = pytest.importorskip("unsloth.save")
+    for name in ("adapter_config.json", "adapter_model.safetensors", "unsloth_lora_init.json"):
+        (tmp_path / name).write_text(name)
+    moved = save._move_aside_lora_adapter(str(tmp_path))
+    assert sorted(os.listdir(moved)) == [
+        "adapter_config.json",
+        "adapter_model.safetensors",
+        "unsloth_lora_init.json",
+    ]
+    assert os.listdir(tmp_path) == ["lora_adapter_before_merge"]
 
 
 @pytest.mark.parametrize("partial", (False, True))

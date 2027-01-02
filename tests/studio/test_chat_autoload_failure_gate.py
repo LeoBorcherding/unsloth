@@ -657,7 +657,7 @@ const toast: any = Object.assign(
       EVENTS.push({ kind: "toast.warning", msg, description: opts?.description }),
     error: (msg: string, opts?: any) =>
       EVENTS.push({ kind: "toast.error", msg, description: opts?.description }),
-    dismiss: () => EVENTS.push({ kind: "toast.dismiss" }),
+    dismiss: (id: string) => EVENTS.push({ kind: "toast.dismiss", id }),
     info: (msg: string) => EVENTS.push({ kind: "toast.info", msg }),
   },
 );
@@ -735,9 +735,9 @@ async function ensureGpuDeviceCache() {}
 function reconcilePersistedGpuIds(ids: any) { return ids; }
 function reconcileTensorSplit(..._a: any[]) { return null; }
 function saveSpeculativeType(_x: any) {}
-function persistGpuMemoryModeOnLoad(..._a: any[]) {}
 function reasoningCapsFromLoad(_x: any) { return {}; }
 function noteLoadedModelReasoningMode(..._a: any[]) {}
+function openChatTokens(..._a: any[]) { return undefined; }
 function pinnedReasoningEnabled(_x: any) { return null; }
 function reasoningDefaultOnLoad(_id: any, supports: boolean) { return supports; }
 function resolveReasoningEnabledOnLoad(_x: any) { return false; }
@@ -1170,6 +1170,7 @@ def _run(
     prelude: str = "",
     *,
     queued: bool = False,
+    reloading: str = "null",
 ) -> dict:
     _require_node()
     # Own directory per invocation so runners do not read each other's rewrite.
@@ -1179,7 +1180,7 @@ def _run(
     entry = (
         "resolveQueuedEmptyLocalModel(signal)"
         if queued
-        else "autoLoadSmallestModel({ abortSignal: signal })"
+        else f"autoLoadSmallestModel({{ abortSignal: signal, reloading: {reloading} }})"
     )
     script = (
         textwrap.dedent(
@@ -1584,6 +1585,19 @@ def test_a_failed_last_used_model_is_kept_and_named_on_the_fallback():
     assert _toasts(out, "toast.error") == []
 
 
+def test_stopping_a_send_dismisses_the_last_model_toast_when_load_completes():
+    out = _run(
+        "scenario({ ggufRepos: [GEMMA], variants: { [GEMMA.repo_id]: GEMMA_VARIANTS },"
+        " lastLoaded: { id: GEMMA.repo_id, kind: 'gguf', ggufVariant: 'UD-Q4_K_XL' },"
+        " load: (payload) => { globalThis.__stopSend(); return LOADED(payload); } })"
+    )
+
+    assert out["result"] == {"thrown": "AbortError"}
+    assert _toasts(out, "toast.message")[-1]["msg"] == "Loading last used model…"
+    assert [e["id"] for e in _toasts(out, "toast.dismiss")] == ["toast-id"]
+    assert _toasts(out, "toast.success") == []
+
+
 def test_a_last_used_model_that_loads_is_still_recorded_without_a_warning():
     out = _run(
         "scenario({ ggufRepos: [1, 2].map((i) => ({ ...GEMMA, repo_id: `r${i}`,"
@@ -1707,6 +1721,22 @@ def test_a_snapshot_remembered_by_its_path_keeps_its_path_keyed_settings():
         _toasts(out, "toast.success")[0]["msg"]
         == "Loaded unsloth/gemma-4-26B-A4B-it-GGUF (UD-Q4_K_XL)"
     )
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_reload_loads_the_shown_model_or_nothing(listed):
+    out = _run(
+        "scenario({ localModels: ["
+        + ("LOCAL_GGUF, " if listed else "")
+        + "{ ...LOCAL_GGUF, id: 'tiny', load_id: 'tiny', path: 'tiny', size_bytes: 1 }],"
+        " lastLoaded: { id: 'tiny', kind: 'gguf', ggufVariant: null } })",
+        reloading = "{ id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null, reasoningEnabled: true }",
+    )
+
+    assert _loaded_paths(out) == ([LOCAL_GGUF_PATH] if listed else [])
+    assert out["result"]["loaded"] is listed
+    recorded = [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"]
+    assert recorded == ([LOCAL_GGUF_PATH] if listed else [])
 
 
 def test_without_a_last_used_model_a_fallback_is_recorded_as_before():
