@@ -17,7 +17,7 @@ if __name__ == "__main__":
     # Keep backend logs off the command output stream.
     sys.stdout = open(os.devnull, "w", encoding = "utf-8")
 
-from core.coding_terminal import MODES, checkout
+from core.coding_terminal import MODES, checkout, require_sandbox
 from core.coding_worktree import worktree_repository
 from core.inference import os_sandbox
 
@@ -141,6 +141,7 @@ def launch(
     from core.inference import sandbox_probe, tools
 
     root = checkout(mode, root)
+    require_sandbox()
     cwd = os.getcwd()
     safe_env = tools._build_safe_env(root, private_temp_dir = "/tmp")
     mounts, path, variables = toolchains(_home(), root)
