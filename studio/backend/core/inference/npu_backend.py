@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -34,6 +36,7 @@ from core.inference.flm_files import (
     read_model_repo,
 )
 from core.inference.lemonade_server import LemonadeServer, LemonadeUnavailable, OutputWindow
+from core.inference.llama_keepwarm import guards_coding_model
 from core.inference.npu_context import DEFAULT_CONTEXT_LENGTH, plan_context
 from core.inference.npu_flm_args import clamp_prefill_chunk, merge_flm_args
 from utils.code_integrity import code_integrity_block_reason, code_integrity_user_message
@@ -70,6 +73,9 @@ _REPO_OWNER = "fastflowlm/"
 _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
+_LIST_RETRY_S = 30.0
+_LIST_WAIT_S = 0.25
+_FIRST_LIST_WAIT_S = 5.0
 
 # Not servable: no chat endpoint, or plain `flm serve` refuses them.
 _EXCLUDED_LABELS = frozenset(
@@ -239,6 +245,16 @@ class NpuModel:
     def display_name(self) -> Optional[str]:
         repo = (self.hf_repo or "").strip()
         return repo.rsplit("/", 1)[-1] or None
+
+    @property
+    def label(self) -> str:
+        """The name the app shows; keep in step with npuDisplayName in features/npu/display-name.ts."""
+        if self.local is None:
+            return self.display_name or self.id
+        parts = [part for part in str(self.local.get("folder") or "").split("/") if part]
+        if parts and parts[-1] == "npu-q4nx":
+            parts.pop()
+        return parts[-1] if parts else self.id
 
     def answers_to(self, name: str) -> bool:
         repo = (self.hf_repo or "").strip().lower()
@@ -495,6 +511,11 @@ class LemonadeNpuBackend:
         self._error: Optional[str] = None
         self._flm_version_cache: Optional[tuple[tuple[str, int, int], Optional[str]]] = None
         self._last_versions: dict[str, Optional[str]] = {"lemonade": None, "fastflowlm": None}
+        self._listed: Optional[list[NpuModel]] = None
+        self._list_lock = threading.Lock()
+        self._list_read: Optional[threading.Thread] = None
+        self._first_list_late = False
+        self._list_retry_at = 0.0
 
     @property
     def root(self) -> Path:
@@ -537,6 +558,12 @@ class LemonadeNpuBackend:
     def loaded_model(self) -> Optional[NpuModel]:
         resident = self.resident()
         return resident.model if resident is not None else None
+
+    @property
+    def model_identifier(self) -> Optional[str]:
+        """What a Coding hold compares, as on the llama.cpp backend."""
+        model = self.loaded_model
+        return model.model_path if model is not None else None
 
     @property
     def loaded_context_length(self) -> Optional[int]:
@@ -801,6 +828,7 @@ class LemonadeNpuBackend:
                 raise NpuError(_lemonade_start_error(binary, exc)) from exc
             return self._server
 
+    @guards_coding_model("Updating the NPU runtime")
     def enable(self) -> dict[str, Any]:
         self._require_supported()
         with self._lock:
@@ -1039,6 +1067,59 @@ class LemonadeNpuBackend:
             )
         )
         return sorted(models, key = lambda model: (not model.downloaded, model.id))
+
+    def ready_models(self, *, wait_first: bool = False) -> list[NpuModel]:
+        """Downloaded models that can load now. Never installs or upgrades the runtime.
+
+        Code lists before every message, so this repeats the last answer rather than wait for a load, a
+        start or a slow server. ``wait_first`` waits when there is no answer yet.
+        """
+        if not self.hardware().get("supported"):
+            return []
+        with self._list_lock:
+            read, wait = self._list_read, 0.0
+            if read is None or not read.is_alive():
+                if time.monotonic() < self._list_retry_at:
+                    return list(self._listed or ())
+                read = self._list_read = threading.Thread(
+                    target = contextvars.copy_context().run,
+                    args = (self._read_list,),
+                    daemon = True,
+                    name = "npu-model-list",
+                )
+                read.start()
+                wait = _LIST_WAIT_S
+        if self._listed is None:
+            if wait_first:
+                wait = None
+            elif not self._first_list_late:
+                wait = _FIRST_LIST_WAIT_S
+        read.join(wait)
+        if self._listed is None and read.is_alive():
+            self._first_list_late = True
+        return list(self._listed or ())
+
+    def _read_list(self) -> None:
+        try:
+            with self._lock:
+                binary = self._installed_lemond()
+                if binary is None or (
+                    self._state != "ready" and self._validated_install() != str(binary)
+                ):
+                    self._listed = None
+                    return
+                self._ensure_running()
+            models = self.catalog()
+        except (NpuError, LemonadeUnavailable, ValueError) as exc:
+            self._list_failed(exc)
+            return
+        self._listed = [
+            model for model in models if model.downloaded and not (model.local or {}).get("problem")
+        ]
+
+    def _list_failed(self, exc: Exception) -> None:
+        logger.warning("Could not list the NPU models: %s", exc)
+        self._list_retry_at = time.monotonic() + _LIST_RETRY_S
 
     def _local_rows(self, catalog: list[NpuModel], window_gb: Optional[float]) -> list[NpuModel]:
         by_checkpoint = {model.checkpoint: model for model in catalog}
@@ -1464,6 +1545,7 @@ class LemonadeNpuBackend:
                 errors.append(str(exc))
         return deleted, errors
 
+    @guards_coding_model("Reloading the model")
     def load(
         self,
         model_id: str,
@@ -1644,6 +1726,7 @@ class LemonadeNpuBackend:
                 return _positive_int(options.get("ctx_size")) or DEFAULT_CONTEXT_LENGTH
         return None
 
+    @guards_coding_model("Unloading the model")
     def unload(self) -> Optional[str]:
         """Returns the unloaded model's path, or None if nothing was loaded."""
         with self._lock:
