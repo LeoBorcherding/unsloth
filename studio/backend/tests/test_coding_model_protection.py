@@ -417,6 +417,57 @@ def test_coding_admission_replaces_an_idle_primary_like_chat(admission, monkeypa
     assert kw.coding_model_protection_count(primary) == 1
 
 
+@pytest.mark.parametrize("requested", ["org/B:Q4_K_M", "org/B"])
+def test_coding_admission_replaces_an_idle_non_gguf_model_like_the_picker(
+    admission, monkeypatch, requested
+):
+    primary, backend, acquire = admission
+    primary.is_loaded = primary.is_active = False
+    backend.active_model_name, backend.models = "org/vllm", {"org/vllm": {"engine": "vllm"}}
+
+    async def load(request, fastapi_request, subject, **kwargs):
+        kwargs["on_reload_confirmed"](cancel = True)
+        if request.gguf_variant:
+            backend.active_model_name, backend.models = None, {}
+            primary.is_loaded = primary.is_active = True
+            primary.model_identifier, primary.hf_variant = request.model_path, request.gguf_variant
+        else:
+            backend.active_model_name, backend.models = "org/B", {"org/B": {}}
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    hold = acquire(requested)
+    assert hold.backend is (primary if ":" in requested else backend)
+
+
+@pytest.mark.parametrize("use", ["reply", "background reply", "Code chat", "late reply"])
+def test_coding_admission_never_replaces_a_non_gguf_model_in_use(admission, monkeypatch, use):
+    primary, backend, acquire = admission
+    primary.is_loaded = primary.is_active = False
+    backend.active_model_name, backend.models = "org/vllm", {"org/vllm": {"engine": "vllm"}}
+    unloaded = []
+
+    async def load(request, fastapi_request, subject, **kwargs):
+        # A reply can start while the load is being checked.
+        kw._note_start()
+        kwargs["on_reload_confirmed"](cancel = True)
+        unloaded.append(request.model_path)
+
+    monkeypatch.setattr(inf, "_run_tracked_load_model_impl", load)
+    if use == "reply":
+        kw._note_start()
+    if use == "background reply":
+        kw.InferenceActivityReservation().reserve()
+    if use == "Code chat":
+        acquire("org/vllm", token = "first")
+        assert_protected(lambda: acquire("org/B:Q4_K_M", token = "second"))
+    else:
+        with pytest.raises(HTTPException) as error:
+            acquire("org/B:Q4_K_M")
+        assert error.value.status_code == 409
+        assert "answering another request" in error.value.detail["message"]
+    assert unloaded == [] and backend.active_model_name == "org/vllm"
+
+
 def test_coding_admission_never_replaces_a_protected_primary(admission, monkeypatch):
     primary, _, acquire = admission
     acquire(token = "first")
