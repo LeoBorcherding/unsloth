@@ -49,7 +49,7 @@ import { fileKey } from "./git-workspace-client";
 import type { PanelHost, PanelView, PanelViewProps } from "./panel-controller";
 import type { ReadState } from "./project-files";
 import type { CodingConversation } from "./types";
-import { DiffCount, IconButton } from "./ui";
+import { DiffCount, IconButton, mainButton } from "./ui";
 
 const message = (error: unknown) =>
   error instanceof Error ? error.message : "Couldn’t read Git changes.";
@@ -210,7 +210,7 @@ function NewWorktree({
           <Button
             type="submit"
             size="sm"
-            variant="dark"
+            className={mainButton}
             disabled={busy || !id.trim()}
           >
             {busy && <LoaderCircle className="animate-spin" />} Open worktree
@@ -337,7 +337,7 @@ export function GitReviewPanel({
     (comparison === "uncommitted" || workspace.head === workspace.base);
   return (
     <div
-      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain bg-coding-panel text-foreground"
+      className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain coding-glass-page bg-coding-panel text-foreground"
       data-testid="git-review-panel"
     >
       <div className="flex shrink-0 flex-col gap-1.5 pt-3.5 pr-3 pb-1.5 pl-4">
@@ -367,7 +367,7 @@ export function GitReviewPanel({
                   <button
                     type="button"
                     aria-label={`Compare: ${comparisons[comparison].label}`}
-                    className="flex h-6.5 items-center gap-1.25 rounded-full bg-secondary px-2.5 font-heading text-ui-12 font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="coding-glass coding-glass-edge flex h-6.5 items-center gap-1.25 rounded-full bg-secondary px-2.5 font-heading text-ui-12 font-medium text-secondary-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {comparisons[comparison].label}
                     <ChevronDown className="size-3" aria-hidden />

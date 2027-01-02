@@ -8,6 +8,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { cn } from "@/lib/utils";
 import { ChevronDown, ShieldCheck, Target } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -31,6 +32,7 @@ import {
 } from "./goal";
 import type { ExpectedRoute } from "./pending-submission";
 import type { CodingRun, CodingRunState } from "./run-session";
+import { mainButton, mainButtonKey } from "./ui";
 import { type Goal, composerDecision } from "./workspace-model";
 
 /** The open draft's values, shared by the input, the toolbar and Start. Keyed by
@@ -354,7 +356,10 @@ function GoalDraftForm({
             {...trackFocus}
             aria-busy={busy || undefined}
             aria-disabled={busy || undefined}
-            className="ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-full bg-action pr-2 pl-3.5 font-heading text-ui-13 font-medium text-background transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              "ml-1 inline-flex h-8 shrink-0 items-center gap-2 rounded-full pr-2 pl-3.5 font-heading text-ui-13 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              mainButton,
+            )}
             onClick={() => {
               if (ready) host.submit(values);
               else if (!busy) objective.current?.focus();
@@ -363,7 +368,10 @@ function GoalDraftForm({
             {busy ? (action === "start" ? "Starting…" : "Saving…") : label}
             <span
               aria-hidden={true}
-              className="grid h-5 place-items-center rounded-[6px] bg-background/16 px-1.25 font-sans text-ui-11"
+              className={cn(
+                "grid h-5 place-items-center rounded-[6px] px-1.25 font-sans text-ui-11",
+                mainButtonKey,
+              )}
             >
               ↵
             </span>
@@ -380,7 +388,7 @@ export const goalDraftDecision: DecisionView<"goal_draft"> = {
 };
 
 const PILL =
-  "inline-flex h-7.5 shrink-0 items-center rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-secondary-foreground";
+  "coding-glass coding-glass-edge inline-flex h-7.5 shrink-0 items-center rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-secondary-foreground";
 
 const limitLabel = (turns: number | null) =>
   turns === null ? "No turn limit" : `${turns} turns max`;

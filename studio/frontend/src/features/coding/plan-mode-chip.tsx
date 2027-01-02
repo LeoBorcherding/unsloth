@@ -14,7 +14,7 @@ export const planModeChip: ToolbarChip = {
     const removable = !codingModeControlReason(state);
     return (
       <span
-        className="flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-secondary pr-1.5 pl-2.5 font-heading text-ui-12p5 font-medium whitespace-nowrap text-nav-fg"
+        className="coding-glass coding-glass-edge flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-secondary pr-1.5 pl-2.5 font-heading text-ui-12p5 font-medium whitespace-nowrap text-nav-fg"
         data-testid="coding-plan-mode"
       >
         <MapIcon aria-hidden="true" className="size-3.25" strokeWidth={1.75} />

@@ -101,7 +101,7 @@ export function AgentRow({ agent }: { agent: Subagent }) {
 /** Subagent rows in one bordered box, as the transcript and the Agents tab show them. */
 export function AgentRows({ agents }: { agents: readonly Subagent[] }) {
   return (
-    <ul className="min-w-0 overflow-hidden rounded-[14px] border border-coding-border bg-coding-strip">
+    <ul data-coding-own-fade="" className="coding-glass-panel min-w-0 overflow-hidden rounded-[14px] border border-coding-border bg-coding-strip">
       {agents.map((agent) => (
         <li key={agent.id}>
           <AgentRow agent={agent} />

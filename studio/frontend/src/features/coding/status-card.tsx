@@ -380,7 +380,7 @@ function AgentsSegment({
       <HoverCardContent
         align="end"
         sideOffset={6}
-        className="w-65 rounded-xl border border-coding-border bg-card p-1.5 font-heading text-nav-fg shadow-(--tooltip-shadow) ring-0"
+        className="coding-glass-panel w-65 rounded-xl border border-coding-border bg-card p-1.5 font-heading text-nav-fg shadow-(--tooltip-shadow) ring-0"
       >
         <AgentRows agents={agents} compact={true} />
         <p className="flex h-6.5 items-center px-1.5 text-ui-12 text-muted-foreground">
@@ -544,6 +544,8 @@ function StatusPill({
       className={cn(
         "pointer-events-auto flex h-8.5 w-fit max-w-full items-center gap-2.5 rounded-full pr-2 pl-3 font-heading text-ui-12p5 text-nav-fg",
         amber && "bg-coding-amber-tint",
+        // A blocked goal is a warning, so it stays solid.
+        pill.kind === "waiting" && "coding-glass-panel",
       )}
     >
       {segments}
@@ -1269,7 +1271,7 @@ export function StatusCardView({
       data-status={pill.kind}
       className={cn(
         SURFACE,
-        "flex max-h-[min(90cqh,70dvh,640px)] w-75 max-w-full shrink-0 flex-col overflow-y-auto rounded-2xl border-coding-border bg-card",
+        "coding-glass-panel flex max-h-[min(90cqh,70dvh,640px)] w-75 max-w-full shrink-0 flex-col overflow-y-auto rounded-2xl border-coding-border bg-card",
       )}
     >
       {body}

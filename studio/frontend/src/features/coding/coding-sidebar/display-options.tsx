@@ -17,7 +17,7 @@ import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { ChevronDown, Settings2 } from "lucide-react";
 import type { ReactNode } from "react";
-import { IconButton, SegmentedToggle } from "../ui";
+import { IconButton, mainSurface, SegmentedToggle } from "../ui";
 import type { DisplayPrefs, OrderBy } from "./model";
 
 const orders: { value: OrderBy; label: string }[] = [
@@ -86,7 +86,7 @@ export function DisplayOptions({
         sideOffset={4}
         container={container}
         aria-label="Display options"
-        className="w-70 gap-3.5 rounded-2xl border border-black/6 px-3.5 pt-2 pb-3 font-heading shadow-[var(--popup-shadow)] dark:border-white/6"
+        className="coding-glass-panel w-70 gap-3.5 rounded-2xl border border-black/6 px-3.5 pt-2 pb-3 font-heading shadow-[var(--popup-shadow)] dark:border-white/6"
       >
         <h2 className="flex h-7 items-center text-ui-13p5 font-semibold">
           Display
@@ -122,7 +122,7 @@ export function DisplayOptions({
             <DropdownMenuTrigger
               aria-label={`Order by ${order?.label ?? ""}`}
               className={cn(
-                "flex h-6.5 items-center gap-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-secondary pr-2 pl-2.5 text-ui-12p5 font-medium text-secondary-foreground",
+                "coding-glass coding-glass-edge flex h-6.5 items-center gap-[calc(5px*var(--ui-space-scale,1))] rounded-full bg-secondary pr-2 pl-2.5 text-ui-12p5 font-medium text-secondary-foreground",
                 FOCUS,
               )}
             >
@@ -163,11 +163,11 @@ export function DisplayOptions({
                     })
                   }
                   className={cn(
-                    "h-6.5 rounded-full px-2.5 text-ui-12p5 font-medium transition-colors",
+                    "coding-glass-chip h-6.5 rounded-full px-2.5 text-ui-12p5 font-medium transition-colors",
                     FOCUS,
                     pressed
-                      ? "bg-action text-background"
-                      : "bg-secondary text-nav-fg hover:bg-nav-surface-hover",
+                      ? cn(mainSurface, "coding-glass-on")
+                      : "coding-glass border border-transparent bg-secondary text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {label}

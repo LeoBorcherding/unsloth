@@ -29,7 +29,7 @@ function WorkspaceBreadcrumb({ cwd, picker }: { cwd: string | null; picker?: Rea
           aria-label={`Browse files in ${cwd}`}
           aria-expanded={panel.shown?.kind === "file"}
           data-testid="coding-canonical-cwd"
-          className="h-7 min-w-0 truncate rounded-md px-1 font-medium hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="coding-glass-open h-7 min-w-0 truncate rounded-md px-1 font-medium hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => panel.open({ kind: "file" })}
         >
           {projectName(cwd)}

@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { mainSurface } from "./buttons";
 import { type OptionChoice, optionKeyAction } from "./option-keys";
 
 export type NumberedOption = {
@@ -182,7 +183,9 @@ export function NumberedOptionCard({
               data-selected={isSelected || undefined}
               className={cn(
                 "flex min-h-10 min-w-0 items-center rounded-md font-heading",
-                isSelected ? "bg-secondary" : "hover:bg-secondary/60",
+                isSelected
+                  ? "coding-glass-on bg-secondary"
+                  : "coding-glass-row hover:bg-secondary/60",
               )}
             >
               <button
@@ -210,8 +213,8 @@ export function NumberedOptionCard({
                   className={cn(
                     "grid size-5.5 shrink-0 place-items-center rounded-[7px] text-ui-12 font-semibold tabular-nums",
                     isSelected || option.checked
-                      ? "bg-action text-background"
-                      : "bg-secondary text-chat-icon-fg",
+                      ? mainSurface
+                      : "coding-glass bg-secondary text-chat-icon-fg",
                   )}
                 >
                   {index + 1}

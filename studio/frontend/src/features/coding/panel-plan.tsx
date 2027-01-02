@@ -31,7 +31,7 @@ import {
   stepStatus,
 } from "./plan-model";
 import type { CodingRun } from "./run-session";
-import { Chip, ProgressSegments } from "./ui";
+import { Chip, mainSurface, ProgressSegments } from "./ui";
 import { todoCounts } from "./todos";
 import { type Plan, type PlanStep, toPlan, todoList } from "./workspace-model";
 
@@ -335,8 +335,8 @@ function RevisionRow({
         className={cn(
           "grid h-5 w-6.5 shrink-0 place-items-center rounded-[6px] text-ui-11 font-semibold",
           current
-            ? "bg-action text-background"
-            : "bg-secondary text-chat-icon-fg",
+            ? mainSurface
+            : "coding-glass bg-secondary text-chat-icon-fg",
         )}
       >
         v{revision.version}

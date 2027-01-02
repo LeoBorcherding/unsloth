@@ -133,7 +133,7 @@ function OpenImplementer({ id }: { id: string }) {
       type="button"
       title={name ?? undefined}
       onClick={() => void codingSession.openConversation(id)}
-      className="inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11"
+      className="coding-glass coding-glass-edge inline-flex h-7 min-w-0 max-w-full items-center gap-1.5 rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11"
     >
       <ArrowUpRight
         aria-hidden="true"
@@ -269,7 +269,7 @@ function CurrentPlan({
         <button
           type="button"
           onClick={() => panel.open({ kind: "plan" })}
-          className="inline-flex h-7 items-center gap-1.5 rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11"
+          className="coding-glass coding-glass-edge inline-flex h-7 items-center gap-1.5 rounded-full bg-secondary px-2.75 font-heading text-ui-12p5 font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:h-11"
         >
           <PanelRight
             aria-hidden="true"

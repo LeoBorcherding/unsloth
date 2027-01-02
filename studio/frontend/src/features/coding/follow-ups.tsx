@@ -156,7 +156,7 @@ export function PendingFollowUps({
     <div
       data-queue-frame=""
       data-testid="coding-pending-follow-ups"
-      className="relative z-0 mx-3 -mb-2 overflow-hidden rounded-t-xl border border-border/60 bg-background sm:mx-5 dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
+      className="coding-glass-panel relative z-0 mx-3 -mb-2 overflow-hidden rounded-t-xl border border-border/60 bg-background sm:mx-5 dark:bg-[color-mix(in_srgb,var(--card)_50%,var(--background))]"
     >
       <div className="max-h-[28dvh] overflow-y-auto px-1.5 pt-1 pb-3 text-muted-foreground sm:px-2">
         <div role="status" aria-live="polite" className="sr-only">
