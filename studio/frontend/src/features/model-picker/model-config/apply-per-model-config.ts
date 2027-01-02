@@ -4,7 +4,6 @@
 import {
   GPU_LAYERS_AUTO,
   normalizeSpeculativeType,
-  readPersistedGpuMemoryMode,
   readPersistedSpeculativeType,
   reconcilePersistedGpuSelection,
   useChatRuntimeStore,
@@ -117,10 +116,7 @@ export function applyPerModelConfigToRuntime(
       ? null
       : normalizeEngramPrecision(config.engramPrecision),
     chatTemplateOverride: cleanTemplate(config.chatTemplateOverride),
-    // Diffusion keeps the persisted GPU mode: its "auto" would overwrite the user's Manual.
-    gpuMemoryMode: options.isDiffusion
-      ? readPersistedGpuMemoryMode()
-      : (config.gpuMemoryMode ?? readPersistedGpuMemoryMode()),
+    gpuMemoryMode: options.isDiffusion ? "auto" : (config.gpuMemoryMode ?? "auto"),
     gpuLayers: config.gpuLayers ?? GPU_LAYERS_AUTO,
     nCpuMoe: config.nCpuMoe ?? 0,
     splitRatio: options.isDiffusion
@@ -138,6 +134,29 @@ export function applyModelLoadConfigToRuntime(
   const hasConfig = config != null;
   applyPerModelConfigToRuntime(config ?? DEFAULT_PER_MODEL_CONFIG, options);
   return hasConfig;
+}
+
+type ChatRuntime = ReturnType<typeof useChatRuntimeStore.getState>;
+
+/** A picked preset set load settings that the running model does not have yet. */
+export function loadSettingsAwaitReload(s: ChatRuntime): boolean {
+  const pairs: [unknown, unknown][] = [
+    [s.customContextLength, s.loadedCustomContextLength],
+    [s.kvCacheDtype, s.loadedKvCacheDtype],
+    [normalizeSpeculativeType(s.speculativeType), normalizeSpeculativeType(s.loadedSpeculativeType)],
+    [s.specDraftNMax, s.loadedSpecDraftNMax],
+    [s.specDraftCacheDtype, s.loadedSpecDraftCacheDtype],
+    // The server reports its default count for a blank control.
+    [s.nParallel ?? s.loadedNParallel, s.loadedNParallel],
+    [s.nBatch, s.loadedNBatch],
+    [s.nUbatch, s.loadedNUbatch],
+    [s.loadMode, s.loadedLoadMode],
+    [s.ctxCheckpoints, s.loadedCtxCheckpoints],
+    [s.cacheRam, s.loadedCacheRam],
+    [s.tensorParallel, s.loadedTensorParallel ?? false],
+    [s.disableVision, s.loadedDisableVision ?? false],
+  ];
+  return pairs.some(([now, loaded]) => (now ?? null) !== (loaded ?? null));
 }
 
 export function currentRuntimePerModelConfig(

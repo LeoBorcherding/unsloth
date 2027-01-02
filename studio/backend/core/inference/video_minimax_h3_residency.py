@@ -1148,14 +1148,25 @@ def cool_mapped_blocks(transformer: Any) -> int:
     if cool is None:
         return 0
     _top, blocks = h3_offload_groups(transformer)
-    with open("/proc/self/pagemap", "rb", buffering = 0) as pagemap:
-        return sum(
-            cool(leaf)
-            for group in blocks
-            for host in (getattr(group, "cpu_param_dict", None) or {}).values()
-            for leaf in _host_leaves(host)
-            if _unchanged_pages(pagemap, leaf)
-        )
+    leaves = [
+        leaf
+        for group in blocks
+        for host in (getattr(group, "cpu_param_dict", None) or {}).values()
+        for leaf in _host_leaves(host)
+    ]
+    try:
+        pagemap = open("/proc/self/pagemap", "rb", buffering = 0)
+    except OSError:
+        # tools.py makes pagemap unreadable; smaps then says which mappings were written.
+        from .rocm_shared_mapping import _dirty_ranges, _overlaps
+
+        dirty = _dirty_ranges()
+        if dirty is None:
+            return 0
+        spans = [(int(t.data_ptr()), t.numel() * t.element_size()) for t in leaves]
+        return sum(cool(t) for t, (at, n) in zip(leaves, spans) if not _overlaps(dirty, at, at + n))
+    with pagemap:
+        return sum(cool(leaf) for leaf in leaves if _unchanged_pages(pagemap, leaf))
 
 
 def _block_pin_spare_bytes(blocks: list, streamed: list) -> int:
@@ -1290,7 +1301,12 @@ def _reads(tensor: Any, src: Any) -> bool:
 
 
 def _h3_block_pinner_cls() -> Any:
-    from .diffusion_memory import _FAST_PIN_THREADS, _bump_placement_epoch, _GroupPinner
+    from .diffusion_memory import (
+        _FAST_PIN_THREADS,
+        _bump_placement_epoch,
+        _GroupPinner,
+        _pin_budget_mib,
+    )
     from .diffusion_pinned_arena import _repoint
 
     class _H3BlockPinner(_GroupPinner):
@@ -1342,6 +1358,9 @@ def _h3_block_pinner_cls() -> Any:
                     initargs = (torch.cuda.current_device(),),
                 )
                 order = list(self.groups)
+                budget = _pin_budget_mib()
+                owed = self._owed_bytes()
+                self.pace.begin(owed if budget is None else min(owed, budget << 20))
                 queued: dict = {}
                 nxt = 0
                 for i, group in enumerate(order):
@@ -1355,7 +1374,16 @@ def _h3_block_pinner_cls() -> Any:
                             self.stopped_at = nxt
                             break
                         queued[id(ahead)] = [
-                            (tensor, src, pool.submit(_pin_host_tensor, src))
+                            (
+                                tensor,
+                                src,
+                                pool.submit(
+                                    self._paced,
+                                    sum(leaf.nbytes for leaf in _host_leaves(src)),
+                                    _pin_host_tensor,
+                                    src,
+                                ),
+                            )
                             for tensor, src in self._unpinned(ahead)
                         ]
                         nxt += 1
@@ -1366,18 +1394,19 @@ def _h3_block_pinner_cls() -> Any:
                         for tensor, src, future in queued.pop(id(group))
                     ]
                     cpu = group.cpu_param_dict
-                    for tensor, src, pinned in placed:
-                        if cpu.get(tensor) is src:
-                            cpu[tensor] = pinned
-                            if _reads(tensor, src):
-                                _repoint(tensor, pinned)
-                            self.pinned += sum(leaf.nbytes for leaf in _host_leaves(src))
-                    del placed
-                    self.groups_pinned += 1
-                    self.timeline.append((time.perf_counter() - start, self.pinned))
-                    # Set before the epoch: a capture check that sees the new epoch must see this group ready.
-                    self._done[id(group)].set()
-                    _bump_placement_epoch()
+                    with self.pace.swapping():
+                        for tensor, src, pinned in () if id(group) in self._given_up else placed:
+                            if cpu.get(tensor) is src:
+                                cpu[tensor] = pinned
+                                if _reads(tensor, src):
+                                    _repoint(tensor, pinned)
+                                self.pinned += sum(leaf.nbytes for leaf in _host_leaves(src))
+                        del placed
+                        self.groups_pinned += 1
+                        self.timeline.append((time.perf_counter() - start, self.pinned))
+                        # Set before the epoch: a capture check that sees the new epoch must see this group ready.
+                        self._done[id(group)].set()
+                        _bump_placement_epoch()
             except Exception as exc:  # noqa: BLE001 -- the rest is pinned per onload
                 failed = exc
             finally:
@@ -1408,6 +1437,28 @@ def _h3_block_pinner_cls() -> Any:
                     pass
 
     return _H3BlockPinner
+
+
+def finish_block_pins(
+    pinner: Any,
+    stop_check: Any,
+    logger: Any = None,
+) -> None:
+    import time
+
+    from . import pin_pace
+
+    began, limit = time.monotonic(), pin_pace.wait_limit_s()
+    while not pinner.join(0.25):
+        stop_check()
+        if limit is not None and pinner.pace.too_long(time.monotonic() - began, 4 * limit):
+            if logger is not None:
+                logger.info(
+                    "video.h3_block_pin: %.1f GB would page-lock for minutes; they stay in ordinary RAM",
+                    pinner.pace.left_bytes() / 1e9,
+                )
+            pinner.stop()
+            return
 
 
 def defer_streamed_block_pins(

@@ -17,6 +17,7 @@ import {
 } from "@/features/hub";
 import { useMemo } from "react";
 import { pickerLocalCacheSnapshots } from "./local-cache-snapshot";
+import { oneFileModelRepos } from "./one-file-models";
 import {
   allowedHiddenModelIdMatches,
   umbrellaFolderRowAllowed,
@@ -44,6 +45,7 @@ function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
     repo_id: row.repoId,
     load_id: row.loadId,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
     cache_path: row.cachePath ?? "",
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     has_vision: row.capabilities.supportsVision,
@@ -54,6 +56,7 @@ function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
     audio_workflows: row.audioWorkflows ?? null,
     audio_tools: row.audioTools ?? null,
     has_variant_state: row.hasVariantState ?? false,
+    format_variant: row.formatVariant ?? null,
   };
 }
 
@@ -64,6 +67,9 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     // Else the delete hits the active cache.
     cache_path: row.cachePath,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
+    model_format: row.modelFormat,
+    format_variant: row.formatVariant ?? null,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     partial: row.partial,
@@ -139,8 +145,8 @@ export function useChatPickerInventory(
     [inventory.cachedRows, options.allowedHiddenModelIds],
   );
   const cachedModels = useMemo(
-    () =>
-      inventory.cachedRows
+    () => [
+      ...inventory.cachedRows
         .filter(
           (row) =>
             row.modelFormat !== "gguf" &&
@@ -156,7 +162,14 @@ export function useChatPickerInventory(
               )),
         )
         .map((row) => toCachedModelRepo(row, options.opaqueKind)),
-    [inventory.cachedRows, options.allowedHiddenModelIds, options.opaqueKind],
+      ...oneFileModelRepos(inventory.localRows),
+    ],
+    [
+      inventory.cachedRows,
+      inventory.localRows,
+      options.allowedHiddenModelIds,
+      options.opaqueKind,
+    ],
   );
   const cacheSnapshots = useMemo(
     () =>

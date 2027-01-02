@@ -15,6 +15,7 @@ from typing import Any, Sequence
 
 from core.inference.context_window import with_content
 from loggers import get_logger
+from utils.image_files import has_transparency
 
 logger = get_logger(__name__)
 
@@ -411,7 +412,7 @@ def _alpha_source(image):
         # A 16-bit tRNS key would match the wrong 8-bit samples.
         image.info.pop("transparency", None)
     # L and RGB PNGs can also carry transparency (tRNS).
-    if image.mode not in ("RGBA", "LA", "PA") and "transparency" not in image.info:
+    if not has_transparency(image):
         return image, None
     rgba = image if image.mode == "RGBA" else image.convert("RGBA")
     alpha = rgba.getchannel("A")
@@ -421,10 +422,13 @@ def _alpha_source(image):
 
 
 def _ink_background(rgba, alpha):
-    from PIL import ImageChops, ImageStat
+    import numpy as np
 
-    ink = ImageStat.Stat(ImageChops.multiply(rgba.convert("L"), alpha)).sum[0]
-    light = 255 * ink > 128 * ImageStat.Stat(alpha).sum[0] > 0
+    from .image_color import condition_srgb
+
+    seen = np.asarray(alpha, dtype = np.float32)
+    ink = np.asarray(condition_srgb(rgba).convert("L"), dtype = np.float32)
+    light = float((ink * seen).sum(dtype = np.float64)) > 128 * float(seen.sum(dtype = np.float64))
     return (0, 0, 0) if light else (255, 255, 255)
 
 

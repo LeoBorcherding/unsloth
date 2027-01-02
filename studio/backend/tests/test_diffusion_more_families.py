@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import types
+
 import pytest
 
 from core.inference.diffusion import _is_trusted_diffusion_repo
@@ -234,8 +236,31 @@ def test_hunyuanimage21_is_trusted_non_gguf():
 def test_hunyuanimage21_generation_defaults():
     assert default_generation_params("hunyuanvideo-community/HunyuanImage-2.1-Diffusers") == (
         50,
-        3.25,
+        3.5,
     )
+
+
+@pytest.mark.parametrize(
+    "guidance, scale, branches", [(3.5, 3.5, 2), (6.0, 6.0, 2), (1.0, 1.0, 1), (0.0, 1.0, 1)]
+)
+def test_hunyuanimage21_guidance_sets_both_guiders(guidance, scale, branches):
+    guiders = pytest.importorskip("diffusers.guiders")
+    from core.inference.diffusion import _set_guider_scale
+
+    pipe = types.SimpleNamespace(
+        guider = guiders.AdaptiveProjectedMixGuidance(),
+        ocr_guider = guiders.AdaptiveProjectedMixGuidance(adaptive_projected_guidance_start_step = 38),
+    )
+    _set_guider_scale(pipe, detect_family("", override = "hunyuanimage-2.1"), guidance)
+    for guider in (pipe.guider, pipe.ocr_guider):
+        assert (guider.guidance_scale, guider.num_conditions) == (scale, branches)
+    # Without guiders (the distilled build), and in a family without them, nothing is set.
+    _set_guider_scale(
+        types.SimpleNamespace(guider = None), detect_family("", override = "hunyuanimage-2.1"), guidance
+    )
+    other = types.SimpleNamespace(guider = guiders.AdaptiveProjectedMixGuidance())
+    _set_guider_scale(other, detect_family("", override = "flux.1"), 9.0)
+    assert other.guider.guidance_scale == 3.5
 
 
 def test_hunyuanimage21_prequant_wiring():
@@ -695,8 +720,7 @@ def test_qwen_image_21_gguf_reaches_sd_cpp_with_its_own_vae_and_a_qwen3vl_encode
     assert encoders[1] == ("unsloth/Qwen3-VL-8B-Instruct-GGUF", "mmproj-F16.gguf", "llm_vision")
     repo, filename, kind = encoders[0]
     assert repo == "unsloth/Qwen3-VL-8B-Instruct-GGUF"
-    assert filename == fam.sd_cpp_text_encoders[0][1]
-    assert filename.endswith(".gguf") and "Q4_K" in filename, filename
+    assert filename in {"Qwen3-VL-8B-Instruct-UD-Q4_K_XL.gguf", "Qwen3-VL-8B-Instruct-Q8_0.gguf"}
     assert kind == "llm"
     assert text_encoder_flags_for_family(fam.name) == ("--llm",)
 
@@ -720,7 +744,7 @@ def test_the_pinned_prebuilt_is_one_that_can_load_qwen_image_21():
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
 
-    assert module.DEFAULT_TAG == "master-982-0518b34-u44c0022", (
+    assert module.DEFAULT_TAG == "master-982-0518b34-u12fa72a", (
         "the pinned prebuilt must be one built from a tree carrying Qwen-Image-2.1, FLUX.3 and MOSS-Image; "
         f"{module.DEFAULT_TAG} is not"
     )

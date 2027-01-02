@@ -2,7 +2,10 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { HfModelResult } from "@/features/hub/hooks/use-hub-model-search";
-import { resolveInventoryResource } from "@/features/hub/inventory/resource-resolver";
+import {
+  repoKey,
+  resolveInventoryResource,
+} from "@/features/hub/inventory/resource-resolver";
 import type {
   CachedInventoryRow,
   LocalInventoryRow,
@@ -13,7 +16,9 @@ import type {
   DiscoverRow,
   ModelFormatFilter,
 } from "../types";
-import { estimateSizeFromDtypes, isGgufLike } from "./hf-model-meta";
+import { isUnfinishedRow } from "../inventory/inventory-dedupe";
+import { estimateSizeFromDtypes } from "./hf-model-meta";
+import { hubRepoIsGguf } from "./model-identifiers";
 import { ggufRepoParams } from "@/lib/model-size";
 import {
   type CapabilityKey,
@@ -162,13 +167,17 @@ export function toHfModelResult(raw: unknown): HfModelResult | null {
     gguf?: { total?: number; architecture?: string };
     tags?: string[];
     config?: { quantization_config?: { quant_method?: string } };
+    sha?: string;
   };
 
   if (!model.name) return null;
 
-  const isGguf =
-    Boolean(model.tags?.some((tag) => tag.toLowerCase() === "gguf")) ||
-    isGgufLike(model.name);
+  const isGguf = hubRepoIsGguf({
+    name: model.name,
+    gguf: model.gguf,
+    tags: model.tags,
+    library_name: model.library_name,
+  });
   const updatedAt =
     model.updatedAt instanceof Date
       ? model.updatedAt.toISOString()
@@ -203,6 +212,7 @@ export function toHfModelResult(raw: unknown): HfModelResult | null {
     downloadsAllTime: finiteNumber(model.downloadsAllTime),
     libraryName: model.library_name,
     quantMethod: model.config?.quantization_config?.quant_method,
+    ...(typeof model.sha === "string" && model.sha ? { revision: model.sha } : {}),
   };
 }
 
@@ -215,10 +225,11 @@ export function discoveryInventorySignature(
     partial?: boolean;
     downloading?: boolean;
     companionPrefetch?: boolean;
+    oneFileReady?: boolean;
   }) =>
     row.companionPrefetch
       ? "x"
-      : row.partial
+      : isUnfinishedRow(row)
         ? row.downloading
           ? "d"
           : "p"
@@ -237,16 +248,36 @@ export function discoveryInventorySignature(
   return parts.sort().join("|");
 }
 
+function rowsByRepo<T extends { repoId?: string | null }>(
+  rows: readonly T[],
+): Map<string, T[]> {
+  const byRepo = new Map<string, T[]>();
+  for (const row of rows) {
+    const key = repoKey(row.repoId);
+    const known = byRepo.get(key);
+    if (known) known.push(row);
+    else byRepo.set(key, [row]);
+  }
+  return byRepo;
+}
+
+/** `built` caches rows across pages; drop it when the inventory signature changes. */
 export function buildDiscoverRows(
   results: HfModelResult[],
   cachedRows: CachedInventoryRow[],
   localRows: LocalInventoryRow[],
+  built?: WeakMap<HfModelResult, DiscoverRow>,
 ): DiscoverRow[] {
+  const cachedByRepo = rowsByRepo(cachedRows);
+  const localByRepo = rowsByRepo(localRows);
   return results.map((result) => {
+    const known = built?.get(result);
+    if (known) return known;
+    const key = repoKey(result.id);
     const resource = resolveInventoryResource({
       repoId: result.id,
-      cachedRows,
-      localRows,
+      cachedRows: cachedByRepo.get(key) ?? [],
+      localRows: localByRepo.get(key) ?? [],
       formatHint: result.isGguf ? "gguf" : "non-gguf",
     });
     const companionPrefetch =
@@ -254,15 +285,13 @@ export function buildDiscoverRows(
         resource.localRow?.companionPrefetch) === true;
     const partial =
       !companionPrefetch &&
-      Boolean(
-        resource.cachedRow?.partial ?? resource.localRow?.partial ?? false,
-      );
+      isUnfinishedRow(resource.cachedRow ?? resource.localRow ?? {});
     const downloading =
       partial &&
       Boolean(
         resource.cachedRow?.downloading ?? resource.localRow?.downloading,
       );
-    return {
+    const row = {
       id: result.id,
       owner: ownerOf(result.id),
       repo: repoOf(result.id),
@@ -278,6 +307,8 @@ export function buildDiscoverRows(
         result.id,
       ),
     };
+    built?.set(result, row);
+    return row;
   });
 }
 

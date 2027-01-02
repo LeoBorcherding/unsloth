@@ -17,10 +17,17 @@ test("while a clip is read, only the paragraph of the word is drawn again, and e
   const frames: (() => void)[] = [];
   Object.assign(globalThis, {
     requestAnimationFrame: (run: () => void) => frames.push(run),
-    cancelAnimationFrame: () => undefined,
+    cancelAnimationFrame: (id: number) => frames.splice(id - 1, 1),
   });
   let seconds = 0;
+  let shown = true;
   const drawn: Props[] = [];
+  const player = {
+    react,
+    "@/features/library/audio-playback": { playbackSeconds: () => seconds },
+    "@/features/settings": { prefersReducedMotion: () => true },
+    "../simple/source-context": { useAudioPageShown: () => shown },
+  };
   const { RecordWords } = loadWithStubs<{ RecordWords: (props: Props) => unknown }>(
     new URL("../src/features/audio/records/record-words.tsx", import.meta.url),
     {
@@ -42,8 +49,7 @@ test("while a clip is read, only the paragraph of the word is drawn again, and e
         },
       },
       "react/jsx-runtime": jsxRuntime,
-      "@/features/library/audio-playback": { playbackSeconds: () => seconds },
-      "@/features/settings": { prefersReducedMotion: () => true },
+      "./follow-words": loadWithStubs(new URL("../src/features/audio/records/follow-words.ts", import.meta.url), player),
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "./record-name": { lyricLines: () => [] },
       "./colours": { speakerColour: () => "" },
@@ -70,4 +76,13 @@ test("while a clip is read, only the paragraph of the word is drawn again, and e
     assert.ok(index === 0 || paragraphs.has(index - (index % 3)));
     assert.ok(paragraphs.size <= (index > 0 && index % 3 === 0 ? 2 : 1), `word ${index} drew ${[...paragraphs]}`);
   }
+  shown = false;
+  await page.settle();
+  for (const run of frames.splice(0)) run();
+  assert.equal(frames.length, 0);
+  seconds = (words[4].start + words[4].end) / 2;
+  shown = true;
+  await page.settle();
+  assert.ok(page.find("span").some(({ props }) => props["data-now"] && String(props.className).includes("record-word") && props.children === words[4].text));
+  assert.ok(frames.length > 0);
 });
