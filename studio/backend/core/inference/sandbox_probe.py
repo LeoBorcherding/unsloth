@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import errno
 import itertools
+import json
 import os
 import re
 import shutil
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from typing import Any
 from loggers import get_logger
 
@@ -110,6 +112,7 @@ def reset_probe_cache() -> None:
         _cache.clear()
         _published.clear()
         _generation += 1
+    forget_saved_pass()
     if sys.platform == "linux":
         try:
             from .sandbox_linux import forget_proc_layout
@@ -141,6 +144,78 @@ def _cache_put(
         _cache[key] = (available, reason)
         while len(_cache) > _CACHE_MAX_ENTRIES:
             _cache.pop(next(iter(_cache)))
+
+
+# Long enough for a run of commands, short enough to notice a changed host setting.
+SAVED_PASS_SECONDS = 600.0
+
+
+def saved_pass_path() -> str:
+    """Where Code's commands share a pass. No sandboxed command can write there."""
+    from utils.paths import studio_root
+    return str(studio_root() / "coding" / ".sandbox-check.json")
+
+
+def forget_saved_pass() -> None:
+    try:
+        os.unlink(saved_pass_path())
+    except OSError:
+        pass
+
+
+def _pass_key() -> str:
+    """The runtime a pass was for, and the code that builds the sandbox and checks it."""
+    from . import os_sandbox, sandbox_landlock, sandbox_linux, sandbox_seccomp
+
+    stats = [
+        os.stat(module)
+        for module in (
+            __file__,
+            sandbox_linux.__file__,
+            sandbox_seccomp.__file__,
+            sandbox_landlock.__file__,
+        )
+    ]
+    return repr((os_sandbox._runtime_identity(), [(s.st_size, s.st_mtime_ns) for s in stats]))
+
+
+def load_pass(path: str) -> bool:
+    """Take over another process's recent pass."""
+    from .os_sandbox import _runtime_identity
+    from .sandbox_linux import BACKEND_NAME
+
+    try:
+        with open(path, encoding = "utf-8") as handle:
+            age = time.time() - os.fstat(handle.fileno()).st_mtime
+            if not 0 <= age < SAVED_PASS_SECONDS:
+                return False
+            saved = json.load(handle)
+        if saved["key"] != _pass_key():
+            return False
+        _cache_put((BACKEND_NAME, _runtime_identity()), True, str(saved["reason"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    return True
+
+
+def save_pass(path: str) -> None:
+    """Keep this process's pass for the next one. A failure is never kept."""
+    from .os_sandbox import _runtime_identity
+    from .sandbox_linux import BACKEND_NAME
+
+    with _cache_lock:
+        available, reason = _cache.get((BACKEND_NAME, _runtime_identity()), (False, ""))
+    if not available:
+        return
+    fresh = None
+    try:
+        fd, fresh = tempfile.mkstemp(prefix = ".sandbox-check-", dir = os.path.dirname(path))
+        with os.fdopen(fd, "w", encoding = "utf-8") as handle:
+            json.dump({"key": _pass_key(), "reason": reason}, handle)
+        os.replace(fresh, path)
+    except OSError:
+        if fresh and os.path.exists(fresh):
+            os.unlink(fresh)
 
 
 _PREAMBLE = '''import multiprocessing.reduction, os, socket, subprocess, sys
@@ -407,6 +482,8 @@ def probe(backend: Any, *, force: bool = False) -> tuple[bool, str]:
         generation = _generation
         ticket = next(_tickets)
     available, reason = _run_probe(backend, backend_name, ToolLaunchPlan)
+    if not available:
+        forget_saved_pass()
     if isinstance(reason, UndecidedReason):
         return False, reason
     _cache_put(key, available, reason, generation = generation, ticket = ticket)

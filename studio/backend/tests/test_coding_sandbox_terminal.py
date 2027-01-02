@@ -277,6 +277,152 @@ def test_a_launch_outside_the_checkout_starts_in_it(tmp_path):
     assert "outside the sandbox" in result.stderr
 
 
+def _checks(tmp_path):
+    return tmp_path / "studio" / "coding" / ".sandbox-check.json"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_only_a_recent_pass_for_this_sandbox_is_taken_over(monkeypatch, tmp_path):
+    from core.inference import os_sandbox, sandbox_probe
+    from core.inference.sandbox_linux import BACKEND_NAME
+
+    saved = tmp_path / "check.json"
+    key = (BACKEND_NAME, os_sandbox._runtime_identity())
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+
+    def load():
+        sandbox_probe._cache.clear()
+        return sandbox_probe.load_pass(str(saved)), sandbox_probe._cache.get(key)
+
+    sandbox_probe._cache[key] = (False, "refused")
+    sandbox_probe.save_pass(str(saved))
+    assert not saved.exists(), "a failure is checked again each time"
+
+    sandbox_probe._cache[key] = (True, "passed")
+    sandbox_probe.save_pass(str(saved))
+    assert load() == (True, (True, "passed"))
+    os.utime(saved, (0, 0))
+    assert load() == (False, None), "too old"
+    os.utime(saved)
+    monkeypatch.setattr(sandbox_probe, "_pass_key", lambda: "another bwrap, kernel or profile")
+    assert load() == (False, None)
+    saved.write_text("[]")
+    assert load() == (False, None)
+
+
+def test_checking_the_sandbox_again_forgets_the_saved_pass(monkeypatch, tmp_path):
+    from core.inference import sandbox_probe
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    saved.write_text("{}")
+    sandbox_probe.reset_probe_cache()
+    assert not saved.exists()
+    sandbox_probe.reset_probe_cache()
+
+    # Settings only forces a check on Linux, without a reset.
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+    for works in (True, False):
+        saved.write_text("{}")
+        monkeypatch.setattr(sandbox_probe, "_run_probe", lambda *_: (works, "checked"))
+        assert sandbox_probe.probe(None, force = True) == (works, "checked")
+        assert saved.exists() is works
+
+
+@pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
+def test_the_next_command_takes_the_last_ones_self_test_and_cannot_write_it(tmp_path):
+    saved, root = _checks(tmp_path), tmp_path / "checkout"
+    saved.parent.mkdir(parents = True)
+    root.mkdir()
+
+    def launch(script):
+        stdin = json.dumps({"env": {}, "writable": []})
+        return helper(tmp_path, root, "auto", "build", root, "/bin/sh", "-c", script, stdin = stdin)
+
+    assert launch("echo one").stdout == "one\n"
+    first = saved.stat().st_mtime_ns
+    assert launch("echo two").stdout == "two\n"
+    assert saved.stat().st_mtime_ns == first, "the second command took the first one's pass"
+    written = launch(f"echo x > {saved} || exit 3")
+    assert written.returncode == 3 and saved.stat().st_mtime_ns == first
+    assert launch("exit 1").returncode == 1 and not saved.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Linux terminal helper")
+@pytest.mark.parametrize("status", [0, 1, 2])
+def test_a_sandbox_that_may_not_have_started_is_checked_again(monkeypatch, tmp_path, status):
+    from types import SimpleNamespace
+
+    import coding_sandbox_terminal as terminal
+    from core.inference import os_sandbox, tools
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    saved.write_text("{}")
+    prepared = SimpleNamespace(argv = ("bwrap", "--"), cleanup = lambda: None)
+    process = SimpleNamespace(pid = 0, wait = lambda: status)
+    monkeypatch.setattr(terminal, "checkout", lambda mode, root: root)
+    monkeypatch.setattr(terminal, "_prepare", lambda plan: prepared)
+    monkeypatch.setattr(terminal.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(tools, "_apply_prepared_launch", lambda *_: {})
+    monkeypatch.setattr(tools, "_killpg_captured", lambda pid: None)
+    monkeypatch.setattr(os_sandbox, "spawn_prepared_launch", lambda *_, **__: process)
+    monkeypatch.chdir(tmp_path)
+    launched = terminal.launch("auto", "build", str(tmp_path), {}, (), ["sh", "-c", "true"])
+    assert launched == status
+    assert saved.exists() is (status != 1)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Linux terminal helper")
+@pytest.mark.parametrize("works", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("refusal", ["WorkdirUnsafeError", "SandboxBuildError"])
+def test_a_refused_folder_keeps_a_good_check(monkeypatch, tmp_path, refusal, known, works):
+    import coding_sandbox_terminal as terminal
+    from core.inference import os_sandbox, sandbox_linux, sandbox_probe, tools
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+    monkeypatch.setattr(sandbox_probe, "_run_probe", lambda *_: (works, "checked"))
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    if known:
+        key = (sandbox_linux.BACKEND_NAME, os_sandbox._runtime_identity())
+        sandbox_probe._cache[key] = (True, "passed")
+        sandbox_probe.save_pass(str(saved))
+        os.utime(saved, (saved.stat().st_atime, saved.stat().st_mtime - 60))
+        sandbox_probe._cache.clear()
+    before = saved.stat().st_mtime_ns if known else None
+
+    def refuse(plan):
+        sandbox_probe.probe(sandbox_linux)
+        raise getattr(os_sandbox, refusal)("not this folder")
+
+    monkeypatch.setattr(tools, "_prepare_tool_launch", refuse)
+    with pytest.raises(getattr(os_sandbox, refusal)):
+        terminal._prepare(None)
+    assert saved.exists() is (known or works)
+    if known:
+        assert saved.stat().st_mtime_ns == before, "using a pass must not make it last longer"
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux terminal helper")
+def test_the_launcher_does_not_load_the_servers_request_models():
+    code = (
+        f"import sys; sys.path.insert(0, {str(HELPER.parent)!r}); import coding_sandbox_terminal; "
+        "from core.inference import tools; sys.exit('models' in sys.modules)"
+    )
+    assert subprocess.run([sys.executable, "-I", "-c", code], timeout = 60).returncode == 0
+
+
 @pytest.mark.skipif(not _sandbox_engages(), reason = "needs the bubblewrap sandbox")
 @pytest.mark.parametrize("hazard", ["hard link", "pipe", "too large"])
 def test_an_admitted_command_starts_in_a_project_studio_asked_about(tmp_path, hazard):
