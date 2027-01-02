@@ -27,6 +27,7 @@ import {
   typedFolder,
 } from "./project-folder-browser";
 import type { RecentProject } from "./project-picker";
+import { mainButton } from "./ui/buttons";
 
 // The row, crumb and field styles follow the shared FolderBrowser.
 const sideRowClass =
@@ -441,7 +442,7 @@ export function ProjectFolderDialog({
                   Cancel
                 </Button>
                 <Button
-                  variant="dark"
+                  className={mainButton}
                   disabled={!selected}
                   title={selected?.path}
                   onClick={choose}
