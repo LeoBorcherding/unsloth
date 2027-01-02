@@ -41,6 +41,7 @@ function code(t: test.TestContext, load: () => Promise<object> = async () => FIT
     resolveInferenceCheckpointId: () => "id",
   };
   const stubs: Record<string, unknown> = {
+    "@/lib/load-failure-toasts": { dismissLoadFailureToasts() {} },
     react,
     "@/lib/model-lifecycle-events": events,
     "@/lib/toast": { toast },
