@@ -2114,6 +2114,14 @@ export function createCodingRun(
         error: null,
       });
     },
+    /** Drops the warning and hands its unsent message to the caller. */
+    takeOverlap(): CodingInput | null {
+      const warning = state.overlapWarning;
+      if (!warning) return null;
+      const { key: _key, overlap: _overlap, route: _route, ...input } = warning;
+      update({ overlapWarning: null, error: null });
+      return input;
+    },
     async retrySubmission() {
       const pending = state.uncertainSubmission;
       if (!pending) return false;
