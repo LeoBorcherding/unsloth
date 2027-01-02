@@ -15948,7 +15948,7 @@ async def load_model_for_coding(
             def busy_reason(own_load):
                 llama = _llama_cpp_backend
                 backend = _peek_inference_backend()
-                # A healthy idle primary is replaceable; a starting or failed server is not.
+                # A healthy idle primary is replaceable on any engine; a starting or failed server is not.
                 if llama is not None and llama.is_active and not llama.is_loaded:
                     return "Another model is still starting in Studio. Retry when it is ready."
                 # The reload confirmation runs inside this load, which is itself in flight.
@@ -15956,8 +15956,6 @@ async def load_model_for_coding(
                     backend is not None and getattr(backend, "loading_models", None)
                 ):
                     return "Studio is loading another model. Retry when it finishes."
-                if backend is not None and backend.active_model_name:
-                    return "A non-GGUF model is loaded in Studio Chat. Eject it there, then retry."
                 if other_inference_request_count(
                     current_request_counted = False, include_pending = False
                 ) or any(s.generations or s.refs for s in model_slots.resident()):
