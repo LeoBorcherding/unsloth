@@ -9,7 +9,7 @@ export type StripTone = "neutral" | "amber";
 const tones: Record<StripTone, { frame: string; icon: string; label: string }> =
   {
     neutral: {
-      frame: "border-coding-border bg-coding-strip",
+      frame: "coding-glass-panel border-coding-border bg-coding-strip",
       icon: "text-nav-fg",
       label: "text-foreground",
     },

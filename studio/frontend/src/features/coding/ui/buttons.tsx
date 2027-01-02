@@ -35,8 +35,12 @@ const pillHeight: Record<ControlSize, string> = {
 };
 
 const pillVariant = {
-  primary: "bg-action text-background hover:opacity-85",
-  secondary: "bg-secondary text-secondary-foreground hover:bg-accent",
+  primary: mainButton,
+  secondary:
+    "coding-glass coding-glass-edge bg-secondary text-secondary-foreground hover:bg-accent",
+  // The same red as the app's delete button.
+  destructive:
+    "[--destructive:var(--destructive-button)] bg-destructive/10 text-destructive hover:bg-destructive/15",
 } as const;
 
 export function PillButton({

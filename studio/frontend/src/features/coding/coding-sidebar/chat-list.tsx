@@ -308,7 +308,7 @@ function ChatRowView({
     compact
       ? "flex h-7.5 items-center gap-[calc(9px*var(--ui-space-scale,1))] rounded-full"
       : "grid grid-cols-[calc(var(--spacing)*4)_minmax(0,1fr)_auto] gap-x-[calc(9px*var(--ui-space-scale,1))] rounded-xl py-[calc(7px*var(--ui-space-scale,1))]",
-    chat.open && "bg-nav-surface-hover",
+    chat.open && "coding-glass-on bg-nav-surface-hover",
   );
 
   const finishMenu = (event: Event) => {

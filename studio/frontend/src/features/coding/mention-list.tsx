@@ -215,7 +215,7 @@ export function CompletionList({
       className={cn(
         "absolute bottom-full left-0 z-30 mb-1.5 flex w-[min(calc(30rem*var(--ui-space-scale,1)),100%)] flex-col overflow-hidden text-popover-foreground",
         commands
-          ? "rounded-[14px] border border-coding-border bg-popover font-heading shadow-(--popup-shadow)"
+          ? "coding-glass-panel rounded-[14px] border border-coding-border bg-popover font-heading shadow-(--popup-shadow)"
           : "menu-soft-surface-up dropdown-surface rounded-xl",
       )}
     >

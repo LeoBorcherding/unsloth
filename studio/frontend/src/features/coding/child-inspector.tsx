@@ -419,7 +419,7 @@ function SubagentView({
       data-testid="coding-child-inspector"
       data-child-handle={child.handle}
       data-child-attempt={child.attempt}
-      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-coding-panel text-foreground"
+      className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden coding-glass-page bg-coding-panel text-foreground"
     >
       <header className="flex shrink-0 flex-col gap-3 pt-4 pr-4 pb-3.5 pl-4.5 font-heading">
         <div className="flex min-w-0 items-center gap-3">

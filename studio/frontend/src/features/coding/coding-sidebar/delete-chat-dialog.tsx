@@ -135,7 +135,7 @@ export function DeleteChatDialog({
             <Checkbox
               checked={removeWorktree}
               onCheckedChange={(checked) => setRemoveWorktree(checked === true)}
-              className="mt-0.5 data-checked:border-action data-checked:bg-action data-checked:text-background dark:data-checked:bg-action"
+              className="mt-0.5"
             />
             <span>
               Also remove the worktree
@@ -159,7 +159,7 @@ export function DeleteChatDialog({
           <PillButton
             ref={cancel}
             disabled={busy}
-            variant={step === "busy" ? "primary" : "secondary"}
+            variant="secondary"
             size="lg"
             onClick={onClose}
           >
@@ -167,13 +167,12 @@ export function DeleteChatDialog({
           </PillButton>
           {step !== "busy" && (
             <PillButton
-              variant="primary"
+              variant="destructive"
               size="lg"
               aria-busy={busy || undefined}
               onClick={(event) => {
                 if (!busy && (!discard || event.detail < 2)) void remove();
               }}
-              className="bg-coding-destructive text-white"
             >
               {discard ? "Discard and delete" : "Delete"}
             </PillButton>

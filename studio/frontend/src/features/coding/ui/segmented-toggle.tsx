@@ -31,7 +31,7 @@ export function SegmentedToggle<T extends string>({
     <fieldset
       aria-label={label}
       className={cn(
-        "min-w-0 rounded-full bg-secondary p-0.5 font-heading",
+        "coding-glass min-w-0 rounded-full bg-secondary p-0.5 font-heading",
         size === "sm" ? "inline-flex" : "grid auto-cols-fr grid-flow-col",
       )}
     >
@@ -47,7 +47,7 @@ export function SegmentedToggle<T extends string>({
               "whitespace-nowrap rounded-full font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               sizes[size],
               pressed
-                ? "bg-card text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)] dark:bg-accent"
+                ? "coding-glass-on bg-card text-foreground shadow-[0_1px_2px_rgb(0_0_0/0.08)] dark:bg-accent"
                 : "text-chat-icon-fg hover:text-foreground",
             )}
           >

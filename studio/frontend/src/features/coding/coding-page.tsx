@@ -153,7 +153,7 @@ export function CodingPage() {
         modelNotice: modelNoticeHost,
       }}
     >
-      <div data-coding-greys="" className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <CodingWorkspace
           key={JSON.stringify([workspace, conversationKey])}
           project={workspace}

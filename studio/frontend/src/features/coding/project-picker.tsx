@@ -342,7 +342,7 @@ export function ProjectPicker({
                 ? `Project: ${project}.${branch ? ` Checkout: ${branch}.` : ""} Change project mode`
                 : "No project. Change project mode"
             }
-            className="flex h-7 min-w-0 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
+            className="coding-glass-open flex h-7 min-w-0 items-center gap-1 rounded-md px-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 data-[state=open]:bg-accent data-[state=open]:text-foreground"
           >
             {!project && <MessageSquare className="size-3.5 shrink-0" aria-hidden />}
             <span className="truncate">{name ?? "No project"}</span>

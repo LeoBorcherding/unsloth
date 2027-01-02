@@ -217,7 +217,7 @@ export function GoalCard({
       aria-label="Goal"
       // biome-ignore lint/a11y/noNoninteractiveTabindex: Scroll the checks by keyboard while an approval is pending.
       tabIndex={0}
-      className="flex max-h-[min(60dvh,560px)] min-w-0 flex-col overflow-y-auto rounded-2xl border border-coding-border bg-card font-heading text-nav-fg shadow-(--popup-shadow) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="coding-glass-panel flex max-h-[min(60dvh,560px)] min-w-0 flex-col overflow-y-auto rounded-2xl border border-coding-border bg-card font-heading text-nav-fg shadow-(--popup-shadow) focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       onKeyDown={(event) => {
         if (event.key === "Escape") {
           event.stopPropagation();
@@ -322,7 +322,7 @@ export function GoalCard({
                 <button
                   key={button}
                   type="button"
-                  className="ml-auto h-7.5 rounded-full px-2.5 text-ui-12p5 font-medium text-nav-fg/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="coding-glass-row ml-auto h-7.5 rounded-full px-2.5 text-ui-12p5 font-medium text-nav-fg/80 hover:bg-secondary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   onClick={() => press(button)}
                 >
                   Clear
