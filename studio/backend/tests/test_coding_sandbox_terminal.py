@@ -386,6 +386,41 @@ def test_a_sandbox_that_may_not_have_started_is_checked_again(monkeypatch, tmp_p
     assert saved.exists() is (status != 1)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason = "Linux terminal helper")
+@pytest.mark.parametrize("works", [True, False])
+@pytest.mark.parametrize("known", [True, False])
+@pytest.mark.parametrize("refusal", ["WorkdirUnsafeError", "SandboxBuildError"])
+def test_a_refused_folder_keeps_a_good_check(monkeypatch, tmp_path, refusal, known, works):
+    import coding_sandbox_terminal as terminal
+    from core.inference import os_sandbox, sandbox_linux, sandbox_probe, tools
+    from utils import paths
+
+    monkeypatch.setattr(paths, "studio_root", lambda: tmp_path / "studio")
+    monkeypatch.setattr(sandbox_probe, "_cache", {})
+    monkeypatch.setattr(sandbox_probe, "_published", {})
+    monkeypatch.setattr(sandbox_probe, "_run_probe", lambda *_: (works, "checked"))
+    saved = _checks(tmp_path)
+    saved.parent.mkdir(parents = True)
+    if known:
+        key = (sandbox_linux.BACKEND_NAME, os_sandbox._runtime_identity())
+        sandbox_probe._cache[key] = (True, "passed")
+        sandbox_probe.save_pass(str(saved))
+        os.utime(saved, (saved.stat().st_atime, saved.stat().st_mtime - 60))
+        sandbox_probe._cache.clear()
+    before = saved.stat().st_mtime_ns if known else None
+
+    def refuse(plan):
+        sandbox_probe.probe(sandbox_linux)
+        raise getattr(os_sandbox, refusal)("not this folder")
+
+    monkeypatch.setattr(tools, "_prepare_tool_launch", refuse)
+    with pytest.raises(getattr(os_sandbox, refusal)):
+        terminal._prepare(None)
+    assert saved.exists() is (known or works)
+    if known:
+        assert saved.stat().st_mtime_ns == before, "using a pass must not make it last longer"
+
+
 def test_the_launcher_does_not_load_the_server(tmp_path):
     """Every sandboxed command waits for these imports. Checking its folder counts too."""
     code = f"""
