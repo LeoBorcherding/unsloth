@@ -77,9 +77,11 @@ export function approvalOptions(
           detail:
             approval.outsideProject !== true
               ? "Deletes the files"
-              : approval.sandboxed
-                ? "The sandbox blocks changes outside the project"
-                : "Runs without a sandbox, so any change is real",
+              : !approval.sandboxed
+                ? "Runs without a sandbox, so any change is real"
+                : approval.effect === "deletes"
+                  ? "The sandbox blocks deleting outside the project"
+                  : "Lets this command use the paths it names",
         },
         deny("Selected by default here"),
       ],

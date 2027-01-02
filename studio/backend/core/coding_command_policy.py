@@ -11,6 +11,7 @@ import shlex
 import threading
 from typing import Iterator, Literal, NamedTuple, TypedDict
 
+from core.inference.tool_path_approval import _segment_path_operands
 from core.inference.tools import _command_references_sensitive
 
 Effect = Literal["read_only", "runs_tests", "writes", "deletes"]
@@ -177,6 +178,8 @@ class _Part(NamedTuple):
     # Those of the redirection targets that the command writes to.
     writes: list[str | None]
     assigns: bool
+    # The subshells it runs in, outermost first. A `cd` holds only inside its own.
+    shells: tuple = ()
 
 
 def _expansion(text: str, i: int, nested: list, quoted: bool) -> int:
@@ -327,7 +330,7 @@ def _scan(
 
 
 def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]:
-    parts = []
+    parts, shells, opened = [], (), 0
     part = _Part([], [], [], False)
     stream = iter(tokens)
     for is_operator, value in stream:
@@ -350,7 +353,12 @@ def _group(tokens: list[tuple[bool, str | None]], heredocs: bool) -> list[_Part]
         else:
             if part.words or part.paths:
                 parts.append(part)
-            part = _Part([], [], [], False)
+            if value == "(":
+                opened += 1
+                shells = (*shells, opened)
+            elif value == ")":
+                shells = shells[:-1]
+            part = _Part([], [], [], False, shells)
     if part.words or part.paths:
         parts.append(part)
     return parts
@@ -360,7 +368,11 @@ def _parse(command: str, heredocs: bool = False) -> list[_Part] | None:
     nested: list = []
     try:
         tokens, _ = _scan(command, 0, nested, False)
-        return [part for found in (tokens, *nested) for part in _group(found, heredocs)]
+        return [
+            part._replace(shells = (f"$({n}", *part.shells)) if n else part
+            for n, found in enumerate((tokens, *nested))
+            for part in _group(found, heredocs)
+        ]
     except _Unreadable:
         return None
 
@@ -373,24 +385,65 @@ def _name(word: str | None) -> str | None:
     return word and word.rsplit("/", 1)[-1]
 
 
+def _command(words: list[str | None]) -> list[str | None]:
+    """The command these words run, past keywords such as `then` and runners such as `timeout`."""
+    while words and words[0] in _KEYWORDS:
+        words = words[1:]
+    if words and _name(words[0]) in _RUNNERS:
+        # The first word naming a known program is the one this runner runs.
+        inner = next((i for i, word in enumerate(words[1:], 1) if _name(word) in _PROGRAMS), None)
+        return words if inner is None else _command(words[inner:])
+    return words
+
+
+def _script(words: list[str | None]) -> str | None:
+    """The script in `bash -c <script>` or `eval <script>`."""
+    words = _command(words)
+    program = _name(words[0]) if words else None
+    if program == "eval" and None not in words:
+        return " ".join(words[1:])
+    if program in _SHELLS:
+        return next(
+            (
+                script
+                for option, script in zip(words[1:], words[2:])
+                if _SHELL_COMMAND.fullmatch(option or "")
+            ),
+            None,
+        )
+    return None
+
+
+def _with_scripts(parts: list[_Part]) -> Iterator[_Part]:
+    """These commands, each followed by the ones in the script it runs."""
+    for n, part in enumerate(parts):
+        script = _script(part.words)
+        if script is None:
+            yield part
+            continue
+        yield part._replace(words = [word for word in part.words if word != script])
+        inner = _parse(script)
+        # A script that can't be read is a word nobody knows.
+        if inner is None:
+            yield _Part(["", None], [], [], False)
+            continue
+        # `eval` runs in this shell, and `bash -c` in one of its own.
+        own = part.shells if _name(_command(part.words)[0]) == "eval" else (*part.shells, f"-c{n}")
+        for run in _with_scripts(inner):
+            yield run._replace(shells = (*own, *run.shells))
+
+
 def _deletes(words: list[str | None]) -> bool:
     """Whether this command certainly deletes, whatever its unknown words turn out to be."""
-    program = _name(words[0])
+    words = _command(words)
+    program = _name(words[0]) if words else None
     if program in _DELETERS:
         return True
     if program == "find":
         return "-delete" in words or any(
             _deletes(words[i + 1 :]) for i, word in enumerate(words[:-1]) if word in _FIND_RUNS
         )
-    if program in _RUNNERS:
-        # The first word naming a known program is the one this runner runs.
-        inner = next((i for i, word in enumerate(words[1:], 1) if _name(word) in _PROGRAMS), None)
-        return inner is not None and _deletes(words[inner:])
-    script = None
-    if program in _SHELLS and len(words) > 2 and _SHELL_COMMAND.fullmatch(words[1] or ""):
-        script = words[2]
-    elif program == "eval" and None not in words:
-        script = " ".join(words[1:])
+    script = _script(words)
     if script is not None:
         return any(_deletes(part.words) for part in _parse(script) or () if part.words)
     key = _key(words)
@@ -537,6 +590,7 @@ def _values(word: str) -> tuple[str, ...]:
 
 
 def _outside(parts: list[_Part], cwd: str) -> bool | None:
+    parts = list(_with_scripts(parts))
     unknown = any(_opens_unnamed(part.words) for part in parts)
     for part, folders in _with_folders(parts, cwd):
         if part.words[:1] == ["cd"] and (len(part.words) == 1 or "-" in part.words):
@@ -554,6 +608,64 @@ def _outside(parts: list[_Part], cwd: str) -> bool | None:
     return None if unknown else False
 
 
+# An option that carries its value: `--data=/x`, `-t../x`, `-I/x`.
+_VALUED = re.compile(r"(-[^=]*=|-\w*?(?=(?:\.\.|~)(?:/|$))|-\w(?=.*/))(.*)", re.DOTALL)
+
+
+def _written(words: list[str | None]) -> set[str]:
+    """The absolute paths among these words that the command writes to, by the rules Chat uses."""
+    # What `$()` still holds here is quoted text, and no path of this command.
+    words = _command([word if word and not re.search(r"[$`]", word) else "_" for word in words])
+    if words and _name(words[0]) == "ln":
+        # Chat counts a link's source as written, since the link can write there. Here it stays read-only.
+        words = ["cp", *words[1:]]
+    operands = _segment_path_operands(words, False, lambda: False)
+    return {path for path, written in operands if written}
+
+
+def outside_paths(command: str, cwd: str) -> tuple[list[tuple[str, bool]], bool]:
+    """The paths outside the project that a command names, each with whether the command writes there.
+
+    Also whether any of them depends on the folder the command starts in, which this takes to be cwd.
+    """
+    found: dict[str, bool] = {}
+    folders, relative = {(): ""}, False
+    try:
+        parts = list(_with_scripts(_parse(command) or []))
+    except RecursionError:
+        return [], False
+    for part in parts:
+        inside = (part.shells[:n] for n in range(len(part.shells), -1, -1))
+        folder = next(folders[shells] for shells in inside if shells in folders)
+        words, named, program = [], [], part.words[:1]
+        for word in part.words + part.paths:
+            option, value = "", word
+            if word and word[0] == "-":
+                valued = _VALUED.fullmatch(word)
+                option, value = valued.groups() if valued else (word, "")
+            named_from = os.path.join(folder, os.path.expanduser(value or ""))
+            path = os.path.normpath(os.path.join(cwd, named_from))
+            if words or not program:
+                outside = bool(value) and _escapes(path, cwd)
+            else:
+                # Not by where a link leads: a virtual environment's python is one.
+                outside = "/" in (value or "") and not _within(path, cwd)
+            if outside:
+                named.append(path)
+                relative = relative or not os.path.isabs(named_from)
+            words.append(option + path if outside else word)
+        written = _written(words[: len(part.words)])
+        written |= {
+            path for path, word in zip(words[len(part.words) :], part.paths) if word in part.writes
+        }
+        for path in named:
+            found[path] = found.get(path, False) or path in written
+        operands = part.words[1:]
+        if _command(part.words)[:1] == ["cd"] and operands and operands[-1]:
+            folders[part.shells] = os.path.join(folder, os.path.expanduser(operands[-1]))
+    return list(found.items()), relative
+
+
 def classify(command: str, cwd: str) -> CommandPolicy:
     """Judge a shell command run from the project folder cwd. None means it cannot tell."""
     unknown: CommandPolicy = {"effect": None, "outside_project": None, "always_allow": None}
@@ -562,6 +674,7 @@ def classify(command: str, cwd: str) -> CommandPolicy:
         if not parts:
             return unknown
         effects = [_effect(part) for part in parts]
+        outside = _outside(parts, os.path.normpath(cwd))
     except RecursionError:
         return unknown
     effect = (
@@ -571,7 +684,6 @@ def classify(command: str, cwd: str) -> CommandPolicy:
         if None in effects
         else max(effects, key = _RANK.index)
     )
-    outside = _outside(parts, os.path.normpath(cwd))
     # Reading a credential is never safe to run unasked, so it gets no safe tag.
     if (
         effect in ("read_only", "runs_tests")

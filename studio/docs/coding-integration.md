@@ -228,7 +228,7 @@ Studio checks the installation's account policy before approval, and the launche
 
 ### Check a command
 
-`POST /terminal/check` takes `{"mode", "command", "cwd"}` and replies with `{"decision", "reason", "sandbox"}`.
+`POST /terminal/check` takes `{"mode", "command", "cwd"}` and replies with `{"decision", "reason", "sandbox", "outside"}`.
 
 - `run` allows the command. Mimir can still require approval, for example in Plan.
 - `ask` requests approval.
@@ -237,6 +237,8 @@ Studio checks the installation's account policy before approval, and the launche
 `sandbox` says whether the launcher must sandbox the command. On macOS and Windows, automatic modes run recognized project commands, tests and builds and ask about other commands. In a Linux folder the sandbox cannot contain, such as Home, automatic modes only run bare `pwd` and `ls` without asking. Saved command grants do not apply there. Full access skips these prompts.
 
 For a Linux checkout with a hard link, named pipe, socket or unreadable directory, Code asks before anything beyond a recognized project read. For a checkout too large to finish scanning, risky commands still ask in Run automatically. Studio refuses its own data folder except for the folders it creates for chats without a project.
+
+`outside` lists each path outside the project that a sandboxed command names, as an argument for the launcher. `--read=` and `--write=` open it to the command once the person approves. `--hidden=` keeps it closed and the launcher tells the agent so. `--link=` is an opened path as the command spells it, when that goes through a link: the launcher makes the link in the sandbox too. `--home=` sets `HOME` for a command that names an opened path with `~/`. `--from=` is the folder that relative paths such as `../file` were judged from: when the shell is in another one, the launcher opens nothing and tells the agent to use full paths. `--more` means that the command names more than 32 such paths: the list stops there, and the launcher tells the agent. `--unasked` comes first when Studio lets the command run without a question. The launcher then opens nothing, except in Plan mode, where Mimir itself asks about every command.
 
 ### Ask, Auto, Off and Full
 
@@ -247,11 +249,11 @@ For a Linux checkout with a hard link, named pipe, socket or unreadable director
 | `off` | Run automatically | Skip command classification and use the sandbox. Without a sandbox it decides like Auto, and Code does not offer it. |
 | `full` | Full access | Skip command classification. In Build the command runs directly. On Linux, Plan keeps it in the sandbox. |
 
-`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. Without a sandbox, a command runs unasked only when every part of it is in that file's tables, every path stays in the project after links are followed, and the risk check finds nothing. Windows commands are read as PowerShell, and variables, script blocks and escapes ask. Tests, builds and everyday Git commands are a deliberate exception, because an agent runs them all the time. They run unasked, and the project's own code in them, such as a test, `conftest.py` or a Git hook, can do anything and is not checked. Python asks every time, unless it runs `pytest` or `unittest`. A command that writes in a `.git` folder itself, such as `cp hook.sh .git/hooks/pre-commit`, asks in Ask and Auto, with and without a sandbox, because the changes a person reviews don't show it. Git's own commands don't ask for that. Approving a command in Ask or Auto retains the sandbox boundaries. Its `/tmp` is private, and writes outside the project can still fail.
+`auto` is the default. The command policy in `core/coding_command_policy.py` leaves credential files out of the read-only and test classifications. Redirects such as `2>&1` and `1>&2` do not write files. Without a sandbox, a command runs unasked only when every part of it is in that file's tables, every path stays in the project after links are followed, and the risk check finds nothing. Windows commands are read as PowerShell, and variables, script blocks and escapes ask. Tests, builds and everyday Git commands are a deliberate exception, because an agent runs them all the time. They run unasked, and the project's own code in them, such as a test, `conftest.py` or a Git hook, can do anything and is not checked. Python asks every time, unless it runs `pytest` or `unittest`. A command that writes in a `.git` folder itself, such as `cp hook.sh .git/hooks/pre-commit`, asks in Ask and Auto, with and without a sandbox, because the changes a person reviews don't show it. Git's own commands don't ask for that. An approved command stays in the sandbox, which then also opens the paths the command names, and the folder of a file it writes, by Chat's rules: never the home folder itself, a folder with credentials in it or Studio's own data, and nothing extra for a command that deletes. Its `/tmp` is private, and other writes outside the project fail.
 
 ### Launch a command in the sandbox
 
-The plugin returns the launcher `python -I <runner> <mode> <build|plan> <checkout>`. `<checkout>` is the session's project folder, and `build` or `plan` is the call's session mode. Mimir appends the shell argv, `<shell> -c <script>`, and starts the launcher in the shell's working directory. Stdin is one JSON object, then EOF:
+The plugin returns the launcher `python -I <runner> <mode> <build|plan> <checkout> <outside>...`. `<outside>` is the check's list. `<checkout>` is the session's project folder, and `build` or `plan` is the call's session mode. Mimir appends the shell argv, `<shell> -c <script>`, and starts the launcher in the shell's working directory. Stdin is one JSON object, then EOF:
 
 ```json
 {"env": {"CI": "1", "MY_EXPORT": "value"}, "writable": ["/tmp/mimir-shell-1234.state"]}
