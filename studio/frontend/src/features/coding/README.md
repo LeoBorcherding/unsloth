@@ -1135,9 +1135,9 @@ Rows keep `data-conversation-id`, `aria-current`, `aria-busy` and the cwd title.
 F2 or **Rename** in the right-click menu renames a row in place (Enter saves, Esc
 cancels). The menu shows only what applies: **Copy branch name** with a known
 branch, **Open folder** where the host can open a file manager for this user,
-and **Delete chat…**. The dialog reads "Delete this chat?" and, when the chat runs
-in a task worktree, offers to remove it through the Git plugin; uncommitted work
-needs a second, explicit discard. Deleting refuses while the chat works. Otherwise
+and **Delete chat…**. The dialog reads "Delete this chat?", names the chat and says
+that deleting is permanent. When the chat runs in a task worktree, it also offers
+to remove it through the Git plugin; uncommitted work needs a second, explicit discard. Deleting refuses while the chat works. Otherwise
 the backend removes the worktree when asked, closes the chat and asks the harness
 to delete its history (`delete`). The row leaves only when that succeeds; a chat
 already gone counts as deleted. A chat another window or app still has open is
