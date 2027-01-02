@@ -836,7 +836,7 @@ test("picking an NPU model loads its Code entry, and one without tools says why 
   view.render(props).source.onPick("lemonade:no-tools-FLM", pick);
   await tick();
   assert.deepEqual(preloads, []);
-  assert.match(feedbackProps(view.render(props).source.feedback).message, /can't use tools/);
+  assert.match(view.render(props).problem?.message ?? "", /can't use tools/);
   view.render(props).source.onPick(npu.group, pick);
   await tick();
   assert.deepEqual(preloads, [npu.id]);
